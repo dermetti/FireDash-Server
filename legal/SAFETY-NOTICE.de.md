@@ -26,10 +26,11 @@ Informationen können zu Fehlentscheidungen, Einsatzverzögerungen, dem Scheiter
 von Einsätzen, Sachschäden, finanziellen Schäden, schweren Verletzungen oder zum
 Tod beitragen.
 
-FireDash dient der ergänzenden Unterstützung von Verwaltungs-, Dokumentations-,
-Organisations- und Informationsaufgaben. Halten Sie die Einsatzfähigkeit
-unabhängig von FireDash aufrecht. Stützen Sie sicherheitsrelevante Entscheidungen
-auf fachliche Beurteilung, vorgeschriebene Einsatzverfahren, maßgebliche
+FireDash ist ausschließlich als ergänzendes Hilfsmittel vorgesehen. FireDash ist
+nicht als alleinige oder unverzichtbare Grundlage sicherheitsrelevanter
+Entscheidungen oder Maßnahmen geeignet. Die sichere Einsatzfähigkeit darf nicht
+von FireDash abhängen. Stützen Sie sicherheitsrelevante Entscheidungen auf
+fachliche Beurteilung, vorgeschriebene Einsatzverfahren, maßgebliche
 Informationsquellen und die tatsächlichen Gegebenheiten vor Ort. Verwenden Sie
 die für den Einsatz erforderlichen sicherheitskritischen Systeme.
 
@@ -38,7 +39,9 @@ die für den Einsatz erforderlichen sicherheitskritischen Systeme.
   diese so, dass sie auch bei Störungen von FireDash, seiner Datenquellen oder
   gemeinsam genutzter Infrastruktur funktioniert. Stellen Sie sicher, dass die
   zuständigen Personen die Rückfalllösung kennen und sie innerhalb der für die
-  Aufgabe erforderlichen Zeit nutzen können.
+  Aufgabe erforderlichen Zeit nutzen können. Technische Datensicherungen allein
+  stellen keine ausreichende Rückfalllösung dar, wenn sie die rechtzeitige
+  Fortführung der betroffenen Aufgaben nicht ermöglichen.
 - Testen Sie vor der betrieblichen Nutzung alle vorgesehenen Funktionen und
   Rückfalllösungen unter praxisnahen Bedingungen. Dokumentieren Sie die Ergebnisse
   und die darauf gestützte interne betriebliche Freigabe.

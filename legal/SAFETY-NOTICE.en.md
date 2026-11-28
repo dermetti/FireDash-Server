@@ -24,17 +24,20 @@ manipulated or out of date. Errors, failures or unreliable information may
 contribute to wrong decisions, operational delays, mission failure, property
 damage, financial loss, serious injury or death.
 
-FireDash provides supplementary support for administrative, documentation,
-organizational and information tasks. Maintain operational readiness independently
-of FireDash. Base safety-relevant decisions on professional judgment, prescribed
-operational procedures, authoritative information sources and actual conditions
-on site. Use the safety-critical systems required for the operation.
+FireDash is intended exclusively as a supplementary aid. FireDash is not
+suitable as the sole or indispensable basis for safety-related decisions or
+actions. Safe operational capability must not depend on FireDash. Base
+safety-relevant decisions on professional judgment, prescribed operational
+procedures, authoritative information sources and actual conditions on site.
+Use the safety-critical systems required for the operation.
 
 - Maintain a suitable, independent and documented fallback for each function
   relied on in routine or emergency operations. Design each fallback to work
   even when FireDash, its data sources or shared infrastructure fail. Ensure that
   the people responsible know how to use the fallback and can do so within the
-  time the task requires.
+  time the task requires. Technical backups alone do not constitute an adequate
+  fallback if they do not enable the affected tasks to continue within the
+  required time.
 - Before operational use, test all intended functions and fallbacks under
   realistic conditions. Document the results and the internal operational
   approval based on those results.

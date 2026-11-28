@@ -101,9 +101,8 @@ def test_release_legal_document_integrity_and_links():
         assert "**Revision:** 1" in content.decode("utf-8").splitlines()
         assert f"]({name})" in readme
         assert f"]({path.name})" in public
-        if name in ADDITIONAL_TERMS_AND_NOTICES:
-            digest = hashlib.sha256(content).hexdigest()
-            assert f"| [{path.name}]({path.name}) | `{digest}` |" in public
+        digest = hashlib.sha256(content).hexdigest()
+        assert f"| [{path.name}]({path.name}) | `{digest}` |" in public
 
     assert "](LICENSE)" in readme
     assert "](../LICENSE)" in public
