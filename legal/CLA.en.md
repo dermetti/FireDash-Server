@@ -2,8 +2,6 @@
 
 **Revision:** 1
 
-**Status:** Draft for legal review
-
 **Language:** English translation (German version authoritative)
 
 ## § 1 Parties and subject matter

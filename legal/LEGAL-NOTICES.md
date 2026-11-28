@@ -2,8 +2,6 @@
 
 **Revision:** 1
 
-**Status:** Draft for legal review
-
 ## Deutsch
 
 FireDash Server ist freie Software unter der GNU Affero General Public License, Version 3 (AGPL-3.0), einschließlich der für die jeweiligen Softwarebestandteile wirksam geltenden ergänzenden Lizenzbestimmungen gemäß Ziffer 7 AGPL-3.0.

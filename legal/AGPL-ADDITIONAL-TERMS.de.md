@@ -2,8 +2,6 @@
 
 **Revision:** 1
 
-**Status:** Entwurf zur rechtlichen Prüfung
-
 **Sprache:** Deutsch (maßgebliche Fassung)
 
 ## § 1 Geltungsbereich
