@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
 # Trusted, fixed SQL probes only. Never pass user-controlled SQL to this helper.
 expect_sqlstate() { # role password expected-sqlstate statement
     local role=$1 pw=$2 expected=$3 stmt=$4 out rc state

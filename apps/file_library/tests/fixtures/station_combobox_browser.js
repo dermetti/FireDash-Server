@@ -1,3 +1,9 @@
+/*
+ * Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+ * Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+ * See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+ */
+
 const input=document.querySelector('#station-combobox'), results=document.querySelector('#station-search-results'), chosen=document.querySelector('#chosen-station-id'), confirm=document.querySelector('#station-access-confirm'), activate=document.querySelector('#activate-station-access');
 let submissions=0;
 if(!activate) chosen.form.addEventListener('submit',event=>{ event.preventDefault(); submissions++; });

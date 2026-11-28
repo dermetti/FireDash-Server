@@ -1,3 +1,9 @@
+<!--
+Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+-->
+
 # Retired Phase 1 migration files
 
 This is the exact deletion inventory for Phase 2: 103 original files plus the Phase 1 `reference_data.0015` cleanup (104 total). All 16 approved beta files are retained.

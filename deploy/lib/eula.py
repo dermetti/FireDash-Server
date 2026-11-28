@@ -1,3 +1,7 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
 """Release-pinned EULA provider verification; no installer or Django side effects.
 
 Call verify_document_set() from the main thread with the trusted release's legal

@@ -1,3 +1,7 @@
+-- Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+-- Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+-- See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
 -- Run once as a PostgreSQL 17 cluster superuser with protected environment passwords.
 -- This production bootstrap intentionally never creates test roles or test databases.
 \getenv database_owner_password FIREDASH_DATABASE_OWNER_PASSWORD

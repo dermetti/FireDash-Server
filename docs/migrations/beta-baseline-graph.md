@@ -1,3 +1,9 @@
+<!--
+Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+-->
+
 # Historical Phase 1 mapping and accepted dependency graph
 
 The ranges below document retired files. See [Phase 2](beta-baseline-phase2.md) for the permanent graph. All dependency edges remain the same; replacement declarations have been removed.

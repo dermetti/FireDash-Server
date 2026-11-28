@@ -1,3 +1,9 @@
+<!--
+Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+-->
+
 # Phase F database security remediation
 
 Baseline: `cf27d6eb6d56ccc3c1f1a80011869013cd9201b4`.

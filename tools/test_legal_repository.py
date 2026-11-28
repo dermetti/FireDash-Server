@@ -1,3 +1,7 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
 """Public legal input integrity and signing-material packaging boundaries."""
 
 import hashlib
@@ -12,6 +16,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
+from django.template import Context, Engine
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_INPUTS = (
@@ -19,6 +24,19 @@ PUBLIC_INPUTS = (
     "legal/EULA.public.en.md",
     "legal/provider-manifest.json",
     "legal/provider-signing.pub",
+)
+ADDITIONAL_TERMS_AND_NOTICES = (
+    "legal/AGPL-ADDITIONAL-TERMS.de.md",
+    "legal/AGPL-ADDITIONAL-TERMS.en.md",
+    "legal/LEGAL-NOTICES.md",
+)
+SAFETY_NOTICES = ("legal/SAFETY-NOTICE.de.md", "legal/SAFETY-NOTICE.en.md")
+RELEASE_DOCUMENTS = (
+    "LICENSE",
+    "legal/README.md",
+    *PUBLIC_INPUTS,
+    *ADDITIONAL_TERMS_AND_NOTICES,
+    *SAFETY_NOTICES,
 )
 
 
@@ -56,16 +74,68 @@ def test_approved_templates_match_manifest_and_use_lf():
         assert b"\r" not in (ROOT / name).read_bytes()
 
 
-def test_public_inputs_are_not_ignored_and_checkout_with_lf():
+def test_release_documents_are_eligible_for_archives_and_legal_inputs_checkout_with_lf():
     result = git(
-        "check-ignore", "--no-index", "-z", "--stdin", input="\0".join(PUBLIC_INPUTS) + "\0"
+        "check-ignore", "--no-index", "-z", "--stdin", input="\0".join(RELEASE_DOCUMENTS) + "\0"
     )
     assert result.returncode == 1, result.stderr or result.stdout
-    result = git("check-attr", "text", "eol", "--", *PUBLIC_INPUTS)
+    result = git("check-attr", "export-ignore", "--", *RELEASE_DOCUMENTS)
     assert result.returncode == 0, result.stderr
-    for name in PUBLIC_INPUTS:
+    for name in RELEASE_DOCUMENTS:
+        assert f"{name}: export-ignore: unspecified" in result.stdout
+    lf_documents = ("LICENSE", *PUBLIC_INPUTS, *ADDITIONAL_TERMS_AND_NOTICES, *SAFETY_NOTICES)
+    result = git("check-attr", "text", "eol", "--", *lf_documents)
+    assert result.returncode == 0, result.stderr
+    for name in lf_documents:
         assert f"{name}: text: set" in result.stdout
         assert f"{name}: eol: lf" in result.stdout
+
+
+def test_release_legal_document_integrity_and_links():
+    public = (ROOT / "legal/README.md").read_text(encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for name in (*ADDITIONAL_TERMS_AND_NOTICES, *SAFETY_NOTICES):
+        path = ROOT / name
+        content = path.read_bytes()
+        assert b"\r" not in content
+        assert "**Revision:** 1" in content.decode("utf-8").splitlines()
+        assert f"]({name})" in readme
+        assert f"]({path.name})" in public
+        if name in ADDITIONAL_TERMS_AND_NOTICES:
+            digest = hashlib.sha256(content).hexdigest()
+            assert f"| [{path.name}]({path.name}) | `{digest}` |" in public
+
+    assert "](LICENSE)" in readme
+    assert "](../LICENSE)" in public
+    for name in PUBLIC_INPUTS[:2]:
+        assert f"]({name})" in readme
+        assert f"]({Path(name).name})" in public
+
+
+def test_original_license_and_release_local_eula_trust_inputs():
+    expected = {
+        "LICENSE": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef",
+        "legal/provider-manifest.json": (
+            "8879362a410d74187580b5ba4928dbc6545fa15d9e920512215fb372c8653eb2"
+        ),
+        "legal/provider-signing.pub": (
+            "277aca8b30ac800ab586583b44139eaf7df4a1a9e5eaa7c24b4eac5a755a0fb4"
+        ),
+    }
+    for name, digest in expected.items():
+        assert hashlib.sha256((ROOT / name).read_bytes()).hexdigest() == digest
+
+
+def test_django_source_notice_emits_no_output_and_allows_inheritance():
+    source = (ROOT / "templates/base.html").read_text(encoding="utf-8")
+    notice, end, _ = source.partition("#}")
+    assert notice.startswith("{# ") and end
+    for name in ADDITIONAL_TERMS_AND_NOTICES[:2]:
+        assert name in notice
+
+    engine = Engine(loaders=[("django.template.loaders.locmem.Loader", {"base": "content"})])
+    template = engine.from_string(notice + end + '{% extends "base" %}')
+    assert template.render(Context()) == "content"
 
 
 def test_revision_3_documentation_and_reference_identity():
@@ -140,22 +210,22 @@ def test_release_and_ci_tar_exclude_synthetic_signing_material(tmp_path):
     assert len(commands) == 3  # Release and both container source snapshots.
     assert "$PWD:/source:ro" not in workflow
     assert workflow.count("$source_snapshot:/source:ro") == 2
-    names = (
+    excluded = (
         ".secrets/provider-signing.key",
         ".secrets/synthetic-backup.txt",
         "provider-signing.key",
         "nested/provider-signing.key",
         "nested/.secrets/synthetic-backup.txt",
-        *PUBLIC_INPUTS,
-        "LICENSE",
     )
     archive = tmp_path / "synthetic.tar"
     with tarfile.open(archive, "w") as stream:
-        for name in names:
+        for name in excluded:
             content = b"synthetic packaging fixture, not signing material\n"
             info = tarfile.TarInfo(name)
             info.size = len(content)
             stream.addfile(info, io.BytesIO(content))
+        for name in RELEASE_DOCUMENTS:
+            stream.add(ROOT / name, arcname=name)
     for index, flags in enumerate(commands):
         destination = tmp_path / str(index)
         destination.mkdir()
@@ -177,7 +247,9 @@ def test_release_and_ci_tar_exclude_synthetic_signing_material(tmp_path):
         included = {
             p.relative_to(destination).as_posix() for p in destination.rglob("*") if p.is_file()
         }
-        assert included == {*PUBLIC_INPUTS, "LICENSE"}
+        assert included == set(RELEASE_DOCUMENTS)
+        for name in RELEASE_DOCUMENTS:
+            assert (destination / name).read_bytes() == (ROOT / name).read_bytes()
 
 
 def test_artifact_exclusions_are_explicit():

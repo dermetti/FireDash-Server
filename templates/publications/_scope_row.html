@@ -1,4 +1,4 @@
-{% load department_presentation %}
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% load department_presentation %}
 <tr id="publication-scope-{{ row.scope_id }}" {% if row.should_poll %}hx-get="{% url 'publications-scope-row' row.scope_id %}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
   <td><a class="fw-semibold text-decoration-none" href="{% url 'publications-scope-detail' row.scope_id %}">{{ row.scope_display_name }}</a><div class="small text-body-secondary">{{ row.scope_label }}{% if row.station_short_code %} &middot; {{ row.station_short_code }}{% endif %}</div></td>
   <td>{% if row.distributed_version %}<span>v{{ row.distributed_version }}</span> <span class="badge text-bg-success">Current</span>{% else %}<span class="text-body-secondary">Not published</span>{% endif %}</td>

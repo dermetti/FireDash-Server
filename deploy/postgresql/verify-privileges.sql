@@ -1,3 +1,7 @@
+-- Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+-- Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+-- See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
 -- Non-mutating effective privilege verification. Run as database_owner.
 \set ON_ERROR_STOP on
 DO $$

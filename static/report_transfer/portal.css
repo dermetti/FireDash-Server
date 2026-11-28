@@ -1,3 +1,9 @@
+/*
+ * Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+ * Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+ * See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+ */
+
 :root{--bg:#f4f6f9;--white:#fff;--ink:#203047;--muted:#64748b;--border:#dfe5ed;--blue:#1766b4}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
 .container{width:min(1100px,calc(100% - 36px));margin:auto}.site-header{background:var(--white);border-bottom:1px solid var(--border)}

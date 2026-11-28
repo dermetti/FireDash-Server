@@ -1,4 +1,4 @@
-<section aria-label="File explorer">
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}<section aria-label="File explorer">
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
   <div class="d-flex flex-wrap gap-2">{% if can_manage_files %}
     <a class="btn btn-primary" href="{% url 'file-library-explorer-action' library.id 'upload' %}?folder={{ current_folder.id|default:'' }}" hx-get="{% url 'file-library-explorer-action' library.id 'upload' %}?folder={{ current_folder.id|default:'' }}" hx-target="#file-explorer-action-modal">Upload PDFs</a>

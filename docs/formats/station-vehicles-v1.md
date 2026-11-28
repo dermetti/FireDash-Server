@@ -1,3 +1,9 @@
+<!--
+Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+-->
+
 # Station and Vehicle import CSV v1
 
 Use **Import Stations and Vehicles** to stage a Department-scoped CSV for review. Uploading and review decisions do not change canonical records; **Apply accepted changes** is the only canonical mutation step.

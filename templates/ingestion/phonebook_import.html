@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% load static %}
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "base.html" %}{% load static %}
 {% block title %}Import Phonebook{% endblock %}
 {% block content %}
 <p><a href="{% url 'reference-data-phonebook' department.id %}">Back to Phonebook</a></p><h1>Import Phonebook</h1><p class="text-body-secondary">CSV columns: first_name, last_name, organization_unit, function, phone_number, scope. Scope accepts department, a Station Short Code, or full Station name.</p><p><a href="{% static 'ingestion/templates/phonebook-v1.csv' %}" download>Download CSV template</a></p>

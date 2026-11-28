@@ -1,22 +1,59 @@
+<!--
+Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+-->
+
 # FireDash Server – Legal Information
 
 ## Software license
 
-FireDash Server is free and open-source software licensed under the [GNU Affero General Public License, Version 3 (AGPL-3.0)](../LICENSE).
+FireDash Server is free and open-source software licensed under the
+[GNU Affero General Public License, Version 3 (AGPL-3.0)](../LICENSE).
 
-The supplementary End User License Agreement (EULA) addresses the provision and operational use of FireDash Server. It does not replace the AGPL-3.0 or restrict the rights granted under that license.
+## Section 7 additional licensing terms
 
-Acceptance of the supplementary agreement is voluntary.
+The FireDash additional terms apply to material identified by a source-file
+notice and for which the relevant copyright holders have authorized their
+application. Third-party material remains governed by its applicable terms.
+Rights already granted for earlier copies remain in effect.
 
-## Important safety notice
+- [German additional terms, authoritative](AGPL-ADDITIONAL-TERMS.de.md)
+- [English additional terms, translation for convenience](AGPL-ADDITIONAL-TERMS.en.md)
 
-FireDash Server is currently beta software intended to provide supplementary support for administrative and emergency-service operations.
+## Legal notices
 
-Software defects, incorrect information or system failures may contribute to operational delays, mission failure, property damage, serious injury or death.
+The bilingual [legal notices](LEGAL-NOTICES.md) describe licensing, warranty
+and liability for the applicable software components. German is authoritative.
 
-FireDash must not constitute an indispensable component of operational readiness. Independent, documented and regularly tested fallback solutions are necessary for all operationally relied-upon functions, including after the beta phase.
+## Operational safety information
+
+The independent operational safety notices provide information and
+recommendations to all users, regardless of supplementary agreement acceptance.
+They include warnings specific to beta versions and recommendations that apply
+throughout operational use.
+
+- [German safety notice, authoritative](SAFETY-NOTICE.de.md)
+- [English safety notice, translation for convenience](SAFETY-NOTICE.en.md)
+
+## Release-local integrity
+
+Source archives and software releases include the original license, additional
+terms, legal notices and operational safety notices for offline access.
+The SHA-256 values below cover the exact Revision 1 file bytes in UTF-8 with LF
+line endings.
+
+| Document | SHA-256 |
+|---|---|
+| [AGPL-ADDITIONAL-TERMS.de.md](AGPL-ADDITIONAL-TERMS.de.md) | `3a82c5dd83d448878c4ff9d74da3bd652816c279eac6f4f898cf272de86e4c4d` |
+| [AGPL-ADDITIONAL-TERMS.en.md](AGPL-ADDITIONAL-TERMS.en.md) | `dc3c4b8404848779a9dba64f8e86a7dcc4e8a19835d0a09b662188ff299c61ef` |
+| [LEGAL-NOTICES.md](LEGAL-NOTICES.md) | `2c08e7130308eae039a1376fa2792253a9cbab45575ee636bb1a70266a7e35e1` |
 
 ## End User License Agreement
+
+The separate supplementary End User License Agreement (EULA) addresses the
+provision and operational use of FireDash Server. Acceptance is voluntary.
+You can exercise your AGPL rights without accepting it.
 
 | | |
 |---|---|
@@ -36,7 +73,7 @@ The documents in this repository are public templates. The complete supplementar
 
 Revision 3 addresses third-party hosting and provision to other operating organizations. Organizations providing FireDash to others must fulfill the information and provision responsibilities in § 16a and define the parties' operational responsibilities. One organization's acceptance does not automatically bind another legally independent organization; acceptance on its behalf requires appropriate authority.
 
-## Document authenticity
+## EULA document authenticity
 
 Provider-identification documents are published separately on the official FireDash Server website.
 
@@ -55,4 +92,3 @@ The independently developed FireDash iOS application is subject to its own appli
 - [FireDash Server website](https://firedash-web.mjblab.de/)
 - [Legal notice (Impressum)](https://firedash-web.mjblab.de/impressum/)
 - [Privacy notice (Datenschutz)](https://firedash-web.mjblab.de/privacy/)
-- [AGPL-3.0 software license](../LICENSE)

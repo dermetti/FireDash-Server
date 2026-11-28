@@ -1,4 +1,4 @@
-<form method="post" action="{{ action_url }}"{% if multipart %} enctype="multipart/form-data"{% endif %}{% if is_modal %} hx-post="{{ action_url }}" hx-target="#file-explorer-action-modal" hx-swap="innerHTML"{% if multipart %} hx-encoding="multipart/form-data"{% endif %}{% endif %}>
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}<form method="post" action="{{ action_url }}"{% if multipart %} enctype="multipart/form-data"{% endif %}{% if is_modal %} hx-post="{{ action_url }}" hx-target="#file-explorer-action-modal" hx-swap="innerHTML"{% if multipart %} hx-encoding="multipart/form-data"{% endif %}{% endif %}>
 {% csrf_token %}<input type="hidden" name="folder" value="{{ current_folder.id|default:'' }}">{% if entry %}<input type="hidden" name="entry" value="{{ entry.id }}">{% endif %}
 <div class="modal-body">
 {% if is_modal %}{% include "components/_alerts.html" %}{% endif %}

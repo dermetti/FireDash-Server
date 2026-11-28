@@ -1,3 +1,9 @@
+<!--
+Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+-->
+
 # FireDash Server
 
 FireDash Server is the secure reference-data service for fire departments. It
@@ -21,3 +27,20 @@ Start here:
 
 The generated API schema is available from a running server at
 `/api/v1/schema/`, with interactive documentation at `/api/v1/docs/`.
+
+## License and operational safety
+
+FireDash Server is distributed under the [GNU Affero General Public License,
+Version 3 (AGPL-3.0)](LICENSE). The FireDash Section 7 additional terms apply to
+material identified by a source-file notice and covered by the relevant
+copyright holders' authorization. Rights already granted for earlier copies
+remain in effect.
+
+- Section 7 additional terms ([German, authoritative](legal/AGPL-ADDITIONAL-TERMS.de.md), [English translation](legal/AGPL-ADDITIONAL-TERMS.en.md))
+- [Legal notices](legal/LEGAL-NOTICES.md) on licensing, warranty and liability
+- Operational safety information for all users ([German](legal/SAFETY-NOTICE.de.md), [English](legal/SAFETY-NOTICE.en.md))
+- Voluntary supplementary End User Agreement ([German public template](legal/EULA.public.de.md), [English public template](legal/EULA.public.en.md))
+
+You can exercise your AGPL rights without accepting the supplementary agreement.
+The [legal information index](legal/README.md) explains the documents and lists
+the release-local integrity hashes.

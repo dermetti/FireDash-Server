@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
 # Regression test: Nginx's outer request-size boundary must sit modestly above
 # the application's aggregate upload ceiling (MAX_INGEST_UPLOAD_BYTES = 256 MiB)
 # so multipart framing overhead cannot clip a near-limit upload, and must never

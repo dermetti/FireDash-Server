@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
 # Stage-0 FireDash installer bootstrap. Fully self-contained; fetches the public
 # repository over HTTPS and delegates to deploy/install-local.sh from the checkout.
 set -Eeuo pipefail

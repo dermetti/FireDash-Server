@@ -1,10 +1,20 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
 deploy/** text eol=lf
 
 # Approved public legal inputs must retain LF bytes on every platform.
+/LICENSE text eol=lf
 /legal/EULA.public.de.md text eol=lf
 /legal/EULA.public.en.md text eol=lf
 /legal/provider-manifest.json text eol=lf
 /legal/provider-signing.pub text eol=lf
+/legal/AGPL-ADDITIONAL-TERMS.de.md text eol=lf
+/legal/AGPL-ADDITIONAL-TERMS.en.md text eol=lf
+/legal/LEGAL-NOTICES.md text eol=lf
+/legal/SAFETY-NOTICE.de.md text eol=lf
+/legal/SAFETY-NOTICE.en.md text eol=lf
 
 # Defense in depth for git archive, even if confidential files are force-added.
 .secrets export-ignore

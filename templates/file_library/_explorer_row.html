@@ -1,4 +1,4 @@
-<tr id="entry-{{ item.entry.id }}">
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}<tr id="entry-{{ item.entry.id }}">
 <td><div class="d-flex align-items-start gap-2"><span aria-hidden="true" class="text-secondary flex-shrink-0">{% include "file_library/_entry_icon.html" with is_folder=item.entry.is_folder %}</span><div class="text-break">
 {% if item.entry.is_folder %}<a class="fw-semibold text-decoration-none" href="{% url 'file-library-explorer' library.id %}?folder={{ item.entry.id }}">{{ item.entry.name }}</a>{% else %}<a class="fw-semibold text-decoration-none" href="{% url 'file-library-document' library.id item.entry.id %}" target="_blank" rel="noopener">{{ item.entry.name }}</a>{% endif %}
 {% if query %}<small class="d-block text-body-secondary">In Files{% for ancestor in item.ancestors %} / {{ ancestor.name }}{% endfor %}</small>{% endif %}

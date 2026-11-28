@@ -1,4 +1,4 @@
-{% extends "base.html" %}
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "base.html" %}
 {% block title %}{{ plan.object_name }}{% endblock %}
 {% block content %}
 <div class="d-flex justify-content-between align-items-start gap-3 mb-4"><div><a class="small" href="{% url 'reference-data-klgv-plans' plan.department_id %}">KLGV Plans</a><h1 class="h2 mb-0">{{ plan.object_name }}</h1></div><span class="badge bg-{% if plan.active %}success{% else %}secondary{% endif %}">{% if plan.active %}Active{% else %}Inactive{% endif %}</span></div>

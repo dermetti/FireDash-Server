@@ -1,3 +1,9 @@
+<!--
+Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+-->
+
 # Personnel v1
 
 CSV imports are UTF-8 (BOM accepted) and limited to 20 MiB/20,000 rows. The exact header is `personnel_number,first_name,last_name,home_station,incident_commander_eligible`. The first three values are required strings; `personnel_number` is the stable Department-scoped identity used for upsert matching. `incident_commander_eligible` is CSV `true`/`false` (empty is treated as false). Import mode is selected on the upload page, never in CSV.

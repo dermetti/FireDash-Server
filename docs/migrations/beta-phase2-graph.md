@@ -1,3 +1,9 @@
+<!--
+Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+-->
+
 # Permanent beta migration dependency graph
 
 Sixteen ordinary FireDash migrations. Dependencies are unchanged from accepted Phase 1. `AUTH_USER_MODEL` resolves to the accounts root through Django swappable dependencies. No replacement declarations remain.

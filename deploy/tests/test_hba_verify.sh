@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
 # Regression test: HBA verification must introspect pg_hba_file_rules via the
 # postgres OS identity (not database_owner), keep database_owner non-superuser,
 # and report an introspection failure distinctly from a bad-auth failure.

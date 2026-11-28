@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
 # Regression test: postgres_bootstrap must feed the SQL to psql on stdin (never -f),
 # because psql runs as the postgres OS user and cannot traverse the root-only
 # stage-0 checkout under /tmp. The SQL file itself sits beneath a root-only (0700)

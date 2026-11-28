@@ -1,3 +1,9 @@
+<!--
+Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+-->
+
 # Beta migration consolidation, phase 1
 
 Historical Phase 1 implementation evidence, retained as recorded at that time. The user has since accepted deployment of commit `4ce840e376c5e0ac29f293f82f1168d3a27ab05a` on Debian 13 / PostgreSQL 17: all 16 replacement entries recorded, preview table removed, deployment verification passed, no failed units, and database/audit/permissions/cryptographic credentials/Report Transfer/HTTPS readiness passed. These server results are user-provided acceptance evidence; this local task does not access that server.
