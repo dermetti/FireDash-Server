@@ -231,16 +231,40 @@ def test_ordinary_termination_cancels_and_restores_handler(agreements):
     assert signal.getsignal(signal.SIGTERM) == previous
 
 
-def test_production_uses_only_two_tty_streams(agreements, monkeypatch):
+@pytest.mark.parametrize("failure", [None, "read", "write", "flush", "close"])
+def test_production_terminal_interaction_and_closure(agreements, monkeypatch, failure):
     class Stream(io.StringIO):
         def isatty(self):
             return True
 
-        def close(self):
-            pass
+    class Reader(Stream):
+        def readline(self, size=-1):
+            line = super().readline(size)
+            if failure == "read" and not line:
+                raise OSError("synthetic terminal read failure")
+            return line
 
-    reader = Stream("\n".join(affirmative()) + "\n")
-    writer = Stream()
+    class Writer(Stream):
+        def write(self, text):
+            if failure == "write":
+                raise OSError("synthetic terminal write failure")
+            return super().write(text)
+
+        def flush(self):
+            if failure == "flush":
+                raise OSError("synthetic terminal flush failure")
+            return super().flush()
+
+        def close(self):
+            super().close()
+            if failure == "close":
+                raise OSError("synthetic terminal close failure")
+
+    lines = affirmative()
+    if failure == "read":
+        lines.pop()
+    reader = Reader("\n".join(lines) + "\n")
+    writer = Writer()
     calls = []
 
     def open_tty(path, mode="r", **kwargs):
@@ -251,7 +275,12 @@ def test_production_uses_only_two_tty_streams(agreements, monkeypatch):
 
     monkeypatch.setattr(builtins, "open", open_tty)
     outcome = a.run_interactive_acceptance(agreements, clock=lambda: NOW)
-    assert outcome.status == "accepted" and calls == ["r", "w"]
+    assert calls == ["r", "w"]
+    assert reader.closed and writer.closed
+    if failure is None:
+        assert outcome.status == "accepted" and outcome.acceptance is not None
+    else:
+        assert outcome == a.AcceptanceOutcome("cancelled")
 
 
 def test_missing_tty_never_falls_back_to_stdin(agreements, monkeypatch):
@@ -263,6 +292,32 @@ def test_missing_tty_never_falls_back_to_stdin(agreements, monkeypatch):
     with pytest.raises(e.EULAError, match="/dev/tty unavailable") as failure:
         a.run_interactive_acceptance(agreements, clock=lambda: NOW)
     assert "synthetic sensitive" not in str(failure.value)
+
+
+@pytest.mark.parametrize("failure", ["open_writer", "isatty", "not_a_tty"])
+def test_production_terminal_establishment_closes_open_streams(agreements, monkeypatch, failure):
+    class Stream(io.StringIO):
+        def isatty(self):
+            if failure == "isatty":
+                raise OSError("synthetic terminal setup failure")
+            return False
+
+    reader, writer = Stream(), Stream()
+
+    def open_tty(path, mode="r", **kwargs):
+        assert path == "/dev/tty"
+        if mode == "r":
+            return reader
+        if failure == "open_writer":
+            raise OSError("synthetic terminal open failure")
+        return writer
+
+    monkeypatch.setattr(builtins, "open", open_tty)
+    with pytest.raises(e.EULAError, match="/dev/tty") as error:
+        a.run_interactive_acceptance(agreements, clock=lambda: NOW)
+    assert "synthetic" not in str(error.value)
+    assert reader.closed
+    assert writer.closed == (failure != "open_writer")
 
 
 @pytest.mark.parametrize(

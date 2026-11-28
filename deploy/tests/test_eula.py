@@ -640,7 +640,15 @@ def local_https(tmp_path, monkeypatch, request):
             serialization.NoEncryption(),
         )
     )
-    state = SimpleNamespace(calls=0, exits=[])
+    state = SimpleNamespace(calls=0, exits=[], download_paths=[])
+    original_directory = e.tempfile.TemporaryDirectory
+
+    def temporary_directory(**kwargs):
+        directory = original_directory(dir=tmp_path, **kwargs)
+        state.download_paths.append(Path(directory.name))
+        return directory
+
+    monkeypatch.setattr(e.tempfile, "TemporaryDirectory", temporary_directory)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -744,8 +752,15 @@ def test_real_curl_against_controlled_loopback_https(local_https, request):
         }[mode]
         with pytest.raises(e.EULAError, match=message):
             client.fetch(URL, 65536)
-    assert len(state.exits) == 1
-    assert state.calls == (0 if mode in ("untrusted-ca", "wrong-host") else 1)
+    if mode == "incomplete":
+        # A partial file (18) fails immediately. A receive error (56) allows one retry.
+        assert state.exits in ([18], [56, 18], [56, 56])
+        assert state.calls == len(state.exits)
+    else:
+        assert len(state.exits) == 1
+        assert state.calls == (0 if mode in ("untrusted-ca", "wrong-host") else 1)
+    assert len(state.download_paths) == len(state.exits)
+    assert all(not path.exists() for path in state.download_paths)
     if mode.startswith("oversized"):
         assert state.exits == [63]  # curl itself enforced the streaming limit.
 

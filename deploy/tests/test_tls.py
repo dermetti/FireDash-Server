@@ -6,7 +6,6 @@ are explicit Linux gates; mocked issuance is never evidence of ACME integration.
 
 import hashlib
 import http.client
-import importlib.util
 import ipaddress
 import json
 import os
@@ -30,22 +29,17 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
+from deploy.lib import tls, tls_backup
+
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "deploy/lib"))
-spec = importlib.util.spec_from_file_location("installer_tls", ROOT / "deploy/lib/tls.py")
-assert spec and spec.loader
-tls = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(tls)
 CHECK_SCHEDULES = tls.check_schedules
 PROTECT_DNS_CREDENTIALS = tls.protected_dns_credentials
+CHECK_BACKUP_VERSIONS = tls_backup.check_versions
 LINUX = pytest.mark.skipif(sys.platform != "linux", reason="native Linux symlinks/permissions")
 
 
 @pytest.fixture
-def backup_module(monkeypatch):
-    import tls_backup
-
-    monkeypatch.setattr(tls_backup, "tls", tls)
+def backup_module():
     return tls_backup
 
 
@@ -99,7 +93,7 @@ def openssl(monkeypatch):
 
 @pytest.fixture
 def certificate(tmp_path):
-    def make(name="valid", *, days=90, host="firedash.example.org"):
+    def make(name="valid", *, days=90, host="firedash.example.org") -> tuple[Path, Path]:
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         now = datetime.now(UTC)
         cert = (
@@ -182,9 +176,11 @@ def test_pair_hostname_expiration_and_warning(tree, certificate, openssl, capsys
         tls.validate(cert, other, "firedash.example.org")
     with pytest.raises(tls.TLSError):
         tls.validate(cert, key, "wrong.example.org")
+    expired_cert, expired_key = certificate("expired", days=-1)
     with pytest.raises(tls.TLSError, match="expired"):
-        tls.validate(*certificate("expired", days=-1), "firedash.example.org")
-    tls.validate(*certificate("near", days=20), "firedash.example.org", warning_days=30)
+        tls.validate(expired_cert, expired_key, "firedash.example.org")
+    near_cert, near_key = certificate("near", days=20)
+    tls.validate(near_cert, near_key, "firedash.example.org", warning_days=30)
     assert "warning window" in capsys.readouterr().err
 
 
@@ -1779,14 +1775,6 @@ def test_tls_backup_coverage_verifier_detects_stale_or_changed_state(
 
 def test_tls_backup_dependency_versions_are_checked_without_plugin_import(backup_tree, monkeypatch):
     b, values, _ = backup_tree
-    # Restore the real verifier rather than the filesystem fixture boundary.
-    spec = importlib.util.spec_from_file_location(
-        "backup_versions", ROOT / "deploy/lib/tls_backup.py"
-    )
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    monkeypatch.setattr(module, "tls", tls)
     binary = Path(tls.certbot_args(values)[0])
     binary.write_text("#!/opt/reviewed/bin/python3\n")
     expected = {"certbot": "5.7.0", "acme": "5.7.0"}
@@ -1798,9 +1786,9 @@ def test_tls_backup_dependency_versions_are_checked_without_plugin_import(backup
         return json.dumps(expected).encode()
 
     monkeypatch.setattr(tls, "run", run)
-    module.check_versions(values, expected)
+    CHECK_BACKUP_VERSIONS(values, expected)
     with pytest.raises(tls.TLSError, match="recorded"):
-        module.check_versions(values, {"certbot": "old"})
+        CHECK_BACKUP_VERSIONS(values, {"certbot": "old"})
 
 
 @LINUX

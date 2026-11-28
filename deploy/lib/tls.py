@@ -21,10 +21,15 @@ import sys
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-import configuration as config
-import dns_auth
+if TYPE_CHECKING or __package__:
+    from . import configuration as config
+    from . import dns_auth
+else:  # Installed standalone alongside these helpers.
+    import configuration as config
+    import dns_auth
 
 ETC = Path("/etc/fire-backend")
 WEBROOT = Path("/var/lib/fire-backend/acme-webroot")

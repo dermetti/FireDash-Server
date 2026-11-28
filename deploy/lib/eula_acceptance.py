@@ -333,17 +333,16 @@ def _interaction_signals() -> Iterator[None]:
 
 @contextlib.contextmanager
 def production_terminal() -> Iterator[Terminal]:
-    try:
-        with (
-            open("/dev/tty", encoding="utf-8", errors="strict") as reader,
-            open("/dev/tty", "w", encoding="utf-8", errors="strict") as writer,
-        ):
-            require(reader.isatty() and writer.isatty(), "Interactive terminal required")
-            yield Terminal(reader, writer)
-    except OSError:
-        raise EULAError(
-            "Interactive /dev/tty unavailable; supplementary acceptance was not recorded"
-        ) from None
+    with contextlib.ExitStack() as streams:
+        try:
+            reader = streams.enter_context(open("/dev/tty", encoding="utf-8", errors="strict"))
+            writer = streams.enter_context(open("/dev/tty", "w", encoding="utf-8", errors="strict"))
+            require(reader.isatty() and writer.isatty(), "Interactive /dev/tty required")
+        except OSError:
+            raise EULAError(
+                "Interactive /dev/tty unavailable; supplementary acceptance was not recorded"
+            ) from None
+        yield Terminal(reader, writer)
 
 
 # Presentation text only; contractual wording is always extracted from Annex A.

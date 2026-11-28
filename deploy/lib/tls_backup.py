@@ -15,11 +15,16 @@ import subprocess  # nosec B404
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-import configuration as config
-import dns_auth
-import tls
+if TYPE_CHECKING or __package__:
+    from . import configuration as config
+    from . import dns_auth, tls
+else:  # Installed standalone alongside these helpers.
+    import configuration as config
+    import dns_auth
+    import tls
 
 RESTIC = "/usr/bin/restic"
 RESTORE_ROOT = Path("/var/lib/fire-backend-tls-restore")
