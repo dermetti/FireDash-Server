@@ -139,7 +139,7 @@ for legal_file in provider-manifest.json provider-signing.pub EULA.public.{de,en
 done
 export FIREDASH_REPO_ROOT=$ROOT
 
-legal_preflight() {
+legal_python() {
     # Inherit the installer lock. Exclude ambient paths and site packages;
     # only the resolved checkout and the standard library supply imports.
     /usr/bin/python3 -I -B -S -c '
@@ -147,9 +147,14 @@ import sys
 sys.path.insert(0, sys.argv.pop(1))
 from deploy.lib.eula_installer import main
 raise SystemExit(main(sys.argv[1:]))
-' "$ROOT" "$@" "$FIREDASH_ETC" "$FIREDASH_RESOLVED_SHA" \
-        "$FIREDASH_REF_EXPLICIT" "$FIREDASH_REQUESTED_REF" "${LEGAL_ARGS[@]}"
+' "$ROOT" "$@"
 }
+legal_preflight() {
+    legal_python "$1" "$FIREDASH_ETC" "$FIREDASH_RESOLVED_SHA" \
+        "$FIREDASH_REF_EXPLICIT" "$FIREDASH_REQUESTED_REF" "${LEGAL_STATUS_STAGE:+$LEGAL_STATUS_STAGE/status}" \
+        "${LEGAL_ARGS[@]}"
+}
+LEGAL_STATUS_STAGE=
 if [[ $LEGAL_PREVIEW == 1 ]]; then
     legal_preflight preview
     exit 0
@@ -190,6 +195,11 @@ log "installation state: $FIREDASH_STATE"
 # Run directly: legal prompts use the controlling terminal and only sanitized
 # results go to ordinary output. No run_step output capture around this phase.
 FIREDASH_PHASE=legal-preflight
+if LEGAL_STATUS_STAGE=$(mktemp -d); then
+    trap 'rm -rf -- "$LEGAL_STATUS_STAGE"' EXIT
+else
+    log_warn "could not prepare infrastructure legal status staging"
+fi
 legal_preflight "$FIREDASH_STATE"
 FIREDASH_PHASE=configuration
 
@@ -400,6 +410,12 @@ run_step install_nginx
 FIREDASH_PHASE=activate
 log "phase: activate"
 run_step "$ROOT/deploy/deploy-release.sh" activate
+# Service accounts now exist and the target release is active. This projection
+# is informational, so a publication failure does not delay service recovery.
+if [[ -n $LEGAL_STATUS_STAGE && -f $LEGAL_STATUS_STAGE/status ]]; then
+    legal_python publish-status "$LEGAL_STATUS_STAGE/status" \
+        || log_warn "could not publish infrastructure legal status"
+fi
 
 FIREDASH_PHASE=start-socket
 log "phase: start-socket"

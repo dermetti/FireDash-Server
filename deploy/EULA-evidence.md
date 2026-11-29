@@ -248,3 +248,46 @@ store and leaves any reference and historical evidence in place. Local reuse,
 acceptance and reconciliation take place before application changes. They do not
 record installation completion, operational approval or independent verification
 of an operator's identity.
+
+
+## Application-readable infrastructure status
+
+The installer stages a minimal informational projection under its deployment
+lock and publishes it after activation, before starting the application socket.
+`/var/lib/fire-backend/legal-status` is root-owned, group `fire_backend`, mode
+`0750`. Its `infrastructure.json` is root-owned with the same group and mode
+`0640`. The parent path is checked for root ownership, unsafe write access and
+symlinks. The installer publishes the file by atomic rename. Application
+startup and recovery proceed if publication fails or status is unavailable.
+When replacing an earlier affirmative scope, the installer retires that
+projection first so a failed write can leave the status unavailable.
+
+Schema version 1 contains the initial declared `operating_model`
+(`self_hosted`, `hosted` or null) and an optional `acceptance` object. The object
+contains the acceptance UUID, agreement version and revision, provider revision,
+agreement-set digest, manifest and public signing-key digests, and the UTC
+acceptance and verification times. It contains no organization or representative
+identity, agreement text, signatures or raw historical evidence. The
+application checks the projection against the release-local legal inputs when
+displaying status. The checks use no provider traffic. An ordinary software
+commit change leaves matching legal inputs applicable. Missing, malformed or
+incompatible data cannot establish current acceptance. Nginx and the existing
+application and TLS backup selections remain separate from this path.
+
+The evidence store remains authoritative. The projection reports what the
+installer verified for the actual operator at the time. Explicit AGPL-only
+maintenance generally leaves prior evidence and its projection intact. If the
+operator confirms a different organization in the supplementary workflow and
+then independently chooses AGPL-only after a decline, the installer clears the
+previous projected acceptance and retains the historical evidence. After transfer
+or cloning, review the own-department association explicitly and validate or
+establish any intended acceptance through the installer. A database association
+does not grant access to the root-only evidence or transfer consent.
+
+The database holds one explicit own-department designation and, when separately
+confirmed, the UUID whose represented organization and scope the administrator
+attested. Removing the designation clears that binding without changing the
+filesystem evidence. The system administrator can then explicitly designate the
+correct department. These actions require recent reauthentication and create
+audit events. Guest decisions, departmental acceptance evidence, onboarding and
+warnings are handled by later stages.

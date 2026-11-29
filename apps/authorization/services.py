@@ -4,9 +4,10 @@
 
 from dataclasses import dataclass
 from typing import Any, cast
+from uuid import UUID
 
 from django.contrib.auth import get_user_model
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.utils import timezone
 
@@ -25,7 +26,8 @@ from apps.authorization.scopes import (
     effective_department_admin_memberships,
     is_system_admin,
 )
-from apps.organizations.models import Department, Station
+from apps.organizations.legal import current_infrastructure_status
+from apps.organizations.models import Department, InfrastructureDepartmentAssociation, Station
 from apps.organizations.presentation import (
     DEPARTMENT_LOCALE_CHOICES,
     DEPARTMENT_TIMEZONE_CHOICES,
@@ -420,7 +422,9 @@ def set_system_department_tablet_lease(
 
 
 @transaction.atomic
-def create_department(*, actor, name: str, short_code: str) -> Department:
+def create_department(
+    *, actor, name: str, short_code: str, is_own_department: bool = False
+) -> Department:
     require_system_admin(actor)
     department = Department.objects.create(
         name=name.strip(), short_code=short_code.strip(), created_by=actor
@@ -432,7 +436,58 @@ def create_department(*, actor, name: str, short_code: str) -> Department:
         target_type="department",
         target_uuid=department.id,
     )
+    if is_own_department:
+        change_own_department(actor=actor, department=department, action="designate")
     return department
+
+
+@transaction.atomic
+def change_own_department(
+    *, actor, department: Department, action: str, acceptance_id: UUID | None = None
+) -> None:
+    require_system_admin(actor)
+    association, _ = InfrastructureDepartmentAssociation.objects.select_for_update().get_or_create(
+        pk=1
+    )
+    if action == "designate":
+        if association.department_id is not None:
+            raise ValidationError(
+                "An own department is already designated. Remove that association first."
+            )
+        association.department = department
+    elif action == "remove":
+        if association.department_id != department.pk:
+            raise ValidationError("This department is no longer designated.")
+        association.department = None
+        association.confirmed_acceptance_id = None
+    elif action == "confirm":
+        if association.department_id != department.pk:
+            raise ValidationError("This department is no longer designated.")
+        if (
+            acceptance_id is None
+            or current_infrastructure_status().applicable_acceptance_id != acceptance_id
+        ):
+            raise ValidationError(
+                "The applicable infrastructure acceptance changed. Review it again."
+            )
+        if association.confirmed_acceptance_id == acceptance_id:
+            return
+        association.confirmed_acceptance_id = acceptance_id
+    else:
+        raise ValueError("Unsupported own department action")
+    association.save(update_fields=("department", "confirmed_acceptance_id"))
+    record_event(
+        action={
+            "designate": "organization.own_department_designated",
+            "remove": "organization.own_department_association_removed",
+            "confirm": "organization.own_department_acceptance_scope_confirmed",
+        }[action],
+        actor_user=actor,
+        department=department,
+        target_type="department",
+        target_uuid=department.id,
+        metadata={"acceptance_id": str(acceptance_id)} if action == "confirm" else {},
+    )
 
 
 @transaction.atomic

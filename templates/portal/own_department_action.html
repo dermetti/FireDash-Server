@@ -1,0 +1,21 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "base.html" %}
+{% block title %}{{ action_title }}{% endblock %}
+{% block content %}
+<nav aria-label="Breadcrumb" class="mb-3">
+  <a href="{% url 'portal-system-departments' %}">Departments</a> /
+  <a href="{{ detail_url }}">{{ department.name }}</a>
+</nav>
+<h1 class="h2 mb-4">{{ action_title }}</h1>
+<section class="card">
+  <div class="card-body">
+    <form method="post">
+      {% csrf_token %}
+      {% include "portal/_own_department_fields.html" %}
+      <div class="d-flex flex-wrap gap-2 mt-3">
+        <button type="submit" class="btn btn-primary">Confirm</button>
+        <a href="{{ detail_url }}" class="btn btn-outline-secondary">Cancel</a>
+      </div>
+    </form>
+  </div>
+</section>
+{% endblock %}

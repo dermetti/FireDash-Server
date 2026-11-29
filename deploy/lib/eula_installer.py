@@ -8,7 +8,7 @@
 import os
 import subprocess  # nosec B404
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from deploy.lib.eula import (
@@ -20,6 +20,7 @@ from deploy.lib.eula import (
 )
 from deploy.lib.eula_acceptance import (
     AcceptanceOutcome,
+    AcceptanceRecord,
     Terminal,
     interrupt_on_termination,
     production_terminal,
@@ -35,6 +36,36 @@ from deploy.lib.eula_modes import (
     parse_legal_mode,
     run_legal_mode,
 )
+from deploy.lib.eula_status import (
+    STATUS_LIMIT,
+    InfrastructureProjection,
+    OperatingModel,
+    ProjectedAcceptance,
+    decode_projection,
+    evaluate_projection,
+    publish_projection,
+    read_projection,
+)
+
+OPERATING_MODEL_PROMPTS = {
+    "de": (
+        "Betriebsmodell der Infrastruktur\n\n"
+        "Für welche Organisationen stellen Sie diese FireDash-Installation bereit?\n\n"
+        "1. Ausschließlich für die eigene Feuerwehr beziehungsweise die eigene Abteilung "
+        "(Eigenbetrieb).\n"
+        "2. Für eine oder mehrere weitere, organisatorisch eigenständige Abteilungen "
+        "(Hosting).\n\n"
+        "Bitte ausdrücklich 1 oder 2 wählen."
+    ),
+    "en": (
+        "Infrastructure operating model\n\n"
+        "For whom do you provide this FireDash installation?\n\n"
+        "1. Exclusively for your own fire department or department (self-hosted).\n"
+        "2. For one or more additional, organizationally separate departments "
+        "(hosted infrastructure).\n\n"
+        "Explicitly select 1 or 2."
+    ),
+}
 
 PROMPTS = {
     "de": (
@@ -108,7 +139,24 @@ def _selection(terminal: Terminal, language: str) -> LegalMode:
     return LegalMode.INTERACTIVE if choice == "1" else LegalMode.AGPL_ONLY
 
 
-def _reuse(terminal: Terminal, language: str, store: EvidenceStore, legal_dir: Path) -> bool:
+def _operating_model(terminal: Terminal, language: str, state: str) -> OperatingModel | None:
+    prompt = OPERATING_MODEL_PROMPTS[language]
+    choices: tuple[str, ...] = ("1", "2")
+    if state == "ESTABLISHED":
+        prompt += "\n0. Später festlegen." if language == "de" else "\n0. Decide later."
+        choices += ("0",)
+    return {"1": OperatingModel.SELF_HOSTED, "2": OperatingModel.HOSTED}.get(
+        _choice(terminal, prompt, choices)
+    )
+
+
+def _reuse(
+    terminal: Terminal,
+    language: str,
+    store: EvidenceStore,
+    legal_dir: Path,
+    previous_id: str | None,
+) -> tuple[AcceptanceRecord | None, bool]:
     german = language == "de"
     candidate = terminal.ask(
         "Zur Wiederverwendung oder Reparatur den exakten Namen der tatsächlichen "
@@ -118,7 +166,7 @@ def _reuse(terminal: Terminal, language: str, store: EvidenceStore, legal_dir: P
         "Operating Organization. Press Enter to review the agreement again."
     )
     if not candidate.strip():
-        return False
+        return None, False
     organization = validate_identity(candidate)
     confirmation = terminal.ask(
         "Betreibt diese Organisation FireDash hier weiterhin tatsächlich? JA zum Bestätigen."
@@ -139,7 +187,7 @@ def _reuse(terminal: Terminal, language: str, store: EvidenceStore, legal_dir: P
         # collecting new consent while an earlier publication is unresolved.
         store.repair_current(legal_dir, organization, acceptance_id)
         print(f"firedash: supplementary EULA evidence reconciled ({acceptance_id})")
-        return True
+        return store.read_historical(acceptance_id).acceptance, False
     try:
         stored = store.find_applicable(legal_dir, organization)
     except (OSError, EULAError):
@@ -149,7 +197,7 @@ def _reuse(terminal: Terminal, language: str, store: EvidenceStore, legal_dir: P
         ) from None
     if stored is not None:
         print(f"firedash: applicable supplementary EULA evidence verified ({stored.acceptance_id})")
-        return True
+        return stored.acceptance, False
     terminal.show(
         "Für diese Betreiberorganisation und diese Vertragsfassung wurde keine anwendbare "
         "Annahme bestätigt. Für diese Fassung ist eine ausdrückliche "
@@ -158,12 +206,21 @@ def _reuse(terminal: Terminal, language: str, store: EvidenceStore, legal_dir: P
         else "No applicable acceptance was established for this operator and agreement. "
         "Explicit manual acceptance is required for this agreement."
     )
-    return False
+    # If the operator explicitly confirmed a different organization but does
+    # not accept, retire only the current projection, never historical evidence.
+    changed_operator = False
+    if previous_id is not None:
+        try:
+            earlier = store.read_historical(previous_id)
+            changed_operator = earlier.acceptance.organization_legal_name != organization
+        except (OSError, EULAError):
+            changed_operator = True
+    return None, changed_operator
 
 
 def _record_acceptance(
     store: EvidenceStore, legal_dir: Path, outcome: AcceptanceOutcome, software: SoftwareRelease
-) -> None:
+) -> AcceptanceRecord:
     record = outcome.acceptance
     if record is None:
         raise EULAError("Manual acceptance returned no evidence")
@@ -172,7 +229,7 @@ def _record_acceptance(
         result = store.persist(outcome, software)
         if result.bundle_synced and result.reference_updated and result.audit_written:
             print(f"firedash: supplementary EULA acceptance recorded ({acceptance_id})")
-            return
+            return record
     except (OSError, EULAError, KeyboardInterrupt):
         # The publication rename may already have succeeded, even if exiting
         # the store context raised. Retain the original UUID for reconciliation.
@@ -194,6 +251,7 @@ def _record_acceptance(
             "Check that UUID before collecting another acceptance"
         ) from None
     print(f"firedash: supplementary EULA evidence reconciled ({acceptance_id})")
+    return record
 
 
 def _manual_outcome(terminal: Terminal, language: str, legal_dir: Path) -> AcceptanceOutcome:
@@ -220,7 +278,7 @@ def _after_nonacceptance(
 
 def preflight(
     request: LegalModeRequest, state: str, legal_dir: Path, etc: Path, software: SoftwareRelease
-) -> None:
+) -> InfrastructureProjection | None:
     if request.mode is LegalMode.PREVIEW:
         destination = request.preview_directory
         protected_roots = (
@@ -236,7 +294,7 @@ def preflight(
         _ensure_minisign()
         run_legal_mode(request, legal_dir)
         print("firedash: verified bilingual EULA preview exported")
-        return
+        return None
     require(
         state in ("PRISTINE", "BOOTSTRAP_INCOMPLETE", "ESTABLISHED"), "Unknown installation state"
     )
@@ -246,8 +304,11 @@ def preflight(
         print(
             "firedash: AGPL-only selected; no supplementary EULA acceptance established by this run"
         )
-        return
+        return None
     outcome = None
+    verified = None
+    previous = InfrastructureProjection(None)
+    changed_operator = False
     with ExitStack() as stack:
         try:
             terminal = stack.enter_context(production_terminal())
@@ -267,33 +328,76 @@ def preflight(
                 "current supplementary EULA acceptance",
                 file=sys.stderr,
             )
-            return
+            return None
         language = select_presentation_language(terminal)
         terminal.show(notices[0 if language == "de" else 1])
+        with suppress(OSError, EULAError, KeyError):
+            previous = read_projection()
+        if previous.acceptance is not None:
+            status = evaluate_projection(previous, legal_dir)
+            if status.applicable_acceptance_id is None:
+                terminal.show(
+                    "Der Zielrelease enthält eine neue Vertragsfassung oder geänderte "
+                    "Prüfdaten. Für diese Fassung ist eine neue manuelle Zustimmung erforderlich."
+                    if language == "de"
+                    else "The target release has a new agreement revision or changed trust inputs. "
+                    "Establishing acceptance for this release requires fresh manual consent."
+                )
         mode = (
             _selection(terminal, language)
             if request.mode is LegalMode.UNSPECIFIED
             else request.mode
         )
+        model = previous.operating_model
+        if model is None:
+            model = _operating_model(terminal, language, state)
+            if state == "ESTABLISHED":
+                terminal.show(
+                    "Die eigene Abteilung kann ausdrücklich in der Systemverwaltung unter "
+                    "Departments zugeordnet werden."
+                    if language == "de"
+                    else "To designate the provider's own department, use Departments in "
+                    "system administration."
+                )
         if mode is LegalMode.INTERACTIVE:
             store = EvidenceStore(etc)
-            if os.path.lexists(etc / "eula") and _reuse(terminal, language, store, legal_dir):
-                return
-            outcome = _manual_outcome(terminal, language, legal_dir)
-            if outcome.status != "accepted":
-                _after_nonacceptance(terminal, language, request.mode, outcome)
+            if os.path.lexists(etc / "eula"):
+                verified, changed_operator = _reuse(
+                    terminal,
+                    language,
+                    store,
+                    legal_dir,
+                    previous.acceptance.acceptance_id if previous.acceptance else None,
+                )
+            if verified is None:
+                outcome = _manual_outcome(terminal, language, legal_dir)
+                if outcome.status != "accepted":
+                    _after_nonacceptance(terminal, language, request.mode, outcome)
     if outcome is not None and outcome.status == "accepted":
-        # Finishing terminal I/O is part of the manual workflow. Persistence
-        # starts after a clean terminal close.
-        _record_acceptance(store, legal_dir, outcome, software)
-    else:
-        print(
-            "firedash: AGPL-only selected; no supplementary EULA acceptance established by this run"
-        )
+        # Finish terminal I/O before persisting new evidence.
+        verified = _record_acceptance(store, legal_dir, outcome, software)
+    if verified is not None:
+        return InfrastructureProjection(model, ProjectedAcceptance.from_verified(verified))
+    print("firedash: AGPL-only selected; no supplementary EULA acceptance established by this run")
+    if model != previous.operating_model or changed_operator:
+        return InfrastructureProjection(model, None if changed_operator else previous.acceptance)
+    return None
+
+
+def _publish_staged(staged: Path) -> None:
+    try:
+        with staged.open("rb") as stream:
+            projection = decode_projection(stream.read(STATUS_LIMIT + 1))
+        publish_projection(projection)
+    except (OSError, EULAError, KeyError):
+        print("firedash warning: could not publish infrastructure legal status", file=sys.stderr)
 
 
 def main(args: list[str]) -> int:
-    state, etc, sha, explicit, ref, *legal_args = args
+    if args[0] == "publish-status":
+        _publish_staged(Path(args[1]))
+        return 0
+    state, etc, sha, explicit, ref, staged, *legal_args = args
     try:
         request = parse_legal_mode(legal_args)
         require(
@@ -303,9 +407,18 @@ def main(args: list[str]) -> int:
         require(explicit in ("0", "1"), "Invalid resolved software ref context")
         software = SoftwareRelease(sha, ref if explicit == "1" else None)
         with interrupt_on_termination():
-            preflight(
+            projection = preflight(
                 request, state, Path(__file__).resolve().parents[2] / "legal", Path(etc), software
             )
+            if projection is not None and staged:
+                try:
+                    with Path(staged).open("xb") as stream:
+                        stream.write(projection.encode())
+                except OSError:
+                    print(
+                        "firedash warning: could not stage infrastructure legal status",
+                        file=sys.stderr,
+                    )
     except EULAError as error:
         print(f"firedash error: {error}", file=sys.stderr)
         return 1

@@ -1,0 +1,19 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<p>{{ department.name }} · {{ department.short_code }}</p>
+<p class="text-body-secondary">{{ description }}</p>
+{% if acceptance %}
+  <p class="small">Infrastructure acceptance {{ acceptance.agreement_version }} · Rev. {{ acceptance.agreement_revision }}<br>
+    Reference <span class="text-break">{{ acceptance.acceptance_id }}</span>
+  </p>
+{% endif %}
+{% if form.non_field_errors or form.acceptance_id.errors %}
+  <div class="alert alert-danger" role="alert">{{ form.non_field_errors }}{{ form.acceptance_id.errors }}</div>
+{% endif %}
+{{ form.acceptance_id }}
+<div class="form-check">
+  {{ form.confirmation }}
+  <label class="form-check-label" for="{{ form.confirmation.id_for_label }}">{{ form.confirmation.label }}</label>
+  {% if form.confirmation.errors %}
+    <div class="invalid-feedback d-block">{{ form.confirmation.errors }}</div>
+  {% endif %}
+</div>

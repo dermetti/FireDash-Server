@@ -41,6 +41,40 @@ evidence is preserved. That choice does not terminate any existing agreement.
 See [standard installation and updates](../docs/deployment.md#standard-installation-and-updates)
 for commands and [local evidence](EULA-evidence.md) for storage and repair.
 
+## Declaring the infrastructure operating model
+
+On an interactive installation, the installer uses the selected presentation
+language to ask whether the infrastructure is provided solely for the operator's
+own department or also for organizationally separate departments. The operator
+must select **1** or **2**. Enter alone leaves the choice open. This declaration
+establishes the initial operating context. Supplementary acceptance still
+requires separate manual consent and an explicit declaration of representation
+authority for the infrastructure provider's organization.
+
+Preview, explicit `--eula-agpl-only` and unattended maintenance leave the initial
+model unconfigured if no previous declaration exists. On a later interactive
+installer run an established installation may declare the model or explicitly
+choose **0** to decide later. Once recorded, the installer retains the
+declaration without asking on routine updates. The target release determines
+the agreement in effect. If the installer has a projected acceptance for an
+incompatible release, it explains that fresh manual consent is needed to
+establish acceptance for the target release. For earlier installations it
+assesses applicable historical evidence when the operator requests reuse.
+
+A system administrator can designate the provider's own department in
+**Departments**, either during creation or from an existing department's detail
+page. The designation records an organizational relationship. To have an
+applicable infrastructure acceptance cover that department, the administrator
+must separately confirm that the department belongs to the actual legal
+organization represented in the selected infrastructure acceptance and is in
+scope. Check the UUID against the protected record through an authorized
+operator. A different acceptance UUID requires a new scope confirmation.
+
+An installation declared as self-hosted may add guest departments at any time.
+The declaration and the own-department association are retained. Each guest
+makes an independent legal decision. When providing infrastructure to another
+organization, review the applicable responsibilities under § 16a.
+
 ## Provider retrieval and outages
 
 Preview and every fresh acceptance, including acceptance of a new revision,

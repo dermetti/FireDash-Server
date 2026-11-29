@@ -77,6 +77,28 @@ class Department(models.Model):
         return self.name
 
 
+class InfrastructureDepartmentAssociation(models.Model):
+    """One designated department, optionally confirmed against one acceptance UUID."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    department = models.OneToOneField(
+        Department, null=True, on_delete=models.PROTECT, related_name="+"
+    )
+    confirmed_acceptance_id = models.UUIDField(null=True, editable=False)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(id=1), name="one_infrastructure_department"),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(department__isnull=False)
+                    | models.Q(confirmed_acceptance_id__isnull=True)
+                ),
+                name="infrastructure_acceptance_requires_department",
+            ),
+        ]
+
+
 class Station(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="stations")

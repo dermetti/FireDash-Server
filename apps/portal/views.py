@@ -14,7 +14,7 @@ from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Prefetch, Q
 from django.forms import BaseForm
-from django.http import HttpRequest, HttpResponse
+from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.cache import never_cache
@@ -41,6 +41,7 @@ from apps.authorization.scopes import (
 )
 from apps.authorization.services import (
     change_department_status,
+    change_own_department,
     create_department,
     grant_station_admin,
     is_system_managed_mail_allowed,
@@ -59,6 +60,11 @@ from apps.authorization.services import (
     set_vehicle_rescue_guides_web_url,
     suspend_department_admin,
     suspend_station_admin,
+)
+from apps.organizations.legal import (
+    current_infrastructure_status,
+    department_legal_status,
+    own_department_association,
 )
 from apps.organizations.models import Department, Station, Vehicle
 from apps.organizations.services import (
@@ -87,6 +93,7 @@ from apps.portal.forms import (
     DepartmentTabletLeaseForm,
     FileLibraryQuotaForm,
     OutboundMailHttpsProxyForm,
+    OwnDepartmentForm,
     ReplaceBrevoApiKeyForm,
     ReplaceSmtpCredentialsForm,
     SmtpMailConfigurationForm,
@@ -451,11 +458,27 @@ def dashboard(request: HttpRequest) -> HttpResponse:
 def system_departments(request: HttpRequest) -> HttpResponse:
     if not is_system_admin(request.user):
         raise PermissionDenied("System administrator role is required.")
-    form = DepartmentForm(request.POST or None)
+    form = DepartmentForm(request.POST if request.method == "POST" else None)
     if request.method == "POST" and form.is_valid():
         require_recent_reauthentication(request, return_url=reverse("portal-system-departments"))
-        create_department(actor=request.user, **form.cleaned_data)
-        return redirect("portal-system-departments")
+        is_own = form.cleaned_data["is_own_department"]
+        try:
+            create_department(actor=request.user, **form.cleaned_data)
+        except ValidationError as error:
+            form.add_error("is_own_department", error)
+        else:
+            if not is_own:
+                association = own_department_association()
+                if (
+                    association is not None and association.department_id is not None
+                ) or current_infrastructure_status().operating_model is not None:
+                    messages.info(
+                        request,
+                        "Other departments make independent legal decisions. When providing "
+                        "infrastructure to another organization, review the applicable "
+                        "responsibilities under § 16a of the supplementary EULA.",
+                    )
+            return redirect("portal-system-departments")
     query = request.GET.get("q", "").strip()
     status = request.GET.get("status", "")
     departments = Department.objects.all().prefetch_related(
@@ -485,8 +508,10 @@ def system_departments(request: HttpRequest) -> HttpResponse:
         "page_query": page_query.urlencode(),
         "department_statuses": Department.Status.choices,
     }
-    if request.headers.get("HX-Request") == "true":
+    if request.method == "GET" and request.headers.get("HX-Request") == "true":
         return render(request, "portal/_system_department_results.html", context)
+    association = own_department_association()
+    context["own_department"] = association.department if association else None
     return render(request, "portal/system_departments.html", context)
 
 
@@ -964,6 +989,8 @@ def system_department_detail(request: HttpRequest, department_id) -> HttpRespons
             user__is_active=True,
         ).exists()
     )
+    association = own_department_association()
+    legal_status = department_legal_status(department, association, current_infrastructure_status())
     return render(
         request,
         "portal/system_department_detail.html",
@@ -973,9 +1000,90 @@ def system_department_detail(request: HttpRequest, department_id) -> HttpRespons
             "admin_form": admin_form,
             "lease_form": lease_form,
             "can_bootstrap_admin": can_bootstrap_admin,
+            "legal_status": legal_status,
+            "can_designate_own_department": association is None
+            or association.department_id is None,
             "system_managed_mail_allowed": is_system_managed_mail_allowed(department=department),
         },
     )
+
+
+_OWN_DEPARTMENT_ACTIONS = {
+    "designate": (
+        "Designate as own department",
+        "The designation associates this department with the infrastructure provider. "
+        "It does not create supplementary EULA acceptance.",
+        "This department belongs to the organization that provides this infrastructure.",
+    ),
+    "confirm": (
+        "Confirm infrastructure acceptance scope",
+        "Verify the organization represented in the installer evidence before confirming. "
+        "The confirmation applies to the infrastructure acceptance shown below.",
+        "This department belongs to the same actual legal organization represented in "
+        "that acceptance, and the acceptance covers this department.",
+    ),
+    "remove": (
+        "Remove own-department association",
+        "This removes the designation and any confirmed coverage for this department. "
+        "Historical acceptance evidence is preserved.",
+        "I confirm that this department should lose its own-department designation.",
+    ),
+}
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def system_department_association(request: HttpRequest, department_id, action: str) -> HttpResponse:
+    if not is_system_admin(request.user):
+        raise PermissionDenied("System administrator role is required.")
+    if action not in _OWN_DEPARTMENT_ACTIONS:
+        raise Http404
+    department = get_object_or_404(Department, pk=department_id)
+    title, description, confirmation_label = _OWN_DEPARTMENT_ACTIONS[action]
+    status = current_infrastructure_status() if action == "confirm" else None
+    form = OwnDepartmentForm(
+        request.POST if request.method == "POST" else None,
+        confirmation_label=confirmation_label,
+        initial={"acceptance_id": status.applicable_acceptance_id if status else None},
+    )
+    detail_url = reverse("portal-system-department", args=(department.pk,))
+    if request.method == "POST" and form.is_valid():
+        require_recent_reauthentication(request, return_url=detail_url)
+        try:
+            change_own_department(
+                actor=request.user,
+                department=department,
+                action=action,
+                acceptance_id=form.cleaned_data["acceptance_id"],
+            )
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            messages.success(request, "Own-department association updated.")
+            return _modal_redirect(request, detail_url)
+    elif (
+        request.method == "GET"
+        and action == "confirm"
+        and (status is None or status.applicable_acceptance_id is None)
+    ):
+        messages.warning(
+            request, "No applicable infrastructure acceptance is available to confirm."
+        )
+        return _modal_redirect(request, detail_url)
+    context = {
+        "form": form,
+        "action_title": title,
+        "description": description,
+        "department": department,
+        "detail_url": detail_url,
+        "acceptance": status.acceptance if status and status.applicable_acceptance_id else None,
+    }
+    template = (
+        "portal/_own_department_modal.html"
+        if request.headers.get("HX-Request") == "true"
+        else "portal/own_department_action.html"
+    )
+    return render(request, template, context)
 
 
 @login_required

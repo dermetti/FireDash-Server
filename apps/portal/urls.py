@@ -44,6 +44,11 @@ urlpatterns = [
         name="portal-system-department",
     ),
     path(
+        "system/departments/<uuid:department_id>/own-association/<str:action>/",
+        views.system_department_association,
+        name="portal-system-own-department-association",
+    ),
+    path(
         "departments/<uuid:department_id>/manage/",
         views.department_manage,
         name="portal-department-manage",

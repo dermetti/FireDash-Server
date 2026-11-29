@@ -12,10 +12,11 @@ import subprocess
 import sys
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from stat import S_IMODE
 
 import pytest
 
-from deploy.lib import eula, eula_acceptance, eula_evidence
+from deploy.lib import eula, eula_acceptance, eula_evidence, eula_status
 from deploy.lib import eula_installer as installer
 from deploy.lib.eula_modes import parse_legal_mode
 from deploy.tests import test_eula_evidence
@@ -44,10 +45,24 @@ def legal(release_case, monkeypatch, etc_base):
     monkeypatch.setattr(installer, "_ensure_minisign", unexpected)
     monkeypatch.setattr(installer, "production_terminal", unexpected)
 
+    previous = eula_status.InfrastructureProjection(None)
+    monkeypatch.setattr(installer, "read_projection", lambda: previous)
+
     def run(args, state="PRISTINE", software=SOFTWARE):
-        installer.preflight(parse_legal_mode(args), state, release_case.legal, etc_base, software)
+        nonlocal previous
+        pending = installer.preflight(
+            parse_legal_mode(args), state, release_case.legal, etc_base, software
+        )
+        if pending is not None:
+            previous = pending
+        return pending
 
     return run
+
+
+def manual_lines(language="de"):
+    lines = affirmative(language)
+    return [lines[0], "1", *lines[1:]]
 
 
 def terminal(monkeypatch, lines):
@@ -63,18 +78,28 @@ def no_terminal():
     yield
 
 
-@pytest.mark.parametrize("lang", ["", "en"])
+@pytest.mark.parametrize(("lang", "model_choice"), [("", "1"), ("en", "2")])
 def test_selection_requires_explicit_choice_and_displays_safety_first(
-    legal, monkeypatch, capsys, lang
+    legal, monkeypatch, capsys, lang, model_choice
 ):
-    output = terminal(monkeypatch, [lang, "", "agree", "2"])
-    legal([])
+    output = terminal(monkeypatch, [lang, "", "agree", "2", "", "yes", model_choice])
+    result = legal([])
+    assert result.acceptance is None
+    assert result.operating_model is (
+        eula_status.OperatingModel.SELF_HOSTED
+        if model_choice == "1"
+        else eula_status.OperatingModel.HOSTED
+    )
     display = output.getvalue()
     language = lang or "de"
     assert display.index(f"Synthetic safety notice {language}") < display.index(
         installer.PROMPTS[language]
     )
     assert display.count(installer.PROMPTS[language]) == 3
+    assert display.count(installer.OPERATING_MODEL_PROMPTS[language]) == 3
+    assert display.index(installer.PROMPTS[language]) < display.index(
+        installer.OPERATING_MODEL_PROMPTS[language]
+    )
     assert "AGPL-only selected" in capsys.readouterr().out
 
 
@@ -109,6 +134,7 @@ import os
 import sys
 import termios
 from pathlib import Path
+from stat import S_IMODE
 
 tty, root, legal = sys.argv[1:]
 fcntl.ioctl(int(tty), termios.TIOCSCTTY, 0)
@@ -121,6 +147,7 @@ def unexpected():
     raise RuntimeError("AGPL-only invoked a verification dependency")
 
 installer._ensure_minisign = unexpected
+installer.read_projection = lambda: installer.InfrastructureProjection(None)
 installer.preflight(
     parse_legal_mode([]), "PRISTINE", Path(legal),
     Path("/unused"), installer.SoftwareRelease("0" * 40),
@@ -128,7 +155,7 @@ installer.preflight(
 """
     master, slave = os.openpty()
     try:
-        os.write(master, b"en\n2\n")
+        os.write(master, b"en\n2\n1\n")
         result = subprocess.run(
             [
                 sys.executable,
@@ -187,8 +214,8 @@ def test_preview_cannot_create_an_evidence_store_as_its_destination(legal, etc_b
     ("choices", "reason"),
     [
         (["de", "3"], "Installation cancelled"),
-        (["de", "0"], "EULA cancelled"),
-        (["en", "5"], "EULA declined"),
+        (["de", "1", "0"], "EULA cancelled"),
+        (["en", "1", "5"], "EULA declined"),
     ],
 )
 def test_cancel_or_explicit_decline_stops(legal, etc_base, monkeypatch, choices, reason):
@@ -202,7 +229,7 @@ def test_cancel_or_explicit_decline_stops(legal, etc_base, monkeypatch, choices,
 def test_decline_from_menu_requires_separate_explicit_agpl_choice(
     legal, etc_base, monkeypatch, capsys
 ):
-    terminal(monkeypatch, ["en", "1", "5", "", "2"])
+    terminal(monkeypatch, ["en", "1", "2", "5", "", "2"])
     monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
     legal([])
     assert "AGPL-only selected" in capsys.readouterr().out
@@ -210,7 +237,7 @@ def test_decline_from_menu_requires_separate_explicit_agpl_choice(
 
 
 def test_verification_failure_does_not_fall_back(legal, etc_base, monkeypatch, capsys):
-    terminal(monkeypatch, ["en", "1"])
+    terminal(monkeypatch, ["en", "1", "2"])
     monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
 
     def fail(_directory):
@@ -230,7 +257,7 @@ def test_terminal_disconnection_before_the_workflow_closes_prevents_persistence(
 
     @contextmanager
     def disconnect_on_close():
-        yield eula_acceptance.Terminal(io.StringIO("\n".join(affirmative()) + "\n"), io.StringIO())
+        yield eula_acceptance.Terminal(io.StringIO("\n".join(manual_lines()) + "\n"), io.StringIO())
         raise OSError("Synthetic terminal disconnection")
 
     monkeypatch.setattr(installer, "production_terminal", disconnect_on_close)
@@ -245,7 +272,7 @@ def test_manual_persistence_and_reconciliation_by_original_uuid(
 ):
     monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
     language = "en" if interrupt_after_publication else "de"
-    transcript = terminal(monkeypatch, affirmative(language))
+    transcript = terminal(monkeypatch, manual_lines(language))
     etc_base.rmdir()  # Real persistence establishes the protected state base.
     if interrupt_after_publication:
         original_open = eula_evidence._Files.open
@@ -281,7 +308,7 @@ def test_reuse_and_explicit_uuid_repair_offline_across_software_commits(
     legal, store, etc_base, monkeypatch, capsys
 ):
     monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
-    terminal(monkeypatch, affirmative("en"))
+    terminal(monkeypatch, manual_lines("en"))
     legal(INTERACTIVE)
     reference = etc_base / "eula" / "current-acceptance.json"
     acceptance_id = json.loads(reference.read_bytes())["acceptance_id"]
@@ -304,7 +331,7 @@ def test_mismatch_requires_fresh_manual_acceptance(
     legal, store, release_case, etc_base, monkeypatch, change
 ):
     monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
-    terminal(monkeypatch, affirmative("en"))
+    terminal(monkeypatch, manual_lines("en"))
     legal(INTERACTIVE)
     organization = ORGANIZATION
     if change == "revision":
@@ -323,3 +350,153 @@ def test_mismatch_requires_fresh_manual_acceptance(
     record = store.read_historical(current["acceptance_id"]).acceptance
     assert record.organization_legal_name == organization
     assert record.agreements.agreement_revision == release_case.manifest["agreement_revision"]
+
+
+def test_cancel_at_operating_model_and_optional_existing_declaration(legal, etc_base, monkeypatch):
+    terminal(monkeypatch, ["de", "2", ""])
+    with pytest.raises(EOFError):
+        legal([])
+    assert not (etc_base / "eula").exists()
+
+    terminal(monkeypatch, ["en", "2", "0"])
+    assert legal([], state="ESTABLISHED") is None
+    terminal(monkeypatch, ["en", "2", "2"])
+    assert legal([], state="ESTABLISHED").operating_model is eula_status.OperatingModel.HOSTED
+    tty = terminal(monkeypatch, ["en", "2"])
+    assert legal([], state="ESTABLISHED") is None
+    assert installer.OPERATING_MODEL_PROMPTS["en"] not in tty.getvalue()
+
+
+@pytest.fixture
+def projection_directory(tmp_path, monkeypatch):
+    uid, gid = os.getuid(), os.getgid()
+    root_uid = os.stat("/").st_uid
+    monkeypatch.setattr(eula_status, "_owner", lambda: (uid, gid))
+    monkeypatch.setattr(
+        eula_status,
+        "_trusted_ancestor",
+        lambda info: info.st_uid in {root_uid, uid} and not info.st_mode & 0o022,
+    )
+    return tmp_path / "legal-status"
+
+
+def test_verified_projection_is_private_offline_and_release_bound(
+    legal, monkeypatch, store, release_case, projection_directory
+):
+    monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
+    terminal(monkeypatch, manual_lines("en"))
+    projection = legal(INTERACTIVE)
+    assert projection.acceptance is not None
+    record = store.read_historical(projection.acceptance.acceptance_id).acceptance
+    assert projection.acceptance.agreement_set_sha256 == record.agreement_set_sha256
+    raw = projection.encode()
+    for private in (ORGANIZATION, "Alex Example", "Duty Chief"):
+        assert private.encode() not in raw
+    assert record.agreements.german.content not in raw
+    assert set(json.loads(raw)["acceptance"]) == {
+        "acceptance_id",
+        "agreement_version",
+        "agreement_revision",
+        "provider_revision",
+        "agreement_set_sha256",
+        "manifest_sha256",
+        "public_key_sha256",
+        "accepted_at",
+        "verified_at",
+    }
+
+    eula_status.publish_projection(projection, projection_directory)
+    status_file = projection_directory / eula_status.STATUS_FILE
+    assert S_IMODE(projection_directory.stat().st_mode) == 0o750
+    assert S_IMODE(status_file.stat().st_mode) == 0o640
+    assert status_file.read_bytes() == raw
+
+    monkeypatch.setattr(eula, "CurlTransport", unexpected)
+    monkeypatch.setattr(eula_evidence, "verify_retained_signatures", unexpected)
+
+    def state():
+        return eula_status.infrastructure_status(
+            release_case.legal, directory=projection_directory
+        ).state
+
+    assert state() is eula_status.InfrastructureState.ACCEPTED
+    template = release_case.legal / "EULA.public.de.md"
+    exact = template.read_bytes()
+    template.write_bytes(exact + b"\n")
+    assert state() is eula_status.InfrastructureState.UNAVAILABLE
+    template.write_bytes(exact)
+    manifest = release_case.legal / "provider-manifest.json"
+    manifest.write_bytes(manifest.read_bytes() + b"\n")
+    assert state() is eula_status.InfrastructureState.UNAVAILABLE
+    release_case.manifest["agreement_revision"] += 1
+    release_case.save()
+    assert state() is eula_status.InfrastructureState.NEW_REVISION
+    status_file.write_bytes(b'{"schema_version": 1, "schema_version": 1}')
+    assert state() is eula_status.InfrastructureState.UNAVAILABLE
+    status_file.unlink()
+    assert state() is eula_status.InfrastructureState.UNAVAILABLE
+
+
+def test_failed_scope_replacement_cannot_keep_earlier_acceptance_current(
+    legal, monkeypatch, store, release_case, projection_directory
+):
+    monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
+    terminal(monkeypatch, manual_lines("en"))
+    earlier = legal(INTERACTIVE)
+    eula_status.publish_projection(earlier, projection_directory)
+
+    def failed_write(_fd, _content):
+        raise OSError("synthetic disk write failure")
+
+    monkeypatch.setattr(eula_status, "_write_all", failed_write)
+    with pytest.raises(OSError):
+        eula_status.publish_projection(
+            eula_status.InfrastructureProjection(earlier.operating_model), projection_directory
+        )
+    status = eula_status.infrastructure_status(release_case.legal, directory=projection_directory)
+    assert status.state is eula_status.InfrastructureState.UNAVAILABLE
+    assert earlier.acceptance is not None
+    assert store.read_historical(earlier.acceptance.acceptance_id)
+
+
+def test_projection_rejects_unsafe_paths_and_application_publication(
+    release_case, projection_directory, monkeypatch
+):
+    projection = eula_status.InfrastructureProjection(eula_status.OperatingModel.HOSTED)
+    eula_status.publish_projection(projection, projection_directory)
+    file = projection_directory / eula_status.STATUS_FILE
+    file.chmod(0o660)
+    assert (
+        eula_status.infrastructure_status(release_case.legal, directory=projection_directory).state
+        is eula_status.InfrastructureState.UNAVAILABLE
+    )
+    assert not eula_status._trusted_ancestor(
+        type(
+            "Info",
+            (),
+            {
+                "st_uid": -1,
+                "st_mode": 0o777,
+            },
+        )()
+    )
+    alias = projection_directory.with_name("alias")
+    alias.symlink_to(projection_directory, target_is_directory=True)
+    with pytest.raises(OSError):
+        eula_status.publish_projection(projection, alias)
+    monkeypatch.setattr(os, "geteuid", lambda: -1)
+    with pytest.raises(eula.EULAError, match="requires root"):
+        eula_status.publish_projection(projection, projection_directory)
+
+
+def test_confirmed_operator_change_does_not_carry_acceptance_to_agpl_maintenance(
+    legal, etc_base, monkeypatch, store
+):
+    monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
+    terminal(monkeypatch, manual_lines("en"))
+    previous = legal(INTERACTIVE)
+    terminal(monkeypatch, ["en", "1", "Different Synthetic Organization", "YES", "", "5", "2"])
+    pending = legal([], state="ESTABLISHED")
+    assert pending.operating_model == previous.operating_model
+    assert pending.acceptance is None
+    assert len(list((etc_base / "eula" / "acceptances").iterdir())) == 1

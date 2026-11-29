@@ -26,8 +26,29 @@ from apps.tablets.versions import AppVersionError, parse_app_version
 class DepartmentForm(forms.Form):
     name = forms.CharField(max_length=255, widget=forms.TextInput(attrs={"class": "form-control"}))
     short_code = forms.CharField(
-        max_length=64, widget=forms.TextInput(attrs={"class": "form-control"})
+        max_length=64, label="Short Code", widget=forms.TextInput(attrs={"class": "form-control"})
     )
+
+    is_own_department = forms.BooleanField(
+        required=False,
+        label="This is our own department",
+        widget=forms.CheckboxInput(attrs={"class": "form-check-input"}),
+        help_text=(
+            "Select only if this department belongs to the organization "
+            "that provides this FireDash infrastructure."
+        ),
+    )
+
+
+class OwnDepartmentForm(forms.Form):
+    confirmation = forms.BooleanField(
+        widget=forms.CheckboxInput(attrs={"class": "form-check-input"})
+    )
+    acceptance_id = forms.UUIDField(required=False, widget=forms.HiddenInput)
+
+    def __init__(self, *args, confirmation_label: str, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["confirmation"].label = confirmation_label
 
 
 class StationForm(forms.Form):

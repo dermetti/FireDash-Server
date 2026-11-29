@@ -509,7 +509,10 @@ export -f python3
     stubs = {
         "nginx": "install_nginx() { :; }; validate_tls() { :; }",
         "postgresql": "postgres_bootstrap() { :; }",
-        "systemd": "quiesce() { :; }; activate_socket() { :; }; activate_timers() { :; }",
+        "systemd": (
+            'quiesce() { :; }; activate_socket() { touch "$FIREDASH_ETC/socket-started"; }; '
+            "activate_timers() { :; }"
+        ),
         "admin": "display_admin_setup_url() { :; }",
         "secrets": """validate_outbound_mail_https_proxy() { :; }
 validate_premaintenance_secrets() { :; }
@@ -521,6 +524,11 @@ effective_outbound_mail_https_proxy() { printf '%s' "${FIREDASH_OUTBOUND_MAIL_HT
         child = deploy / f"{name}.sh"
         child.write_text("#!/usr/bin/env bash\nexit 0\n", newline="\n")
         child.chmod(0o755)
+    (deploy / "deploy-release.sh").write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ $1 == activate ]]; then touch "$FIREDASH_ETC/release-activated"; fi\n',
+        newline="\n",
+    )
     child = deploy / "initialize-firedash.sh"
     child.write_text(
         """#!/usr/bin/env bash
@@ -546,6 +554,18 @@ if sys.argv[1] == "-I":
     from deploy.lib import eula_installer as installer
     installer.__file__ = str(Path(root) / "deploy/lib/eula_installer.py")
     installer._ensure_minisign = lambda: None
+    if os.environ.get("TEST_STATUS_PUBLICATION_FAILURE") == "1":
+        from deploy.lib.eula_status import InfrastructureProjection, OperatingModel
+        def preflight(*_args):
+            return InfrastructureProjection(OperatingModel.SELF_HOSTED)
+        def publish(_projection):
+            etc = Path(os.environ["FIREDASH_ETC"])
+            assert (etc / "release-activated").is_file()
+            assert not (etc / "socket-started").exists()
+            (etc / "status-publication-attempted").touch()
+            raise OSError("synthetic projection publication failure")
+        installer.preflight = preflight
+        installer.publish_projection = publish
     if args[0] == "preview":
         def preview(request, legal_dir):
             Path(request.preview_directory).mkdir()
@@ -598,6 +618,9 @@ c.main()
         env["FIREDASH_RESOLVED_SHA"] = sha
         env["TEST_ACTUAL_SHA"] = actual_sha
         env["TEST_BACKUP_FAILURE"] = backup_failure
+        env["TEST_STATUS_PUBLICATION_FAILURE"] = os.environ.get(
+            "TEST_STATUS_PUBLICATION_FAILURE", ""
+        )
         args = [] if mode == "default" else [f"--{mode}"]
         return subprocess.run(
             [BASH, (deploy / "install-local.sh").as_posix(), *args, *extra_args],
@@ -772,6 +795,18 @@ def test_stage_one_binds_release_and_raw_legal_bytes(installer_harness):
     assert wrong_content.returncode != 0
     assert "legal inputs do not match" in wrong_content.stderr
     assert not (etc / "install.conf.pending").exists()
+
+
+def test_projection_publication_failure_does_not_prevent_socket_start(
+    installer_harness, monkeypatch
+):
+    run, etc, _ = installer_harness
+    monkeypatch.setenv("TEST_STATUS_PUBLICATION_FAILURE", "1")
+    result = run()
+    assert result.returncode == 0, result.stderr
+    assert "could not publish infrastructure legal status" in result.stderr
+    assert (etc / "status-publication-attempted").is_file()
+    assert (etc / "socket-started").is_file()
 
 
 def test_stage_one_fresh_noninteractive_legal_gate_precedes_prompts(installer_harness):

@@ -70,6 +70,7 @@ jobs:
           bandit -r apps config manage.py
           deploy/lib/eula.py deploy/lib/eula_acceptance.py deploy/lib/eula_modes.py
           deploy/lib/eula_evidence.py deploy/lib/eula_evidence_fs.py deploy/lib/eula_installer.py
+          deploy/lib/eula_status.py
           --exclude "*/tests/*,*/migrations/*"
 
       - name: Django system check
