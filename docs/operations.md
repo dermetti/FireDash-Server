@@ -127,6 +127,11 @@ periodically run a restore drill into an isolated environment. A successful
 backup command is not proof of recoverability. Never restore over production
 as part of an investigation.
 
+Routine application and TLS backups omit supplementary EULA evidence. Keep
+`/etc/fire-backend/eula/` out of routine diagnostics and support bundles.
+Whole-host snapshots can include it and require separately authorized handling
+and restricted access. See [evidence retention and recovery](../deploy/EULA-evidence.md#audit-and-privacy).
+
 ## Canonical import staging
 
 Import sources and temporary sanitized PDF outputs live under the private

@@ -41,6 +41,30 @@ evidence is preserved. That choice does not terminate any existing agreement.
 See [standard installation and updates](../docs/deployment.md#standard-installation-and-updates)
 for commands and [local evidence](EULA-evidence.md) for storage and repair.
 
+## Provider retrieval and outages
+
+Preview and every fresh acceptance, including acceptance of a new revision,
+retrieve both provider documents and detached signatures from the sole
+supported origin, `https://firedash-web.mjblab.de`. The trusted release supplies
+the public templates, pinned URLs and provider hashes, and Minisign public key.
+Fresh acceptance has no local import, offline bundle, mirror, alternative URL
+or persistent download cache. Retained evidence can validate an applicable
+existing acceptance offline and cannot source a new acceptance. See
+[historical validation](EULA-evidence.md#historical-validation-applicability-and-repair).
+
+If the provider is unavailable, preview and fresh acceptance are unavailable.
+Cancel or explicitly choose AGPL-only on a separate installer run if the
+supplementary request failed. Established updates and recovery remain available
+without new terms. An explicit supplementary request never falls back
+automatically. See the [installer commands and troubleshooting](../docs/deployment.md#provider-availability-and-recovery).
+
+The independent safety notices apply regardless of installation route.
+Operators should test independent fallback arrangements before operational use,
+document organizational operational approval, and repeat risk-based testing
+beyond the beta phase. The supplementary agreement documents responsibilities
+for accepting organizations. Acceptance itself does not certify any of these
+operational steps. See the [safety notices](../legal/README.md#operational-safety-information).
+
 ## Python interface
 
 `deploy.lib.eula_modes.parse_legal_mode(args)` takes a sequence containing only
@@ -92,14 +116,6 @@ Unknown statuses and invalid documents fail verification or assembly.
 All three files use the [secure export rules](#explicit-document-export).
 Choose a preview destination outside FireDash installation and evidence state.
 A failure writing the JSON summary also removes the incomplete agreement export.
-
-## AGPL-only mode
-
-The isolated outcome makes both approved local [safety notices](../legal/README.md)
-available to the caller for presentation and retention. It requires only those
-local files, with no provider retrieval, Minisign execution, terminal, identity
-collection or supplementary acceptance evidence. The AGPL and applicable
-Section 7 terms govern the AGPL-only route. Application functionality is identical.
 
 ## Manual interactive acceptance
 
@@ -189,6 +205,6 @@ errors require inspecting the selected destination. Platforms lacking the requir
 Unix protections fail closed. Export is an explicit retention option, not automatic
 agreement or acceptance storage.
 
-Native `/dev/tty` operation, Unix permissions and symlink behavior require Linux
-validation. Automated tests use synthetic provider documents and identity details;
-they never retrieve actual provider documents.
+Automated tests use synthetic provider documents and identity details. The
+[production validation checklist](EULA-maintenance.md#e10-production-validation-checklist)
+covers the live comparison and native Debian installation workflows.

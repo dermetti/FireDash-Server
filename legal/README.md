@@ -64,7 +64,7 @@ You can exercise your AGPL rights without accepting it.
 | Provider revision | 1 |
 | Authoritative language | German |
 
-The agreement is available in the following languages:
+The repository provides the public agreement templates in both languages:
 
 - [German – Endbenutzervereinbarung](EULA.public.de.md)
 - [English – End User License Agreement](EULA.public.en.md)
@@ -77,11 +77,19 @@ Revision 3 addresses third-party hosting and provision to other operating organi
 
 ## EULA document authenticity
 
-Provider-identification documents are published separately on the official FireDash Server website.
+The sole supported provider-document origin for preview and fresh acceptance is
+`https://firedash-web.mjblab.de`. The trusted software release supplies the public
+templates, [document manifest](provider-manifest.json) and
+[public Minisign key](provider-signing.pub). The manifest pins both provider
+document URLs and their SHA-256 hashes, and both detached signature URLs. The
+installer validates each signature with the release-local key.
 
-Their authenticity and integrity can be verified using digitally signed documents, the [public verification key](provider-signing.pub) and the release-specific [document manifest](provider-manifest.json).
-
-The manifest identifies the applicable agreement and provider revisions, document locations and expected SHA-256 hashes.
+Source and software releases carry the agreement as public templates. Fresh acceptance
+does not support offline bundles, local imports, mirrors, alternate origins or
+persistent provider caches. Local retention of a completed acceptance serves as
+evidence for that acceptance and can support offline validation of its continued
+applicability. It cannot be used to obtain a new acceptance.
+See [installer legal modes](../deploy/EULA-acceptance.md).
 
 ## Scope
 

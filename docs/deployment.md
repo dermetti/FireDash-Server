@@ -12,7 +12,7 @@ in [operations.md](operations.md); setting names are in
 
 ## Supported target
 
-Deploy supported releases to a Debian LXC host with PostgreSQL 17/PostGIS,
+Deploy supported releases to a Debian 13 amd64 host with PostgreSQL 17/PostGIS,
 Nginx, Gunicorn, and systemd. Releases are immutable under
 `/srv/firedash/releases/<sha>` and `/srv/firedash/current` points at the active
 release. Do not edit a deployed release in place.
@@ -57,11 +57,11 @@ For a first installation only, retain the remote bootstrap method:
 curl -fsSL https://raw.githubusercontent.com/dermetti/FireDash-Server/main/deploy/install.sh | sudo bash
 ```
 
-The installer presents a German or English legal-mode menu and the approved
-operational safety notice on the controlling terminal. German is the default
-language. Choose supplementary review, the equally functional AGPL-only route
-under the AGPL and applicable Section 7 terms, or cancellation. Supplementary
-acceptance is voluntary and manual. It does not constitute operational approval.
+Without an explicit mode, the interactive installer presents the approved
+safety notice and offers supplementary review, the equally functional
+AGPL-only route under the AGPL and applicable Section 7 terms, or cancellation.
+German is the default language and English is available. Supplementary
+acceptance is voluntary and manual. See [installer legal modes](../deploy/EULA-acceptance.md).
 
 Use one of the following legal-mode options. These examples assume the installed
 bootstrap script is available.
@@ -82,33 +82,48 @@ bootstrap. Fetching uses the existing Git-over-HTTPS trust model. A commit
 SHA identifies content and does not independently establish publisher identity.
 
 For a fresh unattended installation or an incomplete bootstrap without a
-controlling terminal, choose AGPL-only explicitly. Supply the other required
-installer configuration noninteractively as usual. For example, with existing
-manual TLS certificate and key paths:
+controlling terminal, choose AGPL-only explicitly. For example, on a fresh
+host with an existing manual TLS certificate and key, supply the base URL,
+TLS paths and initial administrator details:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dermetti/FireDash-Server/main/deploy/install.sh |
   sudo bash -s -- --eula-agpl-only --base-url https://firedash.example.org \
-    --tls-mode manual --tls-cert /etc/local/fullchain.pem --tls-key /etc/local/privkey.pem
+    --tls-mode manual --tls-cert /etc/local/fullchain.pem --tls-key /etc/local/privkey.pem \
+    --admin-email admin@example.org --admin-name "Initial administrator"
 ```
 
-On an established installation, unattended updates and recovery without a mode
-proceed without claiming current supplementary acceptance. Use
-`--eula-agpl-only` explicitly when maintaining an established host without
-depending on provider availability, Minisign or the acceptance store. An
+Complete administrator setup using the root-only setup URL file reported by the
+installer.
+
+### Provider availability and recovery
+
+If preview or fresh acceptance fails, check DNS, direct HTTPS reachability,
+the system clock and the CA trust store on the installer host. Verification
+requires curl 8.4 or later and Debian-packaged Minisign. For a missing file,
+redirect, signature rejection or hash mismatch, record the sanitized error and
+release SHA and ask the maintainer to check publication against the release
+manifest. Keep certificate, signature and hash checks enabled.
+
+While the provider is unavailable, the operator can cancel or choose the
+AGPL-only route. On an established host, use:
+
+```bash
+sudo bash /srv/firedash/current/deploy/install.sh --eula-agpl-only
+```
+
+On a fresh host use the bootstrap example above. AGPL-only legal preflight
+does not depend on the provider, Minisign or evidence storage. Established hosts
+without a controlling terminal can also update or recover without a mode.
+The installer reports that applicable acceptance was not established. An
 explicit supplementary failure, decline or cancellation stops that run.
 
-Successful manual acceptance is stored under `/etc/fire-backend/eula/`. To reuse
-it offline, explicitly confirm the actual operating organization and validate
-the local retained signatures against the current release's legal inputs.
-Unchanged legal inputs allow reuse across software commits. A new agreement
-identity or changed trust context requires fresh manual acceptance to establish
-acceptance for that release. Switching to the AGPL-only route leaves existing
-evidence in place. The choice does not terminate any existing contract. If
-persistence is interrupted, keep the acceptance UUID for
-[reconciliation](../deploy/EULA-evidence.md#historical-validation-applicability-and-repair)
-before attempting another acceptance.
-See [installer legal modes](../deploy/EULA-acceptance.md) for the full workflow.
+Applicable existing acceptance can be validated offline for the exact operating
+organization and unchanged legal inputs. A changed revision or incompatible
+trust context requires fresh manual acceptance for that release. If persistence
+was interrupted, keep the reported UUID and reconcile it before attempting
+another acceptance. See
+[local evidence and UUID recovery](../deploy/EULA-evidence.md#historical-validation-applicability-and-repair).
 
 Configuration validation and read-only credential checks run before maintenance.
 See [configuration.md](configuration.md) for the three-file model and permitted

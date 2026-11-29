@@ -235,15 +235,16 @@ access, appropriately protected backups and deletion when appropriate. Keep
 all artifacts local and out of routine diagnostics, release archives, support
 collections, emails and telemetry. The application backup currently selects
 database, plans, publications and `/etc/fire-backend/credentials` explicitly.
-The TLS backup selects TLS artifacts separately. The deployment verifier has no
-evidence-store access. Preserve those boundaries. Whole-host backup or support
+The TLS backup selects TLS artifacts separately. The deployment verifier does
+not collect evidence, and the Nginx configuration has no route serving the
+evidence directory. Preserve those boundaries. Whole-host backup or support
 collection tools need explicit exclusions or separate authorized handling with
 access controls appropriate to acceptance evidence. The general application
 restore targets an isolated restore directory and does not reconcile records.
 
 The installer reports when maintenance proceeds without established current
-supplementary acceptance. The AGPL-only route leaves the current reference
-and historical evidence available for a later review. Local reuse, acceptance
-and reconciliation take place before application changes. They do not record
-installation completion, operational approval or independent verification of
-an operator's identity.
+supplementary acceptance. The AGPL-only route runs independently of the evidence
+store and leaves any reference and historical evidence in place. Local reuse,
+acceptance and reconciliation take place before application changes. They do not
+record installation completion, operational approval or independent verification
+of an operator's identity.

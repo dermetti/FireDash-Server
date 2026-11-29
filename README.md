@@ -42,5 +42,9 @@ remain in effect.
 - Voluntary supplementary End User Agreement ([German public template](legal/EULA.public.de.md), [English public template](legal/EULA.public.en.md))
 
 You can exercise your AGPL rights without accepting the supplementary agreement.
+The installer offers an equally functional AGPL-only route and optional manual
+supplementary acceptance. Operational safety guidance applies in either case.
+See [installation and update commands](docs/deployment.md#standard-installation-and-updates).
+
 The [legal information index](legal/README.md) explains the documents and lists
 the release-local integrity hashes.

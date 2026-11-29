@@ -40,6 +40,11 @@ File-library quota defaults do not modify existing persisted department policies
 Other settings below describe application defaults and internal configuration;
 the table does not expand the production override allowlist.
 
+Supplementary EULA acceptance is a manual installer action. The installer
+keeps resulting evidence under `/etc/fire-backend/eula/`; neither
+`install.conf` nor the runtime environment carries consent. See
+[local evidence](../deploy/EULA-evidence.md).
+
 Schema-1 migration compares the complete frozen installer baseline before
 maintenance. Managed secrets and all four key selectors are preserved exactly.
 A changed allowlisted limit needs an explicitly matching operator override;
