@@ -1041,12 +1041,23 @@ def system_department_association(request: HttpRequest, department_id, action: s
     department = get_object_or_404(Department, pk=department_id)
     title, description, confirmation_label = _OWN_DEPARTMENT_ACTIONS[action]
     status = current_infrastructure_status() if action == "confirm" else None
+    acceptance_id = status.applicable_acceptance_id if status else None
+    detail_url = reverse("portal-system-department", args=(department.pk,))
+    if action == "confirm" and acceptance_id is None:
+        messages.warning(
+            request,
+            "The applicable infrastructure acceptance changed and is no longer available."
+            if request.method == "POST"
+            else "No applicable infrastructure acceptance is available to confirm.",
+        )
+        return _modal_redirect(request, detail_url)
+
     form = OwnDepartmentForm(
         request.POST if request.method == "POST" else None,
         confirmation_label=confirmation_label,
-        initial={"acceptance_id": status.applicable_acceptance_id if status else None},
+        initial={"acceptance_id": acceptance_id},
     )
-    detail_url = reverse("portal-system-department", args=(department.pk,))
+    confirmation_notice = None
     if request.method == "POST" and form.is_valid():
         require_recent_reauthentication(request, return_url=detail_url)
         try:
@@ -1057,26 +1068,33 @@ def system_department_association(request: HttpRequest, department_id, action: s
                 acceptance_id=form.cleaned_data["acceptance_id"],
             )
         except ValidationError as error:
-            form.add_error(None, error)
+            if getattr(error, "code", None) == "infrastructure_acceptance_changed":
+                status = current_infrastructure_status()
+                acceptance_id = status.applicable_acceptance_id
+                if acceptance_id is None:
+                    messages.warning(
+                        request,
+                        "The applicable infrastructure acceptance changed and is no longer available.",
+                    )
+                    return _modal_redirect(request, detail_url)
+                confirmation_notice = error.message
+                form = OwnDepartmentForm(
+                    confirmation_label=confirmation_label,
+                    initial={"acceptance_id": acceptance_id},
+                )
+            else:
+                form.add_error(None, error)
         else:
             messages.success(request, "Own-department association updated.")
             return _modal_redirect(request, detail_url)
-    elif (
-        request.method == "GET"
-        and action == "confirm"
-        and (status is None or status.applicable_acceptance_id is None)
-    ):
-        messages.warning(
-            request, "No applicable infrastructure acceptance is available to confirm."
-        )
-        return _modal_redirect(request, detail_url)
     context = {
         "form": form,
         "action_title": title,
         "description": description,
         "department": department,
         "detail_url": detail_url,
-        "acceptance": status.acceptance if status and status.applicable_acceptance_id else None,
+        "acceptance": status.acceptance if status and acceptance_id else None,
+        "confirmation_notice": confirmation_notice,
     }
     template = (
         "portal/_own_department_modal.html"

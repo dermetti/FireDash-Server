@@ -809,6 +809,31 @@ def test_projection_publication_failure_does_not_prevent_socket_start(
     assert (etc / "socket-started").is_file()
 
 
+@pytest.mark.parametrize("failure", ["stage-preparation", "activation"])
+def test_stage_one_skips_projection_publication_without_stage_or_activation(
+    installer_harness, monkeypatch, failure
+):
+    run, etc, deploy = installer_harness
+    monkeypatch.setenv("TEST_STATUS_PUBLICATION_FAILURE", "1")
+    if failure == "stage-preparation":
+        with (deploy / "lib/common.sh").open("a") as common:
+            common.write('mktemp() { [[ $* == -d ]] && return 1; command mktemp "$@"; }\n')
+    else:
+        (deploy / "deploy-release.sh").write_text(
+            "#!/usr/bin/env bash\n[[ $1 != activate ]]\n", newline="\n"
+        )
+    result = run()
+    if failure == "stage-preparation":
+        assert result.returncode == 0, result.stderr
+        assert "could not prepare infrastructure legal status staging" in result.stderr
+        assert (etc / "socket-started").is_file()
+    else:
+        assert result.returncode != 0
+        assert "failed during phase 'activate'" in result.stderr
+        assert not (etc / "socket-started").exists()
+    assert not (etc / "status-publication-attempted").exists()
+
+
 def test_stage_one_fresh_noninteractive_legal_gate_precedes_prompts(installer_harness):
     run, etc, deploy = installer_harness
     (deploy / "lib/state.sh").write_text("classify_state() { echo PRISTINE; }\n")

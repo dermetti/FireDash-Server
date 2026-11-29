@@ -198,6 +198,7 @@ FIREDASH_PHASE=legal-preflight
 if LEGAL_STATUS_STAGE=$(mktemp -d); then
     trap 'rm -rf -- "$LEGAL_STATUS_STAGE"' EXIT
 else
+    LEGAL_STATUS_STAGE=
     log_warn "could not prepare infrastructure legal status staging"
 fi
 legal_preflight "$FIREDASH_STATE"

@@ -167,13 +167,63 @@ def test_only_current_explicitly_confirmed_acceptance_covers_own_department(
         acceptance=replace(current, acceptance_id=str(uuid.uuid4())),
     )
     assert detail(department).can_confirm_scope
-    assert (
-        client.post(action_url(department, "confirm"), payload).context["form"].non_field_errors()
-    )
+    assert client.post(action_url(department, "confirm"), payload).context["confirmation_notice"]
     assert detail(department).version is None
     assert str(InfrastructureDepartmentAssociation.objects.get().confirmed_acceptance_id) == (
         current.acceptance_id
     )
+
+
+@pytest.mark.parametrize("htmx", [False, True])
+def test_stale_scope_confirmation_refreshes_reference_and_requires_new_confirmation(
+    system_scope, client, monkeypatch, htmx
+):
+    actor, _, _, department, _ = system_scope
+    association = InfrastructureDepartmentAssociation.objects.create(department=department)
+    previous = ProjectedAcceptance(
+        str(uuid.uuid4()),
+        "1.0-beta",
+        3,
+        1,
+        "a" * 64,
+        "b" * 64,
+        "c" * 64,
+        "2026-11-25T10:00:00+00:00",
+        "2026-11-25T10:00:00+00:00",
+    )
+    current = replace(previous, acceptance_id=str(uuid.uuid4()))
+    status = InfrastructureStatus(InfrastructureState.ACCEPTED, OperatingModel.HOSTED, current)
+    # The view can read the old projection immediately before the service
+    # sees the replacement. Its refreshed form must use a fresh status read.
+    reads = iter((replace(status, acceptance=previous), status))
+    monkeypatch.setattr(views, "current_infrastructure_status", lambda: next(reads, status))
+    monkeypatch.setattr(services, "current_infrastructure_status", lambda: status)
+    client.force_login(actor)
+    fixtures._reauthenticate(client)
+    url = action_url(department, "confirm")
+    headers = {"HTTP_HX_REQUEST": "true"} if htmx else {}
+    response = client.post(
+        url, {"confirmation": "on", "acceptance_id": previous.acceptance_id}, **headers
+    )
+    form = response.context["form"]
+    assert response.context["confirmation_notice"]
+    assert response.context["acceptance"] == current
+    assert str(form["acceptance_id"].value()) == current.acceptance_id
+    assert not form["confirmation"].value()
+    association.refresh_from_db()
+    assert association.confirmed_acceptance_id is None
+    refreshed = {"acceptance_id": current.acceptance_id}
+    assert client.post(url, refreshed, **headers).context["form"].errors["confirmation"]
+    assert client.post(url, {**refreshed, "confirmation": "on"}, **headers).status_code == (
+        204 if htmx else 302
+    )
+    association.refresh_from_db()
+    assert str(association.confirmed_acceptance_id) == current.acceptance_id
+
+    status = replace(status, state=InfrastructureState.UNAVAILABLE, acceptance=None)
+    response = client.post(url, {**refreshed, "confirmation": "on"}, **headers)
+    detail = reverse("portal-system-department", args=(department.pk,))
+    assert response["HX-Redirect" if htmx else "Location"] == detail
 
 
 @pytest.mark.django_db(transaction=True)

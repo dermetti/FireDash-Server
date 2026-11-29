@@ -5,6 +5,7 @@
 
 """Installer legal preflight in a synthetic release without provider traffic."""
 
+import base64
 import io
 import json
 import os
@@ -30,6 +31,7 @@ store = test_eula_evidence.store
 
 SOFTWARE = eula_evidence.SoftwareRelease("4" * 40, "release/synthetic")
 INTERACTIVE = ["--eula-interactive"]
+REAL_VERIFIER = eula._run
 
 
 def unexpected(*args, **kwargs):
@@ -328,11 +330,11 @@ def test_reuse_and_explicit_uuid_repair_offline_across_software_commits(
 
 @pytest.mark.parametrize("change", ["organization", "revision"])
 def test_mismatch_requires_fresh_manual_acceptance(
-    legal, store, release_case, etc_base, monkeypatch, change
+    legal, store, release_case, etc_base, monkeypatch, change, retained_projection
 ):
     monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
     terminal(monkeypatch, manual_lines("en"))
-    legal(INTERACTIVE)
+    installer.publish_projection(legal(INTERACTIVE))
     organization = ORGANIZATION
     if change == "revision":
         release_case.manifest["agreement_revision"] += 1
@@ -378,6 +380,144 @@ def projection_directory(tmp_path, monkeypatch):
         lambda info: info.st_uid in {root_uid, uid} and not info.st_mode & 0o022,
     )
     return tmp_path / "legal-status"
+
+
+@pytest.fixture
+def retained_projection(legal, projection_directory, monkeypatch):
+    monkeypatch.setattr(
+        installer, "read_projection", lambda: eula_status.read_projection(projection_directory)
+    )
+    monkeypatch.setattr(
+        installer,
+        "publish_projection",
+        lambda projection: eula_status.publish_projection(projection, projection_directory),
+    )
+    return projection_directory
+
+
+@pytest.fixture
+def disposable_signatures(release_case, tmp_path, monkeypatch):
+    minisign = eula.MINISIGN
+    if not os.access(minisign, os.X_OK):
+        pytest.skip("Minisign is required for signed projection lifecycle fixtures")
+    public = release_case.legal / "provider-signing.pub"
+    public.unlink()
+    secret = tmp_path / "disposable-lifecycle.key"
+
+    def sign(*args):
+        subprocess.run(
+            [minisign, *args], check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=20
+        )
+
+    try:
+        sign("-G", "-W", "-p", str(public), "-s", str(secret))
+        key = base64.b64decode(public.read_bytes().splitlines()[1])
+        release_case.manifest["key_id"] = key[2:10][::-1].hex().upper()
+        for language, entry in release_case.manifest["languages"].items():
+            provider = tmp_path / f"synthetic-provider-{language}.md"
+            signature = provider.with_suffix(".minisig")
+            provider.write_bytes(release_case.transport.payloads[entry["provider_url"]])
+            sign("-S", "-s", str(secret), "-m", str(provider), "-x", str(signature))
+            release_case.transport.payloads[entry["signature_url"]] = signature.read_bytes()
+        release_case.save()
+    finally:
+        secret.unlink(missing_ok=True)
+    monkeypatch.setattr(eula, "_run", REAL_VERIFIER)
+
+
+@pytest.mark.parametrize("stage", ["interrupted-deployment", "no-stage", "failed-write"])
+def test_superseded_scope_stays_retired_without_activation(
+    stage,
+    retained_projection,
+    legal,
+    disposable_signatures,
+    release_case,
+    store,
+    etc_base,
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
+    terminal(monkeypatch, manual_lines("en"))
+    earlier = legal(INTERACTIVE)
+    assert earlier.acceptance is not None
+    installer.publish_projection(earlier)
+    first_id = earlier.acceptance.acceptance_id
+    first = store.read_historical(first_id)
+    first_bytes = (etc_base / "eula" / "acceptances" / first_id / "acceptance.json").read_bytes()
+
+    def current_id():
+        return eula_status.infrastructure_status(
+            release_case.legal, directory=retained_projection
+        ).applicable_acceptance_id
+
+    assert str(current_id()) == first_id
+    original_persist = store.persist
+
+    def persist(self, outcome, software):
+        assert current_id() is None
+        return original_persist(outcome, software)
+
+    monkeypatch.setattr(installer.EvidenceStore, "persist", persist)
+    monkeypatch.setattr(
+        installer, "__file__", str(release_case.legal.parent / "deploy/lib/eula_installer.py")
+    )
+    terminal(monkeypatch, ["en", "", *affirmative("en")[1:]])
+    staged = tmp_path / "staged-status"
+    if stage == "failed-write":
+        original_open = Path.open
+
+        def open_file(path, *args, **kwargs):
+            if path == staged:
+                # Inject a write failure after exclusive creation.
+                class Unwritable(io.BytesIO):
+                    def write(self, data):
+                        raise OSError("synthetic staging write failure")
+
+                path.touch()
+                return Unwritable()
+            return original_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", open_file)
+    assert (
+        installer.main(
+            [
+                "ESTABLISHED",
+                str(etc_base),
+                SOFTWARE.resolved_commit_sha,
+                "0",
+                "",
+                "" if stage == "no-stage" else str(staged),
+                *INTERACTIVE,
+            ]
+        )
+        == 0
+    )
+    if stage == "interrupted-deployment":
+        assert staged.is_file()
+        # The installer exits before activation and discards its private stage.
+        staged.unlink()
+    else:
+        assert not staged.exists()
+    assert ("could not stage" in capsys.readouterr().err) == (stage == "failed-write")
+    assert current_id() is None
+    assert installer.read_projection() == eula_status.InfrastructureProjection(
+        earlier.operating_model
+    )
+    second = store.find_applicable(release_case.legal, ORGANIZATION)
+    assert second is not None and second.acceptance_id != first_id
+    assert second.acceptance.agreement_set_sha256 == first.acceptance.agreement_set_sha256
+    assert store.read_historical(first_id) == first
+    assert (
+        etc_base / "eula" / "acceptances" / first_id / "acceptance.json"
+    ).read_bytes() == first_bytes
+
+    monkeypatch.setattr(installer, "production_terminal", no_terminal)
+    monkeypatch.setattr(installer, "_ensure_minisign", unexpected)
+    assert legal([], state="ESTABLISHED") is None
+    assert legal(["--eula-agpl-only"], state="ESTABLISHED") is None
+    assert current_id() is None
 
 
 def test_verified_projection_is_private_offline_and_release_bound(
@@ -490,13 +630,88 @@ def test_projection_rejects_unsafe_paths_and_application_publication(
 
 
 def test_confirmed_operator_change_does_not_carry_acceptance_to_agpl_maintenance(
-    legal, etc_base, monkeypatch, store
+    legal, etc_base, monkeypatch, store, retained_projection, release_case
 ):
     monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
     terminal(monkeypatch, manual_lines("en"))
     previous = legal(INTERACTIVE)
+    installer.publish_projection(previous)
+    assert previous.acceptance is not None
     terminal(monkeypatch, ["en", "1", "Different Synthetic Organization", "YES", "", "5", "2"])
-    pending = legal([], state="ESTABLISHED")
-    assert pending.operating_model == previous.operating_model
-    assert pending.acceptance is None
+    assert legal([], state="ESTABLISHED") is None
+    assert installer.read_projection() == eula_status.InfrastructureProjection(
+        previous.operating_model
+    )
+    assert (
+        eula_status.infrastructure_status(
+            release_case.legal, directory=retained_projection
+        ).applicable_acceptance_id
+        is None
+    )
+    assert store.read_historical(previous.acceptance.acceptance_id)
     assert len(list((etc_base / "eula" / "acceptances").iterdir())) == 1
+
+
+def test_ordinary_maintenance_preserves_applicable_scope(
+    legal, retained_projection, monkeypatch, store
+):
+    monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
+    terminal(monkeypatch, manual_lines("en"))
+    previous = legal(INTERACTIVE)
+    installer.publish_projection(previous)
+    terminal(monkeypatch, ["en", ORGANIZATION, "YES", ""])
+    reused = legal(INTERACTIVE, state="ESTABLISHED")
+    assert reused.acceptance.acceptance_id == previous.acceptance.acceptance_id
+    assert installer.read_projection() == previous
+    monkeypatch.setattr(installer, "production_terminal", no_terminal)
+    assert legal([], state="ESTABLISHED") is None
+    assert legal(["--eula-agpl-only"], state="ESTABLISHED") is None
+    assert installer.read_projection() == previous
+
+
+def test_explicit_repair_retires_previous_scope_before_reference_update(
+    legal, retained_projection, monkeypatch, store, release_case
+):
+    monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
+    terminal(monkeypatch, manual_lines("en"))
+    previous = legal(INTERACTIVE)
+    installer.publish_projection(previous)
+    second = store.persist(test_eula_evidence._manual(release_case), SOFTWARE)
+    assert previous.acceptance is not None
+    store.repair_current(release_case.legal, ORGANIZATION, previous.acceptance.acceptance_id)
+
+    def fail_update(_files, _reference):
+        assert installer.read_projection().acceptance is None
+        raise OSError("synthetic reference write failure")
+
+    monkeypatch.setattr(eula_evidence._Files, "update_reference", fail_update)
+    terminal(monkeypatch, ["en", ORGANIZATION, "YES", second.acceptance_id])
+    with pytest.raises(eula.EULAError, match="evidence storage is unsafe, missing or inaccessible"):
+        legal(INTERACTIVE, state="ESTABLISHED")
+    assert installer.read_projection().acceptance is None
+    assert store.read_historical(second.acceptance_id)
+
+
+def test_failed_retirement_stops_new_acceptance_and_reports_recovery(
+    legal, retained_projection, store, etc_base, monkeypatch
+):
+    monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
+    terminal(monkeypatch, manual_lines("en"))
+    previous = legal(INTERACTIVE)
+    installer.publish_projection(previous)
+    assert previous.acceptance is not None
+    unlink = os.unlink
+
+    def denied(path, *args, **kwargs):
+        if path == eula_status.STATUS_FILE:
+            raise PermissionError("synthetic read-only status filesystem")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", denied)
+    terminal(monkeypatch, ["en", "", *affirmative("en")[1:]])
+    with pytest.raises(eula.EULAError, match="Could not confirm durable retirement.*AGPL-only"):
+        legal(INTERACTIVE, state="ESTABLISHED")
+    assert installer.read_projection() == previous
+    assert store.read_historical(previous.acceptance.acceptance_id)
+    assert len(list((etc_base / "eula" / "acceptances").iterdir())) == 1
+    assert legal(["--eula-agpl-only"], state="ESTABLISHED") is None

@@ -8,6 +8,7 @@
 import os
 import subprocess  # nosec B404
 import sys
+from collections.abc import Callable
 from contextlib import ExitStack, suppress
 from pathlib import Path
 
@@ -156,7 +157,8 @@ def _reuse(
     store: EvidenceStore,
     legal_dir: Path,
     previous_id: str | None,
-) -> tuple[AcceptanceRecord | None, bool]:
+    retire_previous: Callable[[str | None], None],
+) -> AcceptanceRecord | None:
     german = language == "de"
     candidate = terminal.ask(
         "Zur Wiederverwendung oder Reparatur den exakten Namen der tatsächlichen "
@@ -166,7 +168,7 @@ def _reuse(
         "Operating Organization. Press Enter to review the agreement again."
     )
     if not candidate.strip():
-        return None, False
+        return None
     organization = validate_identity(candidate)
     confirmation = terminal.ask(
         "Betreibt diese Organisation FireDash hier weiterhin tatsächlich? JA zum Bestätigen."
@@ -175,6 +177,14 @@ def _reuse(
     )
     if confirmation != ("JA" if german else "YES"):
         raise EULAError("Actual operating organization was not confirmed")
+    if previous_id is not None:
+        try:
+            earlier = store.read_historical(previous_id)
+        except (OSError, EULAError):
+            retire_previous(None)
+        else:
+            if earlier.acceptance.organization_legal_name != organization:
+                retire_previous(None)
     acceptance_id = terminal.ask(
         "Annahme-UUID für gezielte Wiederherstellung eingeben. Enter prüft den aktuellen Verweis."
         if german
@@ -185,9 +195,11 @@ def _reuse(
     if acceptance_id:
         # Explicit selection avoids searching other organizations' evidence or
         # collecting new consent while an earlier publication is unresolved.
-        store.repair_current(legal_dir, organization, acceptance_id)
+        store.repair_current(
+            legal_dir, organization, acceptance_id, before_reference_update=retire_previous
+        )
         print(f"firedash: supplementary EULA evidence reconciled ({acceptance_id})")
-        return store.read_historical(acceptance_id).acceptance, False
+        return store.read_historical(acceptance_id).acceptance
     try:
         stored = store.find_applicable(legal_dir, organization)
     except (OSError, EULAError):
@@ -196,8 +208,9 @@ def _reuse(
             "Check the evidence or select AGPL-only in a separate installer run"
         ) from None
     if stored is not None:
+        retire_previous(stored.acceptance_id)
         print(f"firedash: applicable supplementary EULA evidence verified ({stored.acceptance_id})")
-        return stored.acceptance, False
+        return stored.acceptance
     terminal.show(
         "Für diese Betreiberorganisation und diese Vertragsfassung wurde keine anwendbare "
         "Annahme bestätigt. Für diese Fassung ist eine ausdrückliche "
@@ -206,16 +219,7 @@ def _reuse(
         else "No applicable acceptance was established for this operator and agreement. "
         "Explicit manual acceptance is required for this agreement."
     )
-    # If the operator explicitly confirmed a different organization but does
-    # not accept, retire only the current projection, never historical evidence.
-    changed_operator = False
-    if previous_id is not None:
-        try:
-            earlier = store.read_historical(previous_id)
-            changed_operator = earlier.acceptance.organization_legal_name != organization
-        except (OSError, EULAError):
-            changed_operator = True
-    return None, changed_operator
+    return None
 
 
 def _record_acceptance(
@@ -308,7 +312,7 @@ def preflight(
     outcome = None
     verified = None
     previous = InfrastructureProjection(None)
-    changed_operator = False
+    retired = False
     with ExitStack() as stack:
         try:
             terminal = stack.enter_context(production_terminal())
@@ -331,8 +335,12 @@ def preflight(
             return None
         language = select_presentation_language(terminal)
         terminal.show(notices[0 if language == "de" else 1])
-        with suppress(OSError, EULAError, KeyError):
-            previous = read_projection()
+        status_read_failed = False
+        try:
+            with suppress(FileNotFoundError, EULAError, KeyError):
+                previous = read_projection()
+        except OSError:
+            status_read_failed = True
         if previous.acceptance is not None:
             status = evaluate_projection(previous, legal_dir)
             if status.applicable_acceptance_id is None:
@@ -348,6 +356,17 @@ def preflight(
             if request.mode is LegalMode.UNSPECIFIED
             else request.mode
         )
+        if status_read_failed:
+            if mode is LegalMode.INTERACTIVE:
+                raise EULAError(
+                    "Could not inspect the previous infrastructure legal status. "
+                    "Check the protected status directory; AGPL-only recovery remains available"
+                )
+            print(
+                "firedash warning: could not inspect the previous infrastructure legal status",
+                file=sys.stderr,
+            )
+            return None
         model = previous.operating_model
         if model is None:
             model = _operating_model(terminal, language, state)
@@ -359,19 +378,34 @@ def preflight(
                     else "To designate the provider's own department, use Departments in "
                     "system administration."
                 )
+        previous_id = previous.acceptance.acceptance_id if previous.acceptance else None
+
+        def retire_previous(replacement_id: str | None) -> None:
+            nonlocal retired
+            if retired or previous_id is None or previous_id == replacement_id:
+                return
+            try:
+                publish_projection(InfrastructureProjection(model))
+            except (OSError, EULAError, KeyError, KeyboardInterrupt):
+                raise EULAError(
+                    "Could not confirm durable retirement of the previous infrastructure "
+                    f"acceptance ({previous_id}). Check the protected status directory before "
+                    "relying on the displayed status; AGPL-only recovery remains available"
+                ) from None
+            retired = True
+
         if mode is LegalMode.INTERACTIVE:
             store = EvidenceStore(etc)
             if os.path.lexists(etc / "eula"):
-                verified, changed_operator = _reuse(
-                    terminal,
-                    language,
-                    store,
-                    legal_dir,
-                    previous.acceptance.acceptance_id if previous.acceptance else None,
+                verified = _reuse(
+                    terminal, language, store, legal_dir, previous_id, retire_previous
                 )
             if verified is None:
                 outcome = _manual_outcome(terminal, language, legal_dir)
-                if outcome.status != "accepted":
+                if outcome.status == "accepted" and outcome.acceptance is not None:
+                    # Retire the old scope before the new evidence can commit.
+                    retire_previous(outcome.acceptance.acceptance_id)
+                else:
                     _after_nonacceptance(terminal, language, request.mode, outcome)
     if outcome is not None and outcome.status == "accepted":
         # Finish terminal I/O before persisting new evidence.
@@ -379,8 +413,8 @@ def preflight(
     if verified is not None:
         return InfrastructureProjection(model, ProjectedAcceptance.from_verified(verified))
     print("firedash: AGPL-only selected; no supplementary EULA acceptance established by this run")
-    if model != previous.operating_model or changed_operator:
-        return InfrastructureProjection(model, None if changed_operator else previous.acceptance)
+    if not retired and model != previous.operating_model:
+        return InfrastructureProjection(model, previous.acceptance)
     return None
 
 
@@ -411,9 +445,16 @@ def main(args: list[str]) -> int:
                 request, state, Path(__file__).resolve().parents[2] / "legal", Path(etc), software
             )
             if projection is not None and staged:
+                path = Path(staged)
                 try:
-                    with Path(staged).open("xb") as stream:
-                        stream.write(projection.encode())
+                    stream = path.open("xb")
+                    try:
+                        with stream:
+                            stream.write(projection.encode())
+                    except OSError:
+                        with suppress(OSError):
+                            path.unlink()
+                        raise
                 except OSError:
                     print(
                         "firedash warning: could not stage infrastructure legal status",

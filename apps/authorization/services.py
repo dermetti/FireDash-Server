@@ -468,7 +468,8 @@ def change_own_department(
             or current_infrastructure_status().applicable_acceptance_id != acceptance_id
         ):
             raise ValidationError(
-                "The applicable infrastructure acceptance changed. Review it again."
+                "The applicable infrastructure acceptance changed. Review it again.",
+                code="infrastructure_acceptance_changed",
             )
         if association.confirmed_acceptance_id == acceptance_id:
             return

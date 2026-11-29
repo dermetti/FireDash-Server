@@ -195,7 +195,7 @@ def read_projection(directory: Path = STATUS_DIRECTORY) -> InfrastructureProject
 def publish_projection(
     projection: InfrastructureProjection, directory: Path = STATUS_DIRECTORY
 ) -> None:
-    """Called by the root installer under its lock after release activation."""
+    """Replace status under the root installer lock; affirmative publication follows activation."""
     uid, gid = _owner()
     require(os.geteuid() == uid, "Infrastructure status publication requires root")
     raw = projection.encode()
@@ -205,7 +205,7 @@ def publish_projection(
         # An interrupted publication must not keep that earlier scope current.
         try:
             earlier = _read_at(parent, (uid, gid)).acceptance
-        except (OSError, EULAError):
+        except (FileNotFoundError, EULAError):
             earlier = None
         if earlier is not None and (
             projection.acceptance is None

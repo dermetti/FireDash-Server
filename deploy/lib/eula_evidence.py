@@ -9,6 +9,7 @@ import os
 import re
 import unicodedata
 import uuid
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -562,7 +563,14 @@ class EvidenceStore:
                 )
             return stored
 
-    def repair_current(self, legal_dir: Path, organization: str, acceptance_id: str) -> None:
+    def repair_current(
+        self,
+        legal_dir: Path,
+        organization: str,
+        acceptance_id: str,
+        *,
+        before_reference_update: Callable[[str], None] | None = None,
+    ) -> None:
         """Explicitly restore the reference and repair any incomplete audit tail."""
         acceptance_id = _uuid(acceptance_id)
         organization = _identity(organization)
@@ -573,6 +581,8 @@ class EvidenceStore:
                 stored = self._applicable(files, legal_dir, organization, acceptance_id)
                 if stored is None:
                     raise EULAError("Explicitly selected EULA acceptance is not applicable")
+                if before_reference_update is not None:
+                    before_reference_update(stored.acceptance_id)
                 os.fsync(files.acceptances)
                 files.update_reference(_reference(stored))
                 _audit(

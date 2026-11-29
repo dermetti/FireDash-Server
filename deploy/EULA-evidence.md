@@ -259,8 +259,26 @@ lock and publishes it after activation, before starting the application socket.
 `0640`. The parent path is checked for root ownership, unsafe write access and
 symlinks. The installer publishes the file by atomic rename. Application
 startup and recovery proceed if publication fails or status is unavailable.
-When replacing an earlier affirmative scope, the installer retires that
-projection first so a failed write can leave the status unavailable.
+
+Under the same lock, legal preflight retires a superseded projection as soon as
+the operator confirms a different actual organization, or before new manual
+acceptance evidence is persisted. When reusing a different UUID, preflight
+retires the old scope after verifying the replacement and, for explicit repair,
+before changing the evidence-store reference. Retirement unlinks the affirmative
+file and synchronizes its directory before writing a model-only projection.
+These steps happen independently of the temporary stage and release activation.
+If staging or deployment then fails, the old UUID cannot provide department
+coverage. A later interactive run can validate and publish the applicable
+acceptance again.
+
+If retirement fails or its durability cannot be confirmed, the installer
+reports the previous UUID and stops the supplementary path. If the filesystem
+rejects the unlink or directory sync, the previous projection may remain or
+reappear after a crash. Treat that status as unverified until the protected
+filesystem is repaired and retirement or replacement succeeds. If the model-only
+write fails after the unlink was synced, the status and operating-model
+declaration may be temporarily unavailable. Explicit AGPL-only and unattended
+maintenance remain available and do not publish acceptance from evidence.
 
 Schema version 1 contains the initial declared `operating_model`
 (`self_hosted`, `hosted` or null) and an optional `acceptance` object. The object
@@ -276,10 +294,10 @@ application and TLS backup selections remain separate from this path.
 
 The evidence store remains authoritative. The projection reports what the
 installer verified for the actual operator at the time. Explicit AGPL-only
-maintenance generally leaves prior evidence and its projection intact. If the
-operator confirms a different organization in the supplementary workflow and
-then independently chooses AGPL-only after a decline, the installer clears the
-previous projected acceptance and retains the historical evidence. After transfer
+maintenance leaves the existing projection intact when there is no confirmed
+change. An explicit operator change retires the earlier scope even if the
+operator later declines and independently chooses AGPL-only. Historical evidence
+remains available through the protected evidence store. After transfer
 or cloning, review the own-department association explicitly and validate or
 establish any intended acceptance through the installer. A database association
 does not grant access to the root-only evidence or transfer consent.
