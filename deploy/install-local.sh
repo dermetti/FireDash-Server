@@ -7,7 +7,7 @@
 set -Eeuo pipefail
 
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-ROOT=$(CDPATH= cd -- "$SELF_DIR/.." && pwd)
+ROOT=$(CDPATH= cd -- "$SELF_DIR/.." && pwd -P)
 
 # shellcheck source=lib/common.sh
 source "$SELF_DIR/lib/common.sh"
@@ -21,9 +21,6 @@ source "$SELF_DIR/lib/postgresql.sh"
 source "$SELF_DIR/lib/systemd.sh"
 # shellcheck source=lib/admin.sh
 source "$SELF_DIR/lib/admin.sh"
-
-FIREDASH_REPO_ROOT=${FIREDASH_REPO_ROOT:-$ROOT}
-export FIREDASH_REPO_ROOT
 
 FIREDASH_PHASE=startup
 FIREDASH_MAINTENANCE=0
@@ -47,6 +44,8 @@ trap on_error ERR
 # --- application-level CLI options (--ref is consumed by stage-0) ---
 WAIT=0
 TLS_ADOPTION_REQUESTED=0
+LEGAL_ARGS=()
+LEGAL_PREVIEW=0
 while (($#)); do
     case "$1" in
         --verbose|--quiet)
@@ -56,6 +55,10 @@ while (($#)); do
             export FIREDASH_OUTPUT_MODE=$requested_mode
             shift ;;
         --wait) WAIT=1; shift ;;
+        --eula-preview)
+            [[ $# -ge 2 && -n $2 && $2 != -* ]] || die "--eula-preview requires a directory"
+            LEGAL_ARGS+=("$1" "$2"); LEGAL_PREVIEW=1; shift 2 ;;
+        --eula-interactive|--eula-agpl-only) LEGAL_ARGS+=("$1"); shift ;;
         --base-url) (($# >= 2)) || die "--base-url requires a value"; FIREDASH_BASE_URL=$2; shift 2 ;;
         --base-url=*) FIREDASH_BASE_URL=${1#--base-url=}; shift ;;
         --tls-dns-backend) (($# >= 2)) || die "--tls-dns-backend requires a value"; FIREDASH_TLS_DNS_BACKEND=$2; shift 2 ;;
@@ -110,7 +113,50 @@ else
     fi
 fi
 
+FIREDASH_PHASE=legal-preflight
+FIREDASH_RESOLVED_SHA=${FIREDASH_RESOLVED_SHA:-}
+FIREDASH_REQUESTED_REF=${FIREDASH_REQUESTED_REF:-main}
+# Pre-E.7 stage-0 scripts knew only the resolved request's value. They can still
+# distinguish non-default refs, including pinned commits, during an update.
+if [[ ! ${FIREDASH_REF_EXPLICIT+x} ]]; then
+    FIREDASH_REF_EXPLICIT=0
+    [[ $FIREDASH_REQUESTED_REF == main ]] || FIREDASH_REF_EXPLICIT=1
+fi
+[[ $FIREDASH_RESOLVED_SHA =~ ^[0-9a-f]{40}$ && ${FIREDASH_REPO_ROOT:-} == "$ROOT" ]] \
+    || die "missing resolved release context (run via deploy/install.sh)"
+actual_sha=$(git -C "$ROOT" rev-parse --verify HEAD)
+[[ $actual_sha == "$FIREDASH_RESOLVED_SHA" && $(git -C "$ROOT" rev-parse --show-toplevel) == "$ROOT" ]] \
+    || die "installer checkout does not match the resolved release"
+untracked=$(git -C "$ROOT" ls-files --others -- deploy legal)
+git -C "$ROOT" diff --quiet --no-ext-diff HEAD -- deploy legal \
+    && [[ -z $untracked ]] \
+    || die "installer checkout has modified or untracked deployment or legal files"
+[[ -d $ROOT/legal && ! -L $ROOT/legal ]] || die "unsafe release legal directory"
+for legal_file in provider-manifest.json provider-signing.pub EULA.public.{de,en}.md SAFETY-NOTICE.{de,en}.md; do
+    [[ -f $ROOT/legal/$legal_file && ! -L $ROOT/legal/$legal_file ]] \
+        && git -C "$ROOT" cat-file blob "HEAD:legal/$legal_file" | cmp -s -- "$ROOT/legal/$legal_file" - \
+        || die "legal inputs do not match the resolved release"
+done
+export FIREDASH_REPO_ROOT=$ROOT
+
+legal_preflight() {
+    # Inherit the installer lock. Exclude ambient paths and site packages;
+    # only the resolved checkout and the standard library supply imports.
+    /usr/bin/python3 -I -B -S -c '
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+from deploy.lib.eula_installer import main
+raise SystemExit(main(sys.argv[1:]))
+' "$ROOT" "$@" "$FIREDASH_ETC" "$FIREDASH_RESOLVED_SHA" \
+        "$FIREDASH_REF_EXPLICIT" "$FIREDASH_REQUESTED_REF" "${LEGAL_ARGS[@]}"
+}
+if [[ $LEGAL_PREVIEW == 1 ]]; then
+    legal_preflight preview
+    exit 0
+fi
+
 # Validate protected configuration before reading it or changing installation state.
+FIREDASH_PHASE=configuration
 command -v python3 >/dev/null || die "python3 is required for configuration validation"
 python3 "$SELF_DIR/lib/configuration.py" check-files
 CONFIG_SOURCE=$(python3 "$SELF_DIR/lib/configuration.py" install-source)
@@ -123,7 +169,7 @@ if [[ -f $CONFIG_SOURCE ]]; then
             FIREDASH_OUTBOUND_MAIL_HTTPS_PROXY)
                 [[ ! ${FIREDASH_OUTBOUND_MAIL_HTTPS_PROXY+x} ]] && export "$k=$v"
                 ;;
-            FIREDASH_BASE_URL|FIREDASH_TLS_CERT_PATH|FIREDASH_TLS_KEY_PATH|FIREDASH_REQUESTED_REF|FIREDASH_TLS_MODE|FIREDASH_ACME_EMAIL|FIREDASH_ACME_AGREE_TOS|FIREDASH_TLS_WARNING_DAYS|FIREDASH_TLS_CERTBOT_PATH|FIREDASH_TLS_LINEAGE|FIREDASH_TLS_ADOPT_DNS01|FIREDASH_TLS_DNS_CREDENTIALS|FIREDASH_TLS_DNS_BACKEND|FIREDASH_TLS_DNS_PROVIDER|FIREDASH_TLS_DNS_AUTHENTICATOR|FIREDASH_TLS_DNS_PLUGIN_APPROVED|FIREDASH_TLS_DNS_PROPAGATION_SECONDS)
+            FIREDASH_BASE_URL|FIREDASH_TLS_CERT_PATH|FIREDASH_TLS_KEY_PATH|FIREDASH_TLS_MODE|FIREDASH_ACME_EMAIL|FIREDASH_ACME_AGREE_TOS|FIREDASH_TLS_WARNING_DAYS|FIREDASH_TLS_CERTBOT_PATH|FIREDASH_TLS_LINEAGE|FIREDASH_TLS_ADOPT_DNS01|FIREDASH_TLS_DNS_CREDENTIALS|FIREDASH_TLS_DNS_BACKEND|FIREDASH_TLS_DNS_PROVIDER|FIREDASH_TLS_DNS_AUTHENTICATOR|FIREDASH_TLS_DNS_PLUGIN_APPROVED|FIREDASH_TLS_DNS_PROPAGATION_SECONDS)
                 [[ -z ${!k:-} ]] && export "$k=$v"
                 ;;
         esac
@@ -140,6 +186,12 @@ fi
 FIREDASH_STATE=$(classify_state)
 export FIREDASH_STATE
 log "installation state: $FIREDASH_STATE"
+
+# Run directly: legal prompts use the controlling terminal and only sanitized
+# results go to ordinary output. No run_step output capture around this phase.
+FIREDASH_PHASE=legal-preflight
+legal_preflight "$FIREDASH_STATE"
+FIREDASH_PHASE=configuration
 
 # --- prompt only for still-missing required values, via /dev/tty ---
 prompt_for FIREDASH_BASE_URL "FireDash HTTPS base URL (e.g. https://firedash.example.org)"
@@ -232,10 +284,6 @@ FIREDASH_ACME_AGREE_TOS=${FIREDASH_ACME_AGREE_TOS:-no}
 FIREDASH_BASE_URL=$(normalize_base_url "$FIREDASH_BASE_URL")
 FIREDASH_HOST=$(hostname_from_url "$FIREDASH_BASE_URL")
 
-
-FIREDASH_RESOLVED_SHA=${FIREDASH_RESOLVED_SHA:-}
-[[ -n $FIREDASH_RESOLVED_SHA ]] || die "FIREDASH_RESOLVED_SHA is not set (run via deploy/install.sh)"
-FIREDASH_REQUESTED_REF=${FIREDASH_REQUESTED_REF:-main}
 FIREDASH_RELEASE=/srv/firedash/releases/$FIREDASH_RESOLVED_SHA
 
 export FIREDASH_BASE_URL FIREDASH_HOST FIREDASH_TLS_CERT_PATH FIREDASH_TLS_KEY_PATH

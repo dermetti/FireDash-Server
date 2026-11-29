@@ -48,7 +48,7 @@ class LegalModeRequest:
 
 
 def parse_legal_mode(args: Sequence[str]) -> LegalModeRequest:
-    """Parse only the legal-mode arguments, leaving installer parsing to E.7."""
+    """Parse only the legal-mode arguments extracted by the installer."""
     require(not isinstance(args, str), "Supply legal-mode arguments as a sequence of tokens")
     match tuple(args):
         case ():
@@ -81,7 +81,7 @@ def run_legal_mode(
 ) -> PreviewOutcome | AGPLOnlyOutcome | AcceptanceOutcome | None:
     """Run an explicit mode using the trusted release-local legal directory.
 
-    None defers an unspecified mode to future installer integration. Only the
+    None defers an unspecified mode to the installer. Only the
     interactive mode can return acceptance evidence, and failures propagate.
     """
     if request.mode is LegalMode.UNSPECIFIED:

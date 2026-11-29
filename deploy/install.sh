@@ -9,6 +9,7 @@ set -Eeuo pipefail
 
 REPO=https://github.com/dermetti/FireDash-Server.git
 REF=main
+REF_EXPLICIT=0
 PASSTHROUGH=()
 FIREDASH_OUTPUT_MODE=default
 
@@ -22,8 +23,11 @@ while (($#)); do
                 || die "--verbose and --quiet are mutually exclusive"
             FIREDASH_OUTPUT_MODE=$requested_mode
             PASSTHROUGH+=("$1"); shift ;;
-        --ref) (($# >= 2)) || die "--ref requires a value"; REF=$2; shift 2 ;;
-        --ref=*) REF=${1#--ref=}; shift ;;
+        --ref) (($# >= 2)) || die "--ref requires a value"; REF=$2; REF_EXPLICIT=1; shift 2 ;;
+        --ref=*) REF=${1#--ref=}; REF_EXPLICIT=1; shift ;;
+        --eula-preview)
+            [[ $# -ge 2 && -n $2 && $2 != -* ]] || die "--eula-preview requires a directory"
+            PASSTHROUGH+=("$1" "$2"); shift 2 ;;
         *) PASSTHROUGH+=("$1"); shift ;;
     esac
 done
@@ -54,6 +58,7 @@ cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+TMP=$(CDPATH= cd -- "$TMP" && pwd -P)
 
 if [[ $REF =~ ^[0-9a-f]{40}$ ]]; then
     git init -q "$TMP"
@@ -72,6 +77,7 @@ fi
 export FIREDASH_OUTPUT_MODE
 export FIREDASH_RESOLVED_SHA=$SHA
 export FIREDASH_REQUESTED_REF=$REF
+export FIREDASH_REF_EXPLICIT=$REF_EXPLICIT
 export FIREDASH_REPO_ROOT=$TMP
 
 [[ $FIREDASH_OUTPUT_MODE == verbose ]] && printf 'firedash: requested ref: %s\n' "$REF"

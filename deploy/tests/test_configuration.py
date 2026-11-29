@@ -449,6 +449,7 @@ def installer_harness(tmp_path, legacy, install):
     )
     write(etc / "install.conf", install)
     orchestrator = (ROOT / "deploy/install-local.sh").read_text()
+    orchestrator = orchestrator.replace("/usr/bin/python3 -I", "python3 -I")
     orchestrator = orchestrator.replace(
         "/run/lock/firedash-install.lock", (tmp_path / "lock").as_posix()
     )
@@ -468,6 +469,17 @@ def installer_harness(tmp_path, legacy, install):
     ):
         shutil.copyfile(ROOT / "deploy/lib" / filename, lib / filename)
     (deploy / "install-local.sh").write_text(orchestrator, newline="\n")
+    legal = checkout / "legal"
+    legal.mkdir()
+    for filename in (
+        "provider-manifest.json",
+        "provider-signing.pub",
+        "EULA.public.de.md",
+        "EULA.public.en.md",
+        "SAFETY-NOTICE.de.md",
+        "SAFETY-NOTICE.en.md",
+    ):
+        (legal / filename).write_text(f"Synthetic {filename}\n")
     common = (
         (ROOT / "deploy/lib/common.sh").read_text()
         + """
@@ -477,6 +489,17 @@ install_file_atomic() { cp "$1" "$2"; }
 flock() { :; }
 systemctl() { printf '%s\n' "$*" >> "$FIREDASH_ETC/systemctl-calls"; }
 curl() { :; }
+git() {
+    [[ $1 == -C && $2 == "$FIREDASH_REPO_ROOT" ]] || return 1
+    shift 2
+    case "$1 $2" in
+        'rev-parse --verify') printf '%s\\n' "${TEST_ACTUAL_SHA:-$FIREDASH_RESOLVED_SHA}" ;;
+        'rev-parse --show-toplevel') printf '%s\\n' "$FIREDASH_REPO_ROOT" ;;
+        'diff --quiet'|'ls-files --others') return 0 ;;
+        'cat-file blob') printf 'Synthetic %s\\n' "${3#HEAD:legal/}" ;;
+        *) return 1 ;;
+    esac
+}
 python3() { python "$TEST_CONFIG_DRIVER" "$@"; }
 export -f python3
 """
@@ -515,6 +538,19 @@ fi
     driver.write_text("""import importlib.util
 import os
 import sys
+from pathlib import Path
+if sys.argv[1] == "-I":
+    assert sys.argv[1:5] == ["-I", "-B", "-S", "-c"]
+    root, *args = sys.argv[6:]
+    sys.path.insert(0, os.environ["TEST_SOURCE_ROOT"])
+    from deploy.lib import eula_installer as installer
+    installer.__file__ = str(Path(root) / "deploy/lib/eula_installer.py")
+    installer._ensure_minisign = lambda: None
+    if args[0] == "preview":
+        def preview(request, legal_dir):
+            Path(request.preview_directory).mkdir()
+        installer.run_legal_mode = preview
+    sys.exit(installer.main(args))
 spec = importlib.util.spec_from_file_location(
     "configuration", os.environ["TEST_CONFIGURATION_MODULE"]
 )
@@ -548,6 +584,8 @@ c.main()
         FIREDASH_ETC=etc.as_posix(),
         TEST_CONFIG_DRIVER=driver.as_posix(),
         TEST_CONFIGURATION_MODULE=(ROOT / "deploy/lib/configuration.py").as_posix(),
+        TEST_SOURCE_ROOT=ROOT.as_posix(),
+        FIREDASH_REPO_ROOT=checkout.as_posix(),
         FIREDASH_RESOLVED_SHA="b" * 40,
         FIREDASH_REQUESTED_REF="main",
         MSYS2_ENV_CONV_EXCL=(
@@ -556,8 +594,9 @@ c.main()
         ),
     )
 
-    def run(mode="default", sha="b" * 40, extra_args=(), backup_failure=""):
+    def run(mode="default", sha="b" * 40, extra_args=(), backup_failure="", actual_sha=""):
         env["FIREDASH_RESOLVED_SHA"] = sha
+        env["TEST_ACTUAL_SHA"] = actual_sha
         env["TEST_BACKUP_FAILURE"] = backup_failure
         args = [] if mode == "default" else [f"--{mode}"]
         return subprocess.run(
@@ -565,6 +604,7 @@ c.main()
             env=env,
             capture_output=True,
             text=True,
+            start_new_session=True,
         )
 
     return run, etc, deploy
@@ -600,7 +640,9 @@ def test_orchestrator_completion_same_sha_convergence_and_failed_history(install
         assert secret not in result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("ref,mode", [(None, "quiet"), ("d" * 40, "verbose"), (None, "default")])
+@pytest.mark.parametrize(
+    "ref,mode", [(None, "quiet"), ("d" * 40, "verbose"), (None, "default"), ("main", "quiet")]
+)
 def test_bootstrap_resolves_main_or_exact_sha_and_passes_output_mode(tmp_path, ref, mode):
     bootstrap = (ROOT / "deploy/install.sh").read_text()
     start = bootstrap.index("[[ ${EUID:")
@@ -627,6 +669,8 @@ git() {
 #!/usr/bin/env bash
 printf 'child-mode:%s resolved:%s requested:%s\n' \
     "$FIREDASH_OUTPUT_MODE" "$FIREDASH_RESOLVED_SHA" "$FIREDASH_REQUESTED_REF"
+printf 'explicit:%s\n' "$FIREDASH_REF_EXPLICIT"
+printf 'arg:<%s>\n' "$@"
 CHILD
 }
 export -f command dpkg-query git
@@ -636,26 +680,108 @@ bash "$TEST_BOOTSTRAP" "$@"
         os.environ,
         TEST_BOOTSTRAP=script.as_posix(),
         TEST_GIT_TRACE=trace.as_posix(),
-        TEST_SHA=ref or "e" * 40,
+        TEST_SHA=ref if ref and len(ref) == 40 else "e" * 40,
         FIREDASH_REF="must-not-change-default-main",
     )
     args = [] if mode == "default" else [f"--{mode}"]
     if ref:
         args += ["--ref", ref]
+    preview = str(tmp_path / "bilingual preview")
+    args += ["--eula-preview", preview] if ref else ["--eula-agpl-only"]
     result = subprocess.run(
         [BASH, "-c", runner, "test", *args], env=env, capture_output=True, text=True
     )
     assert result.returncode == 0, result.stderr
     commands = trace.read_text()
-    if ref:
+    if ref and len(ref) == 40:
         assert "fetch -q --depth 1 origin " + ref in commands
     else:
         assert "clone -q --depth 1 --branch main" in commands
     assert (
         f"child-mode:{mode} resolved:{env['TEST_SHA']} requested:{ref or 'main'}" in result.stdout
     )
+    assert f"explicit:{int(ref is not None)}" in result.stdout
+    if ref:
+        assert f"arg:<--eula-preview>\narg:<{preview}>" in result.stdout
+    else:
+        assert "arg:<--eula-agpl-only>" in result.stdout
     if mode == "quiet":
         assert "firedash:" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ("--eula-preview",),
+        ("--eula-agpl-only", "--eula-agpl-only"),
+        ("--eula-agpl-only", "--eula-interactive"),
+        ("--eula-interactive", "--eula-accept-sha256", "a" * 64),
+    ],
+)
+def test_stage_one_rejects_invalid_legal_flags_before_pending_configuration(
+    installer_harness, flags
+):
+    run, etc, _ = installer_harness
+    result = run(extra_args=flags)
+    assert result.returncode != 0
+    assert "firedash error:" in result.stderr
+    assert not (etc / "install.conf.pending").exists()
+    assert not (etc / "tls-prepared").exists()
+
+
+def test_stage_one_preview_exits_under_lock_before_configuration(installer_harness):
+    run, etc, deploy = installer_harness
+    common = deploy / "lib/common.sh"
+    common.write_text(common.read_text().replace("flock() { :; }", ""), newline="\n")
+    driver = etc.parent / "driver.py"
+    driver.write_text(
+        driver.read_text().replace(
+            'if sys.argv[1] == "-I":',
+            """if sys.argv[1] != "-I":
+    raise RuntimeError("Preview unexpectedly accessed application configuration")
+if sys.argv[1] == "-I":
+    import fcntl
+    lock = Path(os.environ["FIREDASH_ETC"]).parent / "lock"
+    with lock.open() as independent:
+        try:
+            fcntl.flock(independent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass  # Stage 1 still holds the lock through fd 9.
+        else:
+            raise RuntimeError("Preview ran without the installer lock")""",
+        ),
+        newline="\n",
+    )
+    destination = etc.parent / "new preview"
+    result = run(extra_args=("--eula-preview", str(destination)))
+    assert result.returncode == 0, result.stderr
+    assert destination.is_dir()
+    assert not (etc / "install.conf.pending").exists()
+    assert not (etc / "eula").exists()
+
+
+def test_stage_one_binds_release_and_raw_legal_bytes(installer_harness):
+    run, etc, deploy = installer_harness
+    flags = ("--eula-agpl-only",)
+    wrong_head = run(extra_args=flags, actual_sha="0" * 40)
+    assert wrong_head.returncode != 0
+    assert "does not match the resolved release" in wrong_head.stderr
+    notice = deploy.parent / "legal/SAFETY-NOTICE.de.md"
+    notice.write_bytes(notice.read_bytes().replace(b"\n", b"\r\n"))
+    wrong_content = run(extra_args=flags)
+    assert wrong_content.returncode != 0
+    assert "legal inputs do not match" in wrong_content.stderr
+    assert not (etc / "install.conf.pending").exists()
+
+
+def test_stage_one_fresh_noninteractive_legal_gate_precedes_prompts(installer_harness):
+    run, etc, deploy = installer_harness
+    (deploy / "lib/state.sh").write_text("classify_state() { echo PRISTINE; }\n")
+    result = run("quiet", extra_args=("--acme-agree-tos",))
+    assert result.returncode != 0
+    assert "--eula-agpl-only" in result.stderr
+    assert not (etc / "install.conf.pending").exists()
+    assert not (etc / "tls-prepared").exists()
 
 
 @pytest.mark.parametrize(
@@ -1013,7 +1139,10 @@ def test_fresh_managed_tls_without_backup_configuration(installer_harness, tls_m
     run, etc, deploy = installer_harness
     (etc / "install.conf").unlink()
     (etc / "fire-backend.env").unlink()
-    (deploy / "lib/state.sh").write_text("classify_state() { echo FRESH; }\n")
+    (deploy / "lib/state.sh").write_text(
+        "classify_state() { if [[ -f $INSTALL_CONF ]]; then echo ESTABLISHED; "
+        "else echo PRISTINE; fi; }\n"
+    )
     (deploy / "lib/systemd.sh").write_text(
         'quiesce() { touch "$FIREDASH_ETC/quiesced"; }; '
         "activate_socket() { :; }; activate_timers() { :; }\n",
@@ -1027,6 +1156,7 @@ def test_fresh_managed_tls_without_backup_configuration(installer_harness, tls_m
     orchestrator.write_text(body[:start] + "    if false" + body[end:], newline="\n")
     install_lifecycle_verifier(deploy)
     args: tuple[str, ...] = (
+        "--eula-agpl-only",
         "--base-url",
         "https://firedash.test",
         "--tls-mode",

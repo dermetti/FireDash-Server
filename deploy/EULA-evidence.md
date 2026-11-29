@@ -6,9 +6,10 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # Local supplementary EULA evidence
 
-`deploy.lib.eula_evidence.EvidenceStore` is an isolated Python interface.
-The installer has no integration with it. The caller authenticates the software
-release, obtains a successful [manual outcome](EULA-acceptance.md) via
+`deploy.lib.eula_evidence.EvidenceStore` is the local persistence interface
+used by stage 1 under the installer lock. The installer binds its checkout and
+legal inputs to the release resolved by stage 0, obtains a successful
+[manual outcome](EULA-acceptance.md) via
 `verify_document_set()` → `assemble_agreement_set()` → `run_interactive_acceptance()`,
 then calls `store.persist(outcome, SoftwareRelease(resolved_commit_sha, requested_ref))`.
 Pass `requested_ref=None` when no ref was explicitly requested. The commit is
@@ -44,7 +45,8 @@ both exact complete agreements. Persistence uses the bytes retained by the
 verifier. It validates the declared metadata, timestamp, eligibility, exact
 hashes, reconstruction, both Annex A sections and both signatures before writing.
 
-The existing base directory defaults to `/etc/fire-backend`. A trusted caller
+The state base defaults to `/etc/fire-backend`. Persistence can establish a
+missing base as root:root 0750 under checked ancestors. A trusted caller
 can explicitly supply its validated `FIREDASH_ETC` base as a path. The store
 does not read an ambient environment override. The base and ancestors must be
 root-controlled; the base cannot be writable by anyone else. A root-owned
@@ -186,6 +188,20 @@ depending on which directory entries reached durable storage. Inspect using
 the store's validators and an authenticated release before taking action.
 There is no automatic sweep or deletion of historical evidence.
 
+The installer keeps the UUID from the manual result before calling `persist`.
+If a cleanup failure, an ordinary interruption or an incomplete result leaves
+publication uncertain, it reports the UUID, checks that the published evidence
+matches the manual result, then attempts repair under the original UUID. It
+continues only after persistence or repair has confirmed the bundle and
+auxiliary updates. If automatic repair fails, note the UUID. On a subsequent
+`--eula-interactive` run against the same legal inputs, enter the actual
+organization name, explicitly confirm it still operates this installation,
+then enter the previously reported UUID at the repair prompt. An explicit
+UUID that cannot be reconciled stops that run before a new acceptance is
+requested. After SIGKILL or power loss, an operator may need to inspect
+protected evidence to identify the UUID; review the historical bundle and
+trust context before collecting another acceptance.
+
 ## Audit and privacy
 
 `audit.log` is root-only JSON Lines. Each bounded line has a UTC `timestamp`,
@@ -211,8 +227,8 @@ a self-declared acceptance and uses the host clock. Local integrity checks and
 filesystem isolation resist unprivileged modification but do not provide
 independently trusted identity, time or protection from an administrator with
 unrestricted root access. Clones and transfers do not establish acceptance by
-a new organization. Future callers must confirm the actual operating
-organization independently of a copied reference.
+a new organization. The installer asks the operator for the exact
+organization and explicit confirmation before validating any reference.
 
 The operating organization is responsible for lawful retention, restricted
 access, appropriately protected backups and deletion when appropriate. Keep
@@ -225,9 +241,9 @@ collection tools need explicit exclusions or separate authorized handling with
 access controls appropriate to acceptance evidence. The general application
 restore targets an isolated restore directory and does not reconcile records.
 
-E.7 must supply authenticated release metadata and the exact organization,
-handle unavailable or inconsistent evidence without affecting emergency
-operations or recovery, route fresh acceptance only through the manual
-workflow, and expose partial persistence safely using the UUID. Installer
-integration, operational approval and later audit retention policy remain
-separate.
+The installer reports when maintenance proceeds without established current
+supplementary acceptance. The AGPL-only route leaves the current reference
+and historical evidence available for a later review. Local reuse, acceptance
+and reconciliation take place before application changes. They do not record
+installation completion, operational approval or independent verification of
+an operator's identity.

@@ -4,21 +4,57 @@ Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 -->
 
-# Isolated legal-mode selection and agreement preview
+# Installer legal modes and agreement preview
+
+Pass one of these options to `deploy/install.sh`. Stage 0 forwards the option
+to the resolved release. Stage 1 holds the installer lock while it checks the
+checkout and exact release-local legal inputs. Preview runs before protected
+configuration and host state checks. Installation legal selection follows
+those read-only checks and precedes configuration prompts, TLS, pending
+configuration, bootstrap, release construction and maintenance.
+
+| Installer argument | Behavior |
+|---|---|
+| `--eula-preview DIR` | Export a verified preview to a new absolute directory and exit |
+| `--eula-interactive` | Review and manually accept, or explicitly confirm the actual operator and validate applicable local evidence |
+| `--eula-agpl-only` | Display the approved local safety notices and proceed under the AGPL and applicable Section 7 terms |
+
+Without a mode, the installer uses the controlling terminal for a bilingual
+language and legal-mode selection. Enter selects German as the presentation
+language. Enter at the mode menu leaves the choice open. The installer displays
+the approved safety notice in the selected language before the menu.
+Quiet mode retains the safety information and legal interaction. An explicit
+AGPL-only run displays both approved notices and requires no legal terminal,
+Minisign, provider access or identity. The rest of installation uses the same
+application workflow in every mode.
+
+On a fresh or incomplete installation without a controlling terminal, supply
+`--eula-agpl-only` explicitly. An established installation without a terminal
+can update or recover with no explicit mode. The installer reports that current
+supplementary acceptance was not established and proceeds without provider
+access or new evidence. An explicit supplementary request that fails, is
+declined or is cancelled stops the installer. After a decline from the
+selection menu, an operator can choose AGPL-only separately in that menu.
+An operator can also rerun with `--eula-agpl-only`. Either way, historical
+evidence is preserved. That choice does not terminate any existing agreement.
+
+See [standard installation and updates](../docs/deployment.md#standard-installation-and-updates)
+for commands and [local evidence](EULA-evidence.md) for storage and repair.
+
+## Python interface
 
 `deploy.lib.eula_modes.parse_legal_mode(args)` takes a sequence containing only
 the legal-mode tokens and returns a frozen `LegalModeRequest`.
 
 | Tokens | Mode | Result from `run_legal_mode(request, legal_dir)` |
 |---|---|---|
-| Empty sequence | Unspecified | `None`, leaving resolution to future installer integration |
+| Empty sequence | Unspecified | `None`, leaving resolution to the installer |
 | `--eula-preview DIR` | Preview | `PreviewOutcome` containing the export directory |
 | `--eula-interactive` | Manual supplementary acceptance | `AcceptanceOutcome` with status `accepted`, `declined` or `cancelled` |
 | `--eula-agpl-only` | AGPL-only | `AGPLOnlyOutcome` containing the local German and English safety notice bytes |
 
-These are arguments for the isolated Python interface. `deploy/install.sh`
-does not accept them. The parser raises `EULAError` for conflicts, duplicates,
-missing arguments, invalid path syntax and unsupported arguments. Supply the
+The parser raises `EULAError` for conflicts, duplicates, missing arguments,
+invalid path syntax and unsupported arguments. Supply the
 preview directory as a separate absolute-path token. Hashes, authorization files,
 environment variables and generic confirmation flags cannot convey consent.
 
@@ -54,6 +90,7 @@ previewed. Only approved agreements that are already effective can be accepted.
 Unknown statuses and invalid documents fail verification or assembly.
 
 All three files use the [secure export rules](#explicit-document-export).
+Choose a preview destination outside FireDash installation and evidence state.
 A failure writing the JSON summary also removes the incomplete agreement export.
 
 ## AGPL-only mode
@@ -62,15 +99,14 @@ The isolated outcome makes both approved local [safety notices](../legal/README.
 available to the caller for presentation and retention. It requires only those
 local files, with no provider retrieval, Minisign execution, terminal, identity
 collection or supplementary acceptance evidence. The AGPL and applicable
-Section 7 terms govern the AGPL-only route. This interface makes no changes to
-software functionality, installation or upgrade behavior.
+Section 7 terms govern the AGPL-only route. Application functionality is identical.
 
 ## Manual interactive acceptance
 
 `deploy.lib.eula_acceptance.run_interactive_acceptance(agreements)` accepts the
 immutable `AssembledAgreementSet` returned by the existing verified assembly
-workflow. It does not retrieve documents, integrate with the installer or write
-acceptance records. Production interaction uses `/dev/tty`, never piped stdin.
+workflow. Installer preflight retrieves the verified documents before calling
+it. Production interaction uses `/dev/tty`, never piped stdin.
 Tests can inject `Terminal(reader, writer)` and an aware datetime clock callable.
 
 Eligibility reuses manifest schema validation and deterministic assembly to check
@@ -121,8 +157,7 @@ Identity and authority remain self-declared. There is no additional GDPR consent
 checkbox. At final confirmation, `K` (German) or `C` (English) permits correction
 and requires a new authority confirmation. EOF or Ctrl-C cancels. The workflow
 runs on the main thread, handles ordinary termination signals for export cleanup,
-and restores prior signal handlers. Decline leaves
-AGPL rights intact; the equally functional AGPL-only installer route is future work.
+and restores prior signal handlers. Decline leaves AGPL rights intact.
 
 An accepted `AcceptanceOutcome` has `status="accepted"` and an immutable
 `AcceptanceRecord` in `acceptance`. That record contains a UUID, all three declared
@@ -135,9 +170,10 @@ excluded from default representations. Do not explicitly log them or dump locals
 Declined and cancelled outcomes have no record, identity, acceptance timestamp or
 affirmative confirmations. Each successful call creates a separate record; no
 single-organization-per-installation assumption is made. Every new agreement-set
-identity requires fresh manual acceptance. The isolated [local evidence store](EULA-evidence.md)
-can persist this result with release metadata supplied by the
-trusted caller. The installer has no integration with the evidence store.
+identity requires fresh manual acceptance. The installer persists the
+successful outcome in the [local evidence store](EULA-evidence.md) with the
+resolved release commit and any explicitly supplied ref. Preview and AGPL-only
+selection leave historical acceptance and the current reference unchanged.
 
 ## Explicit document export
 

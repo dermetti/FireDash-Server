@@ -81,7 +81,7 @@ class _Files:
             with ExitStack() as stack:
                 flags = os.O_RDONLY | os.O_DIRECTORY
                 parent = stack.enter_context(_fd("/", flags))
-                for component in (*etc.parts[1:], None):
+                for index, component in enumerate((*etc.parts[1:], None)):
                     info = os.fstat(parent)
                     sticky = bool(info.st_mode & stat.S_ISVTX)
                     require(
@@ -90,10 +90,26 @@ class _Files:
                         "Unsafe ancestor of the EULA evidence store",
                     )
                     if component is not None:
-                        if not create and not _exists(parent, component):
-                            yield None
-                            return
-                        parent = stack.enter_context(_fd(component, flags, parent))
+                        base_component = index == len(etc.parts) - 2
+                        created = False
+                        if not _exists(parent, component):
+                            if not create:
+                                yield None
+                                return
+                            if base_component:
+                                # The installer lock protects creation of the state base.
+                                # Create only this leaf, underneath checked ancestors.
+                                try:
+                                    os.mkdir(component, 0o750, dir_fd=parent)
+                                    created = True
+                                except FileExistsError:
+                                    pass  # An independent store caller created it.
+                        child = stack.enter_context(_fd(component, flags, parent))
+                        if created:
+                            cls._set_new_permissions(child, owner, 0o750)
+                        if create and base_component:
+                            os.fsync(parent)
+                        parent = child
                 if not create and not _exists(parent, "eula"):
                     yield None
                     return

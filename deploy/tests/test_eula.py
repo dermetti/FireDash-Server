@@ -70,7 +70,8 @@ def release(tmp_path, monkeypatch):
     original_directory = e.tempfile.TemporaryDirectory
 
     def temporary_directory(**kwargs):
-        result = original_directory(dir=tmp_path, **kwargs)
+        kwargs.setdefault("dir", tmp_path)
+        result = original_directory(**kwargs)
         scratch.add(Path(result.name))
         return result
 

@@ -393,7 +393,7 @@ jobs:
           bash deploy/tests/test_nginx_etag.sh
           bash deploy/tests/test_nginx_body_size.sh
           TEST_POSTGRES_USER=firedash_test TEST_POSTGRES_PASSWORD=firedash_test_ci \
-            python -m pytest --ds=config.settings.test -p no:cacheprovider deploy/tests/test_configuration.py deploy/tests/test_tls.py deploy/tests/test_verify_systemd.py deploy/tests/test_pdf_sanitizer.py deploy/tests/test_eula.py deploy/tests/test_eula_assembly.py deploy/tests/test_eula_acceptance.py deploy/tests/test_eula_modes.py deploy/tests/test_eula_evidence.py -q
+            python -m pytest --ds=config.settings.test -p no:cacheprovider deploy/tests/test_configuration.py deploy/tests/test_tls.py deploy/tests/test_verify_systemd.py deploy/tests/test_pdf_sanitizer.py deploy/tests/test_eula.py deploy/tests/test_eula_assembly.py deploy/tests/test_eula_acceptance.py deploy/tests/test_eula_modes.py deploy/tests/test_eula_evidence.py deploy/tests/test_eula_installer.py -q
 
       - name: Run root-only signing-key rotation integration test
         # Preserve setup-python's dependency environment; exit 77 is a failure.
@@ -405,7 +405,8 @@ jobs:
 
       - name: Validate EULA evidence ownership as root
         run: |
-          sudo env PATH="$PATH" bash -eu -c '
+          sudo env PATH="$PATH" TEST_POSTGRES_USER=firedash_test \
+            TEST_POSTGRES_PASSWORD=firedash_test_ci bash -eu -c '
             scratch=$(mktemp -d)
             cleanup() { rm -rf -- "$scratch"; }
             trap cleanup EXIT

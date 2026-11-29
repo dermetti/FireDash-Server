@@ -2,7 +2,7 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
-"""Isolated interactive acceptance. No installer integration or acceptance storage.
+"""Interactive acceptance without direct installer or evidence-store dependencies.
 
 Production callers must supply assemble_agreement_set(verify_document_set(...)).
 Python dataclasses are an internal trust boundary, not cryptographic credentials.
@@ -500,11 +500,9 @@ def _review(
     terminal: Terminal,
     clock: Callable[[], datetime],
     started: datetime,
+    language: str | None,
 ) -> AcceptanceOutcome:
-    language = terminal.ask("Sprache: Enter = Deutsch; en = English; de = Deutsch")
-    while language not in ("", "de", "en"):
-        language = terminal.ask("Bitte de oder en wählen / Select de or en")
-    language = language or "de"
+    language = language or select_presentation_language(terminal)
     statements = {lang: annex_a_statement(agreements, lang) for lang in ("de", "en")}
     metadata = (
         f"Version: {agreements.agreement_version}; Revision: {agreements.agreement_revision}; "
@@ -583,10 +581,25 @@ def _review(
             terminal.show(_message("invalid", language))
 
 
+def select_presentation_language(terminal: Terminal) -> str:
+    prompt = "Sprache / Language: Enter = Deutsch; en = English; de = Deutsch"
+    while True:
+        try:
+            answer = terminal.ask(prompt)
+        except _TerminalInputError:
+            answer = None
+        if answer == "":
+            return "de"
+        if answer in ("de", "en"):
+            return answer
+        prompt = "Bitte de oder en wählen / Select de or en"
+
+
 def run_interactive_acceptance(
     agreements: AssembledAgreementSet,
     *,
     terminal: Terminal | None = None,
+    language: str | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> AcceptanceOutcome:
     """No stdin fallback, logging, network or acceptance-record writes.
@@ -595,15 +608,16 @@ def run_interactive_acceptance(
     timestamps or affirmative records. Invalid/unverifiable inputs raise EULAError.
     """
     started = _utc_now(clock)
+    require(language in (None, "de", "en"), "Unsupported EULA presentation language")
     validate_eligibility(agreements, started)
     # Both Annex A structures must be usable even if only one is presented.
-    for language in ("de", "en"):
-        annex_a_statement(agreements, language)
+    for annex_language in ("de", "en"):
+        annex_a_statement(agreements, annex_language)
     try:
         with interrupt_on_termination():
             if terminal is not None:
-                return _review(agreements, terminal, clock, started)
+                return _review(agreements, terminal, clock, started, language)
             with production_terminal() as tty:
-                return _review(agreements, tty, clock, started)
+                return _review(agreements, tty, clock, started, language)
     except (EOFError, KeyboardInterrupt, UnicodeError, OSError):
         return AcceptanceOutcome("cancelled")
