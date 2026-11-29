@@ -206,22 +206,57 @@ class _ExportCleanupError(EULAError):
     """Cleanup could not complete; the operator must inspect the selected destination."""
 
 
-def export_agreements(agreements: AssembledAgreementSet, destination: str) -> None:
+def export_agreements(
+    agreements: AssembledAgreementSet, destination: str, *, include_digest_summary: bool = False
+) -> None:
     """Create a NEW private directory, never overwrite or follow destination links.
 
     Requires Unix dir_fd/O_NOFOLLOW semantics; fail closed on other platforms.
     On ordinary failure/interruption remove only files created in our owned dir.
     This explicit document export is not a persistent acceptance record.
+    Preview includes a digest summary in the same export and handles termination
+    signals without requiring a terminal.
     """
     require(
         type(agreements) is AssembledAgreementSet
         and assemble_agreement_set(agreements.provenance) == agreements,
         "Export requires consistent verified assembled agreements",
     )
+    files = [("EULA.de.md", agreements.german.content), ("EULA.en.md", agreements.english.content)]
+    if not include_digest_summary:
+        _export_files(destination, files)
+        return
+
+    summary = {
+        "schema_version": 1,
+        "agreement_version": agreements.agreement_version,
+        "agreement_revision": agreements.agreement_revision,
+        "provider_revision": agreements.provider_revision,
+        "effective_date": agreements.effective_date,
+        "status": agreements.provenance.manifest.status,
+        "authoritative_language": agreements.authoritative_language,
+        "assembled_sha256": {"de": agreements.german.sha256, "en": agreements.english.sha256},
+        "agreement_set_sha256": agreements.agreement_set_sha256,
+    }
+    files.append(("EULA-digests.json", (json.dumps(summary, indent=2) + "\n").encode("utf-8")))
+    try:
+        with _interaction_signals():
+            _export_files(destination, files)
+    except KeyboardInterrupt:
+        raise EULAError("Agreement preview interrupted") from None
+
+
+def export_destination(destination: str) -> Path:
+    """Validate the path syntax before starting verification or touching the destination."""
     _safe(destination)
     path = Path(destination)
     require(path.is_absolute() and ".." not in path.parts, "Select a new absolute directory path")
     require(path.anchor != "//", "Select a local absolute directory without a double-slash root")
+    return path
+
+
+def _export_files(destination: str, files: list[tuple[str, bytes]]) -> None:
+    path = export_destination(destination)
     source = Path(__file__).resolve().parents[2]
     require(path != source and source not in path.parents, "Export outside the source repository")
     require(
@@ -252,16 +287,13 @@ def export_agreements(agreements: AssembledAgreementSet, destination: str) -> No
         created = True
         owned = os.open(path.name, directory_flags, dir_fd=parent)
         require(stat.S_IMODE(os.fstat(owned).st_mode) == 0o700, "Export directory is not private")
-        for name, agreement in (
-            ("EULA.de.md", agreements.german),
-            ("EULA.en.md", agreements.english),
-        ):
+        for name, content in files:
             descriptor = os.open(
                 name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o600, dir_fd=owned
             )
             written.append(name)
             with os.fdopen(descriptor, "wb") as stream:
-                stream.write(agreement.content)
+                stream.write(content)
                 stream.flush()
                 os.fsync(stream.fileno())
         success = True
@@ -317,7 +349,7 @@ class _TerminalInputError(EULAError):
 def _interaction_signals() -> Iterator[None]:
     require(
         threading.current_thread() is threading.main_thread(),
-        "Interactive acceptance must run on the main thread for interruption-safe export cleanup",
+        "Agreement interaction must run on the main thread for interruption-safe export cleanup",
     )
     previous = {}
 

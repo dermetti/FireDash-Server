@@ -6,7 +6,6 @@
 
 import base64
 import copy
-import importlib.util
 import json
 import os
 import shutil
@@ -14,7 +13,6 @@ import signal
 import ssl
 import stat
 import subprocess
-import sys
 import threading
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime, timedelta
@@ -24,12 +22,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from deploy.lib import eula as e
+
 ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location("deployment_eula", ROOT / "deploy/lib/eula.py")
-assert spec is not None and spec.loader is not None
-e = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = e
-spec.loader.exec_module(e)
 
 
 class OfflineTransport:
@@ -137,10 +132,12 @@ def test_verified_representations_hide_document_bytes(representation):
     assert document.provider == contents[1]
     assert document.signature == contents[2]
     assert document_set.documents == (document,)
-    with pytest.raises(FrozenInstanceError):
-        document.provider = b"changed"
-    with pytest.raises(FrozenInstanceError):
-        document_set.documents = ()
+    for target, field, value in (
+        (document, "provider", b"changed"),
+        (document_set, "documents", ()),
+    ):
+        with pytest.raises(FrozenInstanceError):
+            setattr(target, field, value)
 
 
 def test_verified_result_flows_into_bilingual_assembly(release):
@@ -284,7 +281,7 @@ def test_malformed_manifests_and_duplicate_keys(payload):
         ("effective_date", "2026-02-30"),
         ("effective_date", "20261125"),
         ("effective_date", None),
-        ("status", "draft"),
+        ("status", "unreviewed"),
         ("status", True),
         ("authoritative_language", "en"),
         ("key_id", "untrusted comment"),

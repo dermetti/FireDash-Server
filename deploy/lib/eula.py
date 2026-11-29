@@ -352,7 +352,9 @@ def parse_manifest(content: bytes) -> Manifest:
         date.fromisoformat(effective)
     except ValueError:
         raise EULAError("Invalid manifest: effective date is not a calendar date") from None
-    require(data["status"] == "approved", "Invalid manifest: unsupported document status")
+    require(
+        data["status"] in ("approved", "draft"), "Invalid manifest: unsupported document status"
+    )
     require(
         data["authoritative_language"] == "de",
         "Invalid manifest: authoritative language must be German",
@@ -388,7 +390,8 @@ def parse_manifest(content: bytes) -> Manifest:
     return Manifest(**{**data, "languages": tuple(records)})
 
 
-def _read_release_file(path, limit):
+def read_release_file(path: Path, limit: int) -> bytes:
+    """Read a bounded regular file from a trusted release without following its final symlink."""
     try:
         require(not path.is_symlink(), "Trusted release inputs must not be symlinks")
         fd = os.open(
@@ -626,13 +629,13 @@ def verify_document_set(
     """
     legal_dir = Path(legal_dir)
     require(not legal_dir.is_symlink(), "Trusted legal directory must not be a symlink")
-    raw_manifest = _read_release_file(legal_dir / "provider-manifest.json", 16384)
+    raw_manifest = read_release_file(legal_dir / "provider-manifest.json", 16384)
     manifest = parse_manifest(raw_manifest)
-    key = _read_release_file(legal_dir / "provider-signing.pub", 1024)
+    key = read_release_file(legal_dir / "provider-signing.pub", 1024)
     _public_key(key, manifest.key_id)
     templates = {}
     for record in manifest.languages:
-        template = _read_release_file(legal_dir / record.template, 256 * 1024)
+        template = read_release_file(legal_dir / record.template, 256 * 1024)
         require(
             sha256(template) == record.template_sha256,
             f"Public template integrity failure ({record.language}); restore the trusted release",
