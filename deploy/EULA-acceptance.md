@@ -135,10 +135,9 @@ excluded from default representations. Do not explicitly log them or dump locals
 Declined and cancelled outcomes have no record, identity, acceptance timestamp or
 affirmative confirmations. Each successful call creates a separate record; no
 single-organization-per-installation assumption is made. Every new agreement-set
-identity requires fresh manual acceptance. A future protected
-recorder can associate this result with an explicitly requested software ref and
-resolved release commit SHA. This stage neither invents that metadata nor stores
-records, audit logs, customer acceptance or runtime licensing restrictions.
+identity requires fresh manual acceptance. The isolated [local evidence store](EULA-evidence.md)
+can persist this result with release metadata supplied by the
+trusted caller. The installer has no integration with the evidence store.
 
 ## Explicit document export
 

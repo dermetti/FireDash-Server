@@ -6,8 +6,8 @@
 
 Production callers must supply assemble_agreement_set(verify_document_set(...)).
 Python dataclasses are an internal trust boundary, not cryptographic credentials.
-An accepted result retains the exact agreements/provenance for a future recorder;
-software ref and resolved commit must be associated by that recorder, not inferred.
+An accepted result retains the exact agreements and provenance for the isolated
+evidence store. Release metadata comes from the trusted caller.
 """
 
 import contextlib
@@ -240,7 +240,7 @@ def export_agreements(
     }
     files.append(("EULA-digests.json", (json.dumps(summary, indent=2) + "\n").encode("utf-8")))
     try:
-        with _interaction_signals():
+        with interrupt_on_termination():
             _export_files(destination, files)
     except KeyboardInterrupt:
         raise EULAError("Agreement preview interrupted") from None
@@ -346,10 +346,10 @@ class _TerminalInputError(EULAError):
 
 
 @contextlib.contextmanager
-def _interaction_signals() -> Iterator[None]:
+def interrupt_on_termination() -> Iterator[None]:
     require(
         threading.current_thread() is threading.main_thread(),
-        "Agreement interaction must run on the main thread for interruption-safe export cleanup",
+        "EULA operations must run on the main thread for interruption-safe cleanup",
     )
     previous = {}
 
@@ -600,7 +600,7 @@ def run_interactive_acceptance(
     for language in ("de", "en"):
         annex_a_statement(agreements, language)
     try:
-        with _interaction_signals():
+        with interrupt_on_termination():
             if terminal is not None:
                 return _review(agreements, terminal, clock, started)
             with production_terminal() as tty:

@@ -184,6 +184,10 @@ def test_both_languages_are_verified_and_return_original_immutable_bytes(release
         assert document.signature == release.transport.payloads[record.signature_url]
     assert result.manifest_sha256 == e.sha256(before["provider-manifest.json"])
     assert result.public_key_sha256 == e.sha256(release.key)
+    assert result.manifest_bytes == before["provider-manifest.json"]
+    assert result.public_key_bytes == before["provider-signing.pub"]
+    assert repr(result.manifest_bytes) not in repr(result)
+    assert repr(result.public_key_bytes) not in repr(result)
     with pytest.raises(FrozenInstanceError):
         result.manifest.agreement_revision = 999
     assert {path.name: path.read_bytes() for path in release.legal.iterdir()} == before
@@ -854,10 +858,10 @@ def test_real_minisign_with_independently_generated_temporary_keys(tmp_path, mon
     monkeypatch.setattr(e.tempfile, "TemporaryDirectory", temporary_directory)
     if change == "none":
         result = e.verify_document_set(
-            legal, transport=OfflineTransport(payloads), minisign=MINISIGN
+            legal, transport=OfflineTransport(payloads), minisign=executable
         )
         assert [document.language for document in result.documents] == ["de", "en"]
     else:
         with pytest.raises(e.EULAError, match="signature|SHA-256"):
-            e.verify_document_set(legal, transport=OfflineTransport(payloads), minisign=MINISIGN)
+            e.verify_document_set(legal, transport=OfflineTransport(payloads), minisign=executable)
     assert paths and all(not path.exists() for path in paths)

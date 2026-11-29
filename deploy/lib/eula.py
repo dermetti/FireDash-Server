@@ -26,6 +26,7 @@ import subprocess  # nosec B404
 import tempfile
 import threading
 import unicodedata
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -36,6 +37,10 @@ VERSION = r"[0-9]{1,6}(?:\.[0-9]{1,6}){1,2}(?:-(?:alpha|beta|rc)(?:\.[0-9]{1,6})
 LANGUAGES = ("de", "en")
 DOCUMENT_LIMIT = 64 * 1024
 SIGNATURE_LIMIT = 8 * 1024
+MANIFEST_LIMIT = 16 * 1024
+PUBLIC_KEY_LIMIT = 1024
+TEMPLATE_LIMIT = 256 * 1024
+MINISIGN = Path("/usr/bin/minisign")
 CONNECT_TIMEOUT = 10
 REQUEST_TIMEOUT = 30
 ATTEMPTS = 2
@@ -43,6 +48,10 @@ ATTEMPTS = 2
 
 class EULAError(ValueError):
     """Safe, actionable diagnostic; never includes remote content or raw stderr."""
+
+
+class InvalidSignatureError(EULAError):
+    """Minisign ran but rejected a detached signature."""
 
 
 def require(condition, message):
@@ -87,6 +96,8 @@ class VerifiedDocumentSet:
     manifest_sha256: str
     public_key_sha256: str
     documents: tuple[VerifiedDocument, ...] = field(repr=False)
+    manifest_bytes: bytes = field(default=b"", repr=False)
+    public_key_bytes: bytes = field(default=b"", repr=False)
 
 
 @dataclass(frozen=True)
@@ -262,7 +273,7 @@ class Transport(Protocol):
     def fetch(self, url: str, limit: int) -> bytes: ...
 
 
-def sha256(content):
+def sha256(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
@@ -309,7 +320,7 @@ def parse_manifest(content: bytes) -> Manifest:
     This validates syntax and supported status, not contractual eligibility or
     whether the effective date has arrived. No remote manifest is ever consulted.
     """
-    require(len(content) <= 16384, "Invalid manifest: exceeds size limit")
+    require(len(content) <= MANIFEST_LIMIT, "Invalid manifest: exceeds size limit")
     try:
         data = json.loads(
             content.decode("utf-8"), object_pairs_hook=_object, parse_constant=_constant
@@ -411,7 +422,7 @@ def read_release_file(path: Path, limit: int) -> bytes:
         ) from None
 
 
-def _public_key(content, key_id):
+def validate_public_key(content: bytes, key_id: str) -> None:
     try:
         lines = content.decode("ascii").splitlines()
         require(
@@ -617,35 +628,31 @@ def _scratch_file(directory, content):
     return Path(filename)
 
 
-def verify_document_set(
-    legal_dir: Path, *, transport: Transport | None = None, minisign=Path("/usr/bin/minisign")
-) -> VerifiedDocumentSet:
-    """Return both verified languages or raise EULAError, never a partial result.
-
-    legal_dir is part of the caller's trusted software release, not a downloaded
-    bundle or user-selected manifest. Returned bytes are original and immutable.
-    SIGTERM/SIGHUP handlers are restored on exit; SIGINT also unwinds cleanup.
-    No service, database, persistent cache or installation state is touched.
-    """
+def read_release_inputs(legal_dir: Path) -> tuple[Manifest, bytes, bytes, dict[str, bytes]]:
+    """Load local inputs from a caller-authenticated release, without network access."""
     legal_dir = Path(legal_dir)
     require(not legal_dir.is_symlink(), "Trusted legal directory must not be a symlink")
-    raw_manifest = read_release_file(legal_dir / "provider-manifest.json", 16384)
+    raw_manifest = read_release_file(legal_dir / "provider-manifest.json", MANIFEST_LIMIT)
     manifest = parse_manifest(raw_manifest)
-    key = read_release_file(legal_dir / "provider-signing.pub", 1024)
-    _public_key(key, manifest.key_id)
+    key = read_release_file(legal_dir / "provider-signing.pub", PUBLIC_KEY_LIMIT)
+    validate_public_key(key, manifest.key_id)
     templates = {}
     for record in manifest.languages:
-        template = read_release_file(legal_dir / record.template, 256 * 1024)
+        template = read_release_file(legal_dir / record.template, TEMPLATE_LIMIT)
         require(
             sha256(template) == record.template_sha256,
             f"Public template integrity failure ({record.language}); restore the trusted release",
         )
         _text(template, f"Public template ({record.language})")
         templates[record.language] = template
+    return manifest, raw_manifest, key, templates
 
-    documents = []
+
+@contextlib.contextmanager
+def _signature_verifier(
+    key: bytes, minisign: str | Path
+) -> Iterator[Callable[[VerifiedDocument], None]]:
     with _termination_cleanup(), tempfile.TemporaryDirectory(prefix="firedash-eula-") as directory:
-        # TemporaryDirectory/mkstemp use 0700/0600 on POSIX, independent of umask.
         if os.name == "posix":
             os.chmod(directory, 0o700)
         public_key = _scratch_file(directory, key)
@@ -654,20 +661,10 @@ def verify_document_set(
             dependency.returncode == 0,
             "Cannot identify Minisign; install the Debian minisign package",
         )
-        client = transport if transport is not None else CurlTransport()
-        for record in manifest.languages:
-            provider = client.fetch(record.provider_url, DOCUMENT_LIMIT)
-            signature = client.fetch(record.signature_url, SIGNATURE_LIMIT)
-            require(
-                type(provider) is bytes and 0 < len(provider) <= DOCUMENT_LIMIT,
-                f"Provider document ({record.language}) missing or oversized",
-            )
-            require(
-                type(signature) is bytes and 0 < len(signature) <= SIGNATURE_LIMIT,
-                f"Detached signature ({record.language}) missing or oversized",
-            )
-            document_path = _scratch_file(directory, provider)
-            signature_path = _scratch_file(directory, signature)
+
+        def verify(document: VerifiedDocument) -> None:
+            document_path = _scratch_file(directory, document.provider)
+            signature_path = _scratch_file(directory, document.signature)
             result = _run(
                 [
                     str(minisign),
@@ -682,18 +679,70 @@ def verify_document_set(
                 ],
                 timeout=15,
             )
+            if result.returncode != 0:
+                raise InvalidSignatureError(
+                    f"Invalid signature ({document.language}); "
+                    "check detached signature, language and release public key"
+                )
+
+        yield verify
+
+
+def verify_retained_signatures(source: VerifiedDocumentSet, trusted_key: bytes) -> None:
+    """Verify both bounded retained signatures using the caller's trusted key."""
+    validate_public_key(trusted_key, source.manifest.key_id)
+    require(
+        tuple(item.language for item in source.documents) == LANGUAGES
+        and all(
+            type(item.provider) is bytes
+            and 0 < len(item.provider) <= DOCUMENT_LIMIT
+            and type(item.signature) is bytes
+            and 0 < len(item.signature) <= SIGNATURE_LIMIT
+            for item in source.documents
+        ),
+        "Incomplete or oversized EULA signature inputs",
+    )
+    with _signature_verifier(trusted_key, MINISIGN) as verify:
+        for document in source.documents:
+            verify(document)
+
+
+def verify_document_set(
+    legal_dir: Path, *, transport: Transport | None = None, minisign: str | Path = MINISIGN
+) -> VerifiedDocumentSet:
+    """Return both verified languages or raise EULAError, never a partial result.
+
+    legal_dir is part of the caller's trusted software release, not a downloaded
+    bundle or user-selected manifest. Returned bytes are original and immutable.
+    SIGTERM/SIGHUP handlers are restored on exit; SIGINT also unwinds cleanup.
+    No service, database, persistent cache or installation state is touched.
+    """
+    manifest, raw_manifest, key, templates = read_release_inputs(legal_dir)
+    documents = []
+    with _signature_verifier(key, minisign) as verify:
+        client = transport if transport is not None else CurlTransport()
+        for record in manifest.languages:
+            provider = client.fetch(record.provider_url, DOCUMENT_LIMIT)
+            signature = client.fetch(record.signature_url, SIGNATURE_LIMIT)
             require(
-                result.returncode == 0,
-                f"Invalid signature ({record.language}); "
-                "check detached signature, language and release public key",
+                type(provider) is bytes and 0 < len(provider) <= DOCUMENT_LIMIT,
+                f"Provider document ({record.language}) missing or oversized",
             )
+            require(
+                type(signature) is bytes and 0 < len(signature) <= SIGNATURE_LIMIT,
+                f"Detached signature ({record.language}) missing or oversized",
+            )
+            document = VerifiedDocument(
+                record.language, templates[record.language], provider, signature
+            )
+            verify(document)
             require(
                 sha256(provider) == record.provider_sha256,
                 f"Provider SHA-256 mismatch ({record.language}); "
                 "incorrect, modified or swapped language document",
             )
             _text(provider, f"Provider document ({record.language})")
-            documents.append(
-                VerifiedDocument(record.language, templates[record.language], provider, signature)
-            )
-    return VerifiedDocumentSet(manifest, sha256(raw_manifest), sha256(key), tuple(documents))
+            documents.append(document)
+    return VerifiedDocumentSet(
+        manifest, sha256(raw_manifest), sha256(key), tuple(documents), raw_manifest, key
+    )
