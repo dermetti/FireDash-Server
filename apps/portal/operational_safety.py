@@ -3,6 +3,7 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 from dataclasses import dataclass
+from typing import cast
 
 from django import forms
 from django.conf import settings
@@ -16,7 +17,6 @@ from apps.audit.models import AuditEvent
 from apps.audit.services import record_event
 from apps.authorization.models import StationAdminAssignment, SystemRole
 from apps.authorization.scopes import (
-    StationAdminContextError,
     effective_department_admin_memberships,
     station_admin_station,
 )
@@ -51,10 +51,7 @@ def safety_scope(user: User | AnonymousUser, *, lock: bool = False) -> SafetySco
     membership = memberships.first()
     if membership is not None:
         return SafetyScope(department=membership.department)
-    try:
-        station = station_admin_station(user)
-    except StationAdminContextError as error:
-        raise PermissionDenied("A single active station assignment is required.") from error
+    station = station_admin_station(user)
     if station is None:
         return None
     if lock and not (
@@ -71,6 +68,13 @@ def safety_scope(user: User | AnonymousUser, *, lock: bool = False) -> SafetySco
     ):
         return None
     return SafetyScope(department=station.department, station=station)
+
+
+def request_safety_scope(request: HttpRequest) -> SafetyScope | None:
+    key = "_firedash_safety_scope"
+    if key not in request.__dict__:
+        request.__dict__[key] = safety_scope(request.user)
+    return cast(SafetyScope | None, request.__dict__[key])
 
 
 def notice_bundle() -> tuple[dict[str, bytes], dict[str, str]] | None:
@@ -151,14 +155,21 @@ def acknowledgment_context(
     }
 
 
-def acknowledgment_status(actor: User | AnonymousUser, scope: SafetyScope) -> dict[str, object]:
+def acknowledgment_status(request: HttpRequest, scope: SafetyScope) -> dict[str, object]:
+    key = "_firedash_safety_status"
+    cached: tuple[SafetyScope, dict[str, object]] | None = request.__dict__.get(key)
+    if cached is not None and cached[0] == scope:
+        return cached[1].copy()
+    actor = request.user
     if not isinstance(actor, User):
         return {}
     bundle = notice_bundle()
     if bundle is None:
         return {}
     identity = bundle[1]
-    return {
+    status: dict[str, object] = {
         "safety_revision": identity["revision"],
         "safety_acknowledgment": current_acknowledgment(actor, scope, identity),
     }
+    request.__dict__[key] = (scope, status)
+    return status.copy()

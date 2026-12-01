@@ -37,7 +37,6 @@ from apps.authorization.scopes import (
     active_station_ids,
     effective_department_admin_memberships,
     is_system_admin,
-    station_admin_station,
 )
 from apps.authorization.services import (
     change_department_status,
@@ -105,6 +104,7 @@ from apps.portal.forms import (
     VehicleRescueGuidesWebUrlForm,
     quota_display_value,
 )
+from apps.portal.operational_safety import request_safety_scope
 from apps.portal.overview import attention_for_request, attention_total, operational_summary
 
 
@@ -233,9 +233,14 @@ def _build_nav_context(request):
     Department Administrator is always department-wide, and a Station
     Administrator is always bound to a single station.
     """
-    user = request.user
     path = request.path
-    if is_system_admin(user):
+    station_ambiguous = False
+    try:
+        scope = request_safety_scope(request)
+    except StationAdminContextError:
+        scope = None
+        station_ambiguous = True
+    if scope is not None and scope.department is None:
         attention = attention_for_request(request)
         sections: list[dict[str, object]] = [
             {"label": "Overview", "url": reverse("dashboard")},
@@ -265,9 +270,8 @@ def _build_nav_context(request):
             "nav_attention_total": attention_total(attention),
         }
 
-    department_ids = list(active_department_ids(user))
-    if department_ids:
-        department = Department.objects.get(pk=department_ids[0])
+    if scope is not None and scope.department is not None and scope.station is None:
+        department = scope.department
         sections = [
             {"label": "Overview", "url": reverse("dashboard")},
             {
@@ -324,12 +328,7 @@ def _build_nav_context(request):
 
     # Station Administrator (station-only). Resolve the single authorized
     # station; an inconsistent multi-station assignment fails safely.
-    station = None
-    station_ambiguous = False
-    try:
-        station = station_admin_station(user)
-    except StationAdminContextError:
-        station_ambiguous = True
+    station = scope.station if scope is not None else None
     if station is not None or station_ambiguous:
         sections = [{"label": "Overview", "url": reverse("dashboard")}]
         if station is not None:

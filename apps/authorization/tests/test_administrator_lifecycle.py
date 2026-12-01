@@ -199,11 +199,11 @@ def test_direct_station_grant_rejects_ineligible_targets_without_side_effects(
         )
     else:
         target = User.objects.create_user("unrelated@example.test", "Unrelated", "password")
+    client.force_login(actor)
     before = list(StationAdminAssignment.objects.values())
     audits = AuditEvent.objects.count()
     with pytest.raises(PermissionDenied):
         grant_station_admin(actor=actor, user=target, station=station)
-    client.force_login(actor)
     session = client.session
     session["recent_reauthentication_at"] = timezone.now().timestamp()
     session.save()

@@ -69,8 +69,8 @@ def test_exact_values_render_and_round_trip_without_data_changes(
         department=scope[3], department_files_bytes=quota_bytes, station_files_bytes=quota_bytes
     )
     library = Library.objects.create(department=scope[3], usage_bytes=123, source_revision=7)
-    before = (AuditEvent.objects.count(), PublicationJob.objects.count())
     client.force_login(scope[0])
+    before = (AuditEvent.objects.count(), PublicationJob.objects.count())
     response = client.get(settings_url(scope))
     values = controls(response)
     for prefix in ("department", "station"):

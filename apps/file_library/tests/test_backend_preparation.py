@@ -349,7 +349,9 @@ def test_department_publication_endpoint_coalesces_and_rejects_obsolete_form(
     assert library.source_revision == 0 and library.usage_bytes == 0
 
 
-def test_department_publication_endpoint_denies_other_roles_and_csrf(scope, client):
+def test_department_publication_endpoint_denies_other_roles_and_csrf(
+    scope, client, prepare_safety_acknowledgment
+):
     admin, station_admin, other, department, outside, station, _ = scope
     url = reverse("publications-department-files-publish", args=(department.id,))
     assert client.post(url).status_code == 302
@@ -358,6 +360,8 @@ def test_department_publication_endpoint_denies_other_roles_and_csrf(scope, clie
         _reauthenticate(client)
         assert client.post(url).status_code == 403
     SystemRole.objects.create(user=other)
+    assert client.post(url).url == reverse("portal-safety-acknowledgment")
+    prepare_safety_acknowledgment(other)
     assert client.post(url).status_code == 403
     client.force_login(admin)
     _reauthenticate(client)

@@ -93,7 +93,14 @@ def test_station_admin_multiple_assignments_fail_safely(client, station_admin_sc
     response = client.get(reverse("personnel-list", args=(department.id,)))
 
     assert response.status_code == 403
-    assert AuditEvent.objects.filter(action="authorization.station_admin_ambiguous_scope").exists()
+    assert (
+        AuditEvent.objects.filter(
+            action="authorization.station_admin_ambiguous_scope",
+            actor_user=station_admin,
+            department=department,
+        ).count()
+        == 1
+    )
 
 
 @pytest.mark.django_db

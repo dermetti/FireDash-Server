@@ -451,8 +451,8 @@ def test_actions_reject_missing_or_invalid_entries(client, scope, role, action):
     services.delete_entry(actor=actor, library_id=library.id, entry_id=deleted.id)
     library.refresh_from_db()
     revision = library.source_revision
-    events = AuditEvent.objects.count()
     client.force_login(actor)
+    events = AuditEvent.objects.count()
     for entry_id in (None, "invalid", "00000000-0000-0000-0000-000000000001", str(deleted.id)):
         data = {"name": "New name", "confirm": "yes", "destination": ""}
         if entry_id is not None:

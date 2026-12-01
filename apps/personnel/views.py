@@ -17,14 +17,13 @@ from django.urls import reverse
 from django.views.decorators.http import require_http_methods
 
 from apps.accounts.reauth import require_recent_reauthentication
-from apps.audit.services import record_event
 from apps.authorization.scopes import (
     StationAdminContextError,
     active_department_ids,
     active_station_ids,
     station_admin_station,
 )
-from apps.authorization.services import require_department_admin
+from apps.authorization.services import record_ambiguous_station_scope, require_department_admin
 from apps.ingestion.models import ImportBatch
 from apps.ingestion.services import ImportError, create_single_preview
 from apps.organizations.models import Department, Station
@@ -99,13 +98,7 @@ def _station_admin_station_or_403(request: HttpRequest, department: Department) 
     try:
         station = station_admin_station(request.user)
     except StationAdminContextError as error:
-        record_event(
-            action="authorization.station_admin_ambiguous_scope",
-            request=request,
-            actor_user=request.user,
-            department=department,
-            target_type="station_admin",
-        )
+        record_ambiguous_station_scope(request, department)
         raise PermissionDenied(str(error)) from error
     if station is None or station.department_id != department.id:
         raise PermissionDenied("Station administrator scope does not include this department.")

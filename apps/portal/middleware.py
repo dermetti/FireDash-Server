@@ -4,13 +4,15 @@
 
 """Safety acknowledgment and initial legal choice at web administration entry."""
 
+from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse
 from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils.cache import add_never_cache_headers
 
-from apps.authorization.scopes import active_department_ids
-from apps.organizations.models import DepartmentLegalDecision, Station, Vehicle
+from apps.authorization.scopes import StationAdminContextError, active_department_ids
+from apps.authorization.services import record_ambiguous_station_scope
+from apps.organizations.models import Department, DepartmentLegalDecision, Station, Vehicle
 from apps.portal import operational_safety
 
 ADMIN_MODULES = frozenset(
@@ -52,12 +54,18 @@ class InitialLegalChoiceMiddleware:
             "license_document",
         ):
             return None
-        scope = operational_safety.safety_scope(request.user)
+        try:
+            scope = operational_safety.request_safety_scope(request)
+        except StationAdminContextError as error:
+            department_id = view_kwargs.get("department_id")
+            department = (
+                Department.objects.filter(pk=department_id).first() if department_id else None
+            )
+            record_ambiguous_station_scope(request, department)
+            raise PermissionDenied(str(error)) from error
         if scope is not None:
-            bundle = operational_safety.notice_bundle()
-            if bundle is None or not operational_safety.current_acknowledgment(
-                request.user, scope, bundle[1]
-            ):
+            status = operational_safety.acknowledgment_status(request, scope)
+            if not status.get("safety_acknowledgment"):
                 return self._navigate(request, reverse("portal-safety-acknowledgment"))
         if legal_view or request.path.startswith("/system/"):
             return None

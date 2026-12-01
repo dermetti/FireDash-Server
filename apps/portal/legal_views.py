@@ -20,6 +20,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_http_methods
 
+from apps.authorization.scopes import StationAdminContextError
 from apps.authorization.services import require_system_admin
 from apps.organizations import legal_services as services
 from apps.organizations.legal import (
@@ -139,7 +140,7 @@ def department_legal(request: HttpRequest, department_id: UUID) -> HttpResponse:
             return redirect(destination)
         except EULAError as error:
             messages.error(request, str(error))
-    scope = operational_safety.safety_scope(request.user)
+    scope = operational_safety.request_safety_scope(request)
     status = services.get_department_status(request=request, department_id=department_id)
     infrastructure = _infrastructure_department_status(
         department, own_department_association(), current_infrastructure_status()
@@ -164,7 +165,7 @@ def department_legal(request: HttpRequest, department_id: UUID) -> HttpResponse:
             "history": Paginator(
                 services.acceptance_history(request=request, department_id=department_id), 20
             ).get_page(request.GET.get("page")),
-            **(operational_safety.acknowledgment_status(request.user, scope) if scope else {}),
+            **(operational_safety.acknowledgment_status(request, scope) if scope else {}),
         },
     )
 
@@ -298,9 +299,7 @@ def system_legal(request: HttpRequest) -> HttpResponse:
                 "hosted": "Hosted infrastructure",
             }.get(infrastructure.operating_model or "", "Not recorded"),
             "association": own_department_association(),
-            **operational_safety.acknowledgment_status(
-                request.user, operational_safety.SafetyScope()
-            ),
+            **operational_safety.acknowledgment_status(request, operational_safety.SafetyScope()),
         },
     )
 
@@ -346,7 +345,10 @@ def safety_acknowledgment(request: HttpRequest) -> HttpResponse:
 
 
 def _require_safety_scope(request: HttpRequest) -> operational_safety.SafetyScope:
-    scope = operational_safety.safety_scope(request.user)
+    try:
+        scope = operational_safety.request_safety_scope(request)
+    except StationAdminContextError as error:
+        raise PermissionDenied(str(error)) from error
     if scope is None:
         raise PermissionDenied("Active administration scope is required.")
     return scope

@@ -418,7 +418,9 @@ def test_additional_ingestion_failures(scope, pdf_pipeline, monkeypatch, setting
     assert not list(pdf_pipeline.rglob("*.pdf"))
 
 
-def test_station_operations_audit_scope_and_cross_station_rejection(scope, pdf_pipeline, client):
+def test_station_operations_audit_scope_and_cross_station_rejection(
+    scope, pdf_pipeline, client, prepare_safety_acknowledgment
+):
     actor, station = scope[1], scope[5]
     library = services.get_library(actor, station_id=station.id)
     client.force_login(actor)
@@ -462,6 +464,8 @@ def test_station_operations_audit_scope_and_cross_station_rejection(scope, pdf_p
         for event in events
     )
     StationAdminAssignment.objects.filter(user=actor).update(station=scope[6])
+    assert client.get(url).url == reverse("portal-safety-acknowledgment")
+    prepare_safety_acknowledgment(actor)
     assert client.get(url).status_code == client.get(doc_url).status_code == 403
 
 

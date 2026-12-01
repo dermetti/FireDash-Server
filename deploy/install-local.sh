@@ -161,6 +161,10 @@ if [[ $LEGAL_PREVIEW == 1 ]]; then
     legal_preflight preview
     exit 0
 fi
+if [[ $PREPARE_SAFETY == 1 ]]; then
+    legal_preflight prepare-safety
+    exit 0
+fi
 
 # Validate protected configuration before reading it or changing installation state.
 FIREDASH_PHASE=configuration
@@ -197,10 +201,6 @@ log "installation state: $FIREDASH_STATE"
 # Run directly: legal prompts use the controlling terminal and only sanitized
 # results go to ordinary output. No run_step output capture around this phase.
 FIREDASH_PHASE=legal-preflight
-if [[ $PREPARE_SAFETY == 1 ]]; then
-    legal_preflight "$FIREDASH_STATE"
-    exit 0
-fi
 if LEGAL_STATUS_STAGE=$(mktemp -d); then
     trap 'rm -rf -- "$LEGAL_STATUS_STAGE"' EXIT
 else

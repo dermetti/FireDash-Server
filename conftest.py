@@ -71,25 +71,18 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         remove_repository_test_scratch(base_path)
 
 
-@pytest.fixture(autouse=True)
-def onboarded_admin_test_sessions(request, monkeypatch):
-    """Direct test logins represent returning administrators by default."""
-    if request.node.get_closest_marker("safety_onboarding"):
-        return
-    from django.core.exceptions import PermissionDenied
-    from django.test import Client
-
+@pytest.fixture
+def prepare_safety_acknowledgment():
+    """Prepare persisted evidence for a returning test user in their current scope."""
     from apps.audit.services import record_event
+    from apps.authorization.scopes import StationAdminContextError
     from apps.portal import operational_safety
 
-    login = Client._login
-
-    def onboarded_login(client, user, backend=None):
-        login(client, user, backend)
+    def prepare(user):
         try:
             scope = operational_safety.safety_scope(user)
-        except PermissionDenied:
-            return  # Invalid role configuration has no scope to prepare.
+        except StationAdminContextError:
+            return
         bundle = operational_safety.notice_bundle() if scope is not None else None
         if scope is not None and bundle is not None:
             identity = bundle[1]
@@ -100,7 +93,24 @@ def onboarded_admin_test_sessions(request, monkeypatch):
                     department=scope.department,
                     station=scope.station,
                     target_type="safety_notice",
-                    metadata=identity,
+                    metadata={**identity},
                 )
 
-    monkeypatch.setattr(Client, "_login", onboarded_login)
+    return prepare
+
+
+@pytest.fixture(autouse=True)
+def onboarded_admin_test_sessions(request, monkeypatch):
+    """Direct test logins represent returning administrators by default."""
+    if request.node.get_closest_marker("safety_onboarding"):
+        return
+    from django.test import Client
+
+    prepare = request.getfixturevalue("prepare_safety_acknowledgment")
+    force_login = Client.force_login
+
+    def onboarded_login(client, user, backend=None):
+        prepare(user)
+        force_login(client, user, backend)
+
+    monkeypatch.setattr(Client, "force_login", onboarded_login)

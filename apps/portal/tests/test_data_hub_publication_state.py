@@ -270,9 +270,12 @@ def test_data_hub_counts_and_access_remain_department_scoped(data_hub_scope, cli
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("published", [False, True])
-def test_system_goods_state_and_read_only_department_card(data_hub_scope, client, published):
+def test_system_goods_state_and_read_only_department_card(
+    data_hub_scope, client, published, prepare_safety_acknowledgment
+):
     admin, department = data_hub_scope
     SystemRole.objects.create(user=admin)
+    prepare_safety_acknowledgment(admin)
     scope, _ = DatasetScopeState.objects.update_or_create(
         scope_type="SYSTEM",
         department=None,
@@ -298,10 +301,12 @@ def test_system_goods_state_and_read_only_department_card(data_hub_scope, client
         build_publication=candidate,
     )
     response = client.get(reverse("portal-system-data-hub"))
+    assert response.status_code == 200
     goods = next(m for m in response.context["modules"] if m["id"] == "dangerous_goods")
     assert goods["publication_version"] == (17 if published else None)
     assert goods["publication_state"] == ("Update scheduled" if published else None)
     response = client.get(reverse("portal-data-hub", args=(department.id,)))
+    assert response.status_code == 200
     inherited = next(
         m
         for m in response.context["inherited_system_configurations"]
@@ -312,12 +317,16 @@ def test_system_goods_state_and_read_only_department_card(data_hub_scope, client
 
 
 @pytest.mark.django_db
-def test_system_goods_current_publication_has_no_pending_update(data_hub_scope, client):
+def test_system_goods_current_publication_has_no_pending_update(
+    data_hub_scope, client, prepare_safety_acknowledgment
+):
     admin, department = data_hub_scope
     SystemRole.objects.create(user=admin)
+    prepare_safety_acknowledgment(admin)
     scope = DatasetScopeState.objects.get(scope_type="SYSTEM", dataset_type_code="dangerous_goods")
     _activate(department=None, scope=scope, version=7)
     response = client.get(reverse("portal-system-data-hub"))
+    assert response.status_code == 200
     goods = next(m for m in response.context["modules"] if m["id"] == "dangerous_goods")
     assert goods["publication_version"] == 7
     assert goods["publication_state"] == "Current"

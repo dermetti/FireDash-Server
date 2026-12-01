@@ -9,6 +9,7 @@ from uuid import UUID
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
+from django.http import HttpRequest
 from django.utils import timezone
 
 from apps.accounts.services import create_setup_token, permanently_deactivate_and_anonymize_user
@@ -38,6 +39,16 @@ from apps.tablets.versions import AppVersionError, parse_app_version
 def require_system_admin(actor) -> None:
     if not is_system_admin(actor):
         raise PermissionDenied("System administrator role is required.")
+
+
+def record_ambiguous_station_scope(request: HttpRequest, department: Department | None) -> None:
+    record_event(
+        action="authorization.station_admin_ambiguous_scope",
+        request=request,
+        actor_user=request.user,
+        department=department,
+        target_type="station_admin",
+    )
 
 
 @dataclass(frozen=True)

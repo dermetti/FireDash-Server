@@ -374,13 +374,14 @@ def preflight(
         run_legal_mode(request, legal_dir)
         print("firedash: verified bilingual EULA preview exported")
         return None
+    if prepare_safety:
+        _acknowledge_safety(etc, legal_dir, prepare=True)
+        return None
     require(
         state in ("PRISTINE", "BOOTSTRAP_INCOMPLETE", "ESTABLISHED"), "Unknown installation state"
     )
-    if prepare_safety or state != "ESTABLISHED":
-        _acknowledge_safety(etc, legal_dir, prepare=prepare_safety)
-    if prepare_safety:
-        return None
+    if state != "ESTABLISHED":
+        _acknowledge_safety(etc, legal_dir, prepare=False)
     notices: tuple[str, ...]
     try:
         notices = _safety_notices(legal_dir)
@@ -521,6 +522,9 @@ def main(args: list[str]) -> int:
     state, etc, sha, explicit, ref, staged, *legal_args = args
     try:
         prepare_safety = legal_args == [PREPARE_SAFETY]
+        require(
+            (state == "prepare-safety") == prepare_safety, "Invalid safety preparation invocation"
+        )
         request = parse_legal_mode([] if prepare_safety else legal_args)
         require(
             (state == "preview") == (request.mode is LegalMode.PREVIEW),

@@ -471,13 +471,26 @@ def installer_harness(tmp_path, legacy, install):
     (deploy / "install-local.sh").write_text(orchestrator, newline="\n")
     legal = checkout / "legal"
     legal.mkdir()
+    committed = tmp_path / "committed"
+    (committed / "legal").mkdir(parents=True)
+    for path in (
+        "LICENSE",
+        "legal/AGPL-ADDITIONAL-TERMS.de.md",
+        "legal/AGPL-ADDITIONAL-TERMS.en.md",
+        "legal/SAFETY-NOTICE.de.md",
+        "legal/SAFETY-NOTICE.en.md",
+    ):
+        content = subprocess.check_output(
+            ["git", "-c", f"safe.directory={ROOT.as_posix()}", "cat-file", "blob", f"HEAD:{path}"],
+            cwd=ROOT,
+        )
+        (checkout / path).write_bytes(content)
+        (committed / path).write_bytes(content)
     for filename in (
         "provider-manifest.json",
         "provider-signing.pub",
         "EULA.public.de.md",
         "EULA.public.en.md",
-        "SAFETY-NOTICE.de.md",
-        "SAFETY-NOTICE.en.md",
     ):
         (legal / filename).write_text(f"Synthetic {filename}\n")
     common = (
@@ -496,7 +509,13 @@ git() {
         'rev-parse --verify') printf '%s\\n' "${TEST_ACTUAL_SHA:-$FIREDASH_RESOLVED_SHA}" ;;
         'rev-parse --show-toplevel') printf '%s\\n' "$FIREDASH_REPO_ROOT" ;;
         'diff --quiet'|'ls-files --others') return 0 ;;
-        'cat-file blob') printf 'Synthetic %s\\n' "${3#HEAD:legal/}" ;;
+        'cat-file blob')
+            local path=${3#HEAD:}
+            if [[ -f $TEST_COMMITTED/$path ]]; then
+                cat -- "$TEST_COMMITTED/$path"
+            else
+                printf 'Synthetic %s\\n' "${path#legal/}"
+            fi ;;
         *) return 1 ;;
     esac
 }
@@ -554,6 +573,22 @@ if sys.argv[1] == "-I":
     from deploy.lib import eula_installer as installer
     installer.__file__ = str(Path(root) / "deploy/lib/eula_installer.py")
     installer._ensure_minisign = lambda: None
+    from deploy.lib import eula_evidence_fs
+    eula_evidence_fs._store_owner = lambda: eula_evidence_fs._Owner(
+        os.geteuid(), os.getegid(), frozenset({0, os.geteuid()})
+    )
+    if args[0] == "prepare-safety":
+        from contextlib import nullcontext
+        class AcknowledgingTerminal:
+            def show(self, text):
+                print(text)
+            def ask(self, prompt):
+                assert "Type ACKNOWLEDGE" in prompt
+                return "ACKNOWLEDGE"
+        def unexpected(*args):
+            raise RuntimeError("Safety preparation unexpectedly requested provider verification")
+        installer.production_terminal = lambda: nullcontext(AcknowledgingTerminal())
+        installer._ensure_minisign = unexpected
     if os.environ.get("TEST_STATUS_PUBLICATION_FAILURE") == "1":
         from deploy.lib.eula_status import InfrastructureProjection, OperatingModel
         def preflight(*_args):
@@ -602,6 +637,7 @@ c.main()
     env = dict(
         os.environ,
         FIREDASH_ETC=etc.as_posix(),
+        TEST_COMMITTED=committed.as_posix(),
         TEST_CONFIG_DRIVER=driver.as_posix(),
         TEST_CONFIGURATION_MODULE=(ROOT / "deploy/lib/configuration.py").as_posix(),
         TEST_SOURCE_ROOT=ROOT.as_posix(),
@@ -752,7 +788,8 @@ def test_stage_one_rejects_invalid_legal_flags_before_pending_configuration(
     assert not (etc / "tls-prepared").exists()
 
 
-def test_stage_one_preview_exits_under_lock_before_configuration(installer_harness):
+@pytest.mark.parametrize("action", ["preview", "prepare-safety"])
+def test_stage_one_legal_command_exits_under_lock_before_configuration(installer_harness, action):
     run, etc, deploy = installer_harness
     common = deploy / "lib/common.sh"
     common.write_text(common.read_text().replace("flock() { :; }", ""), newline="\n")
@@ -761,7 +798,7 @@ def test_stage_one_preview_exits_under_lock_before_configuration(installer_harne
         driver.read_text().replace(
             'if sys.argv[1] == "-I":',
             """if sys.argv[1] != "-I":
-    raise RuntimeError("Preview unexpectedly accessed application configuration")
+    raise RuntimeError("Legal command unexpectedly accessed application configuration")
 if sys.argv[1] == "-I":
     import fcntl
     lock = Path(os.environ["FIREDASH_ETC"]).parent / "lock"
@@ -771,16 +808,29 @@ if sys.argv[1] == "-I":
         except BlockingIOError:
             pass  # Stage 1 still holds the lock through fd 9.
         else:
-            raise RuntimeError("Preview ran without the installer lock")""",
+            raise RuntimeError("Legal command ran without the installer lock")""",
         ),
         newline="\n",
     )
     destination = etc.parent / "new preview"
-    result = run(extra_args=("--eula-preview", str(destination)))
+    args = (
+        ("--eula-preview", str(destination))
+        if action == "preview"
+        else ("--prepare-safety-acknowledgment",)
+    )
+    config = (etc / "install.conf").read_bytes()
+    runtime = (etc / "fire-backend.env").read_bytes()
+    result = run(extra_args=args)
     assert result.returncode == 0, result.stderr
-    assert destination.is_dir()
+    assert destination.is_dir() == (action == "preview")
+    assert (etc / "safety").is_dir() == (action == "prepare-safety")
+    assert (etc / "install.conf").read_bytes() == config
+    assert (etc / "fire-backend.env").read_bytes() == runtime
     assert not (etc / "install.conf.pending").exists()
     assert not (etc / "eula").exists()
+    assert not (etc / "release-activated").exists()
+    assert not (etc / "socket-started").exists()
+    assert not (etc / "systemctl-calls").exists()
 
 
 def test_stage_one_binds_release_and_raw_legal_bytes(installer_harness):
@@ -789,11 +839,19 @@ def test_stage_one_binds_release_and_raw_legal_bytes(installer_harness):
     wrong_head = run(extra_args=flags, actual_sha="0" * 40)
     assert wrong_head.returncode != 0
     assert "does not match the resolved release" in wrong_head.stderr
-    notice = deploy.parent / "legal/SAFETY-NOTICE.de.md"
-    notice.write_bytes(notice.read_bytes().replace(b"\n", b"\r\n"))
-    wrong_content = run(extra_args=flags)
-    assert wrong_content.returncode != 0
-    assert "legal inputs do not match" in wrong_content.stderr
+    for path in (
+        "LICENSE",
+        "legal/AGPL-ADDITIONAL-TERMS.de.md",
+        "legal/AGPL-ADDITIONAL-TERMS.en.md",
+        "legal/SAFETY-NOTICE.de.md",
+    ):
+        document = deploy.parent / path
+        committed = document.read_bytes()
+        document.write_bytes(committed + b"\r\n")
+        wrong_content = run(extra_args=flags)
+        assert wrong_content.returncode != 0
+        assert "legal inputs do not match" in wrong_content.stderr
+        document.write_bytes(committed)
     assert not (etc / "install.conf.pending").exists()
 
 
@@ -839,7 +897,7 @@ def test_stage_one_fresh_noninteractive_legal_gate_precedes_prompts(installer_ha
     (deploy / "lib/state.sh").write_text("classify_state() { echo PRISTINE; }\n")
     result = run("quiet", extra_args=("--acme-agree-tos",))
     assert result.returncode != 0
-    assert "--eula-agpl-only" in result.stderr
+    assert "--prepare-safety-acknowledgment" in result.stderr
     assert not (etc / "install.conf.pending").exists()
     assert not (etc / "tls-prepared").exists()
 
@@ -1235,6 +1293,12 @@ def test_fresh_managed_tls_without_backup_configuration(installer_harness, tls_m
             "/etc/private-acme/dns.ini",
             "--tls-dns-plugin-approved",
         )
+    result = run(extra_args=args, backup_failure="preflight")
+    assert result.returncode != 0
+    assert "--prepare-safety-acknowledgment" in result.stderr
+    assert not (etc / "quiesced").exists()
+    preparation = run(extra_args=("--prepare-safety-acknowledgment",))
+    assert preparation.returncode == 0, preparation.stderr
     result = run(extra_args=args, backup_failure="preflight")
     assert result.returncode == 0, result.stderr
     assert not (etc / "backup-calls").exists()

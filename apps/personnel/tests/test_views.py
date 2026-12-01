@@ -135,9 +135,8 @@ def test_rejected_commander_email_has_no_side_effects(client, department_admin):
     original_revision = scope.source_revision
     original_dirty_since = scope.dirty_since
     original_job_revision = job.source_revision
-    audit_before = AuditEvent.objects.count()
-
     client.force_login(actor)
+    audit_before = AuditEvent.objects.count()
     response = client.post(
         reverse("personnel-email", args=(department.id, person.id)),
         {"email": "commander@example.test"},
