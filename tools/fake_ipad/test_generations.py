@@ -420,9 +420,9 @@ def test_empty_and_nonempty_file_libraries(delivery, count, with_folder, kind):
     "field,value",
     [
         ("protocol", "firedash-fire-plan-generation-hpke-v2"),
-        ("installation_id", uid()),
-        ("tablet_id", uid()),
-        ("publication_id", uid()),
+        pytest.param("installation_id", uid(), id="installation_id"),
+        pytest.param("tablet_id", uid(), id="tablet_id"),
+        pytest.param("publication_id", uid(), id="publication_id"),
         ("version_number", 2),
         ("schema_version", 1),
         (

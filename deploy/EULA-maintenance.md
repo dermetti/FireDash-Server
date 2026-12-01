@@ -174,6 +174,16 @@ and keep test data and reports free of representative details.
   publication is available, complete manual acceptance and confirm a new UUID
   and preservation of the earlier bundle. Leave the current production
   manifest and provider origin unchanged during this exercise.
+- **Independent operational safety.** On the native AGPL-only installation,
+  open both complete notices and compare exact downloads with the installed
+  files. Check system, department and station roles, including denial of guest
+  department mutations by system-only and station-only accounts. Record a
+  factual acknowledgment and an optional departmental approval, then mark the
+  approval no longer current. Check the append-only audit records, planned review
+  presentation and stale acknowledgment behavior using a changed notice fixture.
+  Inspect both Legal pages at desktop and narrow widths, including navigation
+  to the acceptance form below the sticky header.
+  Exercise tablet and emergency workflows with missing, overdue and ended records.
 - **Provider outage and recovery.** During the outage, verify that a fresh
   supplementary request fails before application changes and does not fall
   back automatically. Use the explicit AGPL-only route and exercise established

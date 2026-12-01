@@ -19,6 +19,27 @@ for first-install bootstrap and interrupted-upgrade recovery.
 Use this guide after deployment. Installation and account creation belong in
 [deployment.md](deployment.md); settings are in [configuration.md](configuration.md).
 
+## Operational safety and fallbacks
+
+Operating organizations should distribute the complete notices from Legal to
+tablet users and other operational personnel through their existing briefing
+and document channels. Supply German as the authoritative version and English
+where useful. Keep copies and instructions available independently of
+FireDash, including during outages, and redistribute revised notices.
+
+For each intended use, document an independent fallback that can be used
+within the time the task requires, including if FireDash, a data source or
+shared infrastructure fails. Brief responsible personnel on when to switch
+and how to use it. Test intended functions and fallbacks under realistic
+conditions and document the results and any internal operational approval.
+Repeat testing at intervals determined by risk and after significant changes
+to software, infrastructure, data or procedures, including beyond beta.
+
+Legal offers separate, optional acknowledgment and departmental approval
+records. The operating organization remains responsible for operational
+decisions and fallback arrangements. The records confer no certification and
+do not gate FireDash functions.
+
 ## Health and logs
 
 Check the health endpoint through the deployed proxy and inspect only the

@@ -17,6 +17,32 @@ role. Administrative actions are audited. Sensitive actions can require a
 fresh TOTP reauthentication; after it succeeds, return to the management page
 and submit the action deliberately again.
 
+## Operational safety
+
+System and department administrators can read and download both complete notices
+from their Legal pages. Station administrators can use the read-only link on
+their Overview. The German notice is authoritative. Both language versions
+ship with the server and apply under AGPL-only operation, with or without the
+supplementary agreement, and after beta.
+
+On Legal, explicitly record your factual acknowledgment after taking note of
+the current notice. It records the actor, scope, revision, both document hashes
+and recording time. A changed revision or file content leaves earlier records
+in the audit history and shows the current notice as unacknowledged for you.
+Acknowledgment is separate from contractual acceptance and internal approval.
+
+Department administrators may record their organization's existing internal
+operational approval, its date, a short internal documentation reference and
+an optional next review date. Keep the referenced documents and confidential
+details within your organization. If the approval is no longer current, mark
+it as such on Legal. Department Audit Logs retain the record history. A reached
+review date is informational. FireDash does not verify testing or certify
+readiness. Safety records are optional and have no effect on access, tablet
+functions or emergency workflows.
+
+See the [operations runbook](operations.md#operational-safety-and-fallbacks) for
+distributing the notices and preparing independent fallbacks.
+
 ## Stations, vehicles, and personnel
 
 Create stations and vehicles in the owning department. Create personnel with

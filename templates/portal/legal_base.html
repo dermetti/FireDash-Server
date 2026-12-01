@@ -1,7 +1,20 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
 {% extends "base.html" %}
 {% block body_attributes %}hx-history="false"{% endblock %}
-{% block head %}<style>.legal-document { white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; font-family: inherit; overflow: visible; font-size: 1rem; line-height: 1.65; } .legal-digest { overflow-wrap: anywhere; } [id^="agreement-"], #acceptance, #annex-a { scroll-margin-top: calc(var(--firedash-topbar-height, 56px) + 1.5rem); }</style>{% endblock %}
+{% block head %}
+<style>
+  .legal-document { white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; font-family: inherit; overflow: visible; font-size: 1rem; line-height: 1.65; }
+  .legal-digest { overflow-wrap: anywhere; }
+  [id^="agreement-"], #acceptance, #annex-a, #operational-safety, #internal-approval {
+    scroll-margin-top: calc(var(--firedash-topbar-height, 56px) + 1.5rem);
+  }
+  @media (max-width: 575.98px) {
+    [id^="agreement-"], #acceptance, #annex-a, #operational-safety, #internal-approval {
+      scroll-margin-top: calc(var(--firedash-topbar-height, 96px) + 1.5rem);
+    }
+  }
+</style>
+{% endblock %}
 {% block scripts %}<script>
 if (document.querySelector('[data-focus-acceptance]')) {
   document.getElementById('acceptance').focus();

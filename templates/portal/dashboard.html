@@ -21,6 +21,7 @@
   {% elif nav_role == "station" %}
     {% if nav_station %}
       <h2 class="h5" id="operational-state-heading">Operational state</h2><p>You are administering <strong>{{ nav_station.name }}</strong>.</p>
+      <p><a href="{% url 'portal-legal-safety' 'de' %}">Operational safety notice</a></p>
     {% else %}
       <p class="text-body-secondary">No single station context could be determined for this account.</p>
     {% endif %}

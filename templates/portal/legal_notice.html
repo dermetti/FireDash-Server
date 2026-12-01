@@ -3,5 +3,6 @@
 {% block title %}Safety notice{% endblock %}
 {% block content %}
 {% include "components/_page_header.html" with title="Safety notice" description="Complete notice supplied by the trusted FireDash release." %}
+{% include "portal/_safety_notice_links.html" %}
 <pre class="legal-document" lang="{{ language }}">{{ notice }}</pre>
 {% endblock %}

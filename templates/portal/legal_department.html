@@ -19,6 +19,7 @@
 <form method="post" data-legal-submit>{% csrf_token %}<input type="hidden" name="action" value="agpl"><button type="submit" class="btn btn-outline-secondary">Continue under AGPL and applicable additional terms</button></form>
 </div></div></section>
 {% include "portal/_legal_safety.html" %}
+{% include "portal/_internal_approval.html" %}
 <section class="card mb-4"><div class="card-body"><h2 class="h5">Acceptance history</h2>
 {% for record in history %}<article class="border-bottom py-3"><h3 class="h6"><a href="{% url 'portal-legal-evidence' department.pk record.pk %}">{{ record.agreement_version }} · Revision {{ record.agreement_revision }}</a></h3><p class="mb-0">{{ record.accepted_at }} · Independent departmental web acceptance · Complete retained agreements</p></article>{% empty %}<p class="text-body-secondary mb-0">No independent departmental supplementary acceptance is recorded. Infrastructure coverage, where applicable, is displayed above.</p>{% endfor %}
 {% if history.has_previous %}<a href="?page={{ history.previous_page_number }}">Previous</a>{% endif %} {% if history.has_next %}<a href="?page={{ history.next_page_number }}">Next</a>{% endif %}

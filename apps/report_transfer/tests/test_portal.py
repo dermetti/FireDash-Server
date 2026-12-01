@@ -1110,7 +1110,9 @@ def test_partial_expiry_does_not_hide_remaining_selected_reports(submitted, mail
     assert browser.get(f"/reports/{submitted[3].report_id}/").status_code == 404
 
 
-@pytest.mark.parametrize("session_id", [None, 123, "malformed", str(uuid4())])
+@pytest.mark.parametrize(
+    "session_id", [None, 123, "malformed", pytest.param(str(uuid4()), id="unknown_uuid")]
+)
 def test_invalid_portal_session_id_is_denied(session_id):
     browser = Client()
     session = browser.session

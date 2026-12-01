@@ -6,13 +6,21 @@ import uuid
 
 from django import template
 
+from apps.portal.operational_safety import ACKNOWLEDGED, APPROVAL_ENDED, APPROVAL_RECORDED
+
 register = template.Library()
 REMOVED = "authorization.administrator_permanently_removed"
+EVENT_LABELS = {
+    REMOVED: "Administrator permanently removed",
+    ACKNOWLEDGED: "Operational safety notice acknowledged",
+    APPROVAL_RECORDED: "Internal operational approval recorded",
+    APPROVAL_ENDED: "Internal operational approval marked no longer current",
+}
 
 
 @register.filter
 def audit_event_label(event):
-    return "Administrator permanently removed" if event.action == REMOVED else event.action
+    return EVENT_LABELS.get(event.action, event.action)
 
 
 @register.filter
