@@ -133,7 +133,7 @@ def historical_targets(loader):
     ]
 
 
-def assert_only_approved_forward_additions(before, after):
+def assert_only_approved_forward_additions(before, after, *, pg_version):
     department_owner, department_acl = next(
         (owner, acl)
         for name, kind, owner, acl in before["ownership"]
@@ -145,7 +145,7 @@ def assert_only_approved_forward_additions(before, after):
         "indexes": TABLET_INDEXES | ASSOCIATION_INDEXES,
         "ownership": {(ASSOCIATION_TABLE, "r", department_owner, department_acl)},
     }
-    departmental = departmental_forward_additions(department_owner)
+    departmental = departmental_forward_additions(department_owner, pg_version=pg_version)
     for category, rows in departmental.items():
         additions[category] = additions.get(category, set()) | rows
     assert after.keys() == before.keys()
@@ -156,17 +156,43 @@ def assert_only_approved_forward_additions(before, after):
         assert [row for row in after[category] if row not in expected] == previous, category
 
 
-def departmental_forward_additions(owner):
+def departmental_forward_additions(owner, *, pg_version=160000):
     contract = json.loads(
         (HISTORY_DIR / "departmental-evidence-forward-contract.json").read_text(encoding="utf-8")
     )
-    return {
+    additions = {
         category: {
             tuple(cell.replace("$OWNER", owner) if isinstance(cell, str) else cell for cell in row)
             for row in rows
         }
         for category, rows in contract.items()
     }
+    if pg_version >= 170000:
+        # PostgreSQL 17 adds owner MAINTAIN to ALL. Permit precisely that owner
+        # privilege on this new table, never any extra application-runtime grant.
+        old_acl = f"{{{owner}=arwdDxt/{owner},application_runtime=ar/{owner}}}"
+        new_acl = f"{{{owner}=arwdDxtm/{owner},application_runtime=ar/{owner}}}"
+        additions["ownership"] = {
+            (name, kind, role, new_acl if acl == old_acl else acl)
+            for name, kind, role, acl in additions["ownership"]
+        }
+    return additions
+
+
+def test_pg17_forward_acl_is_exact_owner_only():
+    old = departmental_forward_additions("synthetic_owner", pg_version=160000)
+    new = departmental_forward_additions("synthetic_owner", pg_version=170000)
+    for category in old:
+        if category != "ownership":
+            assert old[category] == new[category]
+    base = ("organizations_departmentacceptance", "r", "synthetic_owner")
+    assert new["ownership"] - old["ownership"] == {
+        (*base, "{synthetic_owner=arwdDxtm/synthetic_owner,application_runtime=ar/synthetic_owner}")
+    }
+    assert old["ownership"] - new["ownership"] == {
+        (*base, "{synthetic_owner=arwdDxt/synthetic_owner,application_runtime=ar/synthetic_owner}")
+    }
+    assert len(old["ownership"]) == len(new["ownership"]) == 3
 
 
 def assert_unassigned_upgrade_fingerprints(db, before):
@@ -420,7 +446,7 @@ def test_fresh_baseline_matches_accepted_phase_one_schema():
         evidence = json.loads((HISTORY_DIR / "beta-postgresql16-reference.json").read_text())
         assert {key: len(rows) for key, rows in fresh.items()} == evidence["catalog_counts"]
         state = migrate_all(db)
-        assert_only_approved_forward_additions(fresh, catalog(db))
+        assert_only_approved_forward_additions(fresh, catalog(db), pg_version=db.pg_version)
         tables = set(db.introspection.table_names())
         assert "reference_data_hydrantimportpreview" not in tables
         assert not any("fireplan" in t for t in tables if t.startswith("publications_"))
@@ -490,7 +516,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
         assert set(plan) == {(*key, False) for key in APPROVED_FORWARD_MIGRATIONS}
         executor.migrate(targets)
         upgraded = catalog(db)
-        assert_only_approved_forward_additions(schema, upgraded)
+        assert_only_approved_forward_additions(schema, upgraded, pg_version=db.pg_version)
         assert upgraded == fresh_current
         current_owners = index_ownership(db)
         assert {name: current_owners[name] for name in owners} == owners

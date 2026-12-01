@@ -6,8 +6,11 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # Departmental legal evidence and service contract
 
-This backend foundation implements voluntary departmental decisions. It does not
-restrict operational functionality, intercept login or provide legal HTTP pages.
+Departmental legal services and dedicated portal pages implement voluntary decisions.
+They do not restrict operational functionality. Login/MFA completion returns through
+Overview, which presents explicitly pending new departments with the initial Legal
+choice. Existing departments have no retroactive requirement; authentication, logout,
+reauthentication and ordinary operational routes remain reachable.
 AGPL-only departments retain identical functionality. Infrastructure acceptance
 remains an installer operation with root-only filesystem evidence and a minimal
 application-readable projection. No evidence is synchronized between these stores.
@@ -184,7 +187,7 @@ there is no automatic committed-evidence deletion. Privileged retention/deletion
 requests require an authorized operational process that considers historical
 evidence, audit and backups; routine runtime CRUD must not bypass protections.
 
-## Runtime prerequisites and E.9a.3 integration
+## Runtime prerequisites and portal integration
 
 The existing application runs two synchronous Gunicorn workers with a 90-second
 timeout and systemd PrivateTmp, UMask=0077 and AF_UNIX/AF_INET/AF_INET6 access.
@@ -199,10 +202,11 @@ the existing fixed `/usr/bin` paths, trusted CA certificates, private scratch sp
 and outbound HTTPS to the existing approved origin. Missing prerequisites produce
 safe verification-unavailable diagnostics. The app never installs packages or
 elevates privileges. Imports/startup, AGPL-only selection and operational use do not
-require these executables. E.9a.3 must validate optional tool availability and the
-native systemd/network sandbox; no new infrastructure is introduced here.
+require these executables. Optional tools are checked by the existing verifier on
+explicit review creation, never at startup. Native systemd/network validation remains
+part of E.10; no new infrastructure is introduced here.
 
-Future dedicated server-rendered pages should use these services:
+The dedicated server-rendered Legal pages use these services:
 
 | UI operation | Backend |
 | --- | --- |
@@ -222,14 +226,26 @@ Future dedicated server-rendered pages should use these services:
 failure; `ReauthRedirect` uses the existing safe continuation flow. Success returns
 an acceptance UUID, never a browser-controlled consent payload.
 
-E.9a.3 must add CSRF-protected POSTs, no-store sensitive responses, no HTMX history
-snapshots, ordinary GET/POST fallbacks, explicit verification feedback, German
-authoritative/English available, complete documents and complete Annex A, exact
-Markdown downloads and no preselected legal choice. Never replay a consent POST
-after reauthentication. Only opaque review identifiers belong in browser workflow
-state; complete documents, provider identity and representative payloads do not
-belong in cookies, URLs, local storage or HTMX history snapshots. HTML rendering,
-forms, navigation and browser validation are intentionally deferred.
+`apps.portal.legal_views` provides the department Legal page, explicit POST review
+creation, bound review/cancellation/acceptance, exact bilingual Markdown downloads,
+scoped historical evidence and a minimal system Legal page. History is paginated.
+Complete documents and the exact Annex A are escaped text, with no Markdown HTML,
+remote image loading or executable provider content. All mutations require CSRF
+and ordinary POST; sensitive pages/downloads use no-store and disable HTMX history.
+No identity or consent payload is put in URLs, sessions or browser storage. Recent
+reauthentication returns to a fresh GET review with empty identity and unchecked
+confirmations; the original acceptance POST is never replayed.
+The existing exception-report filter redacts all local variables for legal HTTP
+requests, including nested template rendering frames on GET evidence pages.
+
+New departments choose review (recommended, without acceptance) or AGPL-only, with
+neither selected by default. Confirmed applicable infrastructure coverage can
+durably complete onboarding through its explicit completion action. Cancellation
+records neither acceptance nor AGPL-only. Completed onboarding never resets for
+revision, administrator or infrastructure changes. Restrained administrator-only
+reminders link to Legal without blocking work, polling or contacting the provider.
+Infrastructure scope-management actions use infrastructure applicability directly,
+independently of departmental evidence precedence or explicit AGPL-only choice.
 
 Windows testing uses synthetic providers and mocked signature subprocesses.
 Native Debian/PostgreSQL 17, genuine Minisign, HTTPS and systemd privilege validation

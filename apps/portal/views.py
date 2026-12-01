@@ -62,6 +62,7 @@ from apps.authorization.services import (
     suspend_station_admin,
 )
 from apps.organizations.legal import (
+    _infrastructure_department_status,
     current_infrastructure_status,
     department_legal_status,
     own_department_association,
@@ -227,6 +228,7 @@ def _nav_context(request):
                         "url": reverse("portal-system-api-compatibility"),
                     },
                     {"label": "System Settings", "url": reverse("portal-system-settings")},
+                    {"label": "Legal", "url": reverse("portal-system-legal")},
                     {"label": "Audit / System Events", "url": reverse("portal-system-audit")},
                 ],
             },
@@ -266,6 +268,10 @@ def _nav_context(request):
             {
                 "label": "Administration",
                 "children": [
+                    {
+                        "label": "Legal",
+                        "url": reverse("portal-department-legal", args=(department.id,)),
+                    },
                     {
                         "label": "Administrator Accounts",
                         "url": reverse("portal-department-manage", args=(department.id,)),
@@ -437,6 +443,21 @@ def scoped_selector(request: HttpRequest, department_id, kind: str) -> HttpRespo
 @login_required
 @never_cache
 def dashboard(request: HttpRequest) -> HttpResponse:
+    # Login/MFA completion returns here. Only explicitly pending new departments
+    # receive the one-time choice; operational URLs and authentication stay reachable.
+    from apps.organizations.models import DepartmentLegalDecision
+
+    pending = (
+        DepartmentLegalDecision.objects.filter(
+            department_id__in=active_department_ids(request.user),
+            onboarding_required=True,
+            onboarding_completed_at__isnull=True,
+        )
+        .order_by("department_id")
+        .first()
+    )
+    if pending is not None:
+        return redirect("portal-department-legal", pending.department_id)
     context = _nav_context(request)
     if context.get("nav_role") == "department":
         context["attention"] = attention_for_request(request, department=context["nav_department"])
@@ -990,7 +1011,11 @@ def system_department_detail(request: HttpRequest, department_id) -> HttpRespons
         ).exists()
     )
     association = own_department_association()
-    legal_status = department_legal_status(department, association, current_infrastructure_status())
+    infrastructure = current_infrastructure_status()
+    legal_status = department_legal_status(department, association, infrastructure)
+    infrastructure_scope = _infrastructure_department_status(
+        department, association, infrastructure
+    )
     return render(
         request,
         "portal/system_department_detail.html",
@@ -1001,6 +1026,7 @@ def system_department_detail(request: HttpRequest, department_id) -> HttpRespons
             "lease_form": lease_form,
             "can_bootstrap_admin": can_bootstrap_admin,
             "legal_status": legal_status,
+            "can_confirm_infrastructure_scope": infrastructure_scope.can_confirm_scope,
             "can_designate_own_department": association is None
             or association.department_id is None,
             "system_managed_mail_allowed": is_system_managed_mail_allowed(department=department),
@@ -1592,6 +1618,9 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
         "portal/department_settings.html",
         {
             "department": department,
+            "legal_status": department_legal_status(
+                department, own_department_association(), current_infrastructure_status()
+            ),
             "lease_form": lease_form,
             "retention_form": retention_form,
             "asset_number_form": asset_number_form,

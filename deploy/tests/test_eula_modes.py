@@ -38,9 +38,9 @@ def unexpected(*args, **kwargs):
         (["--eula-interactive"], modes.LegalMode.INTERACTIVE, None),
         (["--eula-agpl-only"], modes.LegalMode.AGPL_ONLY, None),
         (
-            ["--eula-preview", "/tmp/example preview"],
+            ["--eula-preview", str(Path.cwd() / "synthetic preview")],
             modes.LegalMode.PREVIEW,
-            "/tmp/example preview",
+            str(Path.cwd() / "synthetic preview"),
         ),
     ],
 )
@@ -89,7 +89,9 @@ def test_request_validates_direct_construction(mode, destination):
 
 @pytest.fixture
 def agreement_release(offline_release, monkeypatch):
-    monkeypatch.setattr(e, "CurlTransport", lambda: offline_release.transport)
+    monkeypatch.setattr(
+        e, "CurlTransport", lambda *, request_context=False: offline_release.transport
+    )
     for language, record in offline_release.manifest["languages"].items():
         template, provider = TEMPLATES[language], PROVIDERS[language]
         (offline_release.legal / record["template"]).write_bytes(template)

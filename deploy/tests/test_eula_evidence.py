@@ -62,7 +62,9 @@ def _configure_release(case):
 @pytest.fixture
 def release_case(offline_release, monkeypatch):
     _configure_release(offline_release)
-    monkeypatch.setattr(eula, "CurlTransport", lambda: offline_release.transport)
+    monkeypatch.setattr(
+        eula, "CurlTransport", lambda *, request_context=False: offline_release.transport
+    )
     return offline_release
 
 

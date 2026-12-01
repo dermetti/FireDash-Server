@@ -1,0 +1,16 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "portal/legal_base.html" %}
+{% block title %}System Legal{% endblock %}
+{% block content %}
+{% include "components/_page_header.html" with breadcrumb="System Administration" title="Legal" description="Infrastructure operating model, supplementary status and own-department scope." %}
+<section class="card mb-4"><div class="card-body"><h2 class="h5">Infrastructure legal status</h2>
+<p>Status: {{ infrastructure.state }} · Operating model: {{ infrastructure.operating_model|default:"Not recorded" }}</p>
+{% if infrastructure.acceptance %}<p>{{ infrastructure.acceptance.agreement_version }} · Revision {{ infrastructure.acceptance.agreement_revision }} · Provider revision {{ infrastructure.acceptance.provider_revision }} · Accepted {{ infrastructure.acceptance.accepted_at }}</p>{% endif %}
+<p>Infrastructure acceptance and renewal are explicit installer operations. Django reads only the protected minimal status projection; root-only acceptance evidence is not accessible here. An authorized server operator runs the standard installer with <code>--eula-interactive</code> for manual acceptance or renewal, or <code>--eula-agpl-only</code> for AGPL-only operation. Follow <code>deploy/EULA-acceptance.md</code> and <code>deploy/EULA-maintenance.md</code> on the server. No web action creates infrastructure acceptance.</p>
+<p>Supplementary acceptance is voluntary. AGPL-only operation retains identical functionality.</p></div></section>
+<section class="card mb-4"><div class="card-body"><h2 class="h5">Own-department scope</h2>
+{% if association.department %}<p><a href="{% url 'portal-system-department' association.department.pk %}">{{ association.department.name }}</a> — manage designation and explicit infrastructure acceptance scope confirmation.</p>{% else %}<p>No own department is designated. <a href="{% url 'portal-system-departments' %}">Choose a department</a> to manage its association.</p>{% endif %}
+<p>Guest departments make independent voluntary legal decisions. Global system administration alone does not grant representation authority or access to confidential departmental acceptance evidence. Department administrators use their department's Legal page to review complete agreements and safety notices.</p></div></section>
+{% include "portal/_legal_safety.html" %}
+<section class="card mb-4"><div class="card-body"><h2 class="h5">Optional web verification prerequisites</h2><p>Departmental supplementary acceptance requires Debian curl ≥ 8.4, Minisign, trusted CA certificates, private temporary storage and outbound HTTPS to the approved FireDash provider origin. This also applies when infrastructure itself operates AGPL-only but a guest department wants supplementary acceptance. Only an authorized server operator installs these optional packages; the application does not install software or elevate privileges. Missing prerequisites do not affect startup or AGPL-only functionality.</p></div></section>
+{% endblock %}

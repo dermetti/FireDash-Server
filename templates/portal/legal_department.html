@@ -1,0 +1,26 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "portal/legal_base.html" %}
+{% block title %}Legal · {{ department.name }}{% endblock %}
+{% block content %}
+{% include "components/_page_header.html" with breadcrumb=department.name title="Legal" description="Voluntary supplementary agreement and departmental legal decisions." %}
+{% if onboarding_pending %}<div class="alert alert-info"><h2 class="h5">Initial departmental legal-mode selection</h2><p class="mb-0">Choose explicitly below. Reviewing the supplementary agreement is recommended and does not itself constitute acceptance. AGPL-only operation provides identical functionality. Neither option is preselected.</p></div>{% endif %}
+<section class="card mb-4"><div class="card-body"><h2 class="h5">Legal status</h2>
+<p>{{ legal_status.label }}</p>
+{% if current_agreement %}<p>Current agreement: {{ current_agreement.agreement_version }} · Revision {{ current_agreement.agreement_revision }} · Provider revision {{ current_agreement.provider_revision }} · Effective {{ current_agreement.effective_date }}</p>{% endif %}
+{% if legal_status.accepted_at %}<p>Acceptance: {{ legal_status.accepted_at }} · {% if legal_status.acceptance_source == 'departmental_web' %}Independent departmental web acceptance{% else %}Infrastructure acceptance{% endif %}</p>{% endif %}
+{% if legal_status.explicit_agpl_only %}<p>An explicit AGPL-only choice is recorded. This does not terminate, withdraw or delete an earlier agreement.</p>{% endif %}
+{% if infrastructure_covered %}<p>Confirmed applicable infrastructure acceptance covers this own department. Independent departmental acceptance is not required.</p>
+{% if onboarding_pending %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="infrastructure"><button type="submit" class="btn btn-primary">Complete initial selection using infrastructure coverage</button></form>{% endif %}{% endif %}
+</div></section>
+<section class="card mb-4"><div class="card-body"><h2 class="h5">Supplementary agreement</h2>
+<p>Acceptance is voluntary. FireDash remains available under AGPL and its applicable additional terms with identical operational functionality. Reviewing, cancelling or continuing to use FireDash does not constitute supplementary acceptance.</p>
+<div class="d-flex gap-3 flex-wrap align-items-start">
+<form method="post" data-legal-submit>{% csrf_token %}<input type="hidden" name="action" value="review"><button type="submit" class="btn btn-primary">Review supplementary agreement (recommended)</button><div hidden data-processing role="status" aria-live="polite" class="mt-2"><span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Verifying agreement…</div></form>
+<form method="post" data-legal-submit>{% csrf_token %}<input type="hidden" name="action" value="agpl"><button type="submit" class="btn btn-outline-secondary">Continue under AGPL and applicable additional terms</button></form>
+</div></div></section>
+{% include "portal/_legal_safety.html" %}
+<section class="card mb-4"><div class="card-body"><h2 class="h5">Acceptance history</h2>
+{% for record in history %}<article class="border-bottom py-3"><h3 class="h6"><a href="{% url 'portal-legal-evidence' department.pk record.pk %}">{{ record.agreement_version }} · Revision {{ record.agreement_revision }}</a></h3><p class="mb-0">{{ record.accepted_at }} · Independent departmental web acceptance · Complete retained agreements</p></article>{% empty %}<p class="text-body-secondary mb-0">No independent departmental supplementary acceptance is recorded. Infrastructure coverage, where applicable, is displayed above.</p>{% endfor %}
+{% if history.has_previous %}<a href="?page={{ history.previous_page_number }}">Previous</a>{% endif %} {% if history.has_next %}<a href="?page={{ history.next_page_number }}">Next</a>{% endif %}
+</div></section>
+{% endblock %}

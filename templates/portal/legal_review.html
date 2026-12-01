@@ -1,0 +1,39 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "portal/legal_base.html" %}
+{% block title %}Complete supplementary agreement · {{ department.name }}{% endblock %}
+{% block content %}
+<nav class="mb-3" aria-label="Breadcrumb"><a href="{% url 'portal-department-legal' department.pk %}">{{ department.name }} · Legal</a></nav>
+<h1 class="h2">{% if historical %}Retained supplementary agreements{% else %}Review supplementary agreement{% endif %}</h1>
+<p>{{ agreements.agreement_version }} · Revision {{ agreements.agreement_revision }} · Provider revision {{ agreements.provider_revision }} · Effective {{ agreements.effective_date }} · German authoritative</p>
+<p class="legal-digest small">Agreement-set SHA-256: {{ agreements.agreement_set_sha256 }}</p>
+{% if expires_at %}<p>This review expires at {{ expires_at }}. Refreshing does not extend it.</p>{% endif %}
+<p>Both complete language versions, including provider identification, are available below for review and retention. Supplementary acceptance is voluntary; AGPL-only operation retains identical functionality.</p>
+<div class="d-flex gap-3 flex-wrap mb-4">
+{% if historical %}<a href="{% url 'portal-legal-evidence-download' department.pk acceptance_id 'de' %}">Download EULA.de.md</a><a href="{% url 'portal-legal-evidence-download' department.pk acceptance_id 'en' %}">Download EULA.en.md</a>
+{% else %}<a href="{% url 'portal-legal-review-download' department.pk review_id 'de' %}">Download EULA.de.md</a><a href="{% url 'portal-legal-review-download' department.pk review_id 'en' %}">Download EULA.en.md</a>{% endif %}
+<a href="#agreement-de">German agreement</a><a href="#agreement-en">English agreement</a><a href="#acceptance">Annex A{% if not historical %} and acceptance{% endif %}</a></div>
+{% include "portal/_legal_safety.html" %}
+<section class="card mb-4" id="agreement-de" lang="de"><div class="card-body"><h2 class="h5">Deutsch — maßgebliche Fassung</h2><pre class="legal-document">{{ german }}</pre></div></section>
+<section class="card mb-4" id="agreement-en" lang="en"><div class="card-body"><h2 class="h5">English — convenience translation</h2><pre class="legal-document">{{ english }}</pre></div></section>
+<section class="card mb-4" id="acceptance"><div class="card-body"><h2 class="h5">Annex A — complete acknowledgment statement</h2>
+{% if not historical %}<p>Presentation language: <a href="?language=de#acceptance" lang="de">Deutsch (default)</a> · <a href="?language=en#acceptance" lang="en">English</a>. Changing language discards unfinished inputs.</p>{% endif %}
+<pre class="legal-document" lang="{{ language }}">{{ statement }}</pre>
+{% if not historical %}
+<h3 class="h6">Local acceptance-record transparency</h3>
+<p>Under § 14(7–8), the declared organization, representative name and role are retained locally as evidence of declared acceptance, associated with this exact agreement identity and authenticated account. These details are not automatically transmitted to the FireDash Provider. Identity and authority are self-declared, not independently verified. Acceptance does not replace an appropriate data protection legal basis or required privacy information.</p>
+<p>A hosting provider or external installer may accept for another organization only with appropriate authority. One organization's acceptance does not automatically bind another organization; see § 16a.</p>
+<form method="post" autocomplete="off" data-legal-submit>{% csrf_token %}
+{% for error in form.non_field_errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
+{% for field in form %}
+{% if field.field.widget.input_type == 'checkbox' %}<div class="form-check mb-3">{{ field }}<label class="form-check-label" for="{{ field.id_for_label }}">{{ field.label }}</label>{% for error in field.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}</div>
+{% else %}<div class="mb-3"><label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}{% for error in field.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}</div>{% endif %}
+{% endfor %}
+<p class="small">Recent reauthentication may be required. Afterwards you must enter your details and deliberately confirm again; no acceptance is replayed.</p>
+<button type="submit" class="btn btn-primary">Accept supplementary agreement</button>
+<div hidden data-processing role="status" aria-live="polite" class="mt-2"><span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Checking and recording deliberate acceptance…</div>
+</form>
+<form method="post" class="mt-3">{% csrf_token %}<input type="hidden" name="action" value="cancel"><button type="submit" class="btn btn-outline-secondary">Cancel without acceptance</button></form>
+<a class="d-inline-block mt-3" href="{% url 'portal-department-legal' department.pk %}">Return to Legal / choose AGPL-only</a>
+{% endif %}
+</div></section>
+{% endblock %}

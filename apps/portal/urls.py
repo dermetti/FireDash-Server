@@ -4,9 +4,36 @@
 
 from django.urls import path
 
-from apps.portal import views
+from apps.portal import legal_views, views
 
 urlpatterns = [
+    path("legal/safety/<str:language>/", legal_views.safety_notice, name="portal-legal-safety"),
+    path("system/legal/", legal_views.system_legal, name="portal-system-legal"),
+    path(
+        "departments/<uuid:department_id>/legal/",
+        legal_views.department_legal,
+        name="portal-department-legal",
+    ),
+    path(
+        "departments/<uuid:department_id>/legal/reviews/<uuid:review_id>/",
+        legal_views.review,
+        name="portal-legal-review",
+    ),
+    path(
+        "departments/<uuid:department_id>/legal/reviews/<uuid:review_id>/<str:language>/",
+        legal_views.review_download,
+        name="portal-legal-review-download",
+    ),
+    path(
+        "departments/<uuid:department_id>/legal/history/<uuid:acceptance_id>/",
+        legal_views.evidence,
+        name="portal-legal-evidence",
+    ),
+    path(
+        "departments/<uuid:department_id>/legal/history/<uuid:acceptance_id>/<str:language>/",
+        legal_views.evidence,
+        name="portal-legal-evidence-download",
+    ),
     path("", views.dashboard, name="dashboard"),
     path("departments/<uuid:department_id>/data/", views.data_hub, name="portal-data-hub"),
     path("system/data/", views.system_data_hub, name="portal-system-data-hub"),

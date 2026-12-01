@@ -3,12 +3,10 @@
 {% block content %}
 <nav aria-label="Breadcrumb" class="mb-3"><a href="{% url 'portal-system-departments' %}">Departments</a><span class="text-body-secondary"> / {{ department.name }}</span></nav>
 <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-4"><div><h1 class="h2 mb-1">{{ department.name }}</h1><p class="text-body-secondary mb-0">{{ department.short_code }} · System administration context</p></div><span class="badge text-bg-{% if department.status == 'ACTIVE' %}success{% elif department.status == 'SUSPENDED' %}warning{% else %}secondary{% endif %}">{{ department.get_status_display }}</span></div>
-{% if legal_status.is_own_department or can_designate_own_department %}
 <section class="card mb-4" aria-labelledby="department-information-heading">
   <div class="card-body">
     <h2 id="department-information-heading" class="h5 mb-3">Department information</h2>
-    {% if legal_status.is_own_department %}
-      <p class="small">Infrastructure provider's own department</p>
+      <p class="small">{% if legal_status.is_own_department %}Infrastructure provider's own department{% else %}Independent department{% endif %}</p>
       <dl class="row small mb-3">
         <dt class="col-sm-4 text-body-secondary fw-normal">Supplementary EULA</dt>
         <dd class="col-sm-8 mb-0">
@@ -16,17 +14,16 @@
             {% if legal_status.is_accepted %}{{ legal_status.version }} · Rev. {{ legal_status.revision }} accepted{% else %}{{ legal_status.label }}{% endif %}
           </span>
           {% if legal_status.accepted_at %}
-            <div class="text-body-secondary">{{ legal_status.accepted_at|date:"j M Y" }} · Infrastructure acceptance</div>
+            <div class="text-body-secondary">{{ legal_status.accepted_at|date:"j M Y" }} · {% if legal_status.acceptance_source == 'departmental_web' %}Independent departmental web acceptance{% elif legal_status.acceptance_source == 'infrastructure' %}Infrastructure acceptance{% endif %}</div>
           {% endif %}
         </dd>
       </dl>
-    {% endif %}
     <div class="d-flex flex-wrap gap-2">
       {% if can_designate_own_department %}
         {% url 'portal-system-own-department-association' department.pk 'designate' as action_url %}
         {% include "portal/_own_department_action_link.html" with label="Designate as own department" %}
       {% endif %}
-      {% if legal_status.can_confirm_scope %}
+      {% if can_confirm_infrastructure_scope %}
         {% url 'portal-system-own-department-association' department.pk 'confirm' as action_url %}
         {% include "portal/_own_department_action_link.html" with label="Confirm infrastructure acceptance scope" %}
       {% endif %}
@@ -38,7 +35,6 @@
   </div>
 </section>
 {% include "components/_htmx_action_modal.html" with modal_container_id="department-association-modal-container" %}
-{% endif %}
 <section class="card mb-4"><div class="card-body"><h2 class="h5">Department lifecycle</h2><p class="text-body-secondary small">Changing department status affects authorized administrative access; it does not expose operational data here.</p><form method="post" class="row g-3">{% csrf_token %}<input type="hidden" name="action" value="status"><div class="col-12"><label class="form-label" for="{{ status_form.status.id_for_label }}">{{ status_form.status.label }}</label>{{ status_form.status }}</div><div class="col-12"><button type="submit" class="btn btn-outline-primary">Update status</button></div></form></div></section>
 <section class="card mb-4"><div class="card-body"><h2 class="h5">Tablet authorization lease</h2><p class="text-body-secondary small">Maximum offline authorization lease. Existing issued leases are not shortened automatically.</p><form method="post" class="row g-3">{% csrf_token %}<input type="hidden" name="action" value="tablet-lease"><div class="col-12"><label class="form-label" for="{{ lease_form.tablet_lease_days.id_for_label }}">{{ lease_form.tablet_lease_days.label }}</label>{{ lease_form.tablet_lease_days }}</div><div class="col-12"><button type="submit" class="btn btn-outline-primary">Update lease policy</button></div></form></div></section>
 <section class="card mb-4"><div class="card-body"><h2 class="h5">FireDash managed outbound email</h2><p class="text-body-secondary">This permits this department to select the centrally managed mail service. It does not enable department email or change its selected mail mode.</p><p class="mb-3">{% if system_managed_mail_allowed %}<span class="badge text-bg-success">Allowed</span>{% else %}<span class="badge text-bg-secondary">Not allowed</span>{% endif %}</p><form method="post">{% csrf_token %}<input type="hidden" name="action" value="managed-mail-eligibility">{% if system_managed_mail_allowed %}<input type="hidden" name="allowed" value="revoke"><button class="btn btn-outline-danger" type="submit">Revoke managed-mail access</button>{% else %}<input type="hidden" name="allowed" value="grant"><button class="btn btn-outline-primary" type="submit">Allow managed-mail access</button>{% endif %}</form></div></section>

@@ -25,7 +25,16 @@ class SetupSecurityMiddleware:
 
 class CredentialExceptionFilter(SafeExceptionReporterFilter):
     def get_traceback_frame_variables(self, request, tb_frame):
-        if request_credentials.get() or (request is not None and credentials(request)):
+        # Legal templates contain complete private documents and submitted identity.
+        # Redact lower rendering frames too, including GET evidence pages where the
+        # sensitive-POST decorator alone cannot protect template/context locals.
+        match = request.resolver_match if request is not None else None
+        legal_page = match is not None and match.func.__module__ == "apps.portal.legal_views"
+        if (
+            legal_page
+            or request_credentials.get()
+            or (request is not None and credentials(request))
+        ):
             return [(name, "[redacted]") for name in tb_frame.f_locals]
         return super().get_traceback_frame_variables(request, tb_frame)
 
