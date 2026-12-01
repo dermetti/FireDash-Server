@@ -6,6 +6,10 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # EULA release maintenance and verification
 
+The application review and departmental evidence integration is documented in
+[Departmental legal evidence](EULA-departmental-evidence.md). Runtime review uses
+the same trusted release inputs, verification and canonical assembly rules.
+
 `deploy.lib.eula.assemble_agreement_set()` consumes only the immutable result of
 `verify_document_set()`. It performs no I/O and returns both complete agreements
 in memory, or raises `EULAError` without returning a partial set. Its frozen

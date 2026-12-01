@@ -78,6 +78,11 @@ REVOKE ALL ON TABLE audit_event FROM PUBLIC;
 REVOKE UPDATE, DELETE, TRUNCATE ON TABLE audit_event FROM application_runtime;
 GRANT SELECT, INSERT ON TABLE audit_event TO application_runtime;
 
+-- Authoritative departmental evidence is append-only, including after reconciliation.
+REVOKE ALL ON TABLE organizations_departmentacceptance FROM PUBLIC;
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE organizations_departmentacceptance FROM application_runtime;
+GRANT SELECT, INSERT ON TABLE organizations_departmentacceptance TO application_runtime;
+
 -- This table is a projection of the immutable code-level dataset registry.
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE publications_datasettyperegistry
     FROM application_runtime;

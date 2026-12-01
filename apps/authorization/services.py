@@ -429,6 +429,9 @@ def create_department(
     department = Department.objects.create(
         name=name.strip(), short_code=short_code.strip(), created_by=actor
     )
+    from apps.organizations.models import DepartmentLegalDecision
+
+    DepartmentLegalDecision.objects.create(department=department, onboarding_required=True)
     record_event(
         action="organization.department_created",
         actor_user=actor,

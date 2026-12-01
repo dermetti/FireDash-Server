@@ -4,7 +4,8 @@
 
 """Release-pinned EULA provider verification; no installer or Django side effects.
 
-Call verify_document_set() from the main thread with the trusted release's legal
+Installer calls use the main thread; request_context=True leaves process signal
+handlers untouched for application workers. Use the trusted release's legal
 directory. Only a complete, immutable in-memory result escapes the private scratch
 directory. Transport injection is for controlled tests, not operator configuration.
 Requires Debian-packaged curl >= 8.4 and minisign; never discovers signing keys.
@@ -245,16 +246,13 @@ def assemble_agreement_set(verified_document_set: VerifiedDocumentSet) -> Assemb
         )
         agreements.append(_assemble_language(doc))
     german, english = agreements
-    identity = {
-        "schema_version": 1,
-        "agreement_version": manifest.agreement_version,
-        "agreement_revision": manifest.agreement_revision,
-        "provider_revision": manifest.provider_revision,
-        "assembled_sha256": {"de": german.sha256, "en": english.sha256},
-    }
-    canonical_bytes = json.dumps(
-        identity, sort_keys=True, separators=(",", ":"), ensure_ascii=True
-    ).encode("utf-8")
+    canonical_bytes = agreement_identity_bytes(
+        manifest.agreement_version,
+        manifest.agreement_revision,
+        manifest.provider_revision,
+        german.sha256,
+        english.sha256,
+    )
     return AssembledAgreementSet(
         german=german,
         english=english,
@@ -266,6 +264,26 @@ def assemble_agreement_set(verified_document_set: VerifiedDocumentSet) -> Assemb
         effective_date=manifest.effective_date,
         authoritative_language=manifest.authoritative_language,
         provenance=verified_document_set,
+    )
+
+
+def agreement_identity_bytes(
+    agreement_version: str,
+    agreement_revision: int,
+    provider_revision: int,
+    german_sha256: str,
+    english_sha256: str,
+) -> bytes:
+    """One canonical identity serialization for validated assembled hashes/metadata."""
+    identity = {
+        "schema_version": 1,
+        "agreement_version": agreement_version,
+        "agreement_revision": agreement_revision,
+        "provider_revision": provider_revision,
+        "assembled_sha256": {"de": german_sha256, "en": english_sha256},
+    }
+    return json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode(
+        "utf-8"
     )
 
 
@@ -499,8 +517,13 @@ class CurlTransport:
     Content-Length bodies. Each attempt writes only to an anonymous private file.
     """
 
-    def __init__(self, executable=Path("/usr/bin/curl")):
+    def __init__(self, executable=Path("/usr/bin/curl"), *, request_context: bool = False):
         self.executable = str(executable)
+        # Keep a complete web verification below the existing 90-second worker budget.
+        # Installer defaults and bounded retries remain unchanged.
+        self.request_timeout = 5 if request_context else REQUEST_TIMEOUT
+        self.connect_timeout = 3 if request_context else CONNECT_TIMEOUT
+        self.attempts = 1 if request_context else ATTEMPTS
         result = _run([self.executable, "-q", "--version"], timeout=5)
         version = re.match(rb"curl (\d+)\.(\d+)\.(\d+)", result.stdout)
         if result.returncode != 0 or version is None:
@@ -513,7 +536,7 @@ class CurlTransport:
     def fetch(self, url: str, limit: int) -> bytes:
         _download_url(url)
         require(type(limit) is int and 0 < limit <= DOCUMENT_LIMIT, "Invalid download size limit")
-        for attempt in range(ATTEMPTS):
+        for attempt in range(self.attempts):
             with (
                 tempfile.TemporaryDirectory(prefix="firedash-eula-download-") as directory,
                 tempfile.TemporaryFile(mode="w+b", dir=directory) as output,
@@ -537,9 +560,9 @@ class CurlTransport:
                         "--proxy",
                         "",
                         "--connect-timeout",
-                        str(CONNECT_TIMEOUT),
+                        str(self.connect_timeout),
                         "--max-time",
-                        str(REQUEST_TIMEOUT),
+                        str(self.request_timeout),
                         "--retry",
                         "0",
                         "--max-filesize",
@@ -552,7 +575,7 @@ class CurlTransport:
                         "--url",
                         url,
                     ],
-                    timeout=REQUEST_TIMEOUT + 5,
+                    timeout=self.request_timeout + 5,
                     stdout=output,
                 )
                 status = result.stderr
@@ -571,7 +594,7 @@ class CurlTransport:
                         f"Provider retrieval HTTP {code}; "
                         "check provider availability or WAF rejection",
                     )
-                if result.returncode in {5, 6, 7, 28, 52, 55, 56} and attempt + 1 < ATTEMPTS:
+                if result.returncode in {5, 6, 7, 28, 52, 55, 56} and attempt + 1 < self.attempts:
                     continue
                 if result.returncode in {35, 51, 58, 60, 77, 80, 82, 83, 90, 91}:
                     raise EULAError(
@@ -650,9 +673,10 @@ def read_release_inputs(legal_dir: Path) -> tuple[Manifest, bytes, bytes, dict[s
 
 @contextlib.contextmanager
 def _signature_verifier(
-    key: bytes, minisign: str | Path
+    key: bytes, minisign: str | Path, *, request_context: bool = False
 ) -> Iterator[Callable[[VerifiedDocument], None]]:
-    with _termination_cleanup(), tempfile.TemporaryDirectory(prefix="firedash-eula-") as directory:
+    cleanup = contextlib.nullcontext() if request_context else _termination_cleanup()
+    with cleanup, tempfile.TemporaryDirectory(prefix="firedash-eula-") as directory:
         if os.name == "posix":
             os.chmod(directory, 0o700)
         public_key = _scratch_file(directory, key)
@@ -688,7 +712,9 @@ def _signature_verifier(
         yield verify
 
 
-def verify_retained_signatures(source: VerifiedDocumentSet, trusted_key: bytes) -> None:
+def verify_retained_signatures(
+    source: VerifiedDocumentSet, trusted_key: bytes, *, request_context: bool = False
+) -> None:
     """Verify both bounded retained signatures using the caller's trusted key."""
     validate_public_key(trusted_key, source.manifest.key_id)
     require(
@@ -702,13 +728,17 @@ def verify_retained_signatures(source: VerifiedDocumentSet, trusted_key: bytes) 
         ),
         "Incomplete or oversized EULA signature inputs",
     )
-    with _signature_verifier(trusted_key, MINISIGN) as verify:
+    with _signature_verifier(trusted_key, MINISIGN, request_context=request_context) as verify:
         for document in source.documents:
             verify(document)
 
 
 def verify_document_set(
-    legal_dir: Path, *, transport: Transport | None = None, minisign: str | Path = MINISIGN
+    legal_dir: Path,
+    *,
+    transport: Transport | None = None,
+    minisign: str | Path = MINISIGN,
+    request_context: bool = False,
 ) -> VerifiedDocumentSet:
     """Return both verified languages or raise EULAError, never a partial result.
 
@@ -719,8 +749,10 @@ def verify_document_set(
     """
     manifest, raw_manifest, key, templates = read_release_inputs(legal_dir)
     documents = []
-    with _signature_verifier(key, minisign) as verify:
-        client = transport if transport is not None else CurlTransport()
+    with _signature_verifier(key, minisign, request_context=request_context) as verify:
+        client = (
+            transport if transport is not None else CurlTransport(request_context=request_context)
+        )
         for record in manifest.languages:
             provider = client.fetch(record.provider_url, DOCUMENT_LIMIT)
             signature = client.fetch(record.signature_url, SIGNATURE_LIMIT)

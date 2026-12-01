@@ -6,6 +6,11 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # Local supplementary EULA evidence
 
+This document describes infrastructure installer evidence. Departmental web
+evidence uses a separate authoritative database store; see
+[departmental evidence and service contracts](EULA-departmental-evidence.md).
+The stores do not synchronize or grant Django access to root-only evidence.
+
 `deploy.lib.eula_evidence.EvidenceStore` is the local persistence interface
 used by stage 1 under the installer lock. The installer binds its checkout and
 legal inputs to the release resolved by stage 0, obtains a successful

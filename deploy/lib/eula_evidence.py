@@ -17,23 +17,13 @@ from pathlib import Path
 from typing import Literal
 
 from deploy.lib.eula import (
-    DOCUMENT_LIMIT,
     LANGUAGES,
-    MANIFEST_LIMIT,
-    PUBLIC_KEY_LIMIT,
-    SIGNATURE_LIMIT,
-    TEMPLATE_LIMIT,
     AssembledAgreementSet,
     EULAError,
     InvalidSignatureError,
-    VerifiedDocument,
-    VerifiedDocumentSet,
-    assemble_agreement_set,
-    parse_manifest,
     read_release_inputs,
     require,
     sha256,
-    validate_public_key,
     verify_retained_signatures,
 )
 from deploy.lib.eula_acceptance import (
@@ -44,19 +34,14 @@ from deploy.lib.eula_acceptance import (
     validate_eligibility,
     validate_identity,
 )
+from deploy.lib.eula_artifacts import ARTIFACT_LIMITS
+from deploy.lib.eula_artifacts import agreement_artifacts as _artifacts
+from deploy.lib.eula_artifacts import reconstruct_agreements as _reconstruct
 from deploy.lib.eula_evidence_fs import _Files
 
 SCHEMA_VERSION = 1
 RECORD_LIMIT = 16 * 1024
 REFERENCE_LIMIT = 512
-ARTIFACT_LIMITS = {
-    "manifest.json": MANIFEST_LIMIT,
-    "provider-signing.pub": PUBLIC_KEY_LIMIT,
-    **{f"EULA.public.{lang}.md": TEMPLATE_LIMIT for lang in LANGUAGES},
-    **{f"PROVIDER.{lang}.md": DOCUMENT_LIMIT for lang in LANGUAGES},
-    **{f"PROVIDER.{lang}.md.minisig": SIGNATURE_LIMIT for lang in LANGUAGES},
-    **{f"EULA.{lang}.md": TEMPLATE_LIMIT + DOCUMENT_LIMIT for lang in LANGUAGES},
-}
 
 
 def _json(value: object) -> bytes:
@@ -176,50 +161,6 @@ class PersistenceResult:
     bundle_synced: bool
     reference_updated: bool
     audit_written: bool
-
-
-def _artifacts(agreements: AssembledAgreementSet) -> dict[str, bytes]:
-    source = agreements.provenance
-    artifacts = {
-        "manifest.json": source.manifest_bytes,
-        "provider-signing.pub": source.public_key_bytes,
-        "EULA.de.md": agreements.german.content,
-        "EULA.en.md": agreements.english.content,
-    }
-    for document in source.documents:
-        lang = document.language
-        artifacts[f"EULA.public.{lang}.md"] = document.template
-        artifacts[f"PROVIDER.{lang}.md"] = document.provider
-        artifacts[f"PROVIDER.{lang}.md.minisig"] = document.signature
-    for name, limit in ARTIFACT_LIMITS.items():
-        content = artifacts[name]
-        require(type(content) is bytes and 0 < len(content) <= limit, "Invalid EULA evidence bytes")
-    return artifacts
-
-
-def _reconstruct(artifacts: dict[str, bytes]) -> AssembledAgreementSet:
-    raw_manifest = artifacts["manifest.json"]
-    manifest = parse_manifest(raw_manifest)
-    key = artifacts["provider-signing.pub"]
-    validate_public_key(key, manifest.key_id)
-    documents = tuple(
-        VerifiedDocument(
-            lang,
-            artifacts[f"EULA.public.{lang}.md"],
-            artifacts[f"PROVIDER.{lang}.md"],
-            artifacts[f"PROVIDER.{lang}.md.minisig"],
-        )
-        for lang in LANGUAGES
-    )
-    agreements = assemble_agreement_set(
-        VerifiedDocumentSet(
-            manifest, sha256(raw_manifest), sha256(key), documents, raw_manifest, key
-        )
-    )
-    require(
-        _artifacts(agreements) == artifacts, "Retained EULA bytes differ from reconstructed bytes"
-    )
-    return agreements
 
 
 def _record_json(stored: StoredAcceptance) -> dict[str, object]:

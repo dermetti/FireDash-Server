@@ -230,12 +230,15 @@ def test_stale_scope_confirmation_refreshes_reference_and_requires_new_confirmat
 def test_association_migration_leaves_prior_departments_unassigned(system_scope):
     _, _, _, department, _ = system_scope
     executor = MigrationExecutor(connection)
+    current_targets = executor.loader.graph.leaf_nodes()
     previous = [("organizations", "0001_squashed_0007_beta")]
     target = [("organizations", "0008_infrastructure_department_association")]
     try:
         executor.migrate(previous)
         assert Department.objects.filter(pk=department.pk).exists()
-    finally:
         MigrationExecutor(connection).migrate(target)
+        assert not InfrastructureDepartmentAssociation.objects.exists()
+    finally:
+        MigrationExecutor(connection).migrate(current_targets)
     assert Department.objects.get(pk=department.pk).short_code == department.short_code
     assert not InfrastructureDepartmentAssociation.objects.exists()

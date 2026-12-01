@@ -9,6 +9,7 @@ import importlib
 import io
 import json
 import re
+from collections.abc import Set
 from pathlib import Path
 from uuid import uuid4
 
@@ -18,6 +19,7 @@ from django.core.management import call_command
 from django.db import DatabaseError, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.loader import MigrationLoader
+from django.db.migrations.operations.models import CreateModel
 from django.db.migrations.recorder import MigrationRecorder
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -53,6 +55,7 @@ HISTORICAL_MIGRATIONS = {tuple(name.split(".", 1)) for name in PHASE1_MAPPING}
 APPROVED_FORWARD_MIGRATIONS = {
     ("tablets", "0010_installation_credential_index"),
     ("organizations", "0008_infrastructure_department_association"),
+    ("organizations", "0009_departmental_legal_evidence"),
 }
 ASSOCIATION_TABLE = "organizations_infrastructuredepartmentassociation"
 # Exact PostgreSQL catalog additions, reviewed independently of the live model.
@@ -136,12 +139,15 @@ def assert_only_approved_forward_additions(before, after):
         for name, kind, owner, acl in before["ownership"]
         if name == "organizations_department" and kind == "r"
     )
-    additions = {
+    additions: dict[str, Set[tuple[object, ...]]] = {
         "columns": ASSOCIATION_COLUMNS,
         "constraints": ASSOCIATION_CONSTRAINTS,
         "indexes": TABLET_INDEXES | ASSOCIATION_INDEXES,
         "ownership": {(ASSOCIATION_TABLE, "r", department_owner, department_acl)},
     }
+    departmental = departmental_forward_additions(department_owner)
+    for category, rows in departmental.items():
+        additions[category] = additions.get(category, set()) | rows
     assert after.keys() == before.keys()
     for category, previous in before.items():
         expected = additions.get(category, set())
@@ -150,11 +156,31 @@ def assert_only_approved_forward_additions(before, after):
         assert [row for row in after[category] if row not in expected] == previous, category
 
 
+def departmental_forward_additions(owner):
+    contract = json.loads(
+        (HISTORY_DIR / "departmental-evidence-forward-contract.json").read_text(encoding="utf-8")
+    )
+    return {
+        category: {
+            tuple(cell.replace("$OWNER", owner) if isinstance(cell, str) else cell for cell in row)
+            for row in rows
+        }
+        for category, rows in contract.items()
+    }
+
+
 def assert_unassigned_upgrade_fingerprints(db, before):
     after = business_fingerprints(db)
     assert ASSOCIATION_TABLE not in before
     # No association row means neither a designated department nor inferred acceptance.
     assert after.pop(ASSOCIATION_TABLE) == (0, None)
+    for table in (
+        "organizations_departmentacceptance",
+        "organizations_departmentagreementreview",
+        "organizations_departmentlegaldecision",
+    ):
+        assert table not in before
+        assert after.pop(table) == (0, None)
     assert after == before
 
 
@@ -353,11 +379,16 @@ def test_permanent_graph_and_accepted_source_are_unchanged():
     from django.db.models import PROTECT
 
     assert len(association.operations) == 1
+    assert isinstance(association.operations[0], CreateModel)
     assert association.operations[0].name == "InfrastructureDepartmentAssociation"
     fields = dict(association.operations[0].fields)
+    assert fields["department"].remote_field is not None
     assert fields["department"].remote_field.on_delete is PROTECT
     assert fields["department"].unique and fields["department"].null
     assert fields["id"].primary_key and fields["id"].default == 1
+    assert loader.disk_migrations[
+        ("organizations", "0009_departmental_legal_evidence")
+    ].dependencies == [("organizations", "0008_infrastructure_department_association")]
     hashes = json.loads((HISTORY_DIR / "beta-phase1-source-hashes.json").read_text())
     assert set(hashes) == set(PHASE1_MAPPING)
     for app, name in HISTORICAL_MIGRATIONS:
@@ -465,7 +496,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
         assert {name: current_owners[name] for name in owners} == owners
         assert current_owners.keys() - owners.keys() == {
             row[1] for row in TABLET_INDEXES | ASSOCIATION_INDEXES
-        }
+        } | {row[1] for row in departmental_forward_additions("")["indexes"]}
         for table, indexes in (
             ("tablets_appinstallation", TABLET_INDEXES),
             (ASSOCIATION_TABLE, ASSOCIATION_INDEXES),
@@ -474,6 +505,17 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
                 (owner, acl) for name, _, owner, acl in upgraded["ownership"] if name == table
             )
             assert all(current_owners[row[1]] == (table_owner, table_acl) for row in indexes)
+        for table in (
+            "organizations_departmentacceptance",
+            "organizations_departmentagreementreview",
+            "organizations_departmentlegaldecision",
+        ):
+            owner, acl = next((o, a) for name, _, o, a in upgraded["ownership"] if name == table)
+            assert all(
+                current_owners[row[1]] == (owner, None)
+                for row in departmental_forward_additions(owner)["indexes"]
+                if row[0] == table
+            )
         assert_unassigned_upgrade_fingerprints(db, before)
         current_records = MigrationRecorder(db).applied_migrations()
         assert current_records.keys() == records.keys() | APPROVED_FORWARD_MIGRATIONS

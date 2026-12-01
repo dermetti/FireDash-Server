@@ -9,6 +9,22 @@ DECLARE
     role_name text;
     relation record;
 BEGIN
+    IF NOT has_table_privilege('application_runtime', 'public.organizations_departmentacceptance', 'SELECT')
+        OR NOT has_table_privilege('application_runtime', 'public.organizations_departmentacceptance', 'INSERT')
+        OR has_any_column_privilege('application_runtime', 'public.organizations_departmentacceptance', 'UPDATE')
+        OR has_table_privilege('application_runtime', 'public.organizations_departmentacceptance', 'UPDATE,DELETE,TRUNCATE') THEN
+        RAISE EXCEPTION 'Unsafe departmental acceptance evidence privileges';
+    END IF;
+    IF NOT EXISTS (
+        SELECT FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+        JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='public' AND c.relname='organizations_departmentacceptance'
+          AND t.tgname='department_acceptance_immutable' AND t.tgenabled='O'
+          AND t.tgfoid='public.reject_department_acceptance_mutation()'::regprocedure
+          AND t.tgtype=26
+    ) THEN
+        RAISE EXCEPTION 'Departmental acceptance append-only trigger missing or unsafe';
+    END IF;
     FOREACH role_name IN ARRAY ARRAY['application_runtime', 'backup_role'] LOOP
         IF NOT EXISTS (
             SELECT FROM pg_roles WHERE rolname = role_name AND rolcanlogin

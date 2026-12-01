@@ -1,0 +1,619 @@
+{
+  "columns": [
+    [
+      "organizations_departmentacceptance",
+      "accepted_at",
+      "timestamp with time zone",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "actor_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "agreement_revision",
+      "integer",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "agreement_set_sha256",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "agreement_version",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "annex_a_confirmed",
+      "boolean",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "authoritative_language",
+      "character varying(2)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "authority_confirmed",
+      "boolean",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "department_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "department_name",
+      "character varying(255)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "department_short_code",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "effective_date",
+      "date",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "english_sha256",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "evidence_schema",
+      "smallint",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "final_confirmed",
+      "boolean",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "german_sha256",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "manifest_sha256",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "method",
+      "character varying(16)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "organization_name",
+      "character varying(200)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "payload",
+      "bytea",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "payload_sha256",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "presentation_language",
+      "character varying(2)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "provider_revision",
+      "integer",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "public_key_sha256",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "representative_name",
+      "character varying(200)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "representative_role",
+      "character varying(200)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "review_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentacceptance",
+      "software_commit",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "actor_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "created_at",
+      "timestamp with time zone",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "decision_generation",
+      "integer",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "department_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "expires_at",
+      "timestamp with time zone",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "payload",
+      "bytea",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "payload_sha256",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "session_binding",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "state",
+      "character varying(16)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentlegaldecision",
+      "actor_id",
+      "uuid",
+      false,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentlegaldecision",
+      "current_acceptance_id",
+      "uuid",
+      false,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentlegaldecision",
+      "decided_at",
+      "timestamp with time zone",
+      false,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentlegaldecision",
+      "department_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentlegaldecision",
+      "generation",
+      "integer",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentlegaldecision",
+      "mode",
+      "character varying(16)",
+      true,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentlegaldecision",
+      "onboarding_completed_at",
+      "timestamp with time zone",
+      false,
+      "",
+      null
+    ],
+    [
+      "organizations_departmentlegaldecision",
+      "onboarding_required",
+      "boolean",
+      true,
+      "",
+      null
+    ]
+  ],
+  "constraints": [
+    [
+      "organizations_departmentacceptance",
+      "department_acceptance_bytes_bound",
+      "c",
+      "CHECK (((length(payload) > 0) AND (length(payload) <= 2097152)))",
+      false,
+      false,
+      true
+    ],
+    [
+      "organizations_departmentacceptance",
+      "department_acceptance_explicit",
+      "c",
+      "CHECK (((agreement_revision >= 1) AND annex_a_confirmed AND ((authoritative_language)::text = 'de'::text) AND authority_confirmed AND (evidence_schema = 1) AND final_confirmed AND ((method)::text = 'web'::text) AND ((presentation_language)::text = ANY ((ARRAY['de'::character varying, 'en'::character varying])::text[])) AND (provider_revision >= 1)))",
+      false,
+      false,
+      true
+    ],
+    [
+      "organizations_departmentacceptance",
+      "organizations_depart_department_id_c8471fa0_fk_organizat",
+      "f",
+      "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED",
+      true,
+      true,
+      true
+    ],
+    [
+      "organizations_departmentacceptance",
+      "organizations_departmentacceptance_agreement_revision_check",
+      "c",
+      "CHECK ((agreement_revision >= 0))",
+      false,
+      false,
+      true
+    ],
+    [
+      "organizations_departmentacceptance",
+      "organizations_departmentacceptance_evidence_schema_check",
+      "c",
+      "CHECK ((evidence_schema >= 0))",
+      false,
+      false,
+      true
+    ],
+    [
+      "organizations_departmentacceptance",
+      "organizations_departmentacceptance_pkey",
+      "p",
+      "PRIMARY KEY (id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "organizations_departmentacceptance",
+      "organizations_departmentacceptance_provider_revision_check",
+      "c",
+      "CHECK ((provider_revision >= 0))",
+      false,
+      false,
+      true
+    ],
+    [
+      "organizations_departmentacceptance",
+      "organizations_departmentacceptance_review_id_key",
+      "u",
+      "UNIQUE (review_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "department_review_bytes_bound",
+      "c",
+      "CHECK (((length(payload) > 0) AND (length(payload) <= 2097152)))",
+      false,
+      false,
+      true
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "department_review_expiration",
+      "c",
+      "CHECK ((expires_at > created_at))",
+      false,
+      false,
+      true
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "organizations_depart_department_id_a4b32932_fk_organizat",
+      "f",
+      "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED",
+      true,
+      true,
+      true
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "organizations_departmentagreementrevi_decision_generation_check",
+      "c",
+      "CHECK ((decision_generation >= 0))",
+      false,
+      false,
+      true
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "organizations_departmentagreementreview_pkey",
+      "p",
+      "PRIMARY KEY (id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "organizations_departmentlegaldecision",
+      "organizations_depart_current_acceptance_i_afc3f180_fk_organizat",
+      "f",
+      "FOREIGN KEY (current_acceptance_id) REFERENCES organizations_departmentacceptance(id) DEFERRABLE INITIALLY DEFERRED",
+      true,
+      true,
+      true
+    ],
+    [
+      "organizations_departmentlegaldecision",
+      "organizations_depart_department_id_ab9b0d25_fk_organizat",
+      "f",
+      "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED",
+      true,
+      true,
+      true
+    ],
+    [
+      "organizations_departmentlegaldecision",
+      "organizations_departmentlegaldecision_generation_check",
+      "c",
+      "CHECK ((generation >= 0))",
+      false,
+      false,
+      true
+    ],
+    [
+      "organizations_departmentlegaldecision",
+      "organizations_departmentlegaldecision_pkey",
+      "p",
+      "PRIMARY KEY (department_id)",
+      false,
+      false,
+      true
+    ]
+  ],
+  "indexes": [
+    [
+      "organizations_departmentacceptance",
+      "organizations_departmentacceptance_department_id_c8471fa0",
+      "CREATE INDEX organizations_departmentacceptance_department_id_c8471fa0 ON public.organizations_departmentacceptance USING btree (department_id)"
+    ],
+    [
+      "organizations_departmentacceptance",
+      "organizations_departmentacceptance_pkey",
+      "CREATE UNIQUE INDEX organizations_departmentacceptance_pkey ON public.organizations_departmentacceptance USING btree (id)"
+    ],
+    [
+      "organizations_departmentacceptance",
+      "organizations_departmentacceptance_review_id_key",
+      "CREATE UNIQUE INDEX organizations_departmentacceptance_review_id_key ON public.organizations_departmentacceptance USING btree (review_id)"
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "one_active_legal_review",
+      "CREATE UNIQUE INDEX one_active_legal_review ON public.organizations_departmentagreementreview USING btree (actor_id, department_id) WHERE ((state)::text = 'ACTIVE'::text)"
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "organizations_departmentagreementreview_department_id_a4b32932",
+      "CREATE INDEX organizations_departmentagreementreview_department_id_a4b32932 ON public.organizations_departmentagreementreview USING btree (department_id)"
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "organizations_departmentagreementreview_expires_at_1bf39aa9",
+      "CREATE INDEX organizations_departmentagreementreview_expires_at_1bf39aa9 ON public.organizations_departmentagreementreview USING btree (expires_at)"
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "organizations_departmentagreementreview_pkey",
+      "CREATE UNIQUE INDEX organizations_departmentagreementreview_pkey ON public.organizations_departmentagreementreview USING btree (id)"
+    ],
+    [
+      "organizations_departmentlegaldecision",
+      "organizations_departmentle_current_acceptance_id_afc3f180",
+      "CREATE INDEX organizations_departmentle_current_acceptance_id_afc3f180 ON public.organizations_departmentlegaldecision USING btree (current_acceptance_id)"
+    ],
+    [
+      "organizations_departmentlegaldecision",
+      "organizations_departmentlegaldecision_pkey",
+      "CREATE UNIQUE INDEX organizations_departmentlegaldecision_pkey ON public.organizations_departmentlegaldecision USING btree (department_id)"
+    ]
+  ],
+  "functions": [
+    [
+      "reject_department_acceptance_mutation",
+      "",
+      "CREATE OR REPLACE FUNCTION public.reject_department_acceptance_mutation()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\n                BEGIN\n                    RAISE EXCEPTION 'Departmental acceptance evidence is append-only';\n                END;\n                $function$\n",
+      "$OWNER",
+      null
+    ]
+  ],
+  "triggers": [
+    [
+      "organizations_departmentacceptance",
+      "department_acceptance_immutable",
+      "CREATE TRIGGER department_acceptance_immutable BEFORE DELETE OR UPDATE ON public.organizations_departmentacceptance FOR EACH STATEMENT EXECUTE FUNCTION reject_department_acceptance_mutation()",
+      "O"
+    ]
+  ],
+  "ownership": [
+    [
+      "organizations_departmentacceptance",
+      "r",
+      "$OWNER",
+      "{$OWNER=arwdDxt/$OWNER,application_runtime=ar/$OWNER}"
+    ],
+    [
+      "organizations_departmentagreementreview",
+      "r",
+      "$OWNER",
+      null
+    ],
+    [
+      "organizations_departmentlegaldecision",
+      "r",
+      "$OWNER",
+      null
+    ]
+  ]
+}

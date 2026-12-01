@@ -119,6 +119,32 @@ def verify(case):
     return e.verify_document_set(case.legal, transport=case.transport, minisign=Path("synthetic"))
 
 
+def test_request_context_verification_preserves_process_handlers_in_worker_thread(
+    release, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Request must not replace process signal handlers")
+
+    monkeypatch.setattr(e.signal, "signal", forbidden)
+
+    def request_verification():
+        source = e.verify_document_set(
+            release.legal, transport=release.transport, minisign="synthetic", request_context=True
+        )
+        e.verify_retained_signatures(source, release.key, request_context=True)
+        return source
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        source = pool.submit(request_verification).result()
+        assert len(source.documents) == 2
+        with pytest.raises(e.EULAError, match="main thread"):
+            pool.submit(verify, release).result()
+    assert len(release.verified) == 4
+    assert all(not directory.exists() for directory in release.scratch)
+
+
 @pytest.mark.parametrize("representation", ["document", "document_set"])
 def test_verified_representations_hide_document_bytes(representation):
     contents = (b"CONFIDENTIAL_TEMPLATE", b"CONFIDENTIAL_PROVIDER", b"CONFIDENTIAL_SIGNATURE")
@@ -491,6 +517,21 @@ def curl_runner(monkeypatch, tmp_path):
 
 
 URL = e.ORIGIN + "/legal/1.0-beta/PROVIDER.de.md"
+
+
+def test_request_curl_budget_keeps_transport_restrictions(curl_runner):
+    transport = e.CurlTransport(Path("synthetic-curl"), request_context=True)
+    transport.fetch(URL, e.DOCUMENT_LIMIT)
+    args, kwargs = curl_runner.calls[-1]
+    assert args[args.index("--max-time") + 1] == "5"
+    assert args[args.index("--connect-timeout") + 1] == "3"
+    assert kwargs["timeout"] == 10
+    assert {"--no-location", "--no-insecure", "--fail", "--no-netrc"} <= set(args)
+    curl_runner.code, curl_runner.status = 28, b"000"
+    before = len(curl_runner.calls)
+    with pytest.raises(e.EULAError, match="timeout"):
+        transport.fetch(URL, e.DOCUMENT_LIMIT)
+    assert len(curl_runner.calls) == before + 1
 
 
 def test_curl_security_arguments_and_clean_environment(curl_runner, monkeypatch):

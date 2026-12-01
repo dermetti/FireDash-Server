@@ -7,6 +7,8 @@ import uuid
 from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.db.models.functions import Length
+from django.db.models.lookups import GreaterThan, LessThanOrEqual
 
 from apps.organizations.presentation import (
     DEFAULT_DEPARTMENT_LOCALE,
@@ -129,3 +131,114 @@ class Vehicle(models.Model):
 
     def __str__(self) -> str:
         return self.display_name
+
+
+# Departmental evidence is intentionally not registered in Django admin.
+class DepartmentAcceptance(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="+")
+    department_name = models.CharField(max_length=255)
+    department_short_code = models.CharField(max_length=64)
+    # Stable historical account reference, not a deletion-blocking FK.
+    actor_id = models.UUIDField()
+    organization_name = models.CharField(max_length=200)
+    representative_name = models.CharField(max_length=200)
+    representative_role = models.CharField(max_length=200)
+    authority_confirmed = models.BooleanField()
+    annex_a_confirmed = models.BooleanField()
+    final_confirmed = models.BooleanField()
+    agreement_version = models.CharField(max_length=64)
+    agreement_revision = models.PositiveIntegerField()
+    provider_revision = models.PositiveIntegerField()
+    effective_date = models.DateField()
+    authoritative_language = models.CharField(max_length=2, default="de")
+    presentation_language = models.CharField(max_length=2)
+    german_sha256 = models.CharField(max_length=64)
+    english_sha256 = models.CharField(max_length=64)
+    agreement_set_sha256 = models.CharField(max_length=64)
+    manifest_sha256 = models.CharField(max_length=64)
+    public_key_sha256 = models.CharField(max_length=64)
+    payload = models.BinaryField()  # Bounded exact-byte artifact envelope, never a text round trip.
+    payload_sha256 = models.CharField(max_length=64)
+    accepted_at = models.DateTimeField()
+    method = models.CharField(max_length=16, default="web")
+    evidence_schema = models.PositiveSmallIntegerField(default=1)
+    software_commit = models.CharField(max_length=64, blank=True)
+    review_id = models.UUIDField(unique=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(
+                    authority_confirmed=True,
+                    annex_a_confirmed=True,
+                    final_confirmed=True,
+                    authoritative_language="de",
+                    method="web",
+                    evidence_schema=1,
+                    agreement_revision__gte=1,
+                    provider_revision__gte=1,
+                    presentation_language__in=("de", "en"),
+                ),
+                name="department_acceptance_explicit",
+            ),
+            models.CheckConstraint(
+                condition=GreaterThan(Length("payload"), 0)
+                & LessThanOrEqual(Length("payload"), 2097152),
+                name="department_acceptance_bytes_bound",
+            ),
+        ]
+
+
+class DepartmentLegalDecision(models.Model):
+    class Mode(models.TextChoices):
+        NONE = "NONE", "No decision"
+        AGPL_ONLY = "AGPL_ONLY", "Explicit AGPL-only"
+        SUPPLEMENTARY = "SUPPLEMENTARY", "Supplementary acceptance"
+
+    department = models.OneToOneField(Department, primary_key=True, on_delete=models.CASCADE)
+    mode = models.CharField(max_length=16, choices=Mode.choices, default=Mode.NONE)
+    decided_at = models.DateTimeField(null=True)
+    actor_id = models.UUIDField(null=True)
+    current_acceptance = models.ForeignKey(
+        DepartmentAcceptance, null=True, on_delete=models.PROTECT, related_name="+"
+    )
+    generation = models.PositiveIntegerField(default=0)
+    onboarding_required = models.BooleanField(default=False)
+    onboarding_completed_at = models.DateTimeField(null=True)
+
+
+class DepartmentAgreementReview(models.Model):
+    class State(models.TextChoices):
+        ACTIVE = "ACTIVE", "Active"
+        CANCELLED = "CANCELLED", "Cancelled"
+        CONSUMED = "CONSUMED", "Consumed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name="+")
+    actor_id = models.UUIDField()
+    session_binding = models.CharField(max_length=64)
+    created_at = models.DateTimeField()
+    expires_at = models.DateTimeField(db_index=True)
+    state = models.CharField(max_length=16, choices=State.choices, default=State.ACTIVE)
+    decision_generation = models.PositiveIntegerField()
+    payload = models.BinaryField()
+    payload_sha256 = models.CharField(max_length=64)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("actor_id", "department"),
+                condition=models.Q(state="ACTIVE"),
+                name="one_active_legal_review",
+            ),
+            models.CheckConstraint(
+                condition=GreaterThan(Length("payload"), 0)
+                & LessThanOrEqual(Length("payload"), 2097152),
+                name="department_review_bytes_bound",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(expires_at__gt=models.F("created_at")),
+                name="department_review_expiration",
+            ),
+        ]
