@@ -591,7 +591,7 @@ if sys.argv[1] == "-I":
         installer._ensure_minisign = unexpected
     if os.environ.get("TEST_STATUS_PUBLICATION_FAILURE") == "1":
         from deploy.lib.eula_status import InfrastructureProjection, OperatingModel
-        def preflight(*_args):
+        def preflight(*_args, prepare_safety=False):
             return InfrastructureProjection(OperatingModel.SELF_HOSTED)
         def publish(_projection):
             etc = Path(os.environ["FIREDASH_ETC"])
