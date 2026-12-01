@@ -6,6 +6,27 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # Development
 
+## CI isolation and runtime packages
+
+The two `server-test-shards` jobs have independent runners, workspaces and
+PostgreSQL 17/PostGIS containers. `tools.ci_shard` assigns every collected node ID
+to exactly one of two stable SHA-256 partitions; tests (including slow workloads)
+are not removed. Neither shard runs concurrent pytest processes in its workspace:
+the fixed `.test-tmp` cleanup hooks and database fixtures remain unchanged.
+`server-tests` retains the required release-gate name and fails unless both shards
+succeed. Superseded runs on the same ref are cancelled. Use collection-only checks
+to verify disjointness and coverage when changing the shard selection.
+
+CI's GeoDjango jobs use `gdal-bin --no-install-recommends` and its runtime
+dependencies, rather than development headers. Locked Python binary wheels are
+unchanged. `python -m tools.check_gis_runtime` checks GEOS loading, EPSG/PROJ data,
+forward/reverse coordinate transformations and the GDAL GeoJSON driver before
+tests. Native Debian production dependencies and privileged deployment checks are
+unchanged. APT still uses normal authenticated repositories and fresh indexes;
+no package cache or custom image is introduced. Count-based sharding is expected
+to reduce wall time, but actual runtime balance and package savings need the next
+Linux run; a four-minute routine run is an objective, not a measured guarantee.
+
 ## Local environment
 
 Use Python 3.13 or the repository-supported interpreter, PostgreSQL with

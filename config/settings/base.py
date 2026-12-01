@@ -82,6 +82,7 @@ MIDDLEWARE = [
     "apps.accounts.cache.AuthenticatedNoStoreMiddleware",
     "django_otp.middleware.OTPMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
+    "apps.portal.middleware.InitialLegalChoiceMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 

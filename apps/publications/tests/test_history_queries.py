@@ -119,7 +119,9 @@ def test_browser_query_scaling(publication_ui_context, scope_count, client):
     assert response.status_code == 200
     assert len(response.context["scope_rows"]) == scope_count
     assert stats["snapshots"] == 0
-    assert stats["queries"] == 26
+    # Three constant shell queries: initial decision, own-department association,
+    # and minimal legal decision projection. No evidence payloads are loaded.
+    assert stats["queries"] == 26 + 3
     print(f"browser request scopes={scope_count}: {stats}")
 
 
@@ -164,7 +166,7 @@ def test_history_payload_scaling(publication_ui_context, history_count, page_num
     assert response.status_code == 200
     assert stats["snapshots"] == 0
     assert response.context["history_page"].number == page.number
-    assert stats["queries"] == 25
+    assert stats["queries"] == 25 + 3  # Same bounded legal shell projection as the list.
     print(f"history request={history_count} page={page_number}: {stats}")
 
 

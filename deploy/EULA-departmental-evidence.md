@@ -247,6 +247,31 @@ reminders link to Legal without blocking work, polling or contacting the provide
 Infrastructure scope-management actions use infrastructure applicability directly,
 independently of departmental evidence precedence or explicit AGPL-only choice.
 
+Initial selection has its own short radio-choice page, separate from Legal
+management. `InitialLegalChoiceMiddleware` checks the existing explicit pending
+onboarding state before departmental web administration views, including direct
+links and HTMX mutations. Intercepted POST bodies are never saved or replayed.
+Only active persisted department administrators are affected; legacy/completed
+departments, station-only users, system management, accounts/MFA/reauthentication,
+Legal/safety, health, tablet APIs and emergency report access remain reachable.
+Confirmed infrastructure coverage completes onboarding through an explicit POST
+to the existing service, without generating a new contractual acceptance.
+
+Review/history show German initially, with an immediate English link and both
+exact downloads at the top. Only the chosen complete language is displayed.
+Annex A/acceptance has a sticky-header-aware anchor; invalid submissions and fresh
+GET reauthentication continuations return there, without consent POST replay.
+Explicit AGPL-only selection and earlier supplementary applicability are displayed
+separately. Legal pages suppress duplicate shell reminders. Navigation/status reuse
+is request-local only, never persistent and never used to bypass legal service
+authorization or retained-evidence verification.
+
+System administrators can explicitly POST to `/system/legal/preview/` for a
+read-only live verified current agreement. Preview language changes and exact
+downloads are explicit POSTs that verify again. No preview document is stored in
+cookies, sessions, a new evidence store or a provider cache. This action never
+creates infrastructure acceptance or reads root-only evidence.
+
 Windows testing uses synthetic providers and mocked signature subprocesses.
 Native Debian/PostgreSQL 17, genuine Minisign, HTTPS and systemd privilege validation
 remain CI/production-readiness checks; do not describe mocked tests as cryptography.

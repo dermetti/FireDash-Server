@@ -203,7 +203,29 @@ def _mark_active(sections: list[dict[str, object]], path: str) -> None:
                     item["active"] = True
 
 
+def _legal_status_context(request, department, *, association=None, infrastructure=None):
+    """Share minimal presentation data within a request, never service authority."""
+    cached = getattr(request, "_firedash_department_legal_status", {})
+    if department.pk not in cached:
+        if infrastructure is None:
+            association = own_department_association()
+            infrastructure = current_infrastructure_status()
+        cached[department.pk] = department_legal_status(department, association, infrastructure)
+        request._firedash_department_legal_status = cached
+    return cached[department.pk]
+
+
 def _nav_context(request):
+    # Presentation only: one persisted scope resolution per HTTP request. Legal
+    # mutations and evidence access always run their own service authorization.
+    cached = getattr(request, "_firedash_navigation", None)
+    if cached is None:
+        cached = _build_nav_context(request)
+        request._firedash_navigation = cached
+    return cached.copy()
+
+
+def _build_nav_context(request):
     """Build the centralized, role-aware navigation context for the shell.
 
     The context is intentionally prefixed with ``nav_`` so it never collides
@@ -443,21 +465,6 @@ def scoped_selector(request: HttpRequest, department_id, kind: str) -> HttpRespo
 @login_required
 @never_cache
 def dashboard(request: HttpRequest) -> HttpResponse:
-    # Login/MFA completion returns here. Only explicitly pending new departments
-    # receive the one-time choice; operational URLs and authentication stay reachable.
-    from apps.organizations.models import DepartmentLegalDecision
-
-    pending = (
-        DepartmentLegalDecision.objects.filter(
-            department_id__in=active_department_ids(request.user),
-            onboarding_required=True,
-            onboarding_completed_at__isnull=True,
-        )
-        .order_by("department_id")
-        .first()
-    )
-    if pending is not None:
-        return redirect("portal-department-legal", pending.department_id)
     context = _nav_context(request)
     if context.get("nav_role") == "department":
         context["attention"] = attention_for_request(request, department=context["nav_department"])
@@ -1012,7 +1019,9 @@ def system_department_detail(request: HttpRequest, department_id) -> HttpRespons
     )
     association = own_department_association()
     infrastructure = current_infrastructure_status()
-    legal_status = department_legal_status(department, association, infrastructure)
+    legal_status = _legal_status_context(
+        request, department, association=association, infrastructure=infrastructure
+    )
     infrastructure_scope = _infrastructure_department_status(
         department, association, infrastructure
     )
@@ -1618,8 +1627,11 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
         "portal/department_settings.html",
         {
             "department": department,
-            "legal_status": department_legal_status(
-                department, own_department_association(), current_infrastructure_status()
+            "legal_status": _legal_status_context(
+                request,
+                department,
+                association=own_department_association(),
+                infrastructure=current_infrastructure_status(),
             ),
             "lease_form": lease_form,
             "retention_form": retention_form,

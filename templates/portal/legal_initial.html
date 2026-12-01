@@ -1,0 +1,20 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "portal/legal_base.html" %}
+{% block title %}Initial legal-mode choice{% endblock %}
+{% block content %}
+{% include "components/_page_header.html" with breadcrumb=department.name title="Choose your department's legal mode" description="Supplementary acceptance is voluntary. Both paths provide identical operational functionality." %}
+<section class="card mb-4"><div class="card-body">
+<form method="post" data-legal-submit>{% csrf_token %}
+{% if infrastructure_covered %}
+<p>Confirmed applicable infrastructure acceptance already covers this department. Continue to complete initial setup; no redundant contractual acceptance is required.</p>
+{% else %}
+<fieldset class="mb-4"><legend class="h5">Initial legal-mode choice</legend>
+{% for error in form.action.errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
+{% for choice in form.action %}<div class="form-check mb-3">{{ choice.tag }}<label class="form-check-label" for="{{ choice.id_for_label }}">{{ choice.choice_label }}</label></div>{% endfor %}
+</fieldset>
+{% endif %}
+<button type="submit" class="btn btn-primary">Continue</button>
+<div hidden data-processing role="status" aria-live="polite" class="mt-2"><span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Processing your selected path; verifying agreements if requested…</div>
+</form>
+</div></section>
+{% endblock %}

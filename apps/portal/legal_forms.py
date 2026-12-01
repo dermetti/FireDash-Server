@@ -5,6 +5,17 @@
 from django import forms
 
 
+class InitialChoiceForm(forms.Form):
+    action = forms.ChoiceField(
+        label="Choose your department's legal mode",
+        choices=(
+            ("review", "Review and optionally accept the supplementary agreement (recommended)"),
+            ("agpl", "Continue under AGPL and its applicable additional terms"),
+        ),
+        widget=forms.RadioSelect(attrs={"class": "form-check-input"}),
+    )
+
+
 class AcceptanceForm(forms.Form):
     organization_name = forms.CharField(label="Operating Organization (legal name)", max_length=200)
     representative_name = forms.CharField(

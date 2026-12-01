@@ -74,7 +74,9 @@ def test_existing_department_and_initial_choice_agpl_without_verification(
     decision = DepartmentLegalDecision.objects.create(
         department=case.department, onboarding_required=True
     )
-    assert browser.get(reverse("dashboard"))["Location"] == legal_url(case)
+    assert browser.get(reverse("dashboard"))["Location"] == reverse(
+        "portal-legal-initial", args=(case.department.pk,)
+    )
     page = browser.get(legal_url(case))
     assert page.context["onboarding_pending"]
     assert DepartmentAcceptance.objects.count() == 0
@@ -170,7 +172,7 @@ def test_reauthentication_returns_to_blank_review_without_replaying_post(
     response = browser.post(url + "?language=en", consent())
     assert response["Location"].startswith(reverse("accounts-reauthenticate"))
     pending = browser.session["pending_reauth"]
-    assert pending["return_url"] == url + "?language=en"
+    assert pending["return_url"] == url + "?language=en#acceptance"
     assert all(
         value not in str(pending)
         for value in (
@@ -183,7 +185,7 @@ def test_reauthentication_returns_to_blank_review_without_replaying_post(
     assert not DepartmentAcceptance.objects.exists()
     monkeypatch.setattr("apps.accounts.views.verify_totp", lambda **kwargs: True)
     returned = browser.post(response["Location"], {"token": "123456"})
-    assert returned["Location"] == url + "?language=en"
+    assert returned["Location"] == url + "?language=en#acceptance"
     form = browser.get(returned["Location"]).context["form"]
     assert not form.is_bound and not form.initial
     assert not DepartmentAcceptance.objects.exists()
@@ -306,7 +308,9 @@ def test_confirmed_infrastructure_durably_completes_onboarding(browser, case, mo
     decision.save()
     for module in (legal, legal_views):
         monkeypatch.setattr(module, "current_infrastructure_status", lambda: infrastructure)
-    assert browser.get(reverse("dashboard"))["Location"] == legal_url(case)
+    assert browser.get(reverse("dashboard"))["Location"] == reverse(
+        "portal-legal-initial", args=(case.department.pk,)
+    )
     assert browser.get(legal_url(case)).context["infrastructure_covered"]
     assert browser.post(legal_url(case), {"action": "infrastructure"}).status_code == 302
     decision.refresh_from_db()

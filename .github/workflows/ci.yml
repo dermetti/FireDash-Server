@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   static-checks:
     runs-on: ubuntu-latest
@@ -46,7 +50,7 @@ jobs:
         # Django checks and schema generation import GIS models and load GDAL/GEOS.
         run: |
           sudo apt-get update
-          sudo apt-get install -y gdal-bin
+          sudo apt-get install -y --no-install-recommends gdal-bin
 
       - name: Install dependencies
         run: |
@@ -80,8 +84,23 @@ jobs:
       - name: Validate OpenAPI schema
         run: python manage.py spectacular --validate
 
+  # Keep the existing required status name; any failed/cancelled shard fails it.
   server-tests:
     runs-on: ubuntu-latest
+    needs: server-test-shards
+    if: ${{ always() }}
+    steps:
+      - name: Require both independent server test shards
+        env:
+          SHARD_RESULT: ${{ needs.server-test-shards.result }}
+        run: test "$SHARD_RESULT" = success
+
+  server-test-shards:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
 
     services:
       postgres:
@@ -135,11 +154,7 @@ jobs:
       - name: Install GeoDjango system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            gdal-bin \
-            libgdal-dev \
-            libgeos-dev \
-            libproj-dev
+          sudo apt-get install -y --no-install-recommends gdal-bin
 
       - name: Install dependencies
         run: |
@@ -148,6 +163,9 @@ jobs:
           python -m pip install -r requirements/dev.txt -c requirements/production-constraints.txt
           python -m pip check
           python tools/production_lock.py check
+
+      - name: Verify minimal GIS runtime and coordinate data
+        run: python -m tools.check_gis_runtime
 
       - name: Supply and verify the FireDash PostgreSQL locale
         run: |
@@ -199,7 +217,7 @@ jobs:
         # Release gate: all retained server/functional tests, including slow workloads.
         # Appearance/browser-DOM assertions are outside the Python test policy.
         # Activate the new group in this process; pytest still runs as the runner.
-        run: sg fire_nginx -c 'python -m pytest --ds=config.settings.test -p no:cacheprovider -ra --durations=25'
+        run: sg fire_nginx -c 'python -m pytest --ds=config.settings.test -p no:cacheprovider -p tools.ci_shard --ci-shard=${{ matrix.shard }} -ra --durations=25'
 
   deployment-security:
     runs-on: ubuntu-latest
@@ -250,11 +268,7 @@ jobs:
       - name: Install GeoDjango system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            gdal-bin \
-            libgdal-dev \
-            libgeos-dev \
-            libproj-dev
+          sudo apt-get install -y --no-install-recommends gdal-bin
 
       - name: Install dependencies
         run: |
@@ -286,6 +300,9 @@ jobs:
             /tmp/production/bin/python -m pip check
             /tmp/production/bin/python -I -c "import sys; assert sys.version_info[:2] == (3, 13); import django, rest_framework, drf_spectacular, drf_spectacular_sidecar, django_otp, gunicorn, cryptography, pikepdf, pypdf, psycopg, PIL, magic, qrcode, requests, reportlab; assert magic.from_buffer(bytes([37,80,68,70,45,49,46,55]), mime=True)"
           '
+
+      - name: Verify minimal GIS runtime and coordinate data
+        run: python -m tools.check_gis_runtime
 
       - name: Supply and verify the FireDash PostgreSQL locale
         run: |

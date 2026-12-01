@@ -4,7 +4,7 @@
 
 """Local legal status and scope for system administration."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
@@ -72,6 +72,13 @@ class DepartmentLegalStatus:
             DepartmentAcceptanceState.UNCONFIRMED_SCOPE: "Acceptance scope needs confirmation",
             DepartmentAcceptanceState.AGPL_ONLY: "Explicit AGPL-only selection",
         }[self.state]
+
+    @property
+    def supplementary_label(self) -> str:
+        """Present contractual applicability separately from an explicit AGPL choice."""
+        if self.supplementary_state is not None:
+            return replace(self, state=self.supplementary_state).label
+        return self.label
 
     @property
     def semantic_color(self) -> str:
@@ -196,8 +203,6 @@ def department_legal_status(
     association: InfrastructureDepartmentAssociation | None,
     status: InfrastructureStatus,
 ) -> DepartmentLegalStatus:
-    from dataclasses import replace
-
     infrastructure = _infrastructure_department_status(department, association, status)
     decision = DepartmentLegalDecision.objects.filter(department=department).first()
     if decision is None:

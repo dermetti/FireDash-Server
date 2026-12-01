@@ -5,7 +5,7 @@
 {% include "components/_page_header.html" with breadcrumb=department.name title="Legal" description="Voluntary supplementary agreement and departmental legal decisions." %}
 {% if onboarding_pending %}<div class="alert alert-info"><h2 class="h5">Initial departmental legal-mode selection</h2><p class="mb-0">Choose explicitly below. Reviewing the supplementary agreement is recommended and does not itself constitute acceptance. AGPL-only operation provides identical functionality. Neither option is preselected.</p></div>{% endif %}
 <section class="card mb-4"><div class="card-body"><h2 class="h5">Legal status</h2>
-<p>{{ legal_status.label }}</p>
+<p>Supplementary agreement applicability: {{ legal_status.supplementary_label }}</p>
 {% if current_agreement %}<p>Current agreement: {{ current_agreement.agreement_version }} · Revision {{ current_agreement.agreement_revision }} · Provider revision {{ current_agreement.provider_revision }} · Effective {{ current_agreement.effective_date }}</p>{% endif %}
 {% if legal_status.accepted_at %}<p>Acceptance: {{ legal_status.accepted_at }} · {% if legal_status.acceptance_source == 'departmental_web' %}Independent departmental web acceptance{% else %}Infrastructure acceptance{% endif %}</p>{% endif %}
 {% if legal_status.explicit_agpl_only %}<p>An explicit AGPL-only choice is recorded. This does not terminate, withdraw or delete an earlier agreement.</p>{% endif %}

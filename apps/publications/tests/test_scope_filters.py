@@ -326,13 +326,13 @@ def test_many_scopes_are_filtered_and_paginated_before_read_model(
     assert len(response.context["scope_rows"]) == 50
     assert batches == [50, 0]
     # A constant query budget guards against per-row station/history lookups.
-    assert len(queries) < 25
+    assert len(queries) < 25 + 3  # Constant onboarding/status shell projection.
     assert not response.context["station_options"]
     batches.clear()
     with CaptureQueriesContext(connection) as queries:
         response = client.get(url, {"scope": "station", "page": 2})
     assert response.context["total_count"] == 127
-    assert batches == [50, 0] and len(queries) < 25
+    assert batches == [50, 0] and len(queries) < 25 + 3
     assert len(response.context["station_options"]) == 20
     batches.clear()
     response = client.get(url, {"scope": "station", "station_id": stations[-1].id})

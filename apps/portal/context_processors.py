@@ -6,9 +6,18 @@
 def navigation(request):
     if not request.user.is_authenticated:
         return {}
-    from apps.portal.views import _nav_context
+    cached = getattr(request, "_firedash_legal_navigation", None)
+    if cached is not None:
+        return cached.copy()
+    from apps.portal.views import _legal_status_context, _nav_context
 
     context = _nav_context(request)
+    match = request.resolver_match
+    if match is not None and match.func.__module__ == "apps.portal.legal_views":
+        # Dedicated Legal pages already explain the exact status and next action.
+        context.update(legal_reminder="", legal_reminder_url="")
+        request._firedash_legal_navigation = context
+        return context
     from django.urls import reverse
 
     from apps.organizations.legal import (
@@ -16,7 +25,6 @@ def navigation(request):
         current_infrastructure_status,
         own_department_association,
     )
-    from apps.organizations.legal_services import get_department_status
     from deploy.lib.eula_status import InfrastructureState
 
     reminder = ""
@@ -45,7 +53,11 @@ def navigation(request):
         destination = reverse("portal-system-legal")
     elif context.get("nav_role") == "department":
         department = context["nav_department"]
-        status = get_department_status(request=request, department_id=department.pk)
+        # _nav_context already resolved this active department from persisted
+        # membership. Reuse the minimal projection, avoiding a second account,
+        # role, department and membership authorization round trip for navigation.
+        # All mutations/evidence still enforce their full service authorization.
+        status = _legal_status_context(request, department)
         if status.explicit_agpl_only:
             if status.supplementary_state and status.supplementary_state.value == "new_revision":
                 reminder = (
@@ -56,4 +68,5 @@ def navigation(request):
             reminder = status.label + "."
         destination = reverse("portal-department-legal", args=(department.pk,))
     context.update(legal_reminder=reminder, legal_reminder_url=destination)
+    request._firedash_legal_navigation = context
     return context
