@@ -50,7 +50,55 @@ PHASE1_MAPPING = json.loads(
     (HISTORY_DIR / "beta-baseline-mapping.json").read_text(encoding="utf-8")
 )
 HISTORICAL_MIGRATIONS = {tuple(name.split(".", 1)) for name in PHASE1_MAPPING}
-APPROVED_FORWARD_MIGRATIONS = {("tablets", "0010_installation_credential_index")}
+APPROVED_FORWARD_MIGRATIONS = {
+    ("tablets", "0010_installation_credential_index"),
+    ("organizations", "0008_infrastructure_department_association"),
+}
+ASSOCIATION_TABLE = "organizations_infrastructuredepartmentassociation"
+# Exact PostgreSQL catalog additions, reviewed independently of the live model.
+ASSOCIATION_COLUMNS = {
+    (ASSOCIATION_TABLE, "confirmed_acceptance_id", "uuid", False, "", None),
+    (ASSOCIATION_TABLE, "department_id", "uuid", False, "", None),
+    (ASSOCIATION_TABLE, "id", "smallint", True, "", None),
+}
+ASSOCIATION_CONSTRAINTS = {
+    (ASSOCIATION_TABLE, name, kind, definition, deferred, deferred, True)
+    for name, kind, definition, deferred in (
+        (
+            "infrastructure_acceptance_requires_department",
+            "c",
+            "CHECK (((department_id IS NOT NULL) OR (confirmed_acceptance_id IS NULL)))",
+            False,
+        ),
+        ("one_infrastructure_department", "c", "CHECK ((id = 1))", False),
+        (
+            "organizations_infras_department_id_630c628f_fk_organizat",
+            "f",
+            "FOREIGN KEY (department_id) REFERENCES organizations_department(id) "
+            "DEFERRABLE INITIALLY DEFERRED",
+            True,
+        ),
+        (
+            "organizations_infrastructuredepartmentassocia_department_id_key",
+            "u",
+            "UNIQUE (department_id)",
+            False,
+        ),
+        (f"{ASSOCIATION_TABLE}_id_check", "c", "CHECK ((id >= 0))", False),
+        (f"{ASSOCIATION_TABLE}_pkey", "p", "PRIMARY KEY (id)", False),
+    )
+}
+ASSOCIATION_INDEXES = {
+    (
+        ASSOCIATION_TABLE,
+        name,
+        f"CREATE UNIQUE INDEX {name} ON public.{ASSOCIATION_TABLE} USING btree ({column})",
+    )
+    for name, column in (
+        ("organizations_infrastructuredepartmentassocia_department_id_key", "department_id"),
+        (f"{ASSOCIATION_TABLE}_pkey", "id"),
+    )
+}
 TABLET_INDEXES = {
     (
         "tablets_appinstallation",
@@ -82,13 +130,32 @@ def historical_targets(loader):
     ]
 
 
-def assert_only_credential_indexes_added(before, after):
-    assert set(after["indexes"]) - set(before["indexes"]) == TABLET_INDEXES
-    assert set(before["indexes"]) <= set(after["indexes"])
-    assert {
-        **after,
-        "indexes": [row for row in after["indexes"] if row not in TABLET_INDEXES],
-    } == before
+def assert_only_approved_forward_additions(before, after):
+    department_owner, department_acl = next(
+        (owner, acl)
+        for name, kind, owner, acl in before["ownership"]
+        if name == "organizations_department" and kind == "r"
+    )
+    additions = {
+        "columns": ASSOCIATION_COLUMNS,
+        "constraints": ASSOCIATION_CONSTRAINTS,
+        "indexes": TABLET_INDEXES | ASSOCIATION_INDEXES,
+        "ownership": {(ASSOCIATION_TABLE, "r", department_owner, department_acl)},
+    }
+    assert after.keys() == before.keys()
+    for category, previous in before.items():
+        expected = additions.get(category, set())
+        assert set(after[category]) - set(previous) == expected, category
+        # Preserve every historical row and its ordering; allow only pinned additions.
+        assert [row for row in after[category] if row not in expected] == previous, category
+
+
+def assert_unassigned_upgrade_fingerprints(db, before):
+    after = business_fingerprints(db)
+    assert ASSOCIATION_TABLE not in before
+    # No association row means neither a designated department nor inferred acceptance.
+    assert after.pop(ASSOCIATION_TABLE) == (0, None)
+    assert after == before
 
 
 def index_ownership(db):
@@ -278,6 +345,19 @@ def test_permanent_graph_and_accepted_source_are_unchanged():
     assert loader.disk_migrations[
         ("tablets", "0010_installation_credential_index")
     ].dependencies == [("tablets", "0003_squashed_0009_beta")]
+    association = loader.disk_migrations[
+        ("organizations", "0008_infrastructure_department_association")
+    ]
+    assert association.dependencies == [("organizations", "0001_squashed_0007_beta")]
+    # PROTECT is an ORM policy; PostgreSQL's FK must also remain non-cascading.
+    from django.db.models import PROTECT
+
+    assert len(association.operations) == 1
+    assert association.operations[0].name == "InfrastructureDepartmentAssociation"
+    fields = dict(association.operations[0].fields)
+    assert fields["department"].remote_field.on_delete is PROTECT
+    assert fields["department"].unique and fields["department"].null
+    assert fields["id"].primary_key and fields["id"].default == 1
     hashes = json.loads((HISTORY_DIR / "beta-phase1-source-hashes.json").read_text())
     assert set(hashes) == set(PHASE1_MAPPING)
     for app, name in HISTORICAL_MIGRATIONS:
@@ -309,7 +389,7 @@ def test_fresh_baseline_matches_accepted_phase_one_schema():
         evidence = json.loads((HISTORY_DIR / "beta-postgresql16-reference.json").read_text())
         assert {key: len(rows) for key, rows in fresh.items()} == evidence["catalog_counts"]
         state = migrate_all(db)
-        assert_only_credential_indexes_added(fresh, catalog(db))
+        assert_only_approved_forward_additions(fresh, catalog(db))
         tables = set(db.introspection.table_names())
         assert "reference_data_hydrantimportpreview" not in tables
         assert not any("fireplan" in t for t in tables if t.startswith("publications_"))
@@ -371,24 +451,30 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
         executor = MigrationExecutor(db)
         executor.loader.check_consistent_history(db)
         targets = executor.loader.graph.leaf_nodes()
-        assert [
+        plan = [
             (migration.app_label, migration.name, backwards)
             for migration, backwards in executor.migration_plan(targets)
-        ] == [("tablets", "0010_installation_credential_index", False)]
+        ]
+        assert len(plan) == len(APPROVED_FORWARD_MIGRATIONS)
+        assert set(plan) == {(*key, False) for key in APPROVED_FORWARD_MIGRATIONS}
         executor.migrate(targets)
         upgraded = catalog(db)
-        assert_only_credential_indexes_added(schema, upgraded)
+        assert_only_approved_forward_additions(schema, upgraded)
         assert upgraded == fresh_current
         current_owners = index_ownership(db)
         assert {name: current_owners[name] for name in owners} == owners
-        assert current_owners.keys() - owners.keys() == {row[1] for row in TABLET_INDEXES}
-        table_owner, table_acl = next(
-            (owner, acl)
-            for name, _, owner, acl in upgraded["ownership"]
-            if name == "tablets_appinstallation"
-        )
-        assert all(current_owners[row[1]] == (table_owner, table_acl) for row in TABLET_INDEXES)
-        assert business_fingerprints(db) == before
+        assert current_owners.keys() - owners.keys() == {
+            row[1] for row in TABLET_INDEXES | ASSOCIATION_INDEXES
+        }
+        for table, indexes in (
+            ("tablets_appinstallation", TABLET_INDEXES),
+            (ASSOCIATION_TABLE, ASSOCIATION_INDEXES),
+        ):
+            table_owner, table_acl = next(
+                (owner, acl) for name, _, owner, acl in upgraded["ownership"] if name == table
+            )
+            assert all(current_owners[row[1]] == (table_owner, table_acl) for row in indexes)
+        assert_unassigned_upgrade_fingerprints(db, before)
         current_records = MigrationRecorder(db).applied_migrations()
         assert current_records.keys() == records.keys() | APPROVED_FORWARD_MIGRATIONS
         assert all(current_records[key] == value for key, value in records.items())
@@ -406,7 +492,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
                 re.match(r"\s*(CREATE|ALTER|DROP|INSERT|UPDATE|DELETE|TRUNCATE)\s", q["sql"], re.I)
                 for q in queries
             )
-            assert business_fingerprints(db) == before
+            assert_unassigned_upgrade_fingerprints(db, before)
             assert catalog(db) == schema
             assert MigrationRecorder(db).applied_migrations() == records
             assert recorder_rows(db) == current_rows

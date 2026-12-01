@@ -35,6 +35,7 @@ SELF_DIR="$ROOT/deploy"
 FIREDASH_STATE=ESTABLISHED
 FIREDASH_TLS_MODE=manual
 FIREDASH_RELEASE="$ROOT/release"
+LEGAL_STATUS_STAGE=""
 python3() { [[ $REJECT != configuration ]]; }
 persist_install_conf() { : > "${INSTALL_CONF}.pending"; }
 install_file_atomic() { cp -- "$1" "$2"; }
