@@ -9,8 +9,12 @@ class InitialChoiceForm(forms.Form):
     action = forms.ChoiceField(
         label="Choose your department's legal mode",
         choices=(
-            ("review", "Review and optionally accept the supplementary agreement (recommended)"),
-            ("agpl", "Continue under AGPL and its applicable additional terms"),
+            (
+                "review",
+                "AGPLv3 + applicable §7 terms + supplementary EULA "
+                "(recommended) — review agreement",
+            ),
+            ("agpl", "AGPLv3 + applicable §7 terms — without supplementary EULA"),
         ),
         widget=forms.RadioSelect(attrs={"class": "form-check-input"}),
     )

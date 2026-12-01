@@ -57,11 +57,15 @@ For a first installation only, retain the remote bootstrap method:
 curl -fsSL https://raw.githubusercontent.com/dermetti/FireDash-Server/main/deploy/install.sh | sudo bash
 ```
 
-Without an explicit mode, the interactive installer presents the approved
-safety notice and offers supplementary review, the equally functional
-AGPL-only route under the AGPL and applicable Section 7 terms, or cancellation.
-German is the default language and English is available. Supplementary
-acceptance is voluntary and manual. See [installer legal modes](../deploy/EULA-acceptance.md).
+A fresh installation requires explicit factual acknowledgment of the complete
+local operational safety notice in either license mode. German is authoritative
+and English is available. The installer provides the complete AGPLv3 and both
+versions of the Section 7 terms. FireDash is always licensed under AGPLv3 with
+the applicable Section 7 additional terms. Choose to review and deliberately
+accept the voluntary supplementary EULA (recommended), or continue under the
+same license and terms without it. Both choices provide identical functionality.
+Safety acknowledgment does not establish contractual acceptance.
+See [installer legal modes](../deploy/EULA-acceptance.md).
 
 Use one of the following legal-mode options. These examples assume the installed
 bootstrap script is available.
@@ -82,9 +86,13 @@ bootstrap. Fetching uses the existing Git-over-HTTPS trust model. A commit
 SHA identifies content and does not independently establish publisher identity.
 
 For a fresh unattended installation or an incomplete bootstrap without a
-controlling terminal, choose AGPL-only explicitly. For example, on a fresh
-host with an existing manual TLS certificate and key, supply the base URL,
-TLS paths and initial administrator details:
+controlling terminal, first run the bootstrap on the target host from an
+interactive terminal with `--prepare-safety-acknowledgment` and explicitly
+acknowledge the notice. This only records the current notice identity under
+protected local installer state. Use the same release for preparation and
+installation (pin both with `--ref` if needed). Then choose the path without
+the supplementary EULA explicitly. For example, with an existing manual TLS
+certificate and key:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dermetti/FireDash-Server/main/deploy/install.sh |
@@ -106,15 +114,16 @@ release SHA and ask the maintainer to check publication against the release
 manifest. Keep certificate, signature and hash checks enabled.
 
 While the provider is unavailable, the operator can cancel or choose the
-AGPL-only route. On an established host, use:
+path under AGPLv3 with applicable Section 7 additional terms without the supplementary EULA. On an established host, use:
 
 ```bash
 sudo bash /srv/firedash/current/deploy/install.sh --eula-agpl-only
 ```
 
-On a fresh host use the bootstrap example above. AGPL-only legal preflight
-does not depend on the provider, Minisign or evidence storage. Established hosts
-without a controlling terminal can also update or recover without a mode.
+On a fresh host use the preparation and bootstrap procedure above. Safety
+preflight uses release-local notices and protected local evidence. It requires
+neither provider retrieval nor Minisign. Established hosts can update and
+recover without safety evidence, a controlling terminal or a mode selection.
 The installer reports that applicable acceptance was not established. An
 explicit supplementary failure, decline or cancellation stops that run.
 

@@ -61,7 +61,8 @@ def navigation(request):
         if status.explicit_agpl_only:
             if status.supplementary_state and status.supplementary_state.value == "new_revision":
                 reminder = (
-                    "AGPL-only is selected. A new revision of the earlier supplementary "
+                    "AGPLv3 with applicable Section 7 terms was selected without the "
+                    "supplementary EULA. A new revision of the earlier supplementary "
                     "agreement is available."
                 )
         elif not status.is_accepted:

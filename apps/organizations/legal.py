@@ -70,7 +70,9 @@ class DepartmentLegalStatus:
             DepartmentAcceptanceState.NEW_REVISION: "New revision available",
             DepartmentAcceptanceState.UNAVAILABLE: "Verification unavailable",
             DepartmentAcceptanceState.UNCONFIRMED_SCOPE: "Acceptance scope needs confirmation",
-            DepartmentAcceptanceState.AGPL_ONLY: "Explicit AGPL-only selection",
+            DepartmentAcceptanceState.AGPL_ONLY: (
+                "AGPLv3 with applicable Section 7 terms, without the supplementary EULA"
+            ),
         }[self.state]
 
     @property

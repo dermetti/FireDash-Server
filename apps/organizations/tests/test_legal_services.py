@@ -74,6 +74,8 @@ def browser(actor):
 def case(provider_release, monkeypatch, settings):
     release = provider_release
     settings.BASE_DIR = release.legal.parent
+    for document in (ROOT / "legal").glob("SAFETY-NOTICE.*.md"):
+        (release.legal / document.name).write_bytes(document.read_bytes())
     actor = User.objects.create_user(
         email="synthetic@example.test", display_name="Synthetic Account", password="test-only"
     )

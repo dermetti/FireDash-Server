@@ -1,0 +1,37 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "portal/legal_base.html" %}
+{% block title %}Operational safety information{% endblock %}
+{% block content %}
+<section class="card mb-4">
+  <div class="card-body">
+    <h1 class="h4">Operational safety information</h1>
+    {% include "portal/_safety_warning.html" %}
+    <p>Read the current notice (revision {{ safety_revision }}) before continuing. Acknowledgment records that you took note of the information. Only the optional supplementary EULA uses contractual acceptance.</p>
+    {% include "portal/_safety_notice_links.html" %}
+    <details class="mb-3" open>
+      <summary class="fw-semibold"><span lang="de">Deutsch</span> (authoritative)</summary>
+      <pre class="legal-document mt-2" lang="de">{{ safety_documents.de }}</pre>
+    </details>
+    <details class="mb-3">
+      <summary class="fw-semibold">English</summary>
+      <pre class="legal-document mt-2" lang="en">{{ safety_documents.en }}</pre>
+    </details>
+    <form method="post">
+      {% csrf_token %}
+      {{ safety_form.notice }}
+      {{ safety_form.scope }}
+      {% for error in safety_form.non_field_errors %}<p class="text-danger" role="alert">{{ error }}</p>{% endfor %}
+      {% if safety_form.notice.errors or safety_form.scope.errors %}<p class="text-danger" role="alert">Reload this page to acknowledge the current notice.</p>{% endif %}
+      <div class="form-check mb-3">
+        {{ safety_form.confirmed }}
+        <label class="form-check-label" for="{{ safety_form.confirmed.id_for_label }}">
+          I acknowledge that the current operational safety notice has been made available to me and that I have taken note of its contents.
+          <span class="d-block text-body-secondary" lang="de">Ich bestätige, dass mir die aktuellen Sicherheitshinweise für den Betrieb zugänglich gemacht wurden und dass ich ihren Inhalt zur Kenntnis genommen habe.</span>
+        </label>
+        {% for error in safety_form.confirmed.errors %}<p class="text-danger mb-0" role="alert">{{ error }}</p>{% endfor %}
+      </div>
+      <button type="submit" class="btn btn-primary">Acknowledge and continue</button>
+    </form>
+  </div>
+</section>
+{% endblock %}

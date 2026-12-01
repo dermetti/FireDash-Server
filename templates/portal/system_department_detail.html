@@ -13,7 +13,7 @@
           <span class="text-{{ legal_status.semantic_color }}">
             {{ legal_status.supplementary_label }}{% if legal_status.revision %} · {{ legal_status.version }} · Rev. {{ legal_status.revision }}{% endif %}
           </span>
-          {% if legal_status.explicit_agpl_only %}<p class="mt-2 mb-0">Explicit AGPL-only selection recorded; this does not terminate an earlier agreement.</p>{% endif %}
+          {% if legal_status.explicit_agpl_only %}<p class="mt-2 mb-0">AGPLv3 with applicable Section 7 terms, without the supplementary EULA, was explicitly selected. Any earlier agreement retains its existing applicability.</p>{% endif %}
           {% if legal_status.accepted_at %}
             <div class="text-body-secondary">{{ legal_status.accepted_at|date:"j M Y" }} · {% if legal_status.acceptance_source == 'departmental_web' %}Independent departmental web acceptance{% elif legal_status.acceptance_source == 'infrastructure' %}Infrastructure acceptance{% endif %}</div>
           {% endif %}

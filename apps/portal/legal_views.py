@@ -4,6 +4,7 @@
 
 """Private HTTP adapters for the approved departmental legal services."""
 
+from pathlib import Path
 from uuid import UUID
 
 from django.conf import settings
@@ -19,12 +20,6 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_http_methods
 
-from apps.authorization.scopes import (
-    StationAdminContextError,
-    active_department_ids,
-    is_system_admin,
-    station_admin_station,
-)
 from apps.authorization.services import require_system_admin
 from apps.organizations import legal_services as services
 from apps.organizations.legal import (
@@ -40,6 +35,7 @@ from deploy.lib.eula import (
     AssembledAgreementSet,
     EULAError,
     assemble_agreement_set,
+    read_release_file,
     read_release_inputs,
     verify_document_set,
 )
@@ -112,17 +108,12 @@ def initial_choice(request: HttpRequest, department_id: UUID) -> HttpResponse:
 
 @never_cache
 @login_required
-@sensitive_post_parameters("reference")
 @require_http_methods(["GET", "POST"])
 def department_legal(request: HttpRequest, department_id: UUID) -> HttpResponse:
     department = _department_or_403(request, department_id)
     destination = _url(department_id)
     action = request.POST.get("action") if request.method == "POST" else None
-    if request.method == "POST" and action not in (
-        "safety_acknowledge",
-        "safety_approval_record",
-        "safety_approval_end",
-    ):
+    if request.method == "POST":
         try:
             if action == "review":
                 review_id = services.start_review(request=request, department_id=department_id)
@@ -132,7 +123,9 @@ def department_legal(request: HttpRequest, department_id: UUID) -> HttpResponse:
                     request=request, department_id=department_id, return_url=destination
                 )
                 messages.success(
-                    request, "AGPL-only selection recorded. All functionality remains available."
+                    request,
+                    "Recorded AGPLv3 with applicable Section 7 terms "
+                    "without the supplementary EULA.",
                 )
             elif action == "infrastructure":
                 services.complete_infrastructure_onboarding(
@@ -146,14 +139,7 @@ def department_legal(request: HttpRequest, department_id: UUID) -> HttpResponse:
             return redirect(destination)
         except EULAError as error:
             messages.error(request, str(error))
-    safety = operational_safety.acknowledgment_context(request, department)
-    if safety.get("safety_saved"):
-        messages.success(request, "Safety acknowledgment recorded.")
-        return redirect(destination + "#operational-safety")
-    approval = operational_safety.approval_context(request, department)
-    if approval.get("approval_saved"):
-        messages.success(request, "Internal operational approval record updated.")
-        return redirect(destination + "#internal-approval")
+    scope = operational_safety.safety_scope(request.user)
     status = services.get_department_status(request=request, department_id=department_id)
     infrastructure = _infrastructure_department_status(
         department, own_department_association(), current_infrastructure_status()
@@ -178,8 +164,7 @@ def department_legal(request: HttpRequest, department_id: UUID) -> HttpResponse:
             "history": Paginator(
                 services.acceptance_history(request=request, department_id=department_id), 20
             ).get_page(request.GET.get("page")),
-            **safety,
-            **approval,
+            **(operational_safety.acknowledgment_status(request.user, scope) if scope else {}),
         },
     )
 
@@ -199,7 +184,8 @@ def review(request: HttpRequest, department_id: UUID, review_id: UUID) -> HttpRe
                 request=request, department_id=department_id, review_id=review_id
             )
             messages.info(
-                request, "Review cancelled. No acceptance or AGPL-only decision was recorded."
+                request,
+                "Review cancelled. No supplementary acceptance or legal-mode choice was recorded.",
             )
             return redirect(_url(department_id))
         documents = services.get_review(
@@ -239,7 +225,8 @@ def review(request: HttpRequest, department_id: UUID, review_id: UUID) -> HttpRe
     except EULAError as error:
         messages.error(
             request,
-            f"{error}. Return to Legal and explicitly start a new review, or continue AGPL-only.",
+            f"{error}. Return to Legal to start a new review or choose AGPLv3 with applicable "
+            "Section 7 terms without the supplementary EULA.",
         )
         return redirect(_url(department_id))
 
@@ -291,15 +278,9 @@ def evidence(
 
 @never_cache
 @login_required
-@require_http_methods(["GET", "POST"])
+@require_http_methods(["GET"])
 def system_legal(request: HttpRequest) -> HttpResponse:
     require_system_admin(request.user)
-    if request.method == "POST" and request.POST.get("action") != "safety_acknowledge":
-        return HttpResponse("Choose an explicit safety action.", status=400)
-    safety = operational_safety.acknowledgment_context(request)
-    if safety.get("safety_saved"):
-        messages.success(request, "Safety acknowledgment recorded.")
-        return redirect(reverse("portal-system-legal") + "#operational-safety")
     infrastructure = current_infrastructure_status()
     return render(
         request,
@@ -317,7 +298,9 @@ def system_legal(request: HttpRequest) -> HttpResponse:
                 "hosted": "Hosted infrastructure",
             }.get(infrastructure.operating_model or "", "Not recorded"),
             "association": own_department_association(),
-            **safety,
+            **operational_safety.acknowledgment_status(
+                request.user, operational_safety.SafetyScope()
+            ),
         },
     )
 
@@ -350,24 +333,80 @@ def system_preview(request: HttpRequest) -> HttpResponse:
 
 @never_cache
 @login_required
-@require_http_methods(["GET"])
-def safety_notice(request: HttpRequest, language: str) -> HttpResponse:
-    if not is_system_admin(request.user) and not active_department_ids(request.user).exists():
-        try:
-            if station_admin_station(request.user) is None:
-                raise PermissionDenied("Active administration scope is required.")
-        except StationAdminContextError as error:
-            raise PermissionDenied("Active administration scope is required.") from error
-    if language not in ("de", "en"):
-        raise Http404
+@require_http_methods(["GET", "POST"])
+def safety_acknowledgment(request: HttpRequest) -> HttpResponse:
+    scope = _require_safety_scope(request)
+    bundle = operational_safety.notice_bundle()
+    if bundle is None:
+        return HttpResponse("Safety notice unavailable. Restore the trusted release.", status=503)
+    context = operational_safety.acknowledgment_context(request, scope, bundle)
+    if context.get("safety_saved"):
+        return redirect("dashboard")
+    return render(request, "portal/legal_safety_initial.html", context)
+
+
+def _require_safety_scope(request: HttpRequest) -> operational_safety.SafetyScope:
+    scope = operational_safety.safety_scope(request.user)
+    if scope is None:
+        raise PermissionDenied("Active administration scope is required.")
+    return scope
+
+
+def _local_document(
+    request: HttpRequest, path: Path, title: str, language: str, *, markdown: bool = True
+) -> HttpResponse:
+    _require_safety_scope(request)
     try:
-        content = operational_safety.notice_bytes(language)
-        notice = content.decode("utf-8")
-    except (OSError, UnicodeError):
-        return HttpResponse("Safety notice unavailable; restore the trusted release.", status=503)
+        content = read_release_file(path, 64 * 1024)
+        document = content.decode("utf-8")
+    except (EULAError, UnicodeError):
+        return HttpResponse("Document unavailable. Restore the trusted release.", status=503)
     if request.GET.get("download") == "1":
-        response = HttpResponse(content, content_type="text/markdown; charset=utf-8")
-        response["Content-Disposition"] = f'attachment; filename="SAFETY-NOTICE.{language}.md"'
+        media_type = "text/markdown" if markdown else "text/plain"
+        response = HttpResponse(content, content_type=f"{media_type}; charset=utf-8")
+        response["Content-Disposition"] = f'attachment; filename="{path.name}"'
         response["X-Content-Type-Options"] = "nosniff"
         return response
-    return render(request, "portal/legal_notice.html", {"notice": notice, "language": language})
+    return render(
+        request,
+        "portal/legal_notice.html",
+        {
+            "notice": document,
+            "language": language,
+            "title": title,
+            "markdown": markdown,
+            "filename": path.name,
+        },
+    )
+
+
+@never_cache
+@login_required
+@require_http_methods(["GET"])
+def safety_notice(request: HttpRequest, language: str) -> HttpResponse:
+    if language not in ("de", "en"):
+        raise Http404
+    return _local_document(
+        request,
+        settings.BASE_DIR / "legal" / f"SAFETY-NOTICE.{language}.md",
+        "Operational safety notice",
+        language,
+    )
+
+
+@never_cache
+@login_required
+@require_http_methods(["GET"])
+def license_document(request: HttpRequest, document: str) -> HttpResponse:
+    if document == "agpl":
+        return _local_document(
+            request, settings.BASE_DIR / "LICENSE", "GNU AGPLv3", "en", markdown=False
+        )
+    if document in ("de", "en"):
+        return _local_document(
+            request,
+            settings.BASE_DIR / "legal" / f"AGPL-ADDITIONAL-TERMS.{document}.md",
+            "Applicable Section 7 additional license terms",
+            document,
+        )
+    raise Http404

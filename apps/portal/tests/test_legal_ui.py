@@ -8,7 +8,6 @@ import sys
 import time
 from datetime import timedelta
 from html import escape
-from zoneinfo import ZoneInfo
 
 import pytest
 from django.test import Client
@@ -95,9 +94,8 @@ def test_existing_department_and_initial_choice_agpl_without_verification(
 
 
 @pytest.mark.parametrize("language", ["de", "en"])
-def test_complete_review_acceptance_and_exact_private_downloads(
-    browser, case, language, notice_files
-):
+def test_complete_review_acceptance_and_exact_private_downloads(browser, case, language):
+    before = browser.get(legal_url(case)).context["safety_acknowledgment"]
     url = start(browser, case)
     page = browser.get(url + "?language=" + language)
     assert page.status_code == 200
@@ -125,7 +123,7 @@ def test_complete_review_acceptance_and_exact_private_downloads(
     assert DepartmentAcceptance.objects.count() == 1
     legal = browser.get(legal_url(case))
     assert legal.context["safety_revision"] == "1"
-    assert legal.context["safety_acknowledgment"] is None
+    assert before and legal.context["safety_acknowledgment"] == before
     assert browser.get(reverse("portal-legal-safety", args=(language,))).status_code == 200
 
 
@@ -277,7 +275,7 @@ def test_reminders_are_nonblocking_and_revision_aware(browser, case):
     response = browser.get(reverse("dashboard"))
     assert (
         response.status_code == 200
-        and "AGPL-only is selected" in response.context["legal_reminder"]
+        and "was selected without the supplementary EULA" in response.context["legal_reminder"]
     )
 
 
@@ -296,6 +294,7 @@ def test_actual_web_source_and_independent_infrastructure_scope_controls(
     if agpl:
         browser.post(legal_url(case), {"action": "agpl"})
     SystemRole.objects.create(user=case.actor)
+    browser.force_login(case.actor)
     detail = browser.get(reverse("portal-system-department", args=(case.department.pk,)))
     assert detail.context["legal_status"].acceptance_source == "departmental_web"
     assert detail.context["can_confirm_infrastructure_scope"]
@@ -343,6 +342,7 @@ def test_legal_navigation_and_reminders_only_for_appropriate_administrators(brow
         StationAdminAssignment.objects.create(
             user=case.actor, station=station, created_by=case.actor
         )
+    browser.force_login(case.actor)
     page = browser.get(reverse("dashboard"))
     legal_links = [
         item
@@ -369,66 +369,131 @@ def test_evidence_and_review_downloads_reject_unrelated_department_and_global_ro
 
 @pytest.fixture
 def notice_files(case):
+    return {lang: case.release.legal / f"SAFETY-NOTICE.{lang}.md" for lang in ("de", "en")}
+
+
+def acknowledgment_submission(browser):
+    page = browser.get(reverse("portal-safety-acknowledgment"))
+    form = page.context["safety_form"]
+    assert form["confirmed"].value() in (None, False)
+    return page, {
+        "notice": form["notice"].value(),
+        "scope": form["scope"].value(),
+        "confirmed": "on",
+    }
+
+
+@pytest.mark.safety_onboarding
+def test_complete_local_legal_documents_are_available_before_acknowledgment(
+    browser, case, notice_files
+):
     from apps.organizations.tests.test_legal_services import ROOT
 
-    files = {}
-    for language in ("de", "en"):
-        filename = f"SAFETY-NOTICE.{language}.md"
-        files[language] = case.release.legal / filename
-        files[language].write_bytes((ROOT / "legal" / filename).read_bytes())
-    return files
-
-
-def test_safety_notices_are_complete_private_and_scoped(browser, case, notice_files):
+    page, _ = acknowledgment_submission(browser)
+    assert b"serious injury or death" in page.content
     for language, path in notice_files.items():
         original = path.read_bytes()
+        assert page.context["safety_documents"][language].encode() == original
         url = reverse("portal-legal-safety", args=(language,))
-        page = browser.get(url)
-        assert page.status_code == 200 and page.context["notice"].encode() == original
-        assert "no-store" in page["Cache-Control"]
+        assert browser.get(url).context["notice"].encode() == original
         download = browser.get(url, {"download": "1"})
         assert download.content == original
         assert f'filename="{path.name}"' in download["Content-Disposition"]
         assert "no-store" in download["Cache-Control"]
-    case.membership.delete()
-    assert browser.get(reverse("portal-legal-safety", args=("de",))).status_code == 403
-    station = Station.objects.create(
-        department=case.department,
-        name="Synthetic station",
-        short_code="STA",
-    )
-    assignment = StationAdminAssignment.objects.create(
-        user=case.actor, station=station, created_by=case.actor
-    )
-    assert browser.get(reverse("dashboard")).status_code == 200
-    assert browser.get(reverse("portal-legal-safety", args=("de",))).status_code == 200
-    assert browser.post(legal_url(case), {"action": "safety_acknowledge"}).status_code == 403
-    assert browser.post(legal_url(case), {"action": "safety_approval_record"}).status_code == 403
-    assignment.delete()
-    assert browser.get(reverse("portal-legal-safety", args=("en",))).status_code == 403
+
+    legal_files = {"agpl": "LICENSE"}
+    for language in ("de", "en"):
+        legal_files[language] = f"legal/AGPL-ADDITIONAL-TERMS.{language}.md"
+    for key, filename in legal_files.items():
+        path = ROOT / filename
+        (case.release.legal.parent / filename).write_bytes(path.read_bytes())
+        url = reverse("portal-license-document", args=(key,))
+        assert browser.get(url).context["notice"].encode() == path.read_bytes()
+        assert browser.get(url, {"download": "1"}).content == path.read_bytes()
 
 
+@pytest.mark.safety_onboarding
+@pytest.mark.parametrize("role", ["system", "department", "station"])
+def test_initial_use_requires_individual_acknowledgment_before_legal_choice(browser, case, role):
+    ack_url = reverse("portal-safety-acknowledgment")
+    dashboard = reverse("dashboard")
+    initial_choice = reverse("portal-legal-initial", args=(case.department.pk,))
+    DepartmentLegalDecision.objects.create(department=case.department, onboarding_required=True)
+    station = None
+    if role != "department":
+        case.membership.delete()
+        if role == "system":
+            SystemRole.objects.create(user=case.actor)
+        else:
+            station = Station.objects.create(
+                department=case.department, name="Synthetic station", short_code="STA"
+            )
+            StationAdminAssignment.objects.create(
+                user=case.actor, station=station, created_by=case.actor
+            )
+    direct = {
+        "system": reverse("portal-system-legal"),
+        "department": initial_choice,
+        "station": dashboard,
+    }[role]
+    assert browser.get(dashboard)["Location"] == ack_url
+    assert browser.get(direct)["Location"] == ack_url
+    assert browser.post(initial_choice, {"action": "agpl"})["Location"] == ack_url
+    assert browser.get(dashboard, HTTP_HX_REQUEST="true")["HX-Redirect"] == ack_url
+    page, submission = acknowledgment_submission(browser)
+    assert b"Review supplementary agreement" not in page.content
+    assert browser.post(ack_url, submission)["Location"] == dashboard
+    record = AuditEvent.objects.get(action=safety.ACKNOWLEDGED)
+    assert record.actor_user == case.actor and record.station == station
+    assert record.department == (None if role == "system" else case.department)
+    assert not DepartmentAcceptance.objects.exists()
+    browser.logout()
+    browser.force_login(case.actor)
+    if role == "department":
+        assert browser.get(dashboard)["Location"] == initial_choice
+        choice = browser.get(initial_choice)
+        assert b"without supplementary EULA" in choice.content
+        assert b'name="action" value="review"' in choice.content
+        assert b'name="action" value="agpl"' in choice.content
+        assert b"checked" not in choice.content
+        session = browser.session
+        session["recent_reauthentication_at"] = time.time()
+        session.save()
+        assert browser.post(initial_choice, {"action": "agpl"}).status_code == 302
+    else:
+        assert browser.get(initial_choice).status_code == 403
+    assert browser.get(dashboard).status_code == 200
+    assert AuditEvent.objects.filter(action=safety.ACKNOWLEDGED).count() == 1
+
+    other = User.objects.create_user(email="other@example.test", display_name="Other Admin")
+    DepartmentMembership.objects.create(
+        user=other, department=case.department, created_by=case.actor
+    )
+    browser.force_login(other)
+    assert browser.get(dashboard)["Location"] == ack_url
+
+
+@pytest.mark.safety_onboarding
 @pytest.mark.parametrize("change", ["revision", "content"])
-def test_acknowledgment_is_explicit_and_versioned(browser, case, notice_files, monkeypatch, change):
+def test_acknowledgment_is_csrf_protected_explicit_and_versioned(
+    browser, case, notice_files, change
+):
     from hashlib import sha256
 
-    url = legal_url(case)
-    monkeypatch.setattr(
-        services, "verify_document_set", lambda *a, **k: pytest.fail("Provider used")
+    url = reverse("portal-safety-acknowledgment")
+    _, submission = acknowledgment_submission(browser)
+    assert (
+        browser.post(url, {"notice": submission["notice"], "scope": submission["scope"]})
+        .context["safety_form"]
+        .errors
     )
-    assert browser.post(url, {"action": "agpl"}).status_code == 302
-    initial = browser.get(url).context["safety_form"]
-    assert initial["confirmed"].value() in (None, False)
-    submission = {"action": "safety_acknowledge", "notice": initial["notice"].value()}
-    assert browser.post(url, submission).context["safety_form"].errors
-    assert not AuditEvent.objects.filter(action=safety.ACKNOWLEDGED).exists()
-    submission["confirmed"] = "on"
+    assert browser.post(url, {**submission, "confirmed": "off"}).context["safety_form"].errors
     csrf_client = Client(enforce_csrf_checks=True)
     csrf_client.force_login(case.actor)
     assert csrf_client.post(url, submission).status_code == 403
+    assert not AuditEvent.objects.filter(action=safety.ACKNOWLEDGED).exists()
     assert browser.post(url, submission).status_code == 302
     record = AuditEvent.objects.get(action=safety.ACKNOWLEDGED)
-    assert record.actor_user == case.actor and record.department == case.department
     assert record.timestamp.utcoffset() == timedelta(0)
     assert record.source_ip is None and not record.user_agent
     assert record.metadata == {
@@ -438,94 +503,49 @@ def test_acknowledgment_is_explicit_and_versioned(browser, case, notice_files, m
             for lang, path in notice_files.items()
         },
     }
-    assert browser.get(url).context["safety_acknowledgment"] == record
+    assert browser.get(legal_url(case)).context["safety_acknowledgment"] == record
     if change == "revision":
         for path in notice_files.values():
             path.write_bytes(path.read_bytes().replace(b"**Revision:** 1", b"**Revision:** 2"))
     else:
         path = notice_files["en"]
         path.write_bytes(path.read_bytes() + b"\nSynthetic change.\n")
+    assert browser.get(reverse("dashboard"))["Location"] == url
     assert browser.post(url, submission).context["safety_form"].non_field_errors()
-    page = browser.get(url)
-    assert page.context["safety_acknowledgment"] is None
-    submission["notice"] = page.context["safety_form"]["notice"].value()
-    assert browser.post(url, submission).status_code == 302
+    _, current = acknowledgment_submission(browser)
+    assert browser.post(url, current).status_code == 302
     assert AuditEvent.objects.filter(action=safety.ACKNOWLEDGED).count() == 2
     assert AuditEvent.objects.get(pk=record.pk).metadata == record.metadata
     assert not DepartmentAcceptance.objects.exists()
 
 
-def test_infrastructure_acknowledgment_has_no_department_authority(browser, case, notice_files):
-    url = reverse("portal-system-legal")
-    assert browser.post(url, {"action": "safety_acknowledge"}).status_code == 403
-    system_admin = User.objects.create_user(email="ops@example.test", display_name="System admin")
-    SystemRole.objects.create(user=system_admin)
-    browser.force_login(system_admin)
-    form = browser.get(url).context["safety_form"]
-    assert (
-        browser.post(
-            url,
-            {
-                "action": "safety_acknowledge",
-                "notice": form["notice"].value(),
-                "confirmed": "on",
-            },
-        ).status_code
-        == 302
-    )
-    record = AuditEvent.objects.get(action=safety.ACKNOWLEDGED)
-    assert record.actor_user == system_admin and record.department is None
-    assert browser.post(legal_url(case), {"action": "safety_approval_record"}).status_code == 403
-    assert browser.post(url, {"action": "safety_approval_record"}).status_code == 400
-
-
-def test_optional_approval_history_and_tenant_isolation(browser, case, notice_files):
-    url = legal_url(case)
-    today = timezone.localdate(timezone=ZoneInfo(case.department.timezone))
-    submission = {
-        "action": "safety_approval_record",
-        "approval_date": today.isoformat(),
-        "reference": "SYN-OPS-01",
-    }
-    assert browser.get(url).context["approval_event"] is None
-    assert browser.post(url, {**submission, "reference": "x" * 201}).context["approval_form"].errors
-    assert browser.post(url, submission).status_code == 302
-    original = AuditEvent.objects.get(action=safety.APPROVAL_RECORDED)
-    assert original.metadata["review_date"] is None
-    assert original.actor_user == case.actor
-    assert browser.get(url).context["approval_current"]
-    assert browser.post(url, {**submission, "review_date": today.isoformat()}).status_code == 302
-    page = browser.get(url)
-    current = page.context["approval_event"]
-    assert page.context["approval_review_reached"]
-    assert b"Planned review date reached" in page.content
-    assert browser.get(reverse("dashboard")).status_code == 200
-    end = {"action": "safety_approval_end", "approval_id": str(current.pk)}
-    assert browser.post(url, {**end, "approval_id": str(original.pk)}).context["approval_end_error"]
-    foreign = Department.objects.create(name="Foreign", short_code="FOR", created_by=case.actor)
-    foreign_url = reverse("portal-department-legal", args=(foreign.pk,))
-    assert browser.get(foreign_url).status_code == 403
-    assert browser.post(foreign_url, end).status_code == 403
-    foreign_admin = User.objects.create_user(
-        email="foreign@example.test", display_name="Foreign department admin"
-    )
-    DepartmentMembership.objects.create(
-        user=foreign_admin, department=foreign, created_by=case.actor
-    )
-    browser.force_login(foreign_admin)
-    assert browser.get(foreign_url).context["approval_event"] is None
-    assert browser.post(foreign_url, end).context["approval_end_error"]
-    browser.force_login(case.actor)
-    assert browser.post(url, end).status_code == 302
-    page = browser.get(url)
-    assert not page.context["approval_current"]
-    assert b"Earlier approval marked no longer current." in page.content
-    assert AuditEvent.objects.get(action=safety.APPROVAL_ENDED).metadata == {
-        "approval_id": str(current.pk),
-    }
-    assert AuditEvent.objects.filter(action=safety.APPROVAL_RECORDED).count() == 2
-    assert browser.get(reverse("dashboard")).status_code == 200
+@pytest.mark.safety_onboarding
+def test_revoked_scope_cannot_acknowledge_and_approval_actions_are_removed(browser, case):
+    url = reverse("portal-safety-acknowledgment")
+    _, submission = acknowledgment_submission(browser)
+    assert browser.post(url, {**submission, "scope": "system"}).context["safety_form"].errors
+    case.membership.delete()
+    assert browser.post(url, submission).status_code == 403
+    assert browser.get(reverse("portal-legal-safety", args=("de",))).status_code == 403
     assert not AuditEvent.objects.filter(action=safety.ACKNOWLEDGED).exists()
+
+    DepartmentMembership.objects.create(
+        user=case.actor, department=case.department, created_by=case.actor
+    )
+    assert browser.post(url, submission).status_code == 302
+    historical = AuditEvent.objects.create(
+        action="safety.internal_approval_recorded",
+        actor_user=case.actor,
+        department=case.department,
+        target_type="internal_operational_approval",
+        request_id=AuditEvent.objects.get(action=safety.ACKNOWLEDGED).request_id,
+        metadata={"reference": "synthetic historical reference"},
+    )
+    assert b"Internal operational approval" not in browser.get(legal_url(case)).content
+    assert browser.post(legal_url(case), {"action": "safety_approval_record"}).status_code == 400
+    assert browser.post(legal_url(case), {"action": "safety_approval_end"}).status_code == 400
+    historical.refresh_from_db()
+    assert historical.metadata == {"reference": "synthetic historical reference"}
 
 
 def test_acceptance_post_is_redacted_from_exception_reports(browser, case, monkeypatch):

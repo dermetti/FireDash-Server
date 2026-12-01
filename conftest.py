@@ -69,3 +69,38 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     base_path = Path(configured_base).resolve()
     if _is_repository_test_scratch(base_path):
         remove_repository_test_scratch(base_path)
+
+
+@pytest.fixture(autouse=True)
+def onboarded_admin_test_sessions(request, monkeypatch):
+    """Direct test logins represent returning administrators by default."""
+    if request.node.get_closest_marker("safety_onboarding"):
+        return
+    from django.core.exceptions import PermissionDenied
+    from django.test import Client
+
+    from apps.audit.services import record_event
+    from apps.portal import operational_safety
+
+    login = Client._login
+
+    def onboarded_login(client, user, backend=None):
+        login(client, user, backend)
+        try:
+            scope = operational_safety.safety_scope(user)
+        except PermissionDenied:
+            return  # Invalid role configuration has no scope to prepare.
+        bundle = operational_safety.notice_bundle() if scope is not None else None
+        if scope is not None and bundle is not None:
+            identity = bundle[1]
+            if not operational_safety.current_acknowledgment(user, scope, identity):
+                record_event(
+                    action=operational_safety.ACKNOWLEDGED,
+                    actor_user=user,
+                    department=scope.department,
+                    station=scope.station,
+                    target_type="safety_notice",
+                    metadata=identity,
+                )
+
+    monkeypatch.setattr(Client, "_login", onboarded_login)

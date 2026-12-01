@@ -16,6 +16,7 @@ from deploy.lib.eula import (
     MINISIGN,
     EULAError,
     assemble_agreement_set,
+    read_release_file,
     require,
     verify_document_set,
 )
@@ -47,6 +48,20 @@ from deploy.lib.eula_status import (
     publish_projection,
     read_projection,
 )
+from deploy.lib.installer_safety import installer_acknowledgment
+from deploy.lib.safety_notice import read_safety_notices
+
+WITHOUT_EULA = "AGPLv3 with applicable Section 7 terms, without the supplementary EULA"
+PREPARE_SAFETY = "--prepare-safety-acknowledgment"
+DOCUMENT_OPTIONS = {
+    "L": ("GNU AGPLv3", "../LICENSE"),
+    "D": (
+        "Section 7 / Ziffer 7 — Deutsch (maßgeblich / authoritative)",
+        "AGPL-ADDITIONAL-TERMS.de.md",
+    ),
+    "E": ("Section 7 / Ziffer 7 — English", "AGPL-ADDITIONAL-TERMS.en.md"),
+}
+DOCUMENT_MENU = "L = AGPLv3 | D = Ziffer 7 Deutsch | E = Section 7 English"
 
 OPERATING_MODEL_PROMPTS = {
     "de": (
@@ -70,24 +85,23 @@ OPERATING_MODEL_PROMPTS = {
 
 PROMPTS = {
     "de": (
-        "Die ergänzende Zustimmung ist freiwillig. Der AGPL-Weg bietet dieselbe Funktionalität. "
-        "Die ergänzende Vereinbarung dokumentiert organisatorische Verantwortlichkeiten. "
-        "Eine Zustimmung ist keine betriebliche Einsatzfreigabe.\n"
-        "1. Ergänzende Endnutzervereinbarung prüfen und annehmen (dringend empfohlen)\n"
-        "2. Nur unter AGPL-3.0 und den anwendbaren ergänzenden Lizenzbestimmungen "
-        "gemäß Ziffer 7 fortfahren\n"
-        "3. Installation abbrechen\n"
-        "Bitte ausdrücklich 1, 2 oder 3 wählen."
+        "FireDash Server steht stets unter AGPLv3 und den anwendbaren Zusatzbedingungen "
+        "gemäß Ziffer 7. Die ergänzende Vereinbarung ist freiwillig. "
+        "Beide Wege bieten dieselbe Funktionalität.\n"
+        "1. AGPLv3 + anwendbare Zusatzbedingungen gemäß Ziffer 7 + ergänzende "
+        "Endnutzervereinbarung (empfohlen; zur Prüfung und ausdrücklichen Zustimmung)\n"
+        "2. AGPLv3 + anwendbare Zusatzbedingungen gemäß Ziffer 7 — ohne ergänzende "
+        "Endnutzervereinbarung\n"
+        "3. Installation abbrechen\n" + DOCUMENT_MENU
     ),
     "en": (
-        "Supplementary acceptance is voluntary. "
-        "The AGPL-only route provides identical functionality. "
-        "The supplementary agreement documents organizational responsibilities. "
-        "Acceptance does not constitute operational safety approval.\n"
-        "1. Review and accept the supplementary End User Agreement (strongly recommended)\n"
-        "2. Continue under AGPL-3.0 and applicable Section 7 additional license terms only\n"
-        "3. Cancel installation\n"
-        "Explicitly select 1, 2 or 3."
+        "FireDash Server is always licensed under AGPLv3 with applicable Section 7 "
+        "additional terms. The supplementary EULA is voluntary. "
+        "Both choices provide identical functionality.\n"
+        "1. AGPLv3 + applicable Section 7 terms + supplementary EULA "
+        "(recommended; proceed to review and deliberate acceptance)\n"
+        "2. AGPLv3 + applicable Section 7 terms — without supplementary EULA\n"
+        "3. Cancel installation\n" + DOCUMENT_MENU
     ),
 }
 
@@ -118,8 +132,8 @@ def _safety_notices(legal_dir: Path) -> tuple[str, str]:
     if not isinstance(notices, AGPLOnlyOutcome):
         raise EULAError("Local operational safety notices are unavailable")
     return (
-        notices.german_safety_notice.decode("utf-8").rstrip("\n"),
-        notices.english_safety_notice.decode("utf-8").rstrip("\n"),
+        notices.german_safety_notice.decode("utf-8").replace("\r\n", "\n").rstrip("\n"),
+        notices.english_safety_notice.decode("utf-8").replace("\r\n", "\n").rstrip("\n"),
     )
 
 
@@ -133,8 +147,54 @@ def _choice(terminal: Terminal, prompt: str, choices: tuple[str, ...]) -> str:
             return choice
 
 
-def _selection(terminal: Terminal, language: str) -> LegalMode:
-    choice = _choice(terminal, PROMPTS[language], ("1", "2", "3"))
+def _choice_with_documents(
+    terminal: Terminal, legal_dir: Path, prompt: str, choices: tuple[str, ...]
+) -> str:
+    while True:
+        choice = _choice(terminal, prompt, (*choices, *DOCUMENT_OPTIONS))
+        if choice not in DOCUMENT_OPTIONS:
+            return choice
+        title, path = DOCUMENT_OPTIONS[choice]
+        terminal.show(title)
+        terminal.show(
+            read_release_file(legal_dir / path, 64 * 1024).decode("utf-8").replace("\r\n", "\n")
+        )
+
+
+def _acknowledge_safety(etc: Path, legal_dir: Path, *, prepare: bool) -> None:
+    notices, identity = read_safety_notices(legal_dir)
+    if installer_acknowledgment(etc, identity) and not prepare:
+        return
+    with ExitStack() as stack:
+        try:
+            terminal = stack.enter_context(production_terminal())
+        except EULAError:
+            raise EULAError(
+                "Fresh installation requires explicit safety acknowledgment on a controlling "
+                f"terminal. Run this installer interactively with {PREPARE_SAFETY} on this host "
+                "for the same release before unattended installation."
+            ) from None
+        terminal.show(notices["de"].decode("utf-8").replace("\r\n", "\n"))
+        terminal.show(notices["en"].decode("utf-8").replace("\r\n", "\n"))
+        choice = _choice_with_documents(
+            terminal,
+            legal_dir,
+            "Ich bestätige, dass mir die aktuellen Sicherheitshinweise für den Betrieb "
+            "zugänglich gemacht wurden und dass ich ihren Inhalt zur Kenntnis genommen habe.\n"
+            "I acknowledge that the current operational safety notice has been made available "
+            "to me and that I have taken note of its contents.\n"
+            "Type ACKNOWLEDGE to record this factual acknowledgment or 0 to cancel.\n"
+            + DOCUMENT_MENU,
+            ("ACKNOWLEDGE", "0"),
+        )
+        if choice == "0":
+            raise EULAError("Installation cancelled before safety acknowledgment")
+    installer_acknowledgment(etc, identity, record=True)
+    print("firedash: operational safety acknowledgment recorded")
+
+
+def _selection(terminal: Terminal, language: str, legal_dir: Path) -> LegalMode:
+    choice = _choice_with_documents(terminal, legal_dir, PROMPTS[language], ("1", "2", "3"))
     if choice == "3":
         raise EULAError("Installation abgebrochen / Installation cancelled")
     return LegalMode.INTERACTIVE if choice == "1" else LegalMode.AGPL_ONLY
@@ -205,7 +265,8 @@ def _reuse(
     except (OSError, EULAError):
         raise EULAError(
             "Current supplementary acceptance could not be validated. "
-            "Check the evidence or select AGPL-only in a separate installer run"
+            "Check the evidence or select the path without the supplementary EULA "
+            "in a separate installer run"
         ) from None
     if stored is not None:
         retire_previous(stored.acceptance_id)
@@ -272,16 +333,30 @@ def _after_nonacceptance(
     if outcome.status != "declined" or requested is LegalMode.INTERACTIVE:
         raise EULAError(f"Supplementary EULA {outcome.status}; installation stopped")
     terminal.show(
-        "Ergänzende Vereinbarung abgelehnt. AGPL-Weg wählen oder abbrechen (2/3)."
+        "Ergänzende Vereinbarung abgelehnt. Ohne ergänzende Vereinbarung fortfahren oder abbrechen."
         if language == "de"
-        else "Supplementary agreement declined. Choose AGPL-only or cancel (2/3)."
+        else "Supplementary agreement declined. Choose the option without supplementary EULA "
+        "or cancel (2/3)."
     )
-    if _choice(terminal, "2 = AGPL-only, 3 = Abbrechen / Cancel", ("2", "3")) == "3":
+    if (
+        _choice(
+            terminal,
+            "2 = AGPLv3 + applicable Section 7 terms without EULA, 3 = Abbrechen / Cancel",
+            ("2", "3"),
+        )
+        == "3"
+    ):
         raise EULAError("Installation abgebrochen / Installation cancelled")
 
 
 def preflight(
-    request: LegalModeRequest, state: str, legal_dir: Path, etc: Path, software: SoftwareRelease
+    request: LegalModeRequest,
+    state: str,
+    legal_dir: Path,
+    etc: Path,
+    software: SoftwareRelease,
+    *,
+    prepare_safety: bool = False,
 ) -> InfrastructureProjection | None:
     if request.mode is LegalMode.PREVIEW:
         destination = request.preview_directory
@@ -302,12 +377,21 @@ def preflight(
     require(
         state in ("PRISTINE", "BOOTSTRAP_INCOMPLETE", "ESTABLISHED"), "Unknown installation state"
     )
-    notices = _safety_notices(legal_dir)
+    if prepare_safety or state != "ESTABLISHED":
+        _acknowledge_safety(etc, legal_dir, prepare=prepare_safety)
+    if prepare_safety:
+        return None
+    notices: tuple[str, ...]
+    try:
+        notices = _safety_notices(legal_dir)
+    except (EULAError, UnicodeError):
+        if state != "ESTABLISHED":
+            raise
+        notices = ()
+        print("firedash warning: local operational safety notices unavailable", file=sys.stderr)
     if request.mode is LegalMode.AGPL_ONLY:
         print("\n\n".join(notices), flush=True)
-        print(
-            "firedash: AGPL-only selected; no supplementary EULA acceptance established by this run"
-        )
+        print(f"firedash: {WITHOUT_EULA} selected for this run")
         return None
     outcome = None
     verified = None
@@ -334,7 +418,8 @@ def preflight(
             )
             return None
         language = select_presentation_language(terminal)
-        terminal.show(notices[0 if language == "de" else 1])
+        if notices:
+            terminal.show(notices[0 if language == "de" else 1])
         status_read_failed = False
         try:
             with suppress(FileNotFoundError, EULAError, KeyError):
@@ -352,7 +437,7 @@ def preflight(
                     "Establishing acceptance for this release requires fresh manual consent."
                 )
         mode = (
-            _selection(terminal, language)
+            _selection(terminal, language, legal_dir)
             if request.mode is LegalMode.UNSPECIFIED
             else request.mode
         )
@@ -360,7 +445,8 @@ def preflight(
             if mode is LegalMode.INTERACTIVE:
                 raise EULAError(
                     "Could not inspect the previous infrastructure legal status. "
-                    "Check the protected status directory; AGPL-only recovery remains available"
+                    "Check the protected status directory. Recovery under AGPLv3 with applicable "
+                    "Section 7 terms remains available"
                 )
             print(
                 "firedash warning: could not inspect the previous infrastructure legal status",
@@ -390,7 +476,8 @@ def preflight(
                 raise EULAError(
                     "Could not confirm durable retirement of the previous infrastructure "
                     f"acceptance ({previous_id}). Check the protected status directory before "
-                    "relying on the displayed status; AGPL-only recovery remains available"
+                    "relying on the displayed status. Recovery under AGPLv3 with applicable "
+                    "Section 7 terms remains available"
                 ) from None
             retired = True
 
@@ -412,7 +499,7 @@ def preflight(
         verified = _record_acceptance(store, legal_dir, outcome, software)
     if verified is not None:
         return InfrastructureProjection(model, ProjectedAcceptance.from_verified(verified))
-    print("firedash: AGPL-only selected; no supplementary EULA acceptance established by this run")
+    print(f"firedash: {WITHOUT_EULA} selected for this run")
     if not retired and model != previous.operating_model:
         return InfrastructureProjection(model, previous.acceptance)
     return None
@@ -433,7 +520,8 @@ def main(args: list[str]) -> int:
         return 0
     state, etc, sha, explicit, ref, staged, *legal_args = args
     try:
-        request = parse_legal_mode(legal_args)
+        prepare_safety = legal_args == [PREPARE_SAFETY]
+        request = parse_legal_mode([] if prepare_safety else legal_args)
         require(
             (state == "preview") == (request.mode is LegalMode.PREVIEW),
             "Invalid preview invocation",
@@ -442,7 +530,12 @@ def main(args: list[str]) -> int:
         software = SoftwareRelease(sha, ref if explicit == "1" else None)
         with interrupt_on_termination():
             projection = preflight(
-                request, state, Path(__file__).resolve().parents[2] / "legal", Path(etc), software
+                request,
+                state,
+                Path(__file__).resolve().parents[2] / "legal",
+                Path(etc),
+                software,
+                prepare_safety=prepare_safety,
             )
             if projection is not None and staged:
                 path = Path(staged)

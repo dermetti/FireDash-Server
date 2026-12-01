@@ -19,6 +19,46 @@ The primary domain records are departments, stations, vehicles, personnel,
 historical assignments, tablets and installations, hydrants, accepted fire
 plans, dataset publications, and append-only audit events.
 
+## Product requirements for safety and licensing
+
+FireDash Server is always licensed under AGPLv3 with its valid applicable
+Section 7 additional terms. The two equally functional choices are:
+
+1. AGPLv3 + applicable Section 7 terms + supplementary EULA (recommended,
+   with review and deliberate contractual acceptance).
+2. AGPLv3 + applicable Section 7 terms without the supplementary EULA.
+
+Neither is preselected. Declining the supplementary EULA leaves the AGPLv3
+license conditions and applicable Section 7 terms in place. Under AGPLv3
+Sections 7, 9 and 10, applicable license conditions are distinct from express
+contractual acceptance. Receiving or running the software requires no separate
+declaration accepting AGPLv3 or the applicable additional terms. Only the
+supplementary EULA requires deliberate contractual acceptance. The installer
+and web administration provide the complete license and both versions of the
+additional terms, with German authoritative for the additional terms.
+
+Before fresh installation the installer/operator must explicitly take note of
+the current operational safety notice. End users must do so before initial use.
+This factual acknowledgment applies in both modes. It conveys no consent,
+waiver or operational readiness and is neither a license condition nor a
+restriction on AGPL rights. Recipients retain the freedom to modify the software,
+including the acknowledgment interface. German is authoritative for the safety
+notice. Notice revision and both exact byte hashes identify the acknowledgment,
+independently of the software release and supplementary EULA evidence.
+
+The native installer enforces acknowledgment before fresh configuration and
+convergence. Existing updates, patching and recovery remain independent of it.
+The web administration entry enforces acknowledgment for each effective
+administrator and scope before any applicable departmental EULA decision.
+Authentication and local document access stay reachable. Installation-authenticated
+tablet APIs and token-authenticated emergency report access have separate
+boundaries. Until individual non-emergency client onboarding is available,
+operating organizations must obtain factual acknowledgment before assigning
+those duties, outside the live emergency workflow. Testing, independent fallbacks
+and internal operational approval remain organizational responsibilities. FireDash
+does not manage internal approval or certify readiness. Historical audit
+entries from earlier releases remain intact.
+
 ## Platform
 
 The server uses Django 5.2, Django REST Framework, PostgreSQL 17 with PostGIS,

@@ -112,7 +112,7 @@ def test_agpl_choice_and_prior_applicable_acceptance_are_separate(browser, case)
     browser.post(url, {"action": "agpl"})
     page = browser.get(url)
     assert b"Supplementary agreement applicability: Accepted" in page.content
-    assert b"An explicit AGPL-only choice is recorded" in page.content
+    assert b"without the supplementary EULA, was explicitly selected" in page.content
     assert not page.context["legal_reminder"]
     assert DepartmentAcceptance.objects.count() == 1
 
@@ -124,6 +124,7 @@ def test_system_preview_explicit_authorized_live_and_no_persistence(browser, cas
     assert browser.post(url).status_code == 403
     SystemRole.objects.create(user=case.actor)
     case.membership.delete()  # Global read-only preview needs no departmental authority.
+    browser.force_login(case.actor)
     assert browser.get(url).status_code == 405
     calls = []
 
@@ -216,13 +217,12 @@ def test_initial_coverage_completion_never_creates_redundant_acceptance(browser,
     "module",
     [
         "apps.accounts.views",
-        "apps.portal.legal_views",
         "apps.tablets.api",
         "apps.report_transfer.portal",
         "apps.health.views",
     ],
 )
-def test_initial_gate_never_intercepts_authentication_api_legal_or_emergency(case, module):
+def test_initial_gate_never_intercepts_authentication_api_or_emergency(case, module):
     from apps.portal.middleware import InitialLegalChoiceMiddleware
 
     DepartmentLegalDecision.objects.create(department=case.department, onboarding_required=True)

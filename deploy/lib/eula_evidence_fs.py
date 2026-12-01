@@ -75,41 +75,56 @@ class _Files:
 
     @classmethod
     @contextmanager
-    def open(cls, etc: Path, *, create: bool = False) -> Iterator["_Files | None"]:
+    def state_directory(cls, etc: Path, *, create: bool) -> Iterator[tuple[int, _Owner] | None]:
+        require(
+            etc.anchor == "/" and etc != Path("/") and ".." not in etc.parts,
+            "Invalid protected installer state directory",
+        )
         owner = _store_owner()
+        with ExitStack() as stack:
+            flags = os.O_RDONLY | os.O_DIRECTORY
+            parent = stack.enter_context(_fd("/", flags))
+            for index, component in enumerate((*etc.parts[1:], None)):
+                info = os.fstat(parent)
+                sticky = bool(info.st_mode & stat.S_ISVTX)
+                require(
+                    info.st_uid in owner.ancestor_uids
+                    and (not info.st_mode & 0o022 or (sticky and component is not None)),
+                    "Unsafe ancestor of the EULA evidence store",
+                )
+                if component is not None:
+                    base_component = index == len(etc.parts) - 2
+                    created = False
+                    if not _exists(parent, component):
+                        if not create:
+                            yield None
+                            return
+                        if base_component:
+                            # The installer lock protects creation of the state base.
+                            # Create only this leaf, underneath checked ancestors.
+                            try:
+                                os.mkdir(component, 0o750, dir_fd=parent)
+                                created = True
+                            except FileExistsError:
+                                pass  # An independent store caller created it.
+                    child = stack.enter_context(_fd(component, flags, parent))
+                    if created:
+                        cls._set_new_permissions(child, owner, 0o750)
+                    if create and base_component:
+                        os.fsync(parent)
+                    parent = child
+            yield parent, owner
+
+    @classmethod
+    @contextmanager
+    def open(cls, etc: Path, *, create: bool = False) -> Iterator["_Files | None"]:
         try:
             with ExitStack() as stack:
-                flags = os.O_RDONLY | os.O_DIRECTORY
-                parent = stack.enter_context(_fd("/", flags))
-                for index, component in enumerate((*etc.parts[1:], None)):
-                    info = os.fstat(parent)
-                    sticky = bool(info.st_mode & stat.S_ISVTX)
-                    require(
-                        info.st_uid in owner.ancestor_uids
-                        and (not info.st_mode & 0o022 or (sticky and component is not None)),
-                        "Unsafe ancestor of the EULA evidence store",
-                    )
-                    if component is not None:
-                        base_component = index == len(etc.parts) - 2
-                        created = False
-                        if not _exists(parent, component):
-                            if not create:
-                                yield None
-                                return
-                            if base_component:
-                                # The installer lock protects creation of the state base.
-                                # Create only this leaf, underneath checked ancestors.
-                                try:
-                                    os.mkdir(component, 0o750, dir_fd=parent)
-                                    created = True
-                                except FileExistsError:
-                                    pass  # An independent store caller created it.
-                        child = stack.enter_context(_fd(component, flags, parent))
-                        if created:
-                            cls._set_new_permissions(child, owner, 0o750)
-                        if create and base_component:
-                            os.fsync(parent)
-                        parent = child
+                state = stack.enter_context(cls.state_directory(etc, create=create))
+                if state is None:
+                    yield None
+                    return
+                parent, owner = state
                 if not create and not _exists(parent, "eula"):
                     yield None
                     return
@@ -244,7 +259,9 @@ class _Files:
         return True
 
     def update_reference(self, content: bytes) -> None:
-        name = "current-acceptance.json"
+        self.replace_file("current-acceptance.json", content)
+
+    def replace_file(self, name: str, content: bytes) -> None:
         if _exists(self.root, name):
             with _regular_fd(self.root, name, os.O_RDONLY) as fd:
                 self._check(fd, self.owner)

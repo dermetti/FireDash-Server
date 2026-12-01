@@ -16,27 +16,36 @@ configuration, bootstrap, release construction and maintenance.
 | Installer argument | Behavior |
 |---|---|
 | `--eula-preview DIR` | Export a verified preview to a new absolute directory and exit |
-| `--eula-interactive` | Review and manually accept, or explicitly confirm the actual operator and validate applicable local evidence |
-| `--eula-agpl-only` | Display the approved local safety notices and proceed under the AGPL and applicable Section 7 terms |
+| `--prepare-safety-acknowledgment` | Show the local notices on the controlling terminal, require explicit acknowledgment, record it for the target host and exit |
+| `--eula-interactive` | Review and manually accept the supplementary EULA, or explicitly confirm the actual operator and validate applicable local EULA evidence |
+| `--eula-agpl-only` | Proceed under AGPLv3 with the applicable Section 7 additional terms, without the supplementary EULA. Fresh installation still requires safety acknowledgment |
 
-Without a mode, the installer uses the controlling terminal for a bilingual
-language and legal-mode selection. Enter selects German as the presentation
-language. Enter at the mode menu leaves the choice open. The installer displays
-the approved safety notice in the selected language before the menu.
-Quiet mode retains the safety information and legal interaction. An explicit
-AGPL-only run displays both approved notices and requires no legal terminal,
-Minisign, provider access or identity. The rest of installation uses the same
-application workflow in every mode.
+FireDash is always licensed under AGPLv3 with the applicable Section 7 additional
+terms. The two equally functional choices are that license basis plus the
+voluntary supplementary EULA (recommended), or that same basis without the
+supplementary EULA. The installer does not preselect either. Its menus provide
+complete local copies of AGPLv3 and the German and English additional terms.
+German is authoritative. Only the supplementary EULA requires express
+contractual acceptance.
 
-On a fresh or incomplete installation without a controlling terminal, supply
-`--eula-agpl-only` explicitly. An established installation without a terminal
-can update or recover with no explicit mode. The installer reports that current
-supplementary acceptance was not established and proceeds without provider
-access or new evidence. An explicit supplementary request that fails, is
-declined or is cancelled stops the installer. After a decline from the
-selection menu, an operator can choose AGPL-only separately in that menu.
-An operator can also rerun with `--eula-agpl-only`. Either way, historical
-evidence is preserved. That choice does not terminate any existing agreement.
+The installer presents both complete approved notices before fresh installation.
+Explicitly type `ACKNOWLEDGE` after taking note of their contents. An operator
+can prepare the same current notice interactively on the target host before
+running unattended with `--eula-agpl-only`. Preparation and fresh installation
+use the same protected, release-local lookup, independent of provider access,
+Minisign and EULA evidence. The 0700 directory `/etc/fire-backend/safety` contains
+root-owned 0600 records identifying the revision, both exact document hashes and
+the UTC acknowledgment time. Earlier identities remain recorded. Switching
+software releases alone does not require reacknowledgment. This record conveys
+no contractual acceptance, waiver or readiness. Quiet mode retains the prompts.
+
+Without a mode the installer asks for a presentation language and explicit legal
+choice. An established installation can update or recover without safety
+evidence and, if no explicit supplementary mode was requested, without a
+terminal. A failed, declined or cancelled explicit supplementary EULA request
+stops that run. After an interactive decline, the option without the supplementary
+EULA is a separate choice. This choice preserves historical evidence and does
+not terminate an existing agreement.
 
 See [standard installation and updates](../docs/deployment.md#standard-installation-and-updates)
 for commands and [local evidence](EULA-evidence.md) for storage and repair.
@@ -87,7 +96,7 @@ existing acceptance offline and cannot source a new acceptance. See
 [historical validation](EULA-evidence.md#historical-validation-applicability-and-repair).
 
 If the provider is unavailable, preview and fresh acceptance are unavailable.
-Cancel or explicitly choose AGPL-only on a separate installer run if the
+Cancel or explicitly choose the option without the supplementary EULA on a separate installer run if the
 supplementary request failed. Established updates and recovery remain available
 without new terms. An explicit supplementary request never falls back
 automatically. See the [installer commands and troubleshooting](../docs/deployment.md#provider-availability-and-recovery).
@@ -109,7 +118,7 @@ the legal-mode tokens and returns a frozen `LegalModeRequest`.
 | Empty sequence | Unspecified | `None`, leaving resolution to the installer |
 | `--eula-preview DIR` | Preview | `PreviewOutcome` containing the export directory |
 | `--eula-interactive` | Manual supplementary acceptance | `AcceptanceOutcome` with status `accepted`, `declined` or `cancelled` |
-| `--eula-agpl-only` | AGPL-only | `AGPLOnlyOutcome` containing the local German and English safety notice bytes |
+| `--eula-agpl-only` | AGPLv3 with applicable Section 7 terms, without the supplementary EULA | `AGPLOnlyOutcome` containing the local German and English safety notice bytes |
 
 The parser raises `EULAError` for conflicts, duplicates, missing arguments,
 invalid path syntax and unsupported arguments. Supply the
@@ -120,7 +129,7 @@ The caller supplies the trusted release-local `legal_dir`. The preview and
 interactive modes call `verify_document_set()` followed by
 `assemble_agreement_set()`. Verification, assembly, ineligibility and export
 errors propagate as failures. An interactive decline or cancellation returns a
-nonacceptance outcome. Selecting the AGPL-only route requires an explicit request
+nonacceptance outcome. Selecting the option without the supplementary EULA requires an explicit request
 through this interface.
 
 ## Agreement preview
@@ -222,7 +231,7 @@ affirmative confirmations. Each successful call creates a separate record; no
 single-organization-per-installation assumption is made. Every new agreement-set
 identity requires fresh manual acceptance. The installer persists the
 successful outcome in the [local evidence store](EULA-evidence.md) with the
-resolved release commit and any explicitly supplied ref. Preview and AGPL-only
+resolved release commit and any explicitly supplied ref. Preview and installation without the supplementary EULA
 selection leave historical acceptance and the current reference unchanged.
 
 ## Explicit document export

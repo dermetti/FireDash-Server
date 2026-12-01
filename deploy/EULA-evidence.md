@@ -19,7 +19,7 @@ legal inputs to the release resolved by stage 0, obtains a successful
 then calls `store.persist(outcome, SoftwareRelease(resolved_commit_sha, requested_ref))`.
 Pass `requested_ref=None` when no ref was explicitly requested. The commit is
 supplied by the trusted release resolver. There is no defined installer version
-in this interface. Preview, AGPL-only, decline and cancellation supply no
+in this interface. Preview, selection without the supplementary EULA, decline and cancellation supply no
 persistable evidence. There is no JSON import or unattended consent interface.
 
 ## Storage and publication
@@ -248,7 +248,7 @@ access controls appropriate to acceptance evidence. The general application
 restore targets an isolated restore directory and does not reconcile records.
 
 The installer reports when maintenance proceeds without established current
-supplementary acceptance. The AGPL-only route runs independently of the evidence
+supplementary acceptance. The path under AGPLv3 with the applicable Section 7 terms without the supplementary EULA runs independently of the EULA evidence
 store and leaves any reference and historical evidence in place. Local reuse,
 acceptance and reconciliation take place before application changes. They do not
 record installation completion, operational approval or independent verification
@@ -282,7 +282,7 @@ rejects the unlink or directory sync, the previous projection may remain or
 reappear after a crash. Treat that status as unverified until the protected
 filesystem is repaired and retirement or replacement succeeds. If the model-only
 write fails after the unlink was synced, the status and operating-model
-declaration may be temporarily unavailable. Explicit AGPL-only and unattended
+declaration may be temporarily unavailable. Explicit selection without the supplementary EULA and unattended
 maintenance remain available and do not publish acceptance from evidence.
 
 Schema version 1 contains the initial declared `operating_model`
@@ -298,10 +298,9 @@ incompatible data cannot establish current acceptance. Nginx and the existing
 application and TLS backup selections remain separate from this path.
 
 The evidence store remains authoritative. The projection reports what the
-installer verified for the actual operator at the time. Explicit AGPL-only
-maintenance leaves the existing projection intact when there is no confirmed
+installer verified for the actual operator at the time. Explicit maintenance without the supplementary EULA leaves the existing projection intact when there is no confirmed
 change. An explicit operator change retires the earlier scope even if the
-operator later declines and independently chooses AGPL-only. Historical evidence
+operator later declines and independently chooses to proceed without the supplementary EULA. Historical evidence
 remains available through the protected evidence store. After transfer
 or cloning, review the own-department association explicitly and validate or
 establish any intended acceptance through the installer. A database association

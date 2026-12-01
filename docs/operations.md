@@ -35,10 +35,23 @@ conditions and document the results and any internal operational approval.
 Repeat testing at intervals determined by risk and after significant changes
 to software, infrastructure, data or procedures, including beyond beta.
 
-Legal offers separate, optional acknowledgment and departmental approval
-records. The operating organization remains responsible for operational
-decisions and fallback arrangements. The records confer no certification and
-do not gate FireDash functions.
+The installer/operator must acknowledge the operational safety notice before a
+fresh install. Each web administrator must explicitly acknowledge it before
+initial administration use, regardless of the voluntary supplementary EULA
+decision. FireDash does not manage internal operational approval or certify
+readiness.
+
+For tablet operators or emergency report recipients, obtain each individual's
+factual acknowledgment through the organization's preparedness briefing before
+their first use. A tablet bearer identifies an installation and cannot identify
+the individual operating it. An emergency report token grants time-sensitive
+access and does not provide general user onboarding. FireDash Server currently
+enforces neither acknowledgment over these protocols. Tablet enforcement needs
+a client onboarding screen tied to an individual, with the full notices
+available offline and acknowledgment tied to their revision and hashes. An
+emergency report recipient needs a verified preparedness step before they are
+assigned that role. Keep tablet check-ins and live emergency report access
+independent of those steps.
 
 ## Health and logs
 

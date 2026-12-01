@@ -4,6 +4,7 @@
 {% block content %}
 {% include "components/_page_header.html" with breadcrumb=department.name title="Choose your department's legal mode" description="Supplementary acceptance is voluntary. Both paths provide identical operational functionality." %}
 <section class="card mb-4"><div class="card-body">
+{% include "portal/_license_document_links.html" %}
 <form method="post" data-legal-submit>{% csrf_token %}
 {% if infrastructure_covered %}
 <p>Confirmed applicable infrastructure acceptance already covers this department. Continue to complete initial setup; no redundant contractual acceptance is required.</p>
@@ -17,5 +18,4 @@
 <div hidden data-processing role="status" aria-live="polite" class="mt-2"><span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Processing your selected path; verifying agreements if requested…</div>
 </form>
 </div></section>
-{% include "portal/_legal_safety.html" %}
 {% endblock %}

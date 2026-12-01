@@ -11,7 +11,8 @@ They do not restrict operational functionality. Login/MFA completion returns thr
 Overview, which presents explicitly pending new departments with the initial Legal
 choice. Existing departments have no retroactive requirement; authentication, logout,
 reauthentication and ordinary operational routes remain reachable.
-AGPL-only departments retain identical functionality. Infrastructure acceptance
+Departments using AGPLv3 with applicable Section 7 terms without the
+supplementary EULA retain identical functionality. Infrastructure acceptance
 remains an installer operation with root-only filesystem evidence and a minimal
 application-readable projection. No evidence is synchronized between these stores.
 
@@ -71,7 +72,7 @@ removed in bounded batches through `cleanup_reviews(limit=100)` or
 `manage.py cleanup_legal_reviews`. Each invocation removes at most 500 records
 (the command uses 100). Review creation also performs one bounded cleanup batch.
 No worker, scheduler or startup dependency is added. Neither cancellation nor
-expiration creates an AGPL-only decision or acceptance.
+expiration creates a decision without the supplementary EULA or acceptance.
 
 ## Final mutation and authorization
 
@@ -110,7 +111,7 @@ administration grants only the minimal `get_department_status()` projection.
 `DepartmentLegalDecision` separately stores NONE, explicit AGPL_ONLY or
 SUPPLEMENTARY, the decision actor/time, current evidence reference, generation and
 one-time onboarding state. Missing evidence, failed verification, cancellation and
-declining are not AGPL-only decisions.
+declining are not decisions without the supplementary EULA.
 
 `select_agpl_only()` requires an explicit authenticated, recently reauthenticated
 departmental POST. It needs no provider traffic, documents, review, representative
@@ -124,7 +125,7 @@ used to distinguish legacy departments. `initial_selection_required()` returns
 false for legacy departments, completed onboarding or currently confirmed
 infrastructure coverage. `complete_infrastructure_onboarding()` durably completes
 pending onboarding only after verifying that coverage; it creates no departmental
-acceptance evidence. Successful web acceptance or explicit AGPL-only selection
+acceptance evidence. Successful web acceptance or an explicit choice without the supplementary EULA
 also durably completes onboarding. Revision changes, administrator changes and
 later infrastructure retirement/removal never reset completion or restrict work.
 
@@ -140,9 +141,9 @@ representative identity. It checks current release inputs, approved/effective
 metadata, consent flags, method/schema, digest formats and canonical identity.
 Compatible software commit changes do not invalidate acceptance. Agreement or
 provider revision changes produce NEW_REVISION; changed trust metadata produces
-UNAVAILABLE. An explicit AGPL-only choice is reported separately, while an earlier
-applicable acceptance reference/source and `supplementary_state` remain visible; that choice does not claim
-the earlier contract ended.
+UNAVAILABLE. The choice without the supplementary EULA is reported separately.
+An earlier applicable acceptance reference, source and `supplementary_state`
+remain visible with their existing applicability.
 
 Metadata status is a projection of previously verified committed evidence, not
 fresh cryptographic proof. No provider request, root evidence access or Minisign
@@ -201,7 +202,7 @@ Optional supplementary verification requires Debian curl >=8.4 and Minisign at
 the existing fixed `/usr/bin` paths, trusted CA certificates, private scratch space
 and outbound HTTPS to the existing approved origin. Missing prerequisites produce
 safe verification-unavailable diagnostics. The app never installs packages or
-elevates privileges. Imports/startup, AGPL-only selection and operational use do not
+elevates privileges. Imports/startup, selection without the supplementary EULA and operational use do not
 require these executables. Optional tools are checked by the existing verifier on
 explicit review creation, never at startup. Native systemd/network validation remains
 part of E.10; no new infrastructure is introduced here.
@@ -216,7 +217,7 @@ The dedicated server-rendered Legal pages use these services:
 | Review and both exact documents | `get_review()` |
 | Cancel | `cancel_review()` |
 | Deliberate acceptance | `accept_review()` |
-| Explicit AGPL-only | `select_agpl_only()` |
+| Explicit selection without the supplementary EULA | `select_agpl_only()` |
 | Durable infrastructure onboarding | `complete_infrastructure_onboarding()` |
 | Scoped history | `acceptance_history()` (paginate; no general system list) |
 | Verified historical documents | `historical_evidence()` |
@@ -238,31 +239,28 @@ confirmations; the original acceptance POST is never replayed.
 The existing exception-report filter redacts all local variables for legal HTTP
 requests, including nested template rendering frames on GET evidence pages.
 
-New departments choose review (recommended, without acceptance) or AGPL-only, with
-neither selected by default. Confirmed applicable infrastructure coverage can
-durably complete onboarding through its explicit completion action. Cancellation
-records neither acceptance nor AGPL-only. Completed onboarding never resets for
-revision, administrator or infrastructure changes. Restrained administrator-only
-reminders link to Legal without blocking work, polling or contacting the provider.
-Infrastructure scope-management actions use infrastructure applicability directly,
-independently of departmental evidence precedence or explicit AGPL-only choice.
+New departments choose AGPLv3 with applicable Section 7 terms plus the voluntary
+supplementary EULA (review is recommended), or the same license basis without
+the supplementary EULA. Neither option is preselected. Confirmed applicable
+infrastructure coverage can durably complete onboarding through an explicit
+POST without creating contractual acceptance. Completed contractual onboarding
+does not reset for revision, administrator or infrastructure changes.
 
-Initial selection has its own short radio-choice page, separate from Legal
-management. `InitialLegalChoiceMiddleware` checks the existing explicit pending
-onboarding state before departmental web administration views, including direct
-links and HTMX mutations. Intercepted POST bodies are never saved or replayed.
-Only active persisted department administrators are affected; legacy/completed
-departments, station-only users, system management, accounts/MFA/reauthentication,
-Legal/safety, health, tablet APIs and emergency report access remain reachable.
-Confirmed infrastructure coverage completes onboarding through an explicit POST
-to the existing service, without generating a new contractual acceptance.
+`InitialLegalChoiceMiddleware` first requires the current notice acknowledgment
+for each effective web administrator and scope. Authentication, local legal
+documents, health, tablet APIs and emergency report access remain reachable.
+Pending departmental legal choice applies only to effective departmental
+administrators. Intercepted POST bodies are never saved or replayed. A factual
+safety acknowledgment is separate from the supplementary decision. Read the
+[product requirements](../docs/architecture.md#product-requirements-for-safety-and-licensing)
+for the scope, notice identity and licensing basis.
 
 Review/history show German initially, with an immediate English link and both
 exact downloads at the top. Only the chosen complete language is displayed.
 Annex A/acceptance has a sticky-header-aware anchor; invalid submissions and fresh
 GET reauthentication continuations return there, without consent POST replay.
-Explicit AGPL-only selection and earlier supplementary applicability are displayed
-separately. Legal pages suppress duplicate shell reminders. Navigation/status reuse
+The choice without the supplementary EULA and the applicability of an earlier
+supplementary agreement are displayed separately. Legal pages suppress duplicate shell reminders. Navigation/status reuse
 is request-local only, never persistent and never used to bypass legal service
 authorization or retained-evidence verification.
 

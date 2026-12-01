@@ -13,6 +13,7 @@ addopts = "--strict-markers --basetemp=.test-tmp"
 tmp_path_retention_policy = "none"
 markers = [
     "slow: large-scale coverage run separately from routine focused tests",
+    "safety_onboarding: use direct test login without existing safety evidence",
 ]
 
 [tool.ruff]

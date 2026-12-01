@@ -46,6 +46,7 @@ WAIT=0
 TLS_ADOPTION_REQUESTED=0
 LEGAL_ARGS=()
 LEGAL_PREVIEW=0
+PREPARE_SAFETY=0
 while (($#)); do
     case "$1" in
         --verbose|--quiet)
@@ -58,6 +59,7 @@ while (($#)); do
         --eula-preview)
             [[ $# -ge 2 && -n $2 && $2 != -* ]] || die "--eula-preview requires a directory"
             LEGAL_ARGS+=("$1" "$2"); LEGAL_PREVIEW=1; shift 2 ;;
+        --prepare-safety-acknowledgment) LEGAL_ARGS+=("$1"); PREPARE_SAFETY=1; shift ;;
         --eula-interactive|--eula-agpl-only) LEGAL_ARGS+=("$1"); shift ;;
         --base-url) (($# >= 2)) || die "--base-url requires a value"; FIREDASH_BASE_URL=$2; shift 2 ;;
         --base-url=*) FIREDASH_BASE_URL=${1#--base-url=}; shift ;;
@@ -132,9 +134,9 @@ git -C "$ROOT" diff --quiet --no-ext-diff HEAD -- deploy legal \
     && [[ -z $untracked ]] \
     || die "installer checkout has modified or untracked deployment or legal files"
 [[ -d $ROOT/legal && ! -L $ROOT/legal ]] || die "unsafe release legal directory"
-for legal_file in provider-manifest.json provider-signing.pub EULA.public.{de,en}.md SAFETY-NOTICE.{de,en}.md; do
-    [[ -f $ROOT/legal/$legal_file && ! -L $ROOT/legal/$legal_file ]] \
-        && git -C "$ROOT" cat-file blob "HEAD:legal/$legal_file" | cmp -s -- "$ROOT/legal/$legal_file" - \
+for legal_file in LICENSE legal/{provider-manifest.json,provider-signing.pub,EULA.public.{de,en}.md,SAFETY-NOTICE.{de,en}.md,AGPL-ADDITIONAL-TERMS.{de,en}.md}; do
+    [[ -f $ROOT/$legal_file && ! -L $ROOT/$legal_file ]] \
+        && git -C "$ROOT" cat-file blob "HEAD:$legal_file" | cmp -s -- "$ROOT/$legal_file" - \
         || die "legal inputs do not match the resolved release"
 done
 export FIREDASH_REPO_ROOT=$ROOT
@@ -195,6 +197,10 @@ log "installation state: $FIREDASH_STATE"
 # Run directly: legal prompts use the controlling terminal and only sanitized
 # results go to ordinary output. No run_step output capture around this phase.
 FIREDASH_PHASE=legal-preflight
+if [[ $PREPARE_SAFETY == 1 ]]; then
+    legal_preflight "$FIREDASH_STATE"
+    exit 0
+fi
 if LEGAL_STATUS_STAGE=$(mktemp -d); then
     trap 'rm -rf -- "$LEGAL_STATUS_STAGE"' EXIT
 else

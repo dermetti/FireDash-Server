@@ -7,6 +7,12 @@ from django.urls import path
 from apps.portal import legal_views, views
 
 urlpatterns = [
+    path("legal/safety/", legal_views.safety_acknowledgment, name="portal-safety-acknowledgment"),
+    path(
+        "legal/license/<str:document>/",
+        legal_views.license_document,
+        name="portal-license-document",
+    ),
     path("system/legal/preview/", legal_views.system_preview, name="portal-system-legal-preview"),
     path(
         "departments/<uuid:department_id>/legal/initial/",

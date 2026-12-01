@@ -17,31 +17,31 @@ role. Administrative actions are audited. Sensitive actions can require a
 fresh TOTP reauthentication; after it succeeds, return to the management page
 and submit the action deliberately again.
 
-## Operational safety
+## Safety and supplementary agreement
 
-System and department administrators can read and download both complete notices
-from their Legal pages. Station administrators can use the read-only link on
-their Overview. The German notice is authoritative. Both language versions
-ship with the server and apply under AGPL-only operation, with or without the
-supplementary agreement, and after beta.
+At first authenticated administration use, system, department and station
+administrators must read and explicitly acknowledge the current operational
+safety notice. German is authoritative. Both complete versions and their exact
+Markdown downloads remain available from the system or department Legal page
+and from the station Overview. The acknowledgment applies to your account and
+effective administration scope. Its audit record contains the notice revision,
+both hashes and the recording time. A new revision or changed file requires a
+new acknowledgment and leaves earlier records intact.
 
-On Legal, explicitly record your factual acknowledgment after taking note of
-the current notice. It records the actor, scope, revision, both document hashes
-and recording time. A changed revision or file content leaves earlier records
-in the audit history and shows the current notice as unacknowledged for you.
-Acknowledgment is separate from contractual acceptance and internal approval.
+Where a departmental decision is required, it follows acknowledgment and only
+an authorized department administrator makes it. Both choices operate under
+AGPLv3 with the applicable Section 7 additional terms and provide identical
+functionality. The administrator can review and expressly accept the voluntary
+supplementary EULA (recommended) or continue without it. The Legal pages provide
+complete local copies of AGPLv3 and the German and English additional terms.
+German is authoritative for the additional terms. Safety acknowledgment
+records receipt and taking note of information. Only the supplementary EULA
+uses contractual acceptance.
 
-Department administrators may record their organization's existing internal
-operational approval, its date, a short internal documentation reference and
-an optional next review date. Keep the referenced documents and confidential
-details within your organization. If the approval is no longer current, mark
-it as such on Legal. Department Audit Logs retain the record history. A reached
-review date is informational. FireDash does not verify testing or certify
-readiness. Safety records are optional and have no effect on access, tablet
-functions or emergency workflows.
-
-See the [operations runbook](operations.md#operational-safety-and-fallbacks) for
-distributing the notices and preparing independent fallbacks.
+Operating organizations are responsible for testing, independent fallbacks and
+internal operational approval. FireDash does not manage approval or certify
+readiness. Use the [operations runbook](operations.md#operational-safety-and-fallbacks)
+to brief operational personnel before first use.
 
 ## Stations, vehicles, and personnel
 

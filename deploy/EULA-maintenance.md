@@ -117,7 +117,7 @@ a mismatch. Investigate the trusted release and assembly rules instead.
 5. Verify that a new agreement identity or changed trust context cannot
    inherit earlier acceptance. Establish acceptance for the new release by
    fresh manual review and confirmation. Preserve all existing evidence and
-   keep AGPL-only installation, updates and recovery available. See
+   keep installation, updates and recovery available without the supplementary EULA. See
    [historical applicability and repair](EULA-evidence.md#historical-validation-applicability-and-repair).
 
 ## Historical Revision 2 references
@@ -160,12 +160,16 @@ and keep test data and reports free of representative details.
   directory and bundle directories are 0700 and files 0600. Check that an
   unprivileged account cannot access the evidence. Keep the UUID for the next
   checks and confirm ordinary diagnostics contain no identity data.
-- **Fresh AGPL-only installs.** Exercise the interactive AGPL-only menu and,
-  from a fresh snapshot, the explicit unattended AGPL-only command without a
-  controlling terminal. Check that safety information is displayed, that no
-  provider connection, Minisign or evidence is required, and that no
-  acceptance is created. Verify application health and the same representative
-  application workflows on both installation routes.
+- **Fresh installation and licensing.** Exercise both unselected legal choices
+  under AGPLv3 with applicable Section 7 terms, with and without the voluntary
+  supplementary EULA. Verify that both require separate explicit safety
+  acknowledgment, display both complete notices and offer the full AGPLv3 and
+  bilingual additional terms. On a fresh host without a terminal, verify that
+  `--eula-agpl-only` stops before setup until the operator explicitly prepares
+  local evidence on that host. Check the revision, exact hashes, UTC timestamp,
+  root ownership and permissions. A changed notice needs new preparation.
+  Verify the path without the EULA runs without provider access or Minisign,
+  creates only safety evidence and provides identical application functionality.
 - **Reuse and a changed revision.** With provider access blocked on the
   validation host, confirm the actual operator and validate retained signatures
   locally. Verify that unchanged legal inputs can reuse the existing UUID.
@@ -174,19 +178,18 @@ and keep test data and reports free of representative details.
   publication is available, complete manual acceptance and confirm a new UUID
   and preservation of the earlier bundle. Leave the current production
   manifest and provider origin unchanged during this exercise.
-- **Independent operational safety.** On the native AGPL-only installation,
-  open both complete notices and compare exact downloads with the installed
-  files. Check system, department and station roles, including denial of guest
-  department mutations by system-only and station-only accounts. Record a
-  factual acknowledgment and an optional departmental approval, then mark the
-  approval no longer current. Check the append-only audit records, planned review
-  presentation and stale acknowledgment behavior using a changed notice fixture.
-  Inspect both Legal pages at desktop and narrow widths, including navigation
-  to the acceptance form below the sticky header.
-  Exercise tablet and emergency workflows with missing, overdue and ended records.
+- **Initial web safety acknowledgment.** For system, department and station
+  administrators, verify that authenticated administration first presents the
+  beta warning, both notices and exact downloads, and only then any authorized
+  legal-mode choice. Exercise missing and stale confirmations, account and scope
+  isolation, unchanged notice reuse and history preservation after a notice
+  change. Verify local license and terms downloads and inspect the acknowledgment,
+  initial choice and acceptance anchor at desktop and narrow widths. Exercise
+  established recovery, tablet authentication and emergency report access without
+  safety evidence. Internal approval remains part of organizational preparedness.
 - **Provider outage and recovery.** During the outage, verify that a fresh
   supplementary request fails before application changes and does not fall
-  back automatically. Use the explicit AGPL-only route and exercise established
+  back automatically. Use the explicit option without the supplementary EULA and exercise established
   maintenance and recovery without renewed acceptance, including a run without
   a controlling terminal and without a mode. Check that existing evidence
   stays intact and that the expected release and application health are

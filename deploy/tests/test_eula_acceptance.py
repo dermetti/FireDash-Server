@@ -194,7 +194,9 @@ def test_negative_outcomes_have_no_record_or_identity(agreements, choice, status
     assert outcome.status == status and outcome.acceptance is None
     assert "Operating Organization full legal name:" not in text
     if choice == "5":
-        assert "equally functional AGPL-only" in text and "AGPL rights remain unaffected" in text
+        assert "AGPL rights remain unaffected" in text
+        assert "AGPLv3 with applicable Section 7 terms" in text
+        assert "without the supplementary agreement" in text
 
 
 @pytest.mark.parametrize("count", range(7))

@@ -464,10 +464,12 @@ _TEXT = {
         "A complete export has not been confirmed.",
     ),
     "declined": (
-        "Ergänzende Zustimmung abgelehnt. AGPL-Rechte bleiben unberührt. Ein gleichwertiger "
-        "AGPL-only-Installationsweg wird verfügbar sein.",
-        "Supplementary acceptance declined. AGPL rights remain unaffected. An equally functional "
-        "AGPL-only installation route will be available.",
+        "Ergänzende Zustimmung abgelehnt. AGPL-Rechte bleiben unberührt. "
+        "Die Installation unter AGPLv3 mit den "
+        "anwendbaren Zusatzbedingungen gemäß Ziffer 7 ohne ergänzende Vereinbarung bleibt möglich.",
+        "Supplementary acceptance declined. AGPL rights remain unaffected. "
+        "Installation under AGPLv3 with applicable "
+        "Section 7 terms without the supplementary agreement remains available.",
     ),
 }
 

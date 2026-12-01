@@ -39,10 +39,10 @@ def unexpected(*args, **kwargs):
 
 
 @pytest.fixture
-def legal(release_case, monkeypatch, etc_base):
+def fresh_legal(release_case, monkeypatch, etc_base):
     for language in ("de", "en"):
         (release_case.legal / f"SAFETY-NOTICE.{language}.md").write_text(
-            f"Synthetic safety notice {language}\n", encoding="utf-8"
+            f"Synthetic safety notice {language}\n\n**Revision:** 1\n", encoding="utf-8"
         )
     monkeypatch.setattr(installer, "_ensure_minisign", unexpected)
     monkeypatch.setattr(installer, "production_terminal", unexpected)
@@ -50,16 +50,87 @@ def legal(release_case, monkeypatch, etc_base):
     previous = eula_status.InfrastructureProjection(None)
     monkeypatch.setattr(installer, "read_projection", lambda: previous)
 
-    def run(args, state="PRISTINE", software=SOFTWARE):
+    def run(args, state="PRISTINE", software=SOFTWARE, *, prepare=False):
         nonlocal previous
         pending = installer.preflight(
-            parse_legal_mode(args), state, release_case.legal, etc_base, software
+            parse_legal_mode(args),
+            state,
+            release_case.legal,
+            etc_base,
+            software,
+            prepare_safety=prepare,
         )
         if pending is not None:
             previous = pending
         return pending
 
     return run
+
+
+@pytest.fixture
+def legal(fresh_legal, monkeypatch):
+    # Existing supplementary workflow tests start after operator acknowledgment.
+    monkeypatch.setattr(installer, "installer_acknowledgment", lambda *args: True)
+    return fresh_legal
+
+
+@pytest.mark.parametrize("args", [[], ["--eula-agpl-only"], INTERACTIVE])
+@pytest.mark.parametrize("state", ["PRISTINE", "BOOTSTRAP_INCOMPLETE"])
+def test_fresh_install_requires_acknowledgment_in_each_mode(
+    fresh_legal, etc_base, store, monkeypatch, args, state
+):
+    monkeypatch.setattr(installer, "production_terminal", no_terminal)
+    with pytest.raises(eula.EULAError, match="--prepare-safety-acknowledgment"):
+        fresh_legal(args, state=state)
+    terminal(monkeypatch, ["", "yes", "2", "0"])
+    with pytest.raises(eula.EULAError, match="cancelled before safety acknowledgment"):
+        fresh_legal(args, state=state)
+    assert not (etc_base / "safety").exists()
+    assert not (etc_base / "eula").exists()
+
+
+def test_preparation_is_local_protected_and_reusable_for_the_same_notice(
+    fresh_legal, release_case, etc_base, store, monkeypatch
+):
+    from datetime import UTC, datetime
+
+    from deploy.lib.safety_notice import read_safety_notices
+
+    root = Path(__file__).resolve().parents[2]
+    for filename in (
+        "LICENSE",
+        "legal/AGPL-ADDITIONAL-TERMS.de.md",
+        "legal/AGPL-ADDITIONAL-TERMS.en.md",
+    ):
+        (release_case.legal.parent / filename).write_bytes((root / filename).read_bytes())
+    display = terminal(monkeypatch, ["L", "D", "E", "ACKNOWLEDGE"])
+    assert fresh_legal([], prepare=True) is None
+    transcript = display.getvalue()
+    for filename in (
+        "LICENSE",
+        "legal/AGPL-ADDITIONAL-TERMS.de.md",
+        "legal/AGPL-ADDITIONAL-TERMS.en.md",
+    ):
+        content = (root / filename).read_text(encoding="utf-8").replace("\t", "    ")
+        assert content in transcript
+    assert "Synthetic safety notice de" in transcript and "Synthetic safety notice en" in transcript
+    safety = etc_base / "safety"
+    (evidence,) = safety.iterdir()
+    assert S_IMODE(safety.stat().st_mode) == 0o700
+    assert S_IMODE(evidence.stat().st_mode) == 0o600
+    stored = json.loads(evidence.read_bytes())
+    assert datetime.fromisoformat(stored.pop("acknowledged_at")).tzinfo is UTC
+    assert stored == read_safety_notices(release_case.legal)[1]
+    monkeypatch.setattr(installer, "production_terminal", no_terminal)
+    assert fresh_legal(["--eula-agpl-only"]) is None
+    assert not (etc_base / "eula").exists()
+    notice = release_case.legal / "SAFETY-NOTICE.en.md"
+    notice.write_bytes(notice.read_bytes() + b"\nChanged content.\n")
+    with pytest.raises(eula.EULAError, match="--prepare-safety-acknowledgment"):
+        fresh_legal(["--eula-agpl-only"])
+    assert evidence.is_file()
+    assert fresh_legal(["--eula-agpl-only"], state="ESTABLISHED") is None
+    assert fresh_legal([], state="ESTABLISHED") is None
 
 
 def manual_lines(language="de"):
@@ -102,7 +173,7 @@ def test_selection_requires_explicit_choice_and_displays_safety_first(
     assert display.index(installer.PROMPTS[language]) < display.index(
         installer.OPERATING_MODEL_PROMPTS[language]
     )
-    assert "AGPL-only selected" in capsys.readouterr().out
+    assert "without the supplementary EULA selected" in capsys.readouterr().out
 
 
 def test_explicit_agpl_only_and_established_maintenance_need_no_verification(
@@ -128,7 +199,10 @@ def test_unattended_incomplete_or_fresh_install_requires_legal_mode(legal, monke
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Requires a Linux controlling pseudo-terminal")
-def test_installer_selection_uses_controlling_terminal_instead_of_piped_stdin(legal, release_case):
+@pytest.mark.parametrize("fresh", [True, False])
+def test_installer_selection_uses_controlling_terminal_instead_of_piped_stdin(
+    fresh_legal, release_case, etc_base, fresh
+):
     root = Path(__file__).resolve().parents[2]
     script = """
 import fcntl
@@ -136,28 +210,30 @@ import os
 import sys
 import termios
 from pathlib import Path
-from stat import S_IMODE
 
-tty, root, legal = sys.argv[1:]
+tty, root, legal, etc, state = sys.argv[1:]
 fcntl.ioctl(int(tty), termios.TIOCSCTTY, 0)
 os.close(int(tty))
 sys.path.insert(0, root)
-from deploy.lib import eula_installer as installer
+from deploy.lib import eula_evidence_fs, eula_installer as installer
 from deploy.lib.eula_modes import parse_legal_mode
 
 def unexpected():
     raise RuntimeError("AGPL-only invoked a verification dependency")
 
+eula_evidence_fs._store_owner = lambda: eula_evidence_fs._Owner(
+    os.geteuid(), os.getegid(), frozenset({os.geteuid(), os.stat("/").st_uid})
+)
 installer._ensure_minisign = unexpected
 installer.read_projection = lambda: installer.InfrastructureProjection(None)
 installer.preflight(
-    parse_legal_mode([]), "PRISTINE", Path(legal),
-    Path("/unused"), installer.SoftwareRelease("0" * 40),
+    parse_legal_mode(["--eula-agpl-only"] if state == "PRISTINE" else []),
+    state, Path(legal), Path(etc), installer.SoftwareRelease("0" * 40),
 )
 """
     master, slave = os.openpty()
     try:
-        os.write(master, b"en\n2\n1\n")
+        os.write(master, b"ACKNOWLEDGE\n" if fresh else b"en\n2\n1\n")
         result = subprocess.run(
             [
                 sys.executable,
@@ -169,6 +245,8 @@ installer.preflight(
                 str(slave),
                 str(root),
                 str(release_case.legal),
+                str(etc_base),
+                "PRISTINE" if fresh else "ESTABLISHED",
             ],
             pass_fds=(slave,),
             start_new_session=True,
@@ -177,7 +255,7 @@ installer.preflight(
             timeout=10,
         )
         assert result.returncode == 0, result.stderr
-        assert b"AGPL-only selected" in result.stdout
+        assert b"without the supplementary EULA selected" in result.stdout
         os.set_blocking(master, False)
         blocks = []
         while True:
@@ -186,7 +264,9 @@ installer.preflight(
             except BlockingIOError:
                 break
         assert b"Synthetic safety notice en" in b"".join(blocks)
-        assert b"Cancel installation" in b"".join(blocks)
+        expected = b"Type ACKNOWLEDGE" if fresh else b"Cancel installation"
+        assert expected in b"".join(blocks)
+        assert (etc_base / "safety").is_dir() is fresh
     finally:
         os.close(slave)
         os.close(master)
@@ -234,7 +314,7 @@ def test_decline_from_menu_requires_separate_explicit_agpl_choice(
     terminal(monkeypatch, ["en", "1", "2", "5", "", "2"])
     monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
     legal([])
-    assert "AGPL-only selected" in capsys.readouterr().out
+    assert "without the supplementary EULA selected" in capsys.readouterr().out
     assert not (etc_base / "eula").exists()
 
 
@@ -248,7 +328,7 @@ def test_verification_failure_does_not_fall_back(legal, etc_base, monkeypatch, c
     monkeypatch.setattr(installer, "verify_document_set", fail)
     with pytest.raises(eula.EULAError, match="verification failure"):
         legal([])
-    assert "AGPL-only selected" not in capsys.readouterr().out
+    assert "without the supplementary EULA selected" not in capsys.readouterr().out
     assert not (etc_base / "eula").exists()
 
 
@@ -709,7 +789,9 @@ def test_failed_retirement_stops_new_acceptance_and_reports_recovery(
 
     monkeypatch.setattr(os, "unlink", denied)
     terminal(monkeypatch, ["en", "", *affirmative("en")[1:]])
-    with pytest.raises(eula.EULAError, match="Could not confirm durable retirement.*AGPL-only"):
+    with pytest.raises(
+        eula.EULAError, match="Could not confirm durable retirement.*Recovery under AGPLv3"
+    ):
         legal(INTERACTIVE, state="ESTABLISHED")
     assert installer.read_projection() == previous
     assert store.read_historical(previous.acceptance.acceptance_id)
