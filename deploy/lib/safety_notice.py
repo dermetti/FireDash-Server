@@ -5,10 +5,11 @@
 """Identity and complete text of the trusted, release-local safety notices."""
 
 import re
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 
-from deploy.lib.eula import EULAError, read_release_file, require
+from deploy.lib.eula import EULAError, read_release_file, read_release_inputs, require
 
 
 def read_safety_notices(legal_dir: Path) -> tuple[dict[str, bytes], dict[str, str]]:
@@ -30,3 +31,39 @@ def read_safety_notices(legal_dir: Path) -> tuple[dict[str, bytes], dict[str, st
 
 def notice_fingerprint(identity: dict[str, str]) -> str:
     return ":".join(identity[field] for field in ("revision", "sha256_de", "sha256_en"))
+
+
+LICENSE_DOCUMENTS = {
+    "agpl": "../LICENSE",
+    "de": "AGPL-ADDITIONAL-TERMS.de.md",
+    "en": "AGPL-ADDITIONAL-TERMS.en.md",
+}
+
+
+def read_licensing_information(legal_dir: Path) -> tuple[dict[str, bytes], dict[str, str]]:
+    require(not legal_dir.is_symlink(), "Trusted legal directory must not be a symlink")
+    documents = {
+        key: read_release_file(legal_dir / path, 64 * 1024)
+        for key, path in LICENSE_DOCUMENTS.items()
+    }
+    for content in documents.values():
+        content.decode("utf-8")
+    return documents, {
+        "version": "AGPLv3",
+        **{f"sha256_{key}": sha256(content).hexdigest() for key, content in documents.items()},
+    }
+
+
+def supplementary_decision_identity(legal_dir: Path) -> str | None:
+    """Identify an approved release's complete trusted inputs without provider access."""
+    try:
+        manifest, raw, key, _ = read_release_inputs(legal_dir)
+        if (
+            manifest.status == "approved"
+            and manifest.authoritative_language == "de"
+            and manifest.effective_date <= datetime.now(UTC).date().isoformat()
+        ):
+            return sha256(raw + key).hexdigest()
+    except (OSError, ValueError):
+        pass
+    return None

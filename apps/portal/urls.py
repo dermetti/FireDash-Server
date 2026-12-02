@@ -20,6 +20,16 @@ urlpatterns = [
         name="portal-legal-initial",
     ),
     path("legal/safety/<str:language>/", legal_views.safety_notice, name="portal-legal-safety"),
+    path(
+        "system/legal/accepted/<uuid:acceptance_id>/",
+        legal_views.accepted_infrastructure,
+        name="portal-system-accepted-agreement",
+    ),
+    path(
+        "departments/<uuid:department_id>/legal/accepted/<uuid:acceptance_id>/",
+        legal_views.accepted_infrastructure,
+        name="portal-department-accepted-infrastructure",
+    ),
     path("system/legal/", legal_views.system_legal, name="portal-system-legal"),
     path(
         "departments/<uuid:department_id>/legal/",

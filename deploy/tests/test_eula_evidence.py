@@ -484,7 +484,7 @@ def test_invalid_manual_result_never_creates_store(store, release_case, etc_base
 def test_nonacceptance_outcomes_never_create_state(store, release_case, etc_base):
     accepted = _manual(release_case)
     agreements = accepted.acceptance.agreements
-    declined, _ = dialogue(agreements, ["de", "5"])
+    declined, _ = dialogue(agreements, ["de", "4"])
     cancelled, _ = dialogue(agreements, [])
     assert {declined.status, cancelled.status} == {"declined", "cancelled"}
     for lang in ("de", "en"):

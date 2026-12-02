@@ -204,6 +204,9 @@ class DepartmentLegalDecision(models.Model):
         DepartmentAcceptance, null=True, on_delete=models.PROTECT, related_name="+"
     )
     generation = models.PositiveIntegerField(default=0)
+    decision_identity = models.CharField(max_length=64, blank=True, default="")
+    licensing_identity = models.JSONField(null=True)
+    licensing_acknowledged_at = models.DateTimeField(null=True)
     onboarding_required = models.BooleanField(default=False)
     onboarding_completed_at = models.DateTimeField(null=True)
 

@@ -16,7 +16,7 @@
       <summary class="fw-semibold">English</summary>
       <pre class="legal-document mt-2" lang="en">{{ safety_documents.en }}</pre>
     </details>
-    <form method="post">
+    <form method="post" data-legal-submit>
       {% csrf_token %}
       {{ safety_form.notice }}
       {{ safety_form.scope }}
@@ -31,6 +31,7 @@
         {% for error in safety_form.confirmed.errors %}<p class="text-danger mb-0" role="alert">{{ error }}</p>{% endfor %}
       </div>
       <button type="submit" class="btn btn-primary">Acknowledge and continue</button>
+      {% include "portal/_legal_processing.html" with processing_text="Recording acknowledgment…" %}
     </form>
   </div>
 </section>

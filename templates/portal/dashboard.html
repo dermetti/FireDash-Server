@@ -7,7 +7,18 @@
   <section class="mb-4" aria-labelledby="attention-heading">
     <h2 class="h4" id="attention-heading">Requires attention</h2>
     {% if attention %}
-      <div class="vstack gap-2">{% for item in attention %}<a class="alert alert-{{ item.level }} mb-0 text-decoration-none" href="{{ item.url }}"><strong>{{ item.count }}</strong> &mdash; {{ item.text }} <span class="float-end">Resolve &rarr;</span></a>{% endfor %}</div>
+      <div class="vstack gap-2">
+        {% for item in attention %}
+          {% if item.description %}
+            <div class="alert alert-{{ item.level }} mb-0">
+              <a class="alert-link" href="{{ item.url }}">{{ item.text }}</a>
+              <p class="small mb-0">{{ item.description }}</p>
+            </div>
+          {% else %}
+            <a class="alert alert-{{ item.level }} mb-0 text-decoration-none" href="{{ item.url }}"><strong>{{ item.count }}</strong> &mdash; {{ item.text }} <span class="float-end">Resolve &rarr;</span></a>
+          {% endif %}
+        {% endfor %}
+      </div>
     {% else %}
       <div class="alert alert-success mb-0" role="status">No current attention items require action.</div>
     {% endif %}

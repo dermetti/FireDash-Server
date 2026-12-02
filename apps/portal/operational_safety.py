@@ -3,11 +3,13 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import cast
 
 from django import forms
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
+from django.core import signing
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.http import HttpRequest
@@ -20,9 +22,15 @@ from apps.authorization.scopes import (
     effective_department_admin_memberships,
     station_admin_station,
 )
-from apps.organizations.models import Department, Station
+from apps.organizations.legal import DepartmentLegalStatus, request_infrastructure_status
+from apps.organizations.models import Department, DepartmentLegalDecision, Station
 from deploy.lib.eula import EULAError
-from deploy.lib.safety_notice import notice_fingerprint, read_safety_notices
+from deploy.lib.safety_notice import (
+    notice_fingerprint,
+    read_licensing_information,
+    read_safety_notices,
+    supplementary_decision_identity,
+)
 
 ACKNOWLEDGED = "safety.notice_acknowledged"
 
@@ -102,7 +110,7 @@ def current_acknowledgment(
 
 class AcknowledgmentForm(forms.Form):
     notice = forms.CharField(widget=forms.HiddenInput, max_length=160)
-    scope = forms.CharField(widget=forms.HiddenInput, max_length=80)
+    scope = forms.CharField(widget=forms.HiddenInput, max_length=100)
     confirmed = forms.BooleanField(widget=forms.CheckboxInput(attrs={"class": "form-check-input"}))
 
     def clean_confirmed(self) -> bool:
@@ -125,6 +133,7 @@ def acknowledgment_context(
         scope_key = f"department:{scope.department.pk}"
     else:
         scope_key = "system"
+    scope_key = f"{scope_key}:{actor.pk}"
     form = AcknowledgmentForm(
         request.POST if request.method == "POST" else None,
         initial={"notice": fingerprint, "scope": scope_key},
@@ -157,9 +166,10 @@ def acknowledgment_context(
 
 def acknowledgment_status(request: HttpRequest, scope: SafetyScope) -> dict[str, object]:
     key = "_firedash_safety_status"
-    cached: tuple[SafetyScope, dict[str, object]] | None = request.__dict__.get(key)
-    if cached is not None and cached[0] == scope:
-        return cached[1].copy()
+    cache: dict[tuple[object, object], dict[str, object]] = request.__dict__.setdefault(key, {})
+    scope_key = (getattr(scope.department, "pk", None), getattr(scope.station, "pk", None))
+    if scope_key in cache:
+        return cache[scope_key].copy()
     actor = request.user
     if not isinstance(actor, User):
         return {}
@@ -171,5 +181,180 @@ def acknowledgment_status(request: HttpRequest, scope: SafetyScope) -> dict[str,
         "safety_revision": identity["revision"],
         "safety_acknowledgment": current_acknowledgment(actor, scope, identity),
     }
-    request.__dict__[key] = (scope, status)
+    cache[scope_key] = status
     return status.copy()
+
+
+def licensing_identity() -> dict[str, str] | None:
+    try:
+        return read_licensing_information(settings.BASE_DIR / "legal")[1]
+    except (OSError, ValueError):
+        return None
+
+
+def infrastructure_acknowledgments(request: HttpRequest) -> dict[str, datetime | str | None]:
+    key = "_firedash_infrastructure_acknowledgments"
+    if key not in request.__dict__:
+        projection = request_infrastructure_status(request).projection
+        bundle = notice_bundle()
+        notice = bundle[1] if bundle else None
+        safety = projection.safety if projection else None
+        licensing = projection.licensing if projection else None
+        request.__dict__[key] = {
+            "safety_revision": notice["revision"] if notice else None,
+            "safety_date": (
+                datetime.fromisoformat(safety.acknowledged_at)
+                if safety and safety.identity == notice
+                else None
+            ),
+            "licensing_date": (
+                datetime.fromisoformat(licensing.acknowledged_at)
+                if licensing and licensing.identity == licensing_identity()
+                else None
+            ),
+        }
+    return cast(dict[str, datetime | str | None], request.__dict__[key])
+
+
+def current_agreement_key(request: HttpRequest) -> str:
+    key = "_firedash_agreement_input_identity"
+    if key not in request.__dict__:
+        request.__dict__[key] = (
+            supplementary_decision_identity(settings.BASE_DIR / "legal") or "unavailable"
+        )
+    return cast(str, request.__dict__[key])
+
+
+@dataclass(frozen=True)
+class DepartmentOnboarding:
+    decision: DepartmentLegalDecision
+    legal_status: DepartmentLegalStatus
+    safety: dict[str, object]
+    licensing: dict[str, str] | None
+    agreement: str
+
+    @property
+    def safety_required(self) -> bool:
+        return not self.safety.get("safety_acknowledgment")
+
+    @property
+    def licensing_required(self) -> bool:
+        return (
+            self.licensing is None
+            or self.decision.licensing_identity != self.licensing
+            or not self.decision.licensing_acknowledged_at
+        )
+
+    @property
+    def choice_required(self) -> bool:
+        if self.legal_status.is_accepted:
+            return False
+        has_explicit_alternative = bool(
+            self.decision.mode == DepartmentLegalDecision.Mode.AGPL_ONLY
+            and self.decision.decided_at
+            and self.decision.decision_identity
+        )
+        if self.agreement == "unavailable":
+            # A missing or future-effective agreement cannot require a renewed decision.
+            return not (has_explicit_alternative or self.decision.current_acceptance_id)
+        return not (has_explicit_alternative and self.decision.decision_identity == self.agreement)
+
+    @property
+    def pending(self) -> bool:
+        return self.safety_required or self.licensing_required or self.choice_required
+
+    def claims(self, actor: User, notice: dict[str, str]) -> dict[str, object]:
+        return {
+            "actor": str(actor.pk),
+            "department": str(self.decision.department_id),
+            "notice": notice,
+            "licensing": self.licensing,
+            "agreement": self.agreement,
+            "generation": self.decision.generation,
+            "required": [self.safety_required, self.licensing_required, self.choice_required],
+        }
+
+
+def department_onboarding(request: HttpRequest, department: Department) -> DepartmentOnboarding:
+    cache: dict[object, DepartmentOnboarding] = request.__dict__.setdefault(
+        "_firedash_department_onboarding", {}
+    )
+    if department.pk not in cache:
+        decision = DepartmentLegalDecision.objects.filter(
+            department=department
+        ).first() or DepartmentLegalDecision(department=department)
+        from apps.portal.views import _legal_status_context
+
+        status = _legal_status_context(request, department, decision=decision)
+        cache[department.pk] = DepartmentOnboarding(
+            decision,
+            status,
+            acknowledgment_status(request, SafetyScope(department)),
+            licensing_identity(),
+            current_agreement_key(request),
+        )
+    return cache[department.pk]
+
+
+def record_department_facts(
+    request: HttpRequest,
+    department: Department,
+    *,
+    token: str,
+    notice: dict[str, str],
+    safety_confirmed: bool,
+    licensing_confirmed: bool,
+    select_without_eula: bool,
+) -> None:
+    from apps.organizations import legal_services as services
+
+    actor = services._actor(request)
+    with transaction.atomic():
+        department = services._authorize(request, department.pk, lock=True)
+        request.__dict__.pop("_firedash_department_onboarding", None)
+        request.__dict__.pop("_firedash_department_legal_status", None)
+        request.__dict__.pop("_firedash_safety_status", None)
+        request.__dict__.pop("_firedash_infrastructure_status", None)
+        request.__dict__.pop("_firedash_agreement_input_identity", None)
+        current = department_onboarding(request, department)
+        bundle = notice_bundle()
+        try:
+            submitted = signing.loads(token, salt="department-legal-onboarding", max_age=3600)
+        except signing.BadSignature:
+            submitted = None
+        if bundle is None or bundle[1] != notice or submitted != current.claims(actor, notice):
+            raise EULAError(
+                "Your legal information or administration scope changed. Reload this page."
+            )
+        if current.safety_required:
+            if not safety_confirmed:
+                raise EULAError("Explicit safety acknowledgment is required.")
+            record_event(
+                action=ACKNOWLEDGED,
+                actor_user=actor,
+                department=department,
+                target_type="safety_notice",
+                metadata={**notice},
+            )
+        if current.licensing_required:
+            if not licensing_confirmed or current.licensing is None:
+                raise EULAError("Explicit licensing information acknowledgment is required.")
+            decision = services._decision(department)
+            decision.licensing_identity = current.licensing
+            decision.licensing_acknowledged_at = services._now()
+            decision.save(update_fields=("licensing_identity", "licensing_acknowledged_at"))
+            record_event(
+                action="legal.department_licensing_acknowledged",
+                actor_user=actor,
+                department=department,
+                target_type="department",
+                target_uuid=department.pk,
+                metadata={**current.licensing},
+            )
+        if select_without_eula and current.choice_required:
+            services.select_agpl_only(
+                request=request,
+                department_id=department.pk,
+                return_url=request.path,
+                expected_identity=current.agreement,
+            )

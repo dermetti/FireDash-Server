@@ -108,53 +108,27 @@ administration grants only the minimal `get_department_status()` projection.
 
 ## Decisions, onboarding and applicability
 
-`DepartmentLegalDecision` separately stores NONE, explicit AGPL_ONLY or
-SUPPLEMENTARY, the decision actor/time, current evidence reference, generation and
-one-time onboarding state. Missing evidence, failed verification, cancellation and
-declining are not decisions without the supplementary EULA.
+Departmental onboarding requests only the missing or outdated steps.
+Personal safety acknowledgment is append-only audit evidence bound to the
+actor, department and current notice. The department decision stores the
+current licensing-information identity and UTC time. Audit entries retain
+past factual acknowledgments. A choice to continue without the EULA records
+the approved release-local agreement input identity when available. It
+preserves the prior acceptance pointer and evidence. Applicable departmental
+acceptance or confirmed applicable infrastructure coverage satisfies the
+choice for that identity. Older records without current identities remain
+historical and missing steps are collected once.
 
-`select_agpl_only()` requires an explicit authenticated, recently reauthenticated
-departmental POST. It needs no provider traffic, documents, review, representative
-identity or verification tools. It preserves current and historical acceptance;
-it is not termination, withdrawal or deletion of an earlier contract.
+The form binds factual steps and the voluntary choice to the actor, department,
+current document identities and decision generation. Factual acknowledgment
+is committed before starting explicit provider verification. Review cancellation
+or failure leaves that factual record intact and returns to a flow that can
+complete the decision without acceptance.
 
-The sole production creation service, `authorization.services.create_department`,
-creates pending onboarding state for new departments. The forward migration does
-not create decisions or infer acceptance for existing departments. No dates are
-used to distinguish legacy departments. `initial_selection_required()` returns
-false for legacy departments, completed onboarding or currently confirmed
-infrastructure coverage. `complete_infrastructure_onboarding()` durably completes
-pending onboarding only after verifying that coverage; it creates no departmental
-acceptance evidence. Successful web acceptance or an explicit choice without the supplementary EULA
-also durably completes onboarding. Revision changes, administrator changes and
-later infrastructure retirement/removal never reset completion or restrict work.
-
-Independent current departmental evidence takes precedence over infrastructure
-coverage, including when both exist. Valid independent evidence survives unrelated
-projection loss. Its malformed/current conflicting state is not hidden by falling
-back to older evidence or a potentially different infrastructure organization.
-Otherwise only the designated own department with the exact applicable confirmed
-infrastructure acceptance UUID is covered. Guest departments never inherit it.
-
-Ordinary status reads only decision/evidence metadata, not document payloads or
-representative identity. It checks current release inputs, approved/effective
-metadata, consent flags, method/schema, digest formats and canonical identity.
-Compatible software commit changes do not invalidate acceptance. Agreement or
-provider revision changes produce NEW_REVISION; changed trust metadata produces
-UNAVAILABLE. The choice without the supplementary EULA is reported separately.
-An earlier applicable acceptance reference, source and `supplementary_state`
-remain visible with their existing applicability.
-
-Metadata status is a projection of previously verified committed evidence, not
-fresh cryptographic proof. No provider request, root evidence access or Minisign
-process is used during dashboard rendering. `historical_evidence()` requires
-scoped authorization and recent reauthentication, checks envelope/metadata and
-eligibility at the historical acceptance time, reconstructs exact bytes and verifies
-both retained signatures against the independently trusted current public key.
-Historical agreements may differ from current templates/revisions. A historical
-key no longer present in the trusted release is explicitly unavailable; future
-key-rotation support needs an independently reviewed historical trust source.
-Historical evidence cannot be substituted into fresh review creation.
+The ordinary Legal page shows three status rows and a review action when
+applicable. Historical retrieval remains authorized and verified separately.
+Overview uses the same scoped status and shows a nonblocking attention entry
+when current supplementary acceptance is absent or outdated.
 
 ## Database protections, privacy and backup
 
@@ -229,7 +203,7 @@ an acceptance UUID, never a browser-controlled consent payload.
 
 `apps.portal.legal_views` provides the department Legal page, explicit POST review
 creation, bound review/cancellation/acceptance, exact bilingual Markdown downloads,
-scoped historical evidence and a minimal system Legal page. History is paginated.
+scoped historical evidence and a shared system and departmental Legal overview.
 Complete documents and the exact Annex A are escaped text, with no Markdown HTML,
 remote image loading or executable provider content. All mutations require CSRF
 and ordinary POST; sensitive pages/downloads use no-store and disable HTMX history.
@@ -238,13 +212,6 @@ reauthentication returns to a fresh GET review with empty identity and unchecked
 confirmations; the original acceptance POST is never replayed.
 The existing exception-report filter redacts all local variables for legal HTTP
 requests, including nested template rendering frames on GET evidence pages.
-
-New departments choose AGPLv3 with applicable Section 7 terms plus the voluntary
-supplementary EULA (review is recommended), or the same license basis without
-the supplementary EULA. Neither option is preselected. Confirmed applicable
-infrastructure coverage can durably complete onboarding through an explicit
-POST without creating contractual acceptance. Completed contractual onboarding
-does not reset for revision, administrator or infrastructure changes.
 
 `InitialLegalChoiceMiddleware` first requires the current notice acknowledgment
 for each effective web administrator and scope. Authentication, local legal
@@ -255,14 +222,14 @@ safety acknowledgment is separate from the supplementary decision. Read the
 [product requirements](../docs/architecture.md#product-requirements-for-safety-and-licensing)
 for the scope, notice identity and licensing basis.
 
-Review/history show German initially, with an immediate English link and both
-exact downloads at the top. Only the chosen complete language is displayed.
+Review and historical document pages show German initially, with an English
+switch and an exact download for the visible language.
 Annex A/acceptance has a sticky-header-aware anchor; invalid submissions and fresh
 GET reauthentication continuations return there, without consent POST replay.
-The choice without the supplementary EULA and the applicability of an earlier
-supplementary agreement are displayed separately. Legal pages suppress duplicate shell reminders. Navigation/status reuse
-is request-local only, never persistent and never used to bypass legal service
-authorization or retained-evidence verification.
+The status rows distinguish applicable acceptance from a decision to proceed
+without accepting a new agreement. Legal status and Overview attention share
+request-local results. Mutations and evidence retrieval independently enforce
+authorization and retained-evidence verification.
 
 System administrators can explicitly POST to `/system/legal/preview/` for a
 read-only live verified current agreement. Preview language changes and exact

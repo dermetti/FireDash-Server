@@ -52,6 +52,7 @@ from deploy.lib.eula import (
     verify_retained_signatures,
 )
 from deploy.lib.eula_acceptance import annex_a_statement, validate_eligibility, validate_identity
+from deploy.lib.safety_notice import supplementary_decision_identity
 
 REVIEW_LIFETIME = timedelta(minutes=30)
 
@@ -386,6 +387,9 @@ def accept_review(
         )
         decision.mode = DepartmentLegalDecision.Mode.SUPPLEMENTARY
         decision.decided_at, decision.actor_id = now, _actor(request).pk
+        decision.decision_identity = sha256(
+            agreements.provenance.manifest_bytes + agreements.provenance.public_key_bytes
+        )
         decision.current_acceptance = acceptance
         decision.generation += 1
         _complete_onboarding(decision, _actor(request), now)
@@ -408,15 +412,28 @@ def accept_review(
         return acceptance.id
 
 
-def select_agpl_only(*, request: HttpRequest, department_id: UUID, return_url: str) -> None:
+def select_agpl_only(
+    *,
+    request: HttpRequest,
+    department_id: UUID,
+    return_url: str,
+    expected_identity: str | None = None,
+) -> None:
     _post(request)
     _authorize(request, department_id)
-    require_recent_reauthentication(request, return_url=return_url)
+    if expected_identity is None:
+        require_recent_reauthentication(request, return_url=return_url)
     with transaction.atomic():
         department = _authorize(request, department_id, lock=True)
         decision = _decision(department)
+        identity = supplementary_decision_identity(_legal_dir()) or "unavailable"
+        require(
+            expected_identity is None or expected_identity == identity,
+            "The agreement identity changed. Reload this page.",
+        )
         now = _now()
         decision.mode, decision.decided_at, decision.actor_id = "AGPL_ONLY", now, _actor(request).pk
+        decision.decision_identity = identity
         decision.generation += 1
         # Preserve current_acceptance: this decision does not terminate a contract.
         _complete_onboarding(decision, _actor(request), now)
@@ -430,6 +447,7 @@ def select_agpl_only(*, request: HttpRequest, department_id: UUID, return_url: s
             department=department,
             target_type="department",
             target_uuid=department.id,
+            metadata={"agreement_identity": identity},
         )
 
 

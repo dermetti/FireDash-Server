@@ -397,10 +397,18 @@ _TEXT = {
         "The system clock is not independently trusted time.",
     ),
     "menu": (
-        "1 Deutsch vollständig lesen | 2 Englisch vollständig lesen | 3 Beide speichern | "
-        "4 Zur ergänzenden Zustimmung | 5 Ablehnen | 0 Abbrechen",
-        "1 Read complete German | 2 Read complete English | 3 Save both | "
-        "4 Proceed to supplementary acceptance | 5 Decline | 0 Cancel",
+        "Die ergänzende Vereinbarung ist freiwillig.\n\n"
+        "1. Deutsche Vertragsfassung vollständig anzeigen\n"
+        "2. Englische Vertragsfassung vollständig anzeigen\n"
+        "3. Zur ausdrücklichen Zustimmung\n"
+        "4. Ergänzende Vereinbarung ablehnen\n"
+        "0. Installation abbrechen\n\nBitte wählen:",
+        "The supplementary agreement is voluntary.\n\n"
+        "1. Display complete German agreement\n"
+        "2. Display complete English agreement\n"
+        "3. Proceed to explicit acceptance\n"
+        "4. Decline supplementary agreement\n"
+        "0. Cancel installation\n\nSelect an option:",
     ),
     "privacy": (
         "§ 14(7–8): Organisation, Name und Funktion werden lokal als Nachweis der erklärten "
@@ -441,27 +449,6 @@ _TEXT = {
     "invalid": (
         "Ungültige Eingabe. Keine Zustimmung erfasst.",
         "Invalid input. No acceptance recorded.",
-    ),
-    "export": (
-        "Neues absolutes Zielverzeichnis außerhalb des Quellcodes:",
-        "New absolute destination directory outside the source repository:",
-    ),
-    "export_ok": (
-        "Beide Vereinbarungen exakt exportiert.",
-        "Both agreements exported as exact bytes.",
-    ),
-    "export_error": (
-        "Export fehlgeschlagen. Unix-Dateisystemschutz ist erforderlich. Neues privates, "
-        "beschreibbares Ziel außerhalb des Quellcodes ohne Verknüpfungen wählen; "
-        "erneuter Versuch über 3.",
-        "Export failed. Unix filesystem protections are required. Choose a new private, "
-        "writable destination outside the source repository without links; retry with 3.",
-    ),
-    "export_cleanup": (
-        "Exportbereinigung fehlgeschlagen. Das ausdrücklich gewählte Ziel auf unvollständige "
-        "Dateien prüfen. Kein vollständiger Export bestätigt.",
-        "Export cleanup failed. Inspect the explicitly selected destination for partial files. "
-        "A complete export has not been confirmed.",
     ),
     "declined": (
         "Ergänzende Zustimmung abgelehnt. AGPL-Rechte bleiben unberührt. "
@@ -506,18 +493,25 @@ def _review(
 ) -> AcceptanceOutcome:
     language = language or select_presentation_language(terminal)
     statements = {lang: annex_a_statement(agreements, lang) for lang in ("de", "en")}
-    metadata = (
-        f"Version: {agreements.agreement_version}; Revision: {agreements.agreement_revision}; "
-        f"Provider revision / Anbieterrevision: {agreements.provider_revision}\n"
-        f"Effective date / Stand: {agreements.effective_date}; "
-        f"Authoritative / maßgeblich: Deutsch (de)\nSHA-256: {agreements.agreement_set_sha256}"
+    german = language == "de"
+    title = "Supplementary End User License Agreement"
+    if german:
+        title = "Ergänzende Endnutzervereinbarung"
+    provider_label = "Anbieterrevision" if german else "Provider revision"
+    metadata = "\n".join(
+        (
+            title,
+            "",
+            f"Version: {agreements.agreement_version}",
+            f"Revision: {agreements.agreement_revision}",
+            "Maßgebliche Fassung: Deutsch" if german else "Authoritative language: German",
+            f"{provider_label}: {agreements.provider_revision}",
+            f"{'Gültig ab' if german else 'Effective date'}: {agreements.effective_date}",
+            f"SHA-256: {agreements.agreement_set_sha256}",
+        )
     )
     terminal.show(metadata)
     terminal.show(_message("warning", language))
-    for document in agreements.provenance.documents:
-        terminal.show(
-            "Provider / Anbieter (" + document.language + "):\n" + _document(document.provider)
-        )
     while True:
         try:
             choice = terminal.ask(_message("menu", language))
@@ -526,14 +520,6 @@ def _review(
                     _document((agreements.german if choice == "1" else agreements.english).content)
                 )
             elif choice == "3":
-                try:
-                    export_agreements(agreements, terminal.ask(_message("export", language)))
-                    terminal.show(_message("export_ok", language))
-                except _ExportCleanupError:
-                    terminal.show(_message("export_cleanup", language))
-                except EULAError:
-                    terminal.show(_message("export_error", language))
-            elif choice == "4":
                 while True:
                     identity = _identity(terminal, language)
                     if identity is None:
@@ -572,7 +558,7 @@ def _review(
                     if response != ("K" if language == "de" else "C"):
                         terminal.show(_message("invalid", language))
                         break
-            elif choice == "5":
+            elif choice == "4":
                 terminal.show(_message("declined", language))
                 return AcceptanceOutcome("declined")
             elif choice == "0":

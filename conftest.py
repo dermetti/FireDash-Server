@@ -73,18 +73,25 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
 
 @pytest.fixture
 def prepare_safety_acknowledgment():
-    """Prepare persisted evidence for a returning test user in their current scope."""
+    """Prepare current persisted evidence for returning test administrators."""
+    from django.conf import settings
+    from django.utils import timezone
+
     from apps.audit.services import record_event
     from apps.authorization.scopes import StationAdminContextError
+    from apps.organizations.models import DepartmentLegalDecision
     from apps.portal import operational_safety
+    from deploy.lib.safety_notice import supplementary_decision_identity
 
     def prepare(user):
         try:
             scope = operational_safety.safety_scope(user)
         except StationAdminContextError:
             return
-        bundle = operational_safety.notice_bundle() if scope is not None else None
-        if scope is not None and bundle is not None:
+        if scope is None or scope.department is None:
+            return
+        bundle = operational_safety.notice_bundle()
+        if bundle is not None:
             identity = bundle[1]
             if not operational_safety.current_acknowledgment(user, scope, identity):
                 record_event(
@@ -95,6 +102,28 @@ def prepare_safety_acknowledgment():
                     target_type="safety_notice",
                     metadata={**identity},
                 )
+        if scope.station is not None:
+            return
+        licensing = operational_safety.licensing_identity()
+        if licensing is None:
+            return
+        agreement = supplementary_decision_identity(settings.BASE_DIR / "legal") or "unavailable"
+        now = timezone.now()
+        decision, created = DepartmentLegalDecision.objects.get_or_create(
+            department=scope.department,
+            defaults={
+                "mode": "AGPL_ONLY",
+                "decision_identity": agreement,
+                "decided_at": now,
+                "actor_id": user.pk,
+                "licensing_identity": licensing,
+                "licensing_acknowledged_at": now,
+            },
+        )
+        if not created and not decision.onboarding_required and decision.licensing_identity is None:
+            decision.licensing_identity = licensing
+            decision.licensing_acknowledged_at = now
+            decision.save(update_fields=("licensing_identity", "licensing_acknowledged_at"))
 
     return prepare
 

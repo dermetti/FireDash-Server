@@ -76,6 +76,9 @@ def case(provider_release, monkeypatch, settings):
     settings.BASE_DIR = release.legal.parent
     for document in (ROOT / "legal").glob("SAFETY-NOTICE.*.md"):
         (release.legal / document.name).write_bytes(document.read_bytes())
+    for document in (ROOT / "legal").glob("AGPL-ADDITIONAL-TERMS.*.md"):
+        (release.legal / document.name).write_bytes(document.read_bytes())
+    (settings.BASE_DIR / "LICENSE").write_bytes((ROOT / "LICENSE").read_bytes())
     actor = User.objects.create_user(
         email="synthetic@example.test", display_name="Synthetic Account", password="test-only"
     )
@@ -642,10 +645,8 @@ def test_provider_failure_preserves_agpl_operations_and_get_cannot_start(case, m
     with transaction.atomic(), pytest.raises(e.EULAError, match="transaction"):
         start(case)
 
-    def forbidden(*args, **kwargs):
-        raise AssertionError("AGPL-only must not require trusted supplementary inputs")
-
-    monkeypatch.setattr(service, "_legal_dir", forbidden)
+    # Missing release-local supplementary inputs must not prevent the alternative.
+    monkeypatch.setattr(service, "_legal_dir", lambda: case.release.legal / "missing")
     service.select_agpl_only(
         request=case.request, department_id=case.department.id, return_url="/safe/"
     )

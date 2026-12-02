@@ -7,9 +7,11 @@
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
+from typing import cast
 from uuid import UUID
 
 from django.conf import settings
+from django.http import HttpRequest
 
 from apps.organizations.models import (
     Department,
@@ -23,6 +25,12 @@ from deploy.lib.eula_status import InfrastructureState, InfrastructureStatus, in
 
 def current_infrastructure_status() -> InfrastructureStatus:
     return infrastructure_status(settings.BASE_DIR / "legal")
+
+
+def request_infrastructure_status(request: HttpRequest) -> InfrastructureStatus:
+    if "_firedash_infrastructure_status" not in request.__dict__:
+        request.__dict__["_firedash_infrastructure_status"] = current_infrastructure_status()
+    return cast(InfrastructureStatus, request.__dict__["_firedash_infrastructure_status"])
 
 
 def own_department_association() -> InfrastructureDepartmentAssociation | None:
@@ -56,7 +64,7 @@ class DepartmentLegalStatus:
 
     @property
     def is_accepted(self) -> bool:
-        return self.state is DepartmentAcceptanceState.ACCEPTED
+        return (self.supplementary_state or self.state) is DepartmentAcceptanceState.ACCEPTED
 
     @property
     def can_confirm_scope(self) -> bool:
@@ -81,6 +89,10 @@ class DepartmentLegalStatus:
         if self.supplementary_state is not None:
             return replace(self, state=self.supplementary_state).label
         return self.label
+
+    @property
+    def eula_state(self) -> DepartmentAcceptanceState:
+        return self.supplementary_state or self.state
 
     @property
     def semantic_color(self) -> str:
@@ -204,9 +216,12 @@ def department_legal_status(
     department: Department,
     association: InfrastructureDepartmentAssociation | None,
     status: InfrastructureStatus,
+    *,
+    decision: DepartmentLegalDecision | None = None,
 ) -> DepartmentLegalStatus:
     infrastructure = _infrastructure_department_status(department, association, status)
-    decision = DepartmentLegalDecision.objects.filter(department=department).first()
+    if decision is None:
+        decision = DepartmentLegalDecision.objects.filter(department=department).first()
     if decision is None:
         return infrastructure
     if decision.mode not in DepartmentLegalDecision.Mode.values:

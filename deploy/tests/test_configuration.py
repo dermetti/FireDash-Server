@@ -583,8 +583,9 @@ if sys.argv[1] == "-I":
             def show(self, text):
                 print(text)
             def ask(self, prompt):
-                assert "Type ACKNOWLEDGE" in prompt
-                return "ACKNOWLEDGE"
+                if "ACKNOWLEDGE" in prompt:
+                    return "ACKNOWLEDGE"
+                return "en"
         def unexpected(*args):
             raise RuntimeError("Safety preparation unexpectedly requested provider verification")
         installer.production_terminal = lambda: nullcontext(AcknowledgingTerminal())

@@ -259,7 +259,7 @@ def test_interactive_failure_propagates_without_agpl_fallback(agreement_release,
         modes.run_legal_mode(modes.parse_legal_mode(["--eula-interactive"]), case.legal)
 
 
-@pytest.mark.parametrize("choice,status", [("5", "declined"), ("0", "cancelled")])
+@pytest.mark.parametrize("choice,status", [("4", "declined"), ("0", "cancelled")])
 def test_each_agreement_identity_requires_fresh_manual_acceptance(
     agreement_release, monkeypatch, choice, status
 ):

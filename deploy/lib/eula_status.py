@@ -18,6 +18,7 @@ from pathlib import Path
 
 from deploy.lib.eula import VERSION, EULAError, read_release_inputs, require, sha256
 from deploy.lib.eula_acceptance import AcceptanceRecord
+from deploy.lib.safety_notice import supplementary_decision_identity
 
 if sys.platform == "linux":
     import grp
@@ -28,7 +29,7 @@ if sys.platform == "linux":
 STATUS_DIRECTORY = Path("/var/lib/fire-backend/legal-status")
 STATUS_FILE = "infrastructure.json"
 STATUS_LIMIT = 4096
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 class OperatingModel(StrEnum):
@@ -72,9 +73,26 @@ class ProjectedAcceptance:
 
 
 @dataclass(frozen=True)
+class DocumentAcknowledgment:
+    identity: dict[str, str]
+    acknowledged_at: str
+
+
+@dataclass(frozen=True)
+class LegalModeDecision:
+    mode: str
+    agreement_identity: str | None
+    decided_at: str
+
+
+@dataclass(frozen=True)
 class InfrastructureProjection:
     operating_model: OperatingModel | None
     acceptance: ProjectedAcceptance | None = None
+
+    safety: DocumentAcknowledgment | None = None
+    licensing: DocumentAcknowledgment | None = None
+    decision: LegalModeDecision | None = None
 
     def encode(self) -> bytes:
         return _json({"schema_version": SCHEMA_VERSION, **asdict(self)})
@@ -86,6 +104,8 @@ class InfrastructureStatus:
     operating_model: OperatingModel | None = None
     acceptance: ProjectedAcceptance | None = None
 
+    projection: InfrastructureProjection | None = None
+
     @property
     def applicable_acceptance_id(self) -> uuid.UUID | None:
         if self.state is InfrastructureState.ACCEPTED and self.acceptance:
@@ -93,15 +113,67 @@ class InfrastructureStatus:
         return None
 
 
+def _decode_acknowledgment(
+    value: object, version_key: str, hashes: set[str]
+) -> DocumentAcknowledgment | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or value.keys() != {"identity", "acknowledged_at"}:
+        raise EULAError("Invalid projected acknowledgment schema")
+    identity = value["identity"]
+    if not isinstance(identity, dict) or identity.keys() != hashes | {version_key}:
+        raise EULAError("Invalid projected document identity")
+    version = identity[version_key]
+    require(
+        isinstance(version, str)
+        and (
+            bool(re.fullmatch(r"[1-9][0-9]{0,17}", version))
+            if version_key == "revision"
+            else version == "AGPLv3"
+        ),
+        "Invalid projected document version",
+    )
+    for key in hashes:
+        _digest(identity[key])
+    _accepted_at(value["acknowledged_at"])
+    return DocumentAcknowledgment(**value)
+
+
 def decode_projection(raw: bytes) -> InfrastructureProjection:
     require(len(raw) <= STATUS_LIMIT, "Oversized infrastructure status")
     data = _decode(raw)
+    schema = data.get("schema_version")
+    base_keys = {"schema_version", "operating_model", "acceptance"}
     require(
-        data.keys() == {"schema_version", "operating_model", "acceptance"}
-        and type(data["schema_version"]) is int
-        and data["schema_version"] == SCHEMA_VERSION,
+        type(schema) is int
+        and (
+            (schema == 1 and data.keys() == base_keys)
+            or (
+                schema == SCHEMA_VERSION
+                and data.keys() == base_keys | {"safety", "licensing", "decision"}
+            )
+        ),
         "Invalid infrastructure status schema",
     )
+    safety = _decode_acknowledgment(data.get("safety"), "revision", {"sha256_de", "sha256_en"})
+    licensing = _decode_acknowledgment(
+        data.get("licensing"), "version", {"sha256_agpl", "sha256_de", "sha256_en"}
+    )
+    mode_decision = None
+    decision = data.get("decision")
+    if decision is not None:
+        if (
+            not isinstance(decision, dict)
+            or decision.keys() != LegalModeDecision.__dataclass_fields__.keys()
+        ):
+            raise EULAError("Invalid infrastructure decision schema")
+        require(
+            decision["mode"] in ("agpl_only", "supplementary"), "Invalid infrastructure decision"
+        )
+        if decision["agreement_identity"] is not None:
+            _digest(decision["agreement_identity"])
+        _accepted_at(decision["decided_at"])
+        mode_decision = LegalModeDecision(**decision)
     model = data["operating_model"]
     if model is not None and not isinstance(model, str):
         raise EULAError("Invalid operating model")
@@ -111,7 +183,9 @@ def decode_projection(raw: bytes) -> InfrastructureProjection:
         raise EULAError("Invalid operating model") from None
     item = data["acceptance"]
     if item is None:
-        return InfrastructureProjection(operating_model)
+        return InfrastructureProjection(
+            operating_model, safety=safety, licensing=licensing, decision=mode_decision
+        )
     if not isinstance(item, dict) or item.keys() != ProjectedAcceptance.__dataclass_fields__.keys():
         raise EULAError("Invalid projected acceptance schema")
     _uuid(item["acceptance_id"])
@@ -127,7 +201,9 @@ def decode_projection(raw: bytes) -> InfrastructureProjection:
         _accepted_at(item["accepted_at"]) <= _accepted_at(item["verified_at"]),
         "Invalid projected acceptance time",
     )
-    return InfrastructureProjection(operating_model, ProjectedAcceptance(**item))
+    return InfrastructureProjection(
+        operating_model, ProjectedAcceptance(**item), safety, licensing, mode_decision
+    )
 
 
 def _owner() -> tuple[int, int]:
@@ -245,28 +321,36 @@ def evaluate_projection(
 ) -> InfrastructureStatus:
     model, acceptance = projection.operating_model, projection.acceptance
     if acceptance is None:
-        return InfrastructureStatus(InfrastructureState.NOT_ACCEPTED, model)
+        decision = projection.decision
+        state = InfrastructureState.NOT_ACCEPTED
+        if decision is not None:
+            current = supplementary_decision_identity(legal_dir)
+            if current is None:
+                state = InfrastructureState.UNAVAILABLE
+            elif decision.agreement_identity != current:
+                state = InfrastructureState.NEW_REVISION
+        return InfrastructureStatus(state, model, projection=projection)
     try:
         manifest, raw, public_key, _templates = read_release_inputs(legal_dir)
         effective = date.fromisoformat(manifest.effective_date)
     except (OSError, ValueError):
-        return InfrastructureStatus(InfrastructureState.UNAVAILABLE, model)
+        return InfrastructureStatus(InfrastructureState.UNAVAILABLE, model, projection=projection)
     if (
         manifest.status != "approved"
         or manifest.authoritative_language != "de"
         or effective > datetime.now(UTC).date()
     ):
-        return InfrastructureStatus(InfrastructureState.UNAVAILABLE, model)
+        return InfrastructureStatus(InfrastructureState.UNAVAILABLE, model, projection=projection)
     if (manifest.agreement_version, manifest.agreement_revision, manifest.provider_revision) != (
         acceptance.agreement_version,
         acceptance.agreement_revision,
         acceptance.provider_revision,
     ):
-        return InfrastructureStatus(InfrastructureState.NEW_REVISION, model, acceptance)
+        return InfrastructureStatus(InfrastructureState.NEW_REVISION, model, acceptance, projection)
     if (
         effective > _accepted_at(acceptance.accepted_at).date()
         or sha256(raw) != acceptance.manifest_sha256
         or sha256(public_key) != acceptance.public_key_sha256
     ):
-        return InfrastructureStatus(InfrastructureState.UNAVAILABLE, model)
-    return InfrastructureStatus(InfrastructureState.ACCEPTED, model, acceptance)
+        return InfrastructureStatus(InfrastructureState.UNAVAILABLE, model, projection=projection)
+    return InfrastructureStatus(InfrastructureState.ACCEPTED, model, acceptance, projection)

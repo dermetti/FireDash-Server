@@ -160,33 +160,26 @@ and keep test data and reports free of representative details.
   directory and bundle directories are 0700 and files 0600. Check that an
   unprivileged account cannot access the evidence. Keep the UUID for the next
   checks and confirm ordinary diagnostics contain no identity data.
-- **Fresh installation and licensing.** Exercise both unselected legal choices
-  under AGPLv3 with applicable Section 7 terms, with and without the voluntary
-  supplementary EULA. Verify that both require separate explicit safety
-  acknowledgment, display both complete notices and offer the full AGPLv3 and
-  bilingual additional terms. On a fresh host without a terminal, verify that
-  `--eula-agpl-only` stops before setup until the operator explicitly prepares
-  local evidence on that host. Check the revision, exact hashes, UTC timestamp,
-  root ownership and permissions. A changed notice needs new preparation.
-  Verify the path without the EULA runs without provider access or Minisign,
-  creates only safety evidence and provides identical application functionality.
-- **Reuse and a changed revision.** With provider access blocked on the
-  validation host, confirm the actual operator and validate retained signatures
-  locally. Verify that unchanged legal inputs can reuse the existing UUID.
-  On a separately reviewed release fixture with a changed agreement identity,
-  check that old evidence cannot satisfy the new agreement. If a valid new
-  publication is available, complete manual acceptance and confirm a new UUID
-  and preservation of the earlier bundle. Leave the current production
-  manifest and provider origin unchanged during this exercise.
-- **Initial web safety acknowledgment.** For system, department and station
-  administrators, verify that authenticated administration first presents the
-  beta warning, both notices and exact downloads, and only then any authorized
-  legal-mode choice. Exercise missing and stale confirmations, account and scope
-  isolation, unchanged notice reuse and history preservation after a notice
-  change. Verify local license and terms downloads and inspect the acknowledgment,
-  initial choice and acceptance anchor at desktop and narrow widths. Exercise
-  established recovery, tablet authentication and emergency report access without
-  safety evidence. Internal approval remains part of organizational preparedness.
+- **Installation and update matrix.** Exercise both unselected legal modes
+  under AGPLv3 with applicable Section 7 terms. Confirm exact document menus,
+  distinct factual acknowledgments, bilingual review without a terminal export
+  action, persistent accepted and declined choices, and identical operation.
+  Repeat with an unchanged update and isolated changes to safety, license terms
+  and an approved/effective EULA. Check prompts against the changed inputs.
+  Verify protected preparation for a fresh unattended installation and that the
+  explicit alternative is provider-independent.
+- **Evidence and later acceptance.** With provider access blocked, explicitly
+  confirm the actual operator and verify unchanged retained signatures locally.
+  Confirm the existing UUID remains valid. Exercise later optional acceptance,
+  exact accepted-document viewing and retention of earlier evidence.
+- **Web onboarding and status.** Verify that infrastructure acknowledgment
+  appears in system Legal and attention and is collected through the installer.
+  Exercise department first use, a new administrator of a covered department,
+  changes to each identity, explicit decline, later acceptance and station
+  personal safety acknowledgment. Test stale forms, direct POSTs, role/tenant
+  isolation, CSRF, reauthentication, Overview and header counts, and that
+  exact accepted documents are never substituted. Verify the integrated pages
+  at 1440 × 900, 1024 × 768, 500 × 844 and about 375px wide.
 - **Provider outage and recovery.** During the outage, verify that a fresh
   supplementary request fails before application changes and does not fall
   back automatically. Use the explicit option without the supplementary EULA and exercise established

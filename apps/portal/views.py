@@ -65,6 +65,7 @@ from apps.organizations.legal import (
     current_infrastructure_status,
     department_legal_status,
     own_department_association,
+    request_infrastructure_status,
 )
 from apps.organizations.models import Department, Station, Vehicle
 from apps.organizations.services import (
@@ -203,14 +204,24 @@ def _mark_active(sections: list[dict[str, object]], path: str) -> None:
                     item["active"] = True
 
 
-def _legal_status_context(request, department, *, association=None, infrastructure=None):
+def _legal_status_context(
+    request, department, *, association=None, infrastructure=None, decision=None
+):
     """Share minimal presentation data within a request, never service authority."""
     cached = getattr(request, "_firedash_department_legal_status", {})
     if department.pk not in cached:
         if infrastructure is None:
             association = own_department_association()
-            infrastructure = current_infrastructure_status()
-        cached[department.pk] = department_legal_status(department, association, infrastructure)
+            infrastructure = request_infrastructure_status(request)
+        from dataclasses import replace
+
+        from apps.organizations.legal import DepartmentAcceptanceState
+        from apps.portal.operational_safety import current_agreement_key
+
+        status = department_legal_status(department, association, infrastructure, decision=decision)
+        if current_agreement_key(request) == "unavailable" and not status.is_accepted:
+            status = replace(status, supplementary_state=DepartmentAcceptanceState.UNAVAILABLE)
+        cached[department.pk] = status
         request._firedash_department_legal_status = cached
     return cached[department.pk]
 
@@ -539,6 +550,11 @@ def system_departments(request: HttpRequest) -> HttpResponse:
         return render(request, "portal/_system_department_results.html", context)
     association = own_department_association()
     context["own_department"] = association.department if association else None
+    model = request_infrastructure_status(request).operating_model
+    context["operating_model_label"] = {
+        "self_hosted": "Self-hosted",
+        "hosted": "Hosted infrastructure",
+    }.get(model or "", "Not recorded")
     return render(request, "portal/system_departments.html", context)
 
 
@@ -1626,12 +1642,7 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
         "portal/department_settings.html",
         {
             "department": department,
-            "legal_status": _legal_status_context(
-                request,
-                department,
-                association=own_department_association(),
-                infrastructure=current_infrastructure_status(),
-            ),
+            "legal_status": _legal_status_context(request, department),
             "lease_form": lease_form,
             "retention_form": retention_form,
             "asset_number_form": asset_number_form,

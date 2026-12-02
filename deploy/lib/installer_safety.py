@@ -15,13 +15,15 @@ from deploy.lib.eula_evidence_fs import _Files
 from deploy.lib.safety_notice import notice_fingerprint
 
 
-def installer_acknowledgment(etc: Path, identity: dict[str, str], *, record: bool = False) -> bool:
+def installer_acknowledgment(
+    etc: Path, identity: dict[str, str], *, record: bool = False
+) -> str | None:
     """Read or publish the current identity while stage 1 holds the installer lock."""
     name = sha256(notice_fingerprint(identity).encode("ascii")).hexdigest() + ".json"
     try:
         with _Files.state_directory(etc, create=record) as state:
             if state is None:
-                return False
+                return None
             parent, owner = state
             with _Files.directory(parent, "safety", owner, create=record) as root:
                 files = _Files(root, root, owner)
@@ -29,24 +31,23 @@ def installer_acknowledgment(etc: Path, identity: dict[str, str], *, record: boo
                     data = _decode(files.read(root, name, 512))
                 except FileNotFoundError:
                     if not record:
-                        return False
-                    files.replace_file(
-                        name, _json({**identity, "acknowledged_at": _utc(datetime.now(UTC))})
-                    )
+                        return None
+                    timestamp = _utc(datetime.now(UTC))
+                    files.replace_file(name, _json({**identity, "acknowledged_at": timestamp}))
                     os.fsync(parent)
-                    return True
+                    return timestamp
                 try:
-                    _accepted_at(data.pop("acknowledged_at", None))
+                    timestamp = _utc(_accepted_at(data.pop("acknowledged_at", None)))
                 except EULAError:
                     raise EULAError("Invalid installer safety acknowledgment timestamp") from None
                 if data != identity:
                     raise EULAError("Invalid installer safety acknowledgment evidence")
                 os.fsync(root)
                 os.fsync(parent)
-                return True
+                return timestamp
     except FileNotFoundError:
         if not record:
-            return False
+            return None
         raise EULAError("Could not save local installer safety acknowledgment") from None
     except OSError:
         raise EULAError("Protected installer safety evidence is inaccessible or unsafe") from None

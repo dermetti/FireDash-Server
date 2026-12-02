@@ -2,11 +2,29 @@
 {% extends "portal/legal_base.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
-{% include "components/_page_header.html" with title=title description="Complete document supplied by the trusted FireDash release." %}
-{% if filename|slice:":13" == "SAFETY-NOTICE" %}
-  {% include "portal/_safety_notice_links.html" %}
-  <p><a href="{% url 'portal-safety-acknowledgment' %}">Operational safety information</a></p>
+<nav class="mb-3" aria-label="Breadcrumb"><a href="{{ return_url }}">Return to administration</a></nav>
+<h1 class="h2 mb-1">{{ title }}</h1>
+{% if unavailable %}
+  <p class="alert alert-warning">The exact accepted agreement is unavailable here. Ask the infrastructure operator to verify the retained bundle for acceptance {{ acceptance_id }} and retrieve its EULA.de.md or EULA.en.md.</p>
+{% else %}
+  {% if safety_revision %}<p class="text-body-secondary mb-3">Revision {{ safety_revision }} · German authoritative</p>
+  {% elif markdown %}<p class="text-body-secondary mb-3">German authoritative</p>{% endif %}
+  <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap mb-4">
+    <div class="d-flex gap-2 flex-wrap" aria-label="Available documents">
+      {% if is_safety %}
+        <a class="btn btn-outline-primary{% if language == 'de' %} active{% endif %}" {% if language == 'de' %}aria-current="page"{% endif %} href="{% url 'portal-legal-safety' 'de' %}{% if department_query %}?{{ department_query }}{% endif %}" lang="de">Deutsch</a>
+        <a class="btn btn-outline-primary{% if language == 'en' %} active{% endif %}" {% if language == 'en' %}aria-current="page"{% endif %} href="{% url 'portal-legal-safety' 'en' %}{% if department_query %}?{{ department_query }}{% endif %}" lang="en">English</a>
+      {% else %}
+        <a class="btn btn-outline-primary{% if not markdown %} active{% endif %}" {% if not markdown %}aria-current="page"{% endif %} href="{% url 'portal-license-document' 'agpl' %}{% if department_query %}?{{ department_query }}{% endif %}">GNU AGPLv3</a>
+        <a class="btn btn-outline-primary{% if markdown and language == 'de' %} active{% endif %}" {% if markdown and language == 'de' %}aria-current="page"{% endif %} href="{% url 'portal-license-document' 'de' %}{% if department_query %}?{{ department_query }}{% endif %}" lang="de">Zusatzbedingungen (DE)</a>
+        <a class="btn btn-outline-primary{% if markdown and language == 'en' %} active{% endif %}" {% if markdown and language == 'en' %}aria-current="page"{% endif %} href="{% url 'portal-license-document' 'en' %}{% if department_query %}?{{ department_query }}{% endif %}" lang="en">Additional terms (EN)</a>
+      {% endif %}
+    </div>
+    <a class="btn btn-outline-secondary" href="?download=1{% if department_query %}&amp;{{ department_query }}{% endif %}">{% if markdown %}Download Markdown{% else %}Download LICENSE (plain text){% endif %}</a>
+  </div>
+  <section class="card mb-4"><div class="card-body">
+    <pre class="legal-document mb-0" lang="{{ language }}">{{ notice }}</pre>
+  </div></section>
 {% endif %}
-{% include "portal/_license_document_links.html" %}
-<pre class="legal-document" lang="{{ language }}">{{ notice }}</pre>
+<a href="{{ return_url }}">Return to administration</a>
 {% endblock %}

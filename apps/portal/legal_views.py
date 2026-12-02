@@ -4,14 +4,15 @@
 
 """Private HTTP adapters for the approved departmental legal services."""
 
+from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core import signing
 from django.core.exceptions import PermissionDenied
-from django.core.paginator import Paginator
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -23,12 +24,8 @@ from django.views.decorators.http import require_http_methods
 from apps.authorization.scopes import StationAdminContextError
 from apps.authorization.services import require_system_admin
 from apps.organizations import legal_services as services
-from apps.organizations.legal import (
-    _infrastructure_department_status,
-    current_infrastructure_status,
-    own_department_association,
-)
-from apps.organizations.models import DepartmentLegalDecision
+from apps.organizations.legal import request_infrastructure_status
+from apps.organizations.models import Department
 from apps.portal import operational_safety
 from apps.portal.legal_forms import AcceptanceForm, InitialChoiceForm
 from apps.portal.views import _department_or_403
@@ -37,7 +34,6 @@ from deploy.lib.eula import (
     EULAError,
     assemble_agreement_set,
     read_release_file,
-    read_release_inputs,
     verify_document_set,
 )
 from deploy.lib.eula_acceptance import annex_a_statement, validate_eligibility
@@ -45,6 +41,16 @@ from deploy.lib.eula_acceptance import annex_a_statement, validate_eligibility
 
 def _url(department_id: UUID) -> str:
     return reverse("portal-department-legal", args=(department_id,))
+
+
+def _initial_url(department_id: UUID) -> str:
+    return reverse("portal-legal-initial", args=(department_id,))
+
+
+def _return_url(request: HttpRequest, department: Department) -> str:
+    if operational_safety.department_onboarding(request, department).pending:
+        return _initial_url(department.pk)
+    return _url(department.pk)
 
 
 def _documents(agreements: AssembledAgreementSet, language: str) -> dict[str, object]:
@@ -70,41 +76,61 @@ def _download(agreements: AssembledAgreementSet, language: str) -> HttpResponse:
 
 @never_cache
 @login_required
+@sensitive_post_parameters()
 @require_http_methods(["GET", "POST"])
 def initial_choice(request: HttpRequest, department_id: UUID) -> HttpResponse:
     department = _department_or_403(request, department_id)
-    decision = DepartmentLegalDecision.objects.filter(department=department).first()
-    if not decision or not decision.onboarding_required or decision.onboarding_completed_at:
+    state = operational_safety.department_onboarding(request, department)
+    bundle = operational_safety.notice_bundle()
+    if bundle is None or state.licensing is None:
+        return HttpResponse(
+            "Legal information unavailable. Restore the trusted release.", status=503
+        )
+    if not state.pending:
+        if request.method == "POST":
+            return HttpResponse("Legal information changed. Reload this page.", status=409)
         return redirect(_url(department_id))
-    destination = reverse("portal-legal-initial", args=(department_id,))
-    form = InitialChoiceForm(request.POST if request.method == "POST" else None)
-    covered = _infrastructure_department_status(
-        department, own_department_association(), current_infrastructure_status()
-    ).is_accepted
-    if request.method == "POST":
-        try:
-            if covered:
-                # The existing coverage is confirmed again transactionally. This
-                # completes onboarding without creating contractual acceptance.
-                services.complete_infrastructure_onboarding(
-                    request=request, department_id=department_id
-                )
-                return redirect("dashboard")
-            if form.is_valid():
-                if form.cleaned_data["action"] == "agpl":
-                    services.select_agpl_only(
-                        request=request, department_id=department_id, return_url=destination
-                    )
-                    return redirect("dashboard")
-                review_id = services.start_review(request=request, department_id=department_id)
-                return redirect("portal-legal-review", department_id, review_id)
-        except EULAError as error:
-            messages.error(request, str(error))
-    return render(
-        request,
-        "portal/legal_initial.html",
-        {"department": department, "form": form, "infrastructure_covered": covered},
+    _, notice = bundle
+    actor = services._actor(request)
+    form = InitialChoiceForm(
+        request.POST if request.method == "POST" else None,
+        initial={
+            "identity": signing.dumps(
+                state.claims(actor, notice), salt="department-legal-onboarding"
+            )
+        },
+        safety_required=state.safety_required,
+        licensing_required=state.licensing_required,
+        choice_required=state.choice_required,
     )
+    if request.method == "POST" and form.is_valid():
+        action = form.cleaned_data.get("action")
+        try:
+            operational_safety.record_department_facts(
+                request,
+                department,
+                token=form.cleaned_data["identity"],
+                notice=notice,
+                safety_confirmed=form.cleaned_data.get("safety_confirmed", False),
+                licensing_confirmed=form.cleaned_data.get("licensing_confirmed", False),
+                select_without_eula=action == "agpl",
+            )
+        except EULAError as error:
+            form.add_error(None, str(error))
+        else:
+            if action != "review":
+                return redirect("dashboard")
+            try:
+                review_id = services.start_review(request=request, department_id=department_id)
+            except EULAError:
+                messages.warning(
+                    request,
+                    "Agreement verification is unavailable. Try again or continue "
+                    "without the supplementary EULA.",
+                )
+                return redirect(_initial_url(department_id))
+            return redirect("portal-legal-review", department_id, review_id)
+    return render(request, "portal/legal_initial.html", {"department": department, "form": form})
 
 
 @never_cache
@@ -112,60 +138,47 @@ def initial_choice(request: HttpRequest, department_id: UUID) -> HttpResponse:
 @require_http_methods(["GET", "POST"])
 def department_legal(request: HttpRequest, department_id: UUID) -> HttpResponse:
     department = _department_or_403(request, department_id)
-    destination = _url(department_id)
-    action = request.POST.get("action") if request.method == "POST" else None
+    state = operational_safety.department_onboarding(request, department)
+    status = state.legal_status
     if request.method == "POST":
+        if request.POST.get("action") != "review":
+            return HttpResponse("Choose an explicit legal action.", status=400)
+        if status.is_accepted:
+            return redirect(_url(department_id))
         try:
-            if action == "review":
-                review_id = services.start_review(request=request, department_id=department_id)
-                return redirect("portal-legal-review", department_id, review_id)
-            if action == "agpl":
-                services.select_agpl_only(
-                    request=request, department_id=department_id, return_url=destination
-                )
-                messages.success(
-                    request,
-                    "Recorded AGPLv3 with applicable Section 7 terms "
-                    "without the supplementary EULA.",
-                )
-            elif action == "infrastructure":
-                services.complete_infrastructure_onboarding(
-                    request=request, department_id=department_id
-                )
-                messages.success(
-                    request, "Initial selection completed using confirmed infrastructure coverage."
-                )
-            else:
-                return HttpResponse("Choose an explicit legal action.", status=400)
-            return redirect(destination)
-        except EULAError as error:
-            messages.error(request, str(error))
-    scope = operational_safety.request_safety_scope(request)
-    status = services.get_department_status(request=request, department_id=department_id)
-    infrastructure = _infrastructure_department_status(
-        department, own_department_association(), current_infrastructure_status()
-    )
-    decision = DepartmentLegalDecision.objects.filter(department=department).first()
-    current = None
-    try:
-        current = read_release_inputs(settings.BASE_DIR / "legal")[0]
-    except EULAError:
-        pass  # AGPL-only remains available even if release inputs are unavailable.
+            review_id = services.start_review(request=request, department_id=department_id)
+        except EULAError:
+            messages.warning(
+                request, "Agreement verification is unavailable. You may continue using FireDash."
+            )
+            return redirect(_url(department_id))
+        return redirect("portal-legal-review", department_id, review_id)
+    accepted_url = ""
+    if status.acceptance_id:
+        if status.acceptance_source == "infrastructure":
+            accepted_url = reverse(
+                "portal-department-accepted-infrastructure",
+                args=(department_id, status.acceptance_id),
+            )
+        else:
+            accepted_url = reverse(
+                "portal-legal-evidence", args=(department_id, status.acceptance_id)
+            )
+    safety = state.safety.get("safety_acknowledgment")
     return render(
         request,
         "portal/legal_department.html",
         {
             "department": department,
-            "legal_status": status,
-            "current_agreement": current,
-            "onboarding_pending": bool(
-                decision and decision.onboarding_required and not decision.onboarding_completed_at
+            "eula": _eula_row(
+                status.eula_state, status.version, status.revision, status.accepted_at, accepted_url
             ),
-            "infrastructure_covered": infrastructure.is_accepted,
-            "history": Paginator(
-                services.acceptance_history(request=request, department_id=department_id), 20
-            ).get_page(request.GET.get("page")),
-            **(operational_safety.acknowledgment_status(request, scope) if scope else {}),
+            "coverage": status.is_accepted and status.acceptance_source == "infrastructure",
+            "licensing_date": None
+            if state.licensing_required
+            else state.decision.licensing_acknowledged_at,
+            "safety_date": getattr(safety, "timestamp", None),
+            "safety_revision": state.safety.get("safety_revision"),
         },
     )
 
@@ -188,7 +201,7 @@ def review(request: HttpRequest, department_id: UUID, review_id: UUID) -> HttpRe
                 request,
                 "Review cancelled. No supplementary acceptance or legal-mode choice was recorded.",
             )
-            return redirect(_url(department_id))
+            return redirect(_return_url(request, department))
         documents = services.get_review(
             request=request, department_id=department_id, review_id=review_id
         )
@@ -220,6 +233,7 @@ def review(request: HttpRequest, department_id: UUID, review_id: UUID) -> HttpRe
             review_id=review_id,
             expires_at=documents.expires_at,
             form=form,
+            return_url=_return_url(request, department),
             focus_acceptance=request.method == "POST",
         )
         return render(request, "portal/legal_review.html", context)
@@ -229,7 +243,7 @@ def review(request: HttpRequest, department_id: UUID, review_id: UUID) -> HttpRe
             f"{error}. Return to Legal to start a new review or choose AGPLv3 with applicable "
             "Section 7 terms without the supplementary EULA.",
         )
-        return redirect(_url(department_id))
+        return redirect(_return_url(request, department))
 
 
 @never_cache
@@ -270,7 +284,12 @@ def evidence(
         context = _documents(
             documents.agreements, "en" if request.GET.get("language") == "en" else "de"
         )
-        context.update(department=department, acceptance_id=acceptance_id, historical=True)
+        context.update(
+            department=department,
+            acceptance_id=acceptance_id,
+            historical=True,
+            return_url=_url(department_id),
+        )
         return render(request, "portal/legal_review.html", context)
     except EULAError as error:
         messages.error(request, str(error))
@@ -282,26 +301,110 @@ def evidence(
 @require_http_methods(["GET"])
 def system_legal(request: HttpRequest) -> HttpResponse:
     require_system_admin(request.user)
-    infrastructure = current_infrastructure_status()
+    infrastructure = request_infrastructure_status(request)
+    acceptance = infrastructure.acceptance if infrastructure.applicable_acceptance_id else None
     return render(
         request,
         "portal/legal_system.html",
         {
-            "infrastructure": infrastructure,
-            "infrastructure_label": {
-                "accepted": "Accepted",
-                "not_accepted": "Not accepted",
-                "new_revision": "New revision available",
-                "verification_unavailable": "Verification unavailable",
-            }.get(infrastructure.state, "Verification unavailable"),
-            "operating_model_label": {
-                "self_hosted": "Self-hosted",
-                "hosted": "Hosted infrastructure",
-            }.get(infrastructure.operating_model or "", "Not recorded"),
-            "association": own_department_association(),
-            **operational_safety.acknowledgment_status(request, operational_safety.SafetyScope()),
+            "eula": _eula_row(
+                infrastructure.state,
+                acceptance.agreement_version if acceptance else None,
+                acceptance.agreement_revision if acceptance else None,
+                datetime.fromisoformat(acceptance.accepted_at) if acceptance else None,
+                reverse("portal-system-accepted-agreement", args=(acceptance.acceptance_id,))
+                if acceptance
+                else "",
+            ),
+            **operational_safety.infrastructure_acknowledgments(request),
         },
     )
+
+
+def _eula_row(
+    state: str,
+    version: str | None,
+    revision: int | None,
+    accepted_at: datetime | None,
+    url: str,
+) -> dict[str, object]:
+    from deploy.lib.eula import read_release_inputs
+
+    if not version:
+        try:
+            manifest = read_release_inputs(settings.BASE_DIR / "legal")[0]
+            version, revision = manifest.agreement_version, manifest.agreement_revision
+        except EULAError:
+            pass
+    label, color = {
+        "accepted": ("Accepted", "success"),
+        "not_accepted": ("Not accepted", "danger"),
+        "new_revision": ("New revision available", "warning"),
+        "unconfirmed_scope": ("Not accepted", "danger"),
+    }.get(state, ("Verification unavailable", "warning"))
+    return {
+        "accepted": state == "accepted",
+        "label": label,
+        "color": color,
+        "version": version,
+        "revision": revision,
+        "date": accepted_at,
+        "url": url,
+    }
+
+
+@never_cache
+@login_required
+@sensitive_variables()
+@require_http_methods(["GET"])
+def accepted_infrastructure(
+    request: HttpRequest, acceptance_id: UUID, department_id: UUID | None = None
+) -> HttpResponse:
+    department = None
+    if department_id is None:
+        require_system_admin(request.user)
+        return_url = reverse("portal-system-legal")
+    else:
+        department = _department_or_403(request, department_id)
+        status = operational_safety.department_onboarding(request, department).legal_status
+        if status.acceptance_source != "infrastructure" or status.acceptance_id != acceptance_id:
+            raise Http404
+        return_url = _url(department_id)
+    infrastructure = request_infrastructure_status(request)
+    accepted = infrastructure.acceptance
+    if infrastructure.applicable_acceptance_id != acceptance_id or accepted is None:
+        raise Http404
+    language = "en" if request.GET.get("language") == "en" else "de"
+    try:
+        agreements = assemble_agreement_set(
+            verify_document_set(settings.BASE_DIR / "legal", request_context=True)
+        )
+        validate_eligibility(agreements, timezone.now())
+        if (
+            agreements.agreement_set_sha256 != accepted.agreement_set_sha256
+            or agreements.provenance.manifest_sha256 != accepted.manifest_sha256
+            or agreements.provenance.public_key_sha256 != accepted.public_key_sha256
+        ):
+            raise EULAError("Verified text differs from the accepted agreement")
+    except EULAError:
+        return render(
+            request,
+            "portal/legal_notice.html",
+            {
+                "title": "Accepted supplementary agreement",
+                "return_url": return_url,
+                "unavailable": True,
+                "acceptance_id": acceptance_id,
+            },
+            status=503,
+        )
+    if request.GET.get("download") == "1":
+        return _download(agreements, language)
+    context = _documents(agreements, language)
+    context.update(
+        historical=True, infrastructure_document=True, department=department, return_url=return_url
+    )
+    return render(request, "portal/legal_review.html", context)
 
 
 @never_cache
@@ -312,7 +415,7 @@ def system_preview(request: HttpRequest) -> HttpResponse:
     """Explicit, request-local live verification. No evidence/cache/session store."""
     require_system_admin(request.user)
     action = request.POST.get("action", "preview")
-    if action not in ("preview", "de", "en"):
+    if action not in ("preview", "review", "de", "en"):
         return HttpResponse("Choose a preview or an exact language download.", status=400)
     try:
         agreements = assemble_agreement_set(
@@ -323,7 +426,7 @@ def system_preview(request: HttpRequest) -> HttpResponse:
             return _download(agreements, action)
         language = "en" if request.POST.get("language") == "en" else "de"
         context = _documents(agreements, language)
-        context.update(preview=True, historical=True)
+        context.update(preview=True, historical=True, return_url=reverse("portal-system-legal"))
         return render(request, "portal/legal_review.html", context)
     except EULAError as error:
         messages.error(request, str(error))
@@ -335,6 +438,10 @@ def system_preview(request: HttpRequest) -> HttpResponse:
 @require_http_methods(["GET", "POST"])
 def safety_acknowledgment(request: HttpRequest) -> HttpResponse:
     scope = _require_safety_scope(request)
+    if scope.department is None:
+        return redirect("portal-system-legal")
+    if scope.station is None:
+        return redirect(_initial_url(scope.department.pk))
     bundle = operational_safety.notice_bundle()
     if bundle is None:
         return HttpResponse("Safety notice unavailable. Restore the trusted release.", status=503)
@@ -357,7 +464,17 @@ def _require_safety_scope(request: HttpRequest) -> operational_safety.SafetyScop
 def _local_document(
     request: HttpRequest, path: Path, title: str, language: str, *, markdown: bool = True
 ) -> HttpResponse:
-    _require_safety_scope(request)
+    scope = _require_safety_scope(request)
+    department = scope.department
+    department_query = ""
+    if department is not None and scope.station is None and request.GET.get("department"):
+        try:
+            department_id = UUID(request.GET["department"])
+        except ValueError:
+            raise Http404 from None
+        if department_id != department.pk:
+            department = _department_or_403(request, department_id)
+        department_query = f"department={department.pk}"
     try:
         content = read_release_file(path, 64 * 1024)
         document = content.decode("utf-8")
@@ -369,6 +486,15 @@ def _local_document(
         response["Content-Disposition"] = f'attachment; filename="{path.name}"'
         response["X-Content-Type-Options"] = "nosniff"
         return response
+    if department is None:
+        return_url = reverse("portal-system-legal")
+    elif scope.station is None:
+        return_url = _return_url(request, department)
+    elif not operational_safety.acknowledgment_status(request, scope).get("safety_acknowledgment"):
+        return_url = reverse("portal-safety-acknowledgment")
+    else:
+        return_url = reverse("dashboard")
+    is_safety = path.name.startswith("SAFETY-NOTICE")
     return render(
         request,
         "portal/legal_notice.html",
@@ -377,7 +503,12 @@ def _local_document(
             "language": language,
             "title": title,
             "markdown": markdown,
-            "filename": path.name,
+            "return_url": return_url,
+            "department_query": department_query,
+            "is_safety": is_safety,
+            "safety_revision": (operational_safety.notice_bundle() or ({}, {}))[1].get("revision")
+            if is_safety
+            else None,
         },
     )
 

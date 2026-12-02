@@ -67,7 +67,7 @@ def dialogue(agreements, lines, **kwargs):
 def affirmative(language="de"):
     return [
         language,
-        "4",
+        "3",
         "Synthetic Operating Organization",
         "Alex Example",
         "Duty Chief",
@@ -170,7 +170,7 @@ def test_ambiguous_final_never_accepts(agreements, response):
 def test_authority_is_separate_and_explicit(agreements, authority):
     lines = affirmative()
     lines[-2] = authority
-    outcome, _ = dialogue(agreements, lines + ["5"])
+    outcome, _ = dialogue(agreements, lines + ["4"])
     assert outcome == a.AcceptanceOutcome("declined")
 
 
@@ -188,12 +188,12 @@ def test_identity_correction_requires_new_authority(agreements):
     assert text.count("Explicitly confirm representation authority") == 2
 
 
-@pytest.mark.parametrize("choice,status", [("5", "declined"), ("0", "cancelled")])
+@pytest.mark.parametrize("choice,status", [("4", "declined"), ("0", "cancelled")])
 def test_negative_outcomes_have_no_record_or_identity(agreements, choice, status):
     outcome, text = dialogue(agreements, ["en", choice])
     assert outcome.status == status and outcome.acceptance is None
     assert "Operating Organization full legal name:" not in text
-    if choice == "5":
+    if choice == "4":
         assert "AGPL rights remain unaffected" in text
         assert "AGPLv3 with applicable Section 7 terms" in text
         assert "without the supplementary agreement" in text
@@ -353,7 +353,7 @@ def test_invalid_identity_can_be_corrected(agreements):
         agreements,
         [
             "en",
-            "4",
+            "3",
             "",
             "Synthetic Organization",
             "Single",
@@ -503,31 +503,23 @@ def test_workflow_has_no_network_or_acceptance_storage(agreements, monkeypatch, 
     assert outcome.status == "accepted" and not caplog.records
 
 
-def test_export_failure_retry_and_exact_set(agreements, monkeypatch):
-    calls = []
+def test_review_decline_does_not_export_or_display_provider_separately(agreements, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("Interactive review must not export documents")
 
-    def export(value, destination):
-        assert value is agreements
-        calls.append(destination)
-        if len(calls) == 1:
-            raise e.EULAError("synthetic failure must not be displayed")
-
-    monkeypatch.setattr(a, "export_agreements", export)
-    outcome, text = dialogue(agreements, ["en", "3", "/first", "3", "/second", "5"])
-    assert calls == ["/first", "/second"]
-    assert outcome.status == "declined" and "retry with 3" in text
-    assert "synthetic failure" not in text and "exact bytes" in text
+    monkeypatch.setattr(a, "export_agreements", forbidden)
+    outcome, text = dialogue(agreements, ["en", "4"])
+    assert outcome == a.AcceptanceOutcome("declined")
+    assert "Synthetic Confidential Provider" not in text
+    assert "3. Proceed to explicit acceptance" in text
+    assert "4. Decline supplementary agreement" in text
+    assert "destination directory" not in text
 
 
-def test_export_cleanup_failure_is_explicit_without_private_diagnostics(agreements, monkeypatch):
-    def fail(*args):
-        raise a._ExportCleanupError("Synthetic private error")
-
-    monkeypatch.setattr(a, "export_agreements", fail)
-    outcome, text = dialogue(agreements, ["en", "3", "/synthetic", "0"])
-    assert outcome.status == "cancelled"
-    assert "Inspect the explicitly selected destination" in text
-    assert "Synthetic private error" not in text
+def test_former_interactive_acceptance_selection_cannot_signal_acceptance(agreements):
+    outcome, text = dialogue(agreements, ["en", "4", *affirmative("en")[2:]])
+    assert outcome == a.AcceptanceOutcome("declined")
+    assert "Operating Organization full legal name:" not in text
 
 
 @pytest.mark.parametrize(
@@ -641,7 +633,7 @@ def test_nonacceptance_never_allocates_identifier(agreements, monkeypatch):
         raise AssertionError("Identifier allocated without acceptance")
 
     monkeypatch.setattr(a.uuid, "uuid4", forbidden)
-    for lines in (["en", "5"], ["en", "0"], affirmative("en")[:-1]):
+    for lines in (["en", "4"], ["en", "0"], affirmative("en")[:-1]):
         outcome, _ = dialogue(agreements, lines)
         assert outcome.acceptance is None
 

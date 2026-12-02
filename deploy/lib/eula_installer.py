@@ -10,6 +10,8 @@ import subprocess  # nosec B404
 import sys
 from collections.abc import Callable
 from contextlib import ExitStack, suppress
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 from deploy.lib.eula import (
@@ -30,9 +32,8 @@ from deploy.lib.eula_acceptance import (
     select_presentation_language,
     validate_identity,
 )
-from deploy.lib.eula_evidence import EvidenceStore, SoftwareRelease
+from deploy.lib.eula_evidence import EvidenceStore, SoftwareRelease, _utc
 from deploy.lib.eula_modes import (
-    AGPLOnlyOutcome,
     LegalMode,
     LegalModeRequest,
     parse_legal_mode,
@@ -40,7 +41,10 @@ from deploy.lib.eula_modes import (
 )
 from deploy.lib.eula_status import (
     STATUS_LIMIT,
+    DocumentAcknowledgment,
     InfrastructureProjection,
+    InfrastructureState,
+    LegalModeDecision,
     OperatingModel,
     ProjectedAcceptance,
     decode_projection,
@@ -49,37 +53,43 @@ from deploy.lib.eula_status import (
     read_projection,
 )
 from deploy.lib.installer_safety import installer_acknowledgment
-from deploy.lib.safety_notice import read_safety_notices
+from deploy.lib.safety_notice import (
+    LICENSE_DOCUMENTS,
+    read_licensing_information,
+    read_safety_notices,
+    supplementary_decision_identity,
+)
 
 WITHOUT_EULA = "AGPLv3 with applicable Section 7 terms, without the supplementary EULA"
 PREPARE_SAFETY = "--prepare-safety-acknowledgment"
-DOCUMENT_OPTIONS = {
-    "L": ("GNU AGPLv3", "../LICENSE"),
-    "D": (
-        "Section 7 / Ziffer 7 — Deutsch (maßgeblich / authoritative)",
-        "AGPL-ADDITIONAL-TERMS.de.md",
+DOCUMENT_OPTIONS = dict(zip(("L", "D", "E"), LICENSE_DOCUMENTS.values(), strict=True))
+DOCUMENT_MENU = {
+    "de": (
+        "L = GNU AGPLv3 anzeigen\n"
+        "D = Zusatzbedingungen gemäß Ziffer 7 anzeigen (Deutsch, maßgeblich)\n"
+        "E = Zusatzbedingungen gemäß Ziffer 7 anzeigen (Englisch)\n"
+        "Die Anzeige erfasst keine Zustimmung und führt zurück zum Menü."
     ),
-    "E": ("Section 7 / Ziffer 7 — English", "AGPL-ADDITIONAL-TERMS.en.md"),
+    "en": (
+        "L = Display GNU AGPLv3\n"
+        "D = Display Section 7 additional terms (German, authoritative)\n"
+        "E = Display Section 7 additional terms (English)\n"
+        "Displaying a document records no acceptance and returns to this menu."
+    ),
 }
-DOCUMENT_MENU = "L = AGPLv3 | D = Ziffer 7 Deutsch | E = Section 7 English"
 
 OPERATING_MODEL_PROMPTS = {
     "de": (
         "Betriebsmodell der Infrastruktur\n\n"
         "Für welche Organisationen stellen Sie diese FireDash-Installation bereit?\n\n"
-        "1. Ausschließlich für die eigene Feuerwehr beziehungsweise die eigene Abteilung "
-        "(Eigenbetrieb).\n"
-        "2. Für eine oder mehrere weitere, organisatorisch eigenständige Abteilungen "
-        "(Hosting).\n\n"
-        "Bitte ausdrücklich 1 oder 2 wählen."
+        "1. Eigenbetrieb\n   Ausschließlich für die eigene Feuerwehr beziehungsweise Abteilung.\n\n"
+        "2. Hosting\n   Für eine oder mehrere weitere, organisatorisch eigenständige Abteilungen."
     ),
     "en": (
         "Infrastructure operating model\n\n"
         "For whom do you provide this FireDash installation?\n\n"
-        "1. Exclusively for your own fire department or department (self-hosted).\n"
-        "2. For one or more additional, organizationally separate departments "
-        "(hosted infrastructure).\n\n"
-        "Explicitly select 1 or 2."
+        "1. Self-hosted\n   Exclusively for your own fire department or department.\n\n"
+        "2. Hosting\n   For one or more additional, organizationally separate departments."
     ),
 }
 
@@ -92,7 +102,7 @@ PROMPTS = {
         "Endnutzervereinbarung (empfohlen; zur Prüfung und ausdrücklichen Zustimmung)\n"
         "2. AGPLv3 + anwendbare Zusatzbedingungen gemäß Ziffer 7 — ohne ergänzende "
         "Endnutzervereinbarung\n"
-        "3. Installation abbrechen\n" + DOCUMENT_MENU
+        "3. Installation abbrechen\n"
     ),
     "en": (
         "FireDash Server is always licensed under AGPLv3 with applicable Section 7 "
@@ -101,7 +111,7 @@ PROMPTS = {
         "1. AGPLv3 + applicable Section 7 terms + supplementary EULA "
         "(recommended; proceed to review and deliberate acceptance)\n"
         "2. AGPLv3 + applicable Section 7 terms — without supplementary EULA\n"
-        "3. Cancel installation\n" + DOCUMENT_MENU
+        "3. Cancel installation\n"
     ),
 }
 
@@ -127,16 +137,6 @@ def _ensure_minisign() -> None:
     require(os.access(MINISIGN, os.X_OK), "Debian-packaged Minisign is unavailable")
 
 
-def _safety_notices(legal_dir: Path) -> tuple[str, str]:
-    notices = run_legal_mode(LegalModeRequest(LegalMode.AGPL_ONLY), legal_dir)
-    if not isinstance(notices, AGPLOnlyOutcome):
-        raise EULAError("Local operational safety notices are unavailable")
-    return (
-        notices.german_safety_notice.decode("utf-8").replace("\r\n", "\n").rstrip("\n"),
-        notices.english_safety_notice.decode("utf-8").replace("\r\n", "\n").rstrip("\n"),
-    )
-
-
 def _choice(terminal: Terminal, prompt: str, choices: tuple[str, ...]) -> str:
     while True:
         try:
@@ -148,53 +148,70 @@ def _choice(terminal: Terminal, prompt: str, choices: tuple[str, ...]) -> str:
 
 
 def _choice_with_documents(
-    terminal: Terminal, legal_dir: Path, prompt: str, choices: tuple[str, ...]
+    terminal: Terminal, legal_dir: Path, language: str, prompt: str, choices: tuple[str, ...]
 ) -> str:
     while True:
-        choice = _choice(terminal, prompt, (*choices, *DOCUMENT_OPTIONS))
+        choice = _choice(
+            terminal, prompt + "\n" + DOCUMENT_MENU[language], (*choices, *DOCUMENT_OPTIONS)
+        )
         if choice not in DOCUMENT_OPTIONS:
             return choice
-        title, path = DOCUMENT_OPTIONS[choice]
-        terminal.show(title)
+        path = DOCUMENT_OPTIONS[choice]
         terminal.show(
             read_release_file(legal_dir / path, 64 * 1024).decode("utf-8").replace("\r\n", "\n")
         )
 
 
-def _acknowledge_safety(etc: Path, legal_dir: Path, *, prepare: bool) -> None:
-    notices, identity = read_safety_notices(legal_dir)
-    if installer_acknowledgment(etc, identity) and not prepare:
-        return
-    with ExitStack() as stack:
-        try:
-            terminal = stack.enter_context(production_terminal())
-        except EULAError:
-            raise EULAError(
-                "Fresh installation requires explicit safety acknowledgment on a controlling "
-                f"terminal. Run this installer interactively with {PREPARE_SAFETY} on this host "
-                "for the same release before unattended installation."
-            ) from None
-        terminal.show(notices["de"].decode("utf-8").replace("\r\n", "\n"))
-        terminal.show(notices["en"].decode("utf-8").replace("\r\n", "\n"))
-        choice = _choice_with_documents(
-            terminal,
-            legal_dir,
-            "Ich bestätige, dass mir die aktuellen Sicherheitshinweise für den Betrieb "
-            "zugänglich gemacht wurden und dass ich ihren Inhalt zur Kenntnis genommen habe.\n"
-            "I acknowledge that the current operational safety notice has been made available "
-            "to me and that I have taken note of its contents.\n"
-            "Type ACKNOWLEDGE to record this factual acknowledgment or 0 to cancel.\n"
-            + DOCUMENT_MENU,
-            ("ACKNOWLEDGE", "0"),
+def _acknowledge_safety(
+    etc: Path,
+    terminal: Terminal,
+    language: str,
+    notices: dict[str, bytes],
+    identity: dict[str, str],
+) -> DocumentAcknowledgment:
+    terminal.show(notices[language].decode().replace("\r\n", "\n"))
+    while True:
+        prompt = (
+            "Ich habe die aktuellen Sicherheitshinweise für den Betrieb zur Kenntnis genommen.\n"
+            "D = Deutsch (maßgeblich), E = Englisch, ACKNOWLEDGE = bestätigen, 0 = abbrechen"
+            if language == "de"
+            else "I acknowledge that I have taken note of the current operational safety notice.\n"
+            "D = German (authoritative), E = English, ACKNOWLEDGE = acknowledge, 0 = cancel"
         )
+        choice = _choice(terminal, prompt, ("ACKNOWLEDGE", "D", "E", "0"))
         if choice == "0":
             raise EULAError("Installation cancelled before safety acknowledgment")
-    installer_acknowledgment(etc, identity, record=True)
+        if choice == "ACKNOWLEDGE":
+            break
+        terminal.show(notices["de" if choice == "D" else "en"].decode().replace("\r\n", "\n"))
+    timestamp = installer_acknowledgment(etc, identity, record=True)
+    if timestamp is None:
+        raise EULAError("Could not save local installer safety acknowledgment")
     print("firedash: operational safety acknowledgment recorded")
+    return DocumentAcknowledgment(identity, timestamp)
+
+
+def _acknowledge_licensing(
+    terminal: Terminal, language: str, legal_dir: Path, identity: dict[str, str]
+) -> DocumentAcknowledgment:
+    prompt = (
+        "FireDash Server steht unter GNU AGPLv3 mit den anwendbaren Zusatzbedingungen "
+        "gemäß Ziffer 7. Nur die ergänzende Vereinbarung erfordert eine vertragliche Zustimmung.\n"
+        "ACKNOWLEDGE = Lizenzinformationen zur Kenntnis genommen, 0 = abbrechen"
+        if language == "de"
+        else "FireDash Server is licensed under GNU AGPLv3 with applicable Section 7 terms. "
+        "Only the supplementary agreement requires contractual acceptance.\n"
+        "ACKNOWLEDGE = acknowledge licensing information, 0 = cancel"
+    )
+    if _choice_with_documents(terminal, legal_dir, language, prompt, ("ACKNOWLEDGE", "0")) == "0":
+        raise EULAError("Installation cancelled before acknowledgment of licensing information")
+    return DocumentAcknowledgment(identity, _utc(datetime.now(UTC)))
 
 
 def _selection(terminal: Terminal, language: str, legal_dir: Path) -> LegalMode:
-    choice = _choice_with_documents(terminal, legal_dir, PROMPTS[language], ("1", "2", "3"))
+    choice = _choice_with_documents(
+        terminal, legal_dir, language, PROMPTS[language], ("1", "2", "3")
+    )
     if choice == "3":
         raise EULAError("Installation abgebrochen / Installation cancelled")
     return LegalMode.INTERACTIVE if choice == "1" else LegalMode.AGPL_ONLY
@@ -206,6 +223,8 @@ def _operating_model(terminal: Terminal, language: str, state: str) -> Operating
     if state == "ESTABLISHED":
         prompt += "\n0. Später festlegen." if language == "de" else "\n0. Decide later."
         choices += ("0",)
+    options = ", ".join(choices[:-1]) + (" oder " if language == "de" else " or ") + choices[-1]
+    prompt += f"\n\nBitte wählen Sie {options}:" if language == "de" else f"\n\nSelect {options}:"
     return {"1": OperatingModel.SELF_HOSTED, "2": OperatingModel.HOSTED}.get(
         _choice(terminal, prompt, choices)
     )
@@ -374,93 +393,160 @@ def preflight(
         run_legal_mode(request, legal_dir)
         print("firedash: verified bilingual EULA preview exported")
         return None
-    if prepare_safety:
-        _acknowledge_safety(etc, legal_dir, prepare=True)
-        return None
-    require(
-        state in ("PRISTINE", "BOOTSTRAP_INCOMPLETE", "ESTABLISHED"), "Unknown installation state"
-    )
-    if state != "ESTABLISHED":
-        _acknowledge_safety(etc, legal_dir, prepare=False)
-    notices: tuple[str, ...]
-    try:
-        notices = _safety_notices(legal_dir)
-    except (EULAError, UnicodeError):
-        if state != "ESTABLISHED":
-            raise
-        notices = ()
-        print("firedash warning: local operational safety notices unavailable", file=sys.stderr)
-    if request.mode is LegalMode.AGPL_ONLY:
-        print("\n\n".join(notices), flush=True)
-        print(f"firedash: {WITHOUT_EULA} selected for this run")
-        return None
+    if not prepare_safety:
+        require(
+            state in ("PRISTINE", "BOOTSTRAP_INCOMPLETE", "ESTABLISHED"),
+            "Unknown installation state",
+        )
+    fresh = state != "ESTABLISHED"
     outcome = None
     verified = None
     previous = InfrastructureProjection(None)
     retired = False
-    with ExitStack() as stack:
-        try:
-            terminal = stack.enter_context(production_terminal())
-        except EULAError:
-            if request.mode is LegalMode.INTERACTIVE:
-                raise EULAError(
-                    "Supplementary EULA selection requires a controlling terminal (/dev/tty)"
-                ) from None
-            if state != "ESTABLISHED":
-                raise EULAError(
-                    "Legal mode required without a controlling terminal. "
-                    "For unattended installation, pass --eula-agpl-only"
-                ) from None
-            print("\n\n".join(notices), flush=True)
-            print(
-                "firedash warning: continuing maintenance without established "
-                "current supplementary EULA acceptance",
-                file=sys.stderr,
-            )
-            return None
-        language = select_presentation_language(terminal)
-        if notices:
-            terminal.show(notices[0 if language == "de" else 1])
-        status_read_failed = False
+    status_read_failed = False
+    if not prepare_safety:
         try:
             with suppress(FileNotFoundError, EULAError, KeyError):
                 previous = read_projection()
         except OSError:
             status_read_failed = True
-        if previous.acceptance is not None:
-            status = evaluate_projection(previous, legal_dir)
-            if status.applicable_acceptance_id is None:
-                terminal.show(
-                    "Der Zielrelease enthält eine neue Vertragsfassung oder geänderte "
-                    "Prüfdaten. Für diese Fassung ist eine neue manuelle Zustimmung erforderlich."
-                    if language == "de"
-                    else "The target release has a new agreement revision or changed trust inputs. "
-                    "Establishing acceptance for this release requires fresh manual consent."
+    with ExitStack() as stack:
+        try:
+            terminal = stack.enter_context(production_terminal())
+        except EULAError:
+            terminal = None
+        if terminal is None and not fresh and request.mode is LegalMode.UNSPECIFIED:
+            return None
+        if terminal is None and not fresh and request.mode is LegalMode.INTERACTIVE:
+            raise EULAError(
+                "Supplementary EULA selection requires a controlling terminal (/dev/tty)"
+            )
+        if terminal is None and not fresh and status_read_failed:
+            return None
+        if terminal is None and not fresh:
+            # Explicit alternative is a decision, but maintenance need not inspect missing
+            # factual evidence or mark it current.
+            agreement = supplementary_decision_identity(legal_dir)
+            if (
+                previous.decision
+                and previous.decision.mode == "agpl_only"
+                and previous.decision.agreement_identity == agreement
+            ):
+                return None
+            return replace(
+                previous,
+                decision=LegalModeDecision("agpl_only", agreement, _utc(datetime.now(UTC))),
+            )
+        notices, identity = read_safety_notices(legal_dir)
+        timestamp = None if prepare_safety else installer_acknowledgment(etc, identity)
+        safety = DocumentAcknowledgment(identity, timestamp) if timestamp else None
+        if prepare_safety:
+            if terminal is None:
+                raise EULAError(f"{PREPARE_SAFETY} requires a controlling terminal (/dev/tty)")
+            _acknowledge_safety(
+                etc, terminal, select_presentation_language(terminal), notices, identity
+            )
+            return None
+        if terminal is None and safety is None:
+            raise EULAError(
+                "Fresh installation requires explicit safety acknowledgment. Run this installer "
+                f"interactively with {PREPARE_SAFETY} on this host for the same release."
+            )
+        if terminal is None and request.mode is LegalMode.INTERACTIVE:
+            raise EULAError(
+                "Supplementary EULA selection requires a controlling terminal (/dev/tty)"
+            )
+        _, licensing_identity = read_licensing_information(legal_dir)
+        agreement = supplementary_decision_identity(legal_dir)
+        licensing = previous.licensing
+        licensing_current = licensing is not None and licensing.identity == licensing_identity
+        decision = previous.decision
+        prior_acceptance = previous.acceptance
+        prior_applicable = (
+            request.mode is LegalMode.UNSPECIFIED
+            and prior_acceptance is not None
+            and evaluate_projection(previous, legal_dir).applicable_acceptance_id is not None
+        )
+        if decision is None and agreement and prior_acceptance and prior_applicable:
+            # A legacy, already verified acceptance explicitly chose the supplementary path.
+            # Reuse its real date; missing factual acknowledgments still have to be collected.
+            decision = LegalModeDecision("supplementary", agreement, prior_acceptance.accepted_at)
+        decision_current = bool(
+            decision
+            and (
+                (
+                    decision.agreement_identity == agreement
+                    and (decision.mode == "agpl_only" or prior_applicable)
                 )
+                or (
+                    agreement is None
+                    and (decision.mode == "agpl_only" or previous.acceptance is not None)
+                )
+            )
+        )
+        if terminal is None:
+            require(
+                request.mode is LegalMode.AGPL_ONLY,
+                "Pass --eula-agpl-only for unattended installation",
+            )
+            return replace(
+                previous,
+                safety=safety,
+                decision=LegalModeDecision("agpl_only", agreement, _utc(datetime.now(UTC))),
+            )
+        if safety and licensing_current:
+            if request.mode is LegalMode.UNSPECIFIED and decision_current:
+                return (
+                    None
+                    if previous.safety == safety and previous.decision == decision
+                    else replace(previous, safety=safety, decision=decision)
+                )
+            if request.mode is LegalMode.AGPL_ONLY and not status_read_failed:
+                if (
+                    decision
+                    and decision.mode == "agpl_only"
+                    and decision.agreement_identity == agreement
+                ):
+                    return None if previous.safety == safety else replace(previous, safety=safety)
+                return replace(
+                    previous,
+                    safety=safety,
+                    decision=LegalModeDecision("agpl_only", agreement, _utc(datetime.now(UTC))),
+                )
+        language = select_presentation_language(terminal)
+        if safety is None:
+            safety = _acknowledge_safety(etc, terminal, language, notices, identity)
+        if not licensing_current:
+            licensing = _acknowledge_licensing(terminal, language, legal_dir, licensing_identity)
+        if decision_current and (
+            request.mode is LegalMode.UNSPECIFIED
+            or (request.mode is LegalMode.AGPL_ONLY and decision and decision.mode == "agpl_only")
+        ):
+            return replace(previous, safety=safety, licensing=licensing, decision=decision)
+        if (
+            request.mode is not LegalMode.AGPL_ONLY
+            and evaluate_projection(previous, legal_dir).state == InfrastructureState.NEW_REVISION
+        ):
+            terminal.show(
+                "Eine neue Fassung der ergänzenden Vereinbarung ist verfügbar."
+                if language == "de"
+                else "A new supplementary agreement revision is available."
+            )
         mode = (
             _selection(terminal, language, legal_dir)
             if request.mode is LegalMode.UNSPECIFIED
             else request.mode
         )
         if status_read_failed:
-            if mode is LegalMode.INTERACTIVE:
-                raise EULAError(
-                    "Could not inspect the previous infrastructure legal status. "
-                    "Check the protected status directory. Recovery under AGPLv3 with applicable "
-                    "Section 7 terms remains available"
-                )
-            print(
-                "firedash warning: could not inspect the previous infrastructure legal status",
-                file=sys.stderr,
-            )
+            if mode is LegalMode.INTERACTIVE or fresh:
+                raise EULAError("Could not inspect the protected infrastructure legal status")
             return None
         model = previous.operating_model
-        if model is None:
+        if model is None and request.mode is not LegalMode.AGPL_ONLY:
             model = _operating_model(terminal, language, state)
             if state == "ESTABLISHED":
                 terminal.show(
-                    "Die eigene Abteilung kann ausdrücklich in der Systemverwaltung unter "
-                    "Departments zugeordnet werden."
+                    "Die eigene Abteilung kann unter Departments zugeordnet werden."
                     if language == "de"
                     else "To designate the provider's own department, use Departments in "
                     "system administration."
@@ -472,7 +558,9 @@ def preflight(
             if retired or previous_id is None or previous_id == replacement_id:
                 return
             try:
-                publish_projection(InfrastructureProjection(model))
+                publish_projection(
+                    replace(previous, operating_model=model, acceptance=None, decision=None)
+                )
             except (OSError, EULAError, KeyError, KeyboardInterrupt):
                 raise EULAError(
                     "Could not confirm durable retirement of the previous infrastructure "
@@ -499,11 +587,21 @@ def preflight(
         # Finish terminal I/O before persisting new evidence.
         verified = _record_acceptance(store, legal_dir, outcome, software)
     if verified is not None:
-        return InfrastructureProjection(model, ProjectedAcceptance.from_verified(verified))
-    print(f"firedash: {WITHOUT_EULA} selected for this run")
-    if not retired and model != previous.operating_model:
-        return InfrastructureProjection(model, previous.acceptance)
-    return None
+        return InfrastructureProjection(
+            model,
+            ProjectedAcceptance.from_verified(verified),
+            safety,
+            licensing,
+            LegalModeDecision("supplementary", agreement, _utc(datetime.now(UTC))),
+        )
+    print(f"firedash: {WITHOUT_EULA} selected")
+    return InfrastructureProjection(
+        model,
+        None if retired else previous.acceptance,
+        safety,
+        licensing,
+        LegalModeDecision("agpl_only", agreement, _utc(datetime.now(UTC))),
+    )
 
 
 def _publish_staged(staged: Path) -> None:

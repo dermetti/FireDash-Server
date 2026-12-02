@@ -19,29 +19,38 @@ and submit the action deliberately again.
 
 ## Safety and supplementary agreement
 
-At first authenticated administration use, system, department and station
-administrators must read and explicitly acknowledge the current operational
-safety notice. German is authoritative. Both complete versions and their exact
-Markdown downloads remain available from the system or department Legal page
-and from the station Overview. The acknowledgment applies to your account and
-effective administration scope. Its audit record contains the notice revision,
-both hashes and the recording time. A new revision or changed file requires a
-new acknowledgment and leaves earlier records intact.
+The installer records infrastructure safety and licensing information. System
+administrators can check the installation's status and review the complete
+supplementary agreement from **Legal**. The operator can accept later through
+the [interactive installer](../deploy/EULA-acceptance.md).
 
-Where a departmental decision is required, it follows acknowledgment and only
-an authorized department administrator makes it. Both choices operate under
-AGPLv3 with the applicable Section 7 additional terms and provide identical
-functionality. The administrator can review and expressly accept the voluntary
-supplementary EULA (recommended) or continue without it. The Legal pages provide
-complete local copies of AGPLv3 and the German and English additional terms.
-German is authoritative for the additional terms. Safety acknowledgment
-records receipt and taking note of information. Only the supplementary EULA
-uses contractual acceptance.
+The web onboarding form asks department administrators to take note of the
+current operational safety notice personally and to acknowledge licensing
+information for their department whenever its identity changes. A department
+with applicable acceptance, including confirmed coverage by its infrastructure,
+does not repeat contractual acceptance when an administrator joins. For a
+new supplementary agreement revision, the department can review the new
+agreement or explicitly continue without accepting it. That decision remains
+current for the revision. The **Legal** page offers later review and acceptance
+and links to complete documents and exact downloads. **Overview** and the
+header attention count indicate missing or outdated supplementary acceptance.
 
-Operating organizations are responsible for testing, independent fallbacks and
-internal operational approval. FireDash does not manage approval or certify
-readiness. Use the [operations runbook](operations.md#operational-safety-and-fallbacks)
-to brief operational personnel before first use.
+Station administrators acknowledge the notice within their own station scope.
+They can open the notices from Overview and have no authority to make a
+department's contractual decision.
+
+FireDash is licensed under GNU AGPLv3 with the applicable Section 7 additional
+terms in both equally functional modes. Only the voluntary supplementary EULA
+requires express contractual acceptance. Factual acknowledgment conveys no
+consent, waiver or readiness. German is authoritative for the safety and
+additional terms documents.
+
+Operating organizations should distribute the complete notices and communicate
+independent fallback arrangements to tablet and emergency personnel before
+assignment. The organization is responsible for realistic testing, fallback
+testing, internal operational approval and risk-based repeat testing. Tablet
+authentication and live emergency access remain available through their
+existing channels. See [the approved notices](../legal/README.md).
 
 ## Stations, vehicles, and personnel
 
@@ -253,8 +262,8 @@ published, have unpublished changes, are ready to publish, or have failed.
 Each actionable publication scope counts once even if it has historical,
 current, and candidate publication attempts. Scheduled and healthy building
 work does not add attention. Station Administrators see only destinations valid
-for their fixed station context; System Administrators see only reliable
-system-level recovery signals. When there is no attention, Overview presents a
+for their fixed station context. System administrators see infrastructure
+recovery and legal attention. Supplementary acceptance remains voluntary. When there is no attention, Overview presents a
 quiet positive status rather than an empty warning block.
 
 ## Tablets

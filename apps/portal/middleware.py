@@ -10,9 +10,9 @@ from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils.cache import add_never_cache_headers
 
-from apps.authorization.scopes import StationAdminContextError, active_department_ids
+from apps.authorization.scopes import StationAdminContextError
 from apps.authorization.services import record_ambiguous_station_scope
-from apps.organizations.models import Department, DepartmentLegalDecision, Station, Vehicle
+from apps.organizations.models import Department
 from apps.portal import operational_safety
 
 ADMIN_MODULES = frozenset(
@@ -50,8 +50,12 @@ class InitialLegalChoiceMiddleware:
             return None
         if legal_view and view_func.__name__ in (
             "safety_acknowledgment",
+            "initial_choice",
             "safety_notice",
             "license_document",
+            "evidence",
+            "accepted_infrastructure",
+            "review_download",
         ):
             return None
         try:
@@ -63,37 +67,25 @@ class InitialLegalChoiceMiddleware:
             )
             record_ambiguous_station_scope(request, department)
             raise PermissionDenied(str(error)) from error
-        if scope is not None:
+        if scope is None or scope.department is None or request.path.startswith("/system/"):
+            return None
+        if scope.station is not None:
             status = operational_safety.acknowledgment_status(request, scope)
             if not status.get("safety_acknowledgment"):
                 return self._navigate(request, reverse("portal-safety-acknowledgment"))
-        if legal_view or request.path.startswith("/system/"):
             return None
-        pending = DepartmentLegalDecision.objects.filter(
-            department_id__in=active_department_ids(request.user),
-            onboarding_required=True,
-            onboarding_completed_at__isnull=True,
-        )
-        department_id = view_kwargs.get("department_id")
-        if department_id is None and "station_id" in view_kwargs:
-            department_id = (
-                Station.objects.filter(pk=view_kwargs["station_id"])
-                .values_list("department_id", flat=True)
-                .first()
-            )
-        if department_id is None and "vehicle_id" in view_kwargs:
-            department_id = (
-                Vehicle.objects.filter(pk=view_kwargs["vehicle_id"])
-                .values_list("department_id", flat=True)
-                .first()
-            )
-        if department_id is not None:
-            pending = pending.filter(department_id=department_id)
-        decision = pending.order_by("department_id").first()
-        if decision is None:
+        department = scope.department
+        # Only one active department administrator membership is allowed per user.
+        # Let the target view enforce authorization for explicitly unrelated scopes.
+        if view_kwargs.get("department_id") not in (None, department.pk):
             return None
-        destination = reverse("portal-legal-initial", args=(decision.department_id,))
-        return self._navigate(request, destination)
+        state = operational_safety.department_onboarding(request, department)
+        if legal_view and view_func.__name__ == "review":
+            if not state.safety_required and not state.licensing_required:
+                return None
+        if state.pending:
+            return self._navigate(request, reverse("portal-legal-initial", args=(department.pk,)))
+        return None
 
     @staticmethod
     def _navigate(request, destination):

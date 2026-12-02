@@ -3,24 +3,40 @@
 {% block title %}Complete supplementary agreement{% if department %} · {{ department.name }}{% endif %}{% endblock %}
 {% block content %}
 {% if focus_acceptance %}<div data-focus-acceptance hidden></div>{% endif %}
-{% if preview %}<nav class="mb-3"><a href="{% url 'portal-system-legal' %}">System Administration · Legal</a></nav>{% else %}<nav class="mb-3" aria-label="Breadcrumb"><a href="{% url 'portal-department-legal' department.pk %}">{{ department.name }} · Legal</a></nav>{% endif %}
-<h1 class="h2">{% if preview %}Current verified supplementary agreement{% elif historical %}Retained supplementary agreements{% else %}Review supplementary agreement{% endif %}</h1>
-<p>{{ agreements.agreement_version }} · Revision {{ agreements.agreement_revision }} · Provider revision {{ agreements.provider_revision }} · Effective {{ agreements.effective_date }} · German authoritative</p>
-<p class="legal-digest small">Agreement-set SHA-256: {{ agreements.agreement_set_sha256 }}</p>
-{% if expires_at %}<p>This review expires at {{ expires_at }}. Refreshing does not extend it.</p>{% endif %}
-<p>Both complete language versions, including provider identification, are available below for review and retention. Supplementary acceptance is voluntary; AGPLv3 with applicable Section 7 terms provides identical functionality without the supplementary EULA.</p>
-<div class="d-flex gap-3 flex-wrap mb-4">
-{% if preview %}<form method="post" action="{% url 'portal-system-legal-preview' %}" class="d-flex gap-2 flex-wrap">{% csrf_token %}<button class="btn btn-outline-secondary" name="action" value="de">Download EULA.de.md</button><button class="btn btn-outline-secondary" name="action" value="en">Download EULA.en.md</button></form>{% elif historical %}<a href="{% url 'portal-legal-evidence-download' department.pk acceptance_id 'de' %}">Download EULA.de.md</a><a href="{% url 'portal-legal-evidence-download' department.pk acceptance_id 'en' %}">Download EULA.en.md</a>
-{% else %}<a href="{% url 'portal-legal-review-download' department.pk review_id 'de' %}">Download EULA.de.md</a><a href="{% url 'portal-legal-review-download' department.pk review_id 'en' %}">Download EULA.en.md</a>{% endif %}
-{% if preview %}<form method="post" action="{% url 'portal-system-legal-preview' %}" class="d-flex gap-2">{% csrf_token %}<button class="btn btn-outline-primary" name="language" value="de" {% if language == 'de' %}aria-current="true"{% endif %}>Deutsch (authoritative)</button><button class="btn btn-outline-primary" name="language" value="en" {% if language == 'en' %}aria-current="true"{% endif %}>English</button></form>{% else %}<a class="btn btn-outline-primary" href="?language=de#agreement-de" {% if language == 'de' %}aria-current="true"{% endif %}>Deutsch (authoritative)</a><a class="btn btn-outline-primary" href="?language=en#agreement-en" {% if language == 'en' %}aria-current="true"{% endif %}>English</a>{% endif %}<a href="#annex-a">Complete Annex A</a>{% if not historical %}<a href="#acceptance">Acceptance form</a>{% endif %}</div>
-{% if preview %}<p>Read-only preview. Language changes and downloads explicitly verify the current documents again; nothing is retained and no infrastructure acceptance is created.</p>{% endif %}
+<nav class="mb-3" aria-label="Breadcrumb"><a href="{{ return_url }}">Return to Legal</a></nav>
+<h1 class="h2 mb-1">{% if preview %}Review supplementary agreement{% elif historical %}Accepted supplementary agreement{% else %}Review supplementary agreement{% endif %}</h1>
+<p class="text-body-secondary mb-3">Version {{ agreements.agreement_version }} · Revision {{ agreements.agreement_revision }} · Provider revision {{ agreements.provider_revision }} · Effective {{ agreements.effective_date }} · German authoritative</p>
+{% if not historical %}
+  <p class="legal-digest small">Agreement-set SHA-256 {{ agreements.agreement_set_sha256 }}</p>
+  <p class="small">This review expires at {{ expires_at }}. Supplementary acceptance is voluntary.</p>
+{% endif %}
+<div class="d-flex align-items-center gap-2 flex-wrap mb-4">
+  {% if preview %}
+    <form method="post" action="{% url 'portal-system-legal-preview' %}" class="d-flex gap-2 flex-wrap">
+      {% csrf_token %}
+      <button class="btn btn-outline-primary{% if language == 'de' %} active{% endif %}" name="language" value="de" {% if language == 'de' %}aria-current="true"{% endif %}>Deutsch</button>
+      <button class="btn btn-outline-primary{% if language == 'en' %} active{% endif %}" name="language" value="en" {% if language == 'en' %}aria-current="true"{% endif %}>English</button>
+      <button class="btn btn-outline-secondary" name="action" value="{{ language }}">Download Markdown</button>
+    </form>
+  {% else %}
+    <a class="btn btn-outline-primary{% if language == 'de' %} active{% endif %}" href="?language=de" {% if language == 'de' %}aria-current="page"{% endif %}>Deutsch</a>
+    <a class="btn btn-outline-primary{% if language == 'en' %} active{% endif %}" href="?language=en" {% if language == 'en' %}aria-current="page"{% endif %}>English</a>
+    {% if infrastructure_document %}<a class="btn btn-outline-secondary" href="?language={{ language }}&amp;download=1">Download Markdown</a>
+    {% elif historical %}<a class="btn btn-outline-secondary" href="{% url 'portal-legal-evidence-download' department.pk acceptance_id language %}">Download Markdown</a>
+    {% else %}<a class="btn btn-outline-secondary" href="{% url 'portal-legal-review-download' department.pk review_id language %}">Download Markdown</a>{% endif %}
+  {% endif %}
+  {% if not historical %}<a href="#annex-a">Annex A</a><a href="#acceptance">Acceptance form</a>{% endif %}
+</div>
+{% if preview %}
+  <p>To accept for the operating organization, run the interactive installer:</p>
+  <p class="legal-digest"><code>sudo bash /srv/firedash/current/deploy/install.sh --eula-interactive</code></p>
+{% endif %}
 {% if language == "de" %}<section class="card mb-4" id="agreement-de" lang="de"><div class="card-body"><h2 class="h5">Deutsch — maßgebliche Fassung</h2><pre class="legal-document">{{ german }}</pre></div></section>
 {% else %}<section class="card mb-4" id="agreement-en" lang="en"><div class="card-body"><h2 class="h5">English — convenience translation</h2><pre class="legal-document">{{ english }}</pre></div></section>
-{% endif %}<section class="card mb-4" id="annex-a"><div class="card-body"><h2 class="h5">Annex A — complete acknowledgment statement</h2>
+{% endif %}{% if not historical %}<section class="card mb-4" id="annex-a"><div class="card-body"><h2 class="h5">Annex A — complete acknowledgment statement</h2>
 {% if not historical %}<p>Presentation language: <a href="?language=de#acceptance" lang="de">Deutsch (default)</a> · <a href="?language=en#acceptance" lang="en">English</a>. Changing language discards unfinished inputs.</p>{% endif %}
 <pre class="legal-document" lang="{{ language }}">{{ statement }}</pre>
 </div></section>
-{% if not historical %}
 <section class="card mb-4" id="acceptance" tabindex="-1"><div class="card-body"><h2 class="h5">Accept supplementary agreement</h2>
 {% if form.errors %}<div class="alert alert-danger" role="alert">Acceptance was not recorded. Correct the fields below and deliberately confirm again.</div>{% endif %}
 <h3 class="h6">Local acceptance-record transparency</h3>
@@ -38,7 +54,8 @@
 <div hidden data-processing role="status" aria-live="polite" class="mt-2"><span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Checking and recording deliberate acceptance…</div>
 </form>
 <form method="post" class="mt-3">{% csrf_token %}<input type="hidden" name="action" value="cancel"><button type="submit" class="btn btn-outline-secondary">Cancel without acceptance</button></form>
-<a class="d-inline-block mt-3" href="{% url 'portal-department-legal' department.pk %}">Return to Legal and review your options</a>
+
 </div></section>
 {% endif %}
+<a href="{{ return_url }}">Return to Legal</a>
 {% endblock %}

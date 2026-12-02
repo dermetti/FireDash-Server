@@ -37,19 +37,31 @@ supplementary EULA requires deliberate contractual acceptance. The installer
 and web administration provide the complete license and both versions of the
 additional terms, with German authoritative for the additional terms.
 
-Before fresh installation the installer/operator must explicitly take note of
-the current operational safety notice. End users must do so before initial use.
-This factual acknowledgment applies in both modes. It conveys no consent,
-waiver or operational readiness and is neither a license condition nor a
-restriction on AGPL rights. Recipients retain the freedom to modify the software,
-including the acknowledgment interface. German is authoritative for the safety
-notice. Notice revision and both exact byte hashes identify the acknowledgment,
-independently of the software release and supplementary EULA evidence.
+The installer collects the operator's factual acknowledgment of the current
+operational safety notice before fresh configuration and on interactive
+updates when the record is missing or outdated. Interactive onboarding also
+presents AGPLv3 and the applicable additional terms for factual acknowledgment
+and obtains an explicit supplementary decision when required. Installer state
+records each decision independently. Notice revision and exact bilingual
+hashes, the license version and three exact license-document hashes, and the
+trusted agreement inputs identify their respective records. An ordinary update
+with unchanged legal inputs and current records asks no legal questions.
+Established unattended maintenance and recovery remain available.
 
-The native installer enforces acknowledgment before fresh configuration and
-convergence. Existing updates, patching and recovery remain independent of it.
-The web administration entry enforces acknowledgment for each effective
-administrator and scope before any applicable departmental EULA decision.
+Infrastructure acknowledgment and contractual acceptance belong to the
+installer. Departmental web onboarding requires personal safety acknowledgment
+for the actor and department, acknowledgment of current licensing information
+for the department, and a supplementary decision scoped to the current
+agreement identity unless applicable acceptance already covers the department.
+Station administrators acknowledge the notice personally in their station
+scope. System administrators view infrastructure status and may review the
+agreement from Legal. Only the operator's interactive installer can record
+infrastructure acceptance.
+
+Factual acknowledgments apply in both modes. They convey no contractual consent,
+waiver or operational readiness and are independent of AGPL rights. Recipients
+retain the freedom to modify the software, including acknowledgment interfaces.
+German is authoritative for the safety notice and additional terms.
 Authentication and local document access stay reachable. Installation-authenticated
 tablet APIs and token-authenticated emergency report access have separate
 boundaries. Until individual non-emergency client onboarding is available,

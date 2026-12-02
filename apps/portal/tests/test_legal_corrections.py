@@ -20,7 +20,7 @@ from apps.organizations.models import (
 )
 from apps.portal.tests.test_legal_ui import browser as _browser
 from apps.portal.tests.test_legal_ui import case as _case
-from apps.portal.tests.test_legal_ui import consent, start
+from apps.portal.tests.test_legal_ui import consent, onboarding_data, start
 from apps.portal.tests.test_legal_ui import provider_release as _provider_release
 
 browser = _browser
@@ -34,6 +34,7 @@ def initial(case):
     return reverse("portal-legal-initial", args=(case.department.pk,))
 
 
+@pytest.mark.safety_onboarding
 @pytest.mark.parametrize("method", ["get", "post"])
 @pytest.mark.parametrize("target", ["settings", "publications", "station", "files"])
 def test_direct_administration_cannot_bypass_initial_selection(browser, case, method, target):
@@ -53,6 +54,7 @@ def test_direct_administration_cannot_bypass_initial_selection(browser, case, me
     assert not DepartmentAcceptance.objects.exists()
 
 
+@pytest.mark.safety_onboarding
 def test_initial_choices_are_prominent_unselected_and_agpl_needs_no_verification(
     browser, case, monkeypatch
 ):
@@ -63,12 +65,11 @@ def test_initial_choices_are_prominent_unselected_and_agpl_needs_no_verification
     html = page.content.decode()
     assert html.count('type="radio"') == 2 and " checked" not in html
     assert "Acceptance history" not in html and "Legal status</h2>" not in html
-    assert not page.context["legal_reminder"]
     assert browser.post(initial(case), {}).context["form"].errors
     monkeypatch.setattr(
         services, "verify_document_set", lambda *a, **k: pytest.fail("No AGPL provider traffic")
     )
-    assert browser.post(initial(case), {"action": "agpl"})["Location"] == reverse("dashboard")
+    assert browser.post(initial(case), onboarding_data(page))["Location"] == reverse("dashboard")
     decision.refresh_from_db()
     assert decision.onboarding_completed_at and decision.mode == "AGPL_ONLY"
     assert (
@@ -77,11 +78,14 @@ def test_initial_choices_are_prominent_unselected_and_agpl_needs_no_verification
     )
 
 
+@pytest.mark.safety_onboarding
 def test_initial_review_then_accept_completes_selection(browser, case):
     decision = DepartmentLegalDecision.objects.create(
         department=case.department, onboarding_required=True
     )
-    response = browser.post(initial(case), {"action": "review"})
+    response = browser.post(
+        initial(case), onboarding_data(browser.get(initial(case)), action="review")
+    )
     assert "reviews/" in response["Location"]
     assert browser.post(response["Location"], consent()).status_code == 302
     decision.refresh_from_db()
@@ -92,7 +96,7 @@ def test_review_single_complete_language_and_validation_anchor(browser, case):
     url = start(browser, case)
     german = browser.get(url)
     assert b'id="agreement-de"' in german.content and b'id="agreement-en"' not in german.content
-    assert b"?language=en#agreement-en" in german.content
+    assert b"?language=en" in german.content
     english = browser.get(url + "?language=en")
     assert b'id="agreement-en"' in english.content and b'id="agreement-de"' not in english.content
     assert escape(english.context["english"]) in english.content.decode()
@@ -109,11 +113,12 @@ def test_review_single_complete_language_and_validation_anchor(browser, case):
 def test_agpl_choice_and_prior_applicable_acceptance_are_separate(browser, case):
     browser.post(start(browser, case), consent())
     url = reverse("portal-department-legal", args=(case.department.pk,))
-    browser.post(url, {"action": "agpl"})
+    services.select_agpl_only(
+        request=case.request, department_id=case.department.pk, return_url=url
+    )
     page = browser.get(url)
-    assert b"Supplementary agreement applicability: Accepted" in page.content
-    assert b"without the supplementary EULA, was explicitly selected" in page.content
-    assert not page.context["legal_reminder"]
+    assert page.context["eula"]["accepted"]
+    assert b"View accepted agreement" in page.content
     assert DepartmentAcceptance.objects.count() == 1
 
 
@@ -146,7 +151,7 @@ def test_system_preview_explicit_authorized_live_and_no_persistence(browser, cas
     assert calls == [{"request_context": True}] * 4
     assert not DepartmentAgreementReview.objects.exists()
     assert not DepartmentAcceptance.objects.exists()
-    assert not DepartmentLegalDecision.objects.exists()
+    assert DepartmentLegalDecision.objects.get(department=case.department).mode == "AGPL_ONLY"
     assert "Synthetic Confidential Provider" not in str(dict(browser.session))
 
 
@@ -192,25 +197,24 @@ def test_settings_and_reminder_share_one_readonly_projection(browser, case, monk
     assert page.status_code == 200 and calls == [True]
 
 
-def test_initial_coverage_completion_never_creates_redundant_acceptance(browser, case, monkeypatch):
-    from apps.organizations import legal
-    from apps.portal import legal_views
-    from apps.portal.tests.test_legal_ui import infrastructure_fixture
+def test_changed_terms_acknowledgment_does_not_repeat_the_safety_or_eula_steps(browser, case):
+    from apps.audit.models import AuditEvent
+    from apps.portal.operational_safety import ACKNOWLEDGED
 
-    infrastructure, association = infrastructure_fixture(case)
-    association.confirmed_acceptance_id = infrastructure.applicable_acceptance_id
-    association.save()
-    decision = DepartmentLegalDecision.objects.get(department=case.department)
-    decision.onboarding_required = True
-    decision.save()
-    for module in (legal, legal_views):
-        monkeypatch.setattr(module, "current_infrastructure_status", lambda: infrastructure)
-    page = browser.get(initial(case))
-    assert page.context["infrastructure_covered"] and b'type="radio"' not in page.content
-    assert browser.post(initial(case), {})["Location"] == reverse("dashboard")
-    decision.refresh_from_db()
-    assert decision.onboarding_completed_at and decision.mode == "NONE"
-    assert not DepartmentAcceptance.objects.exists()
+    path = case.release.legal / "AGPL-ADDITIONAL-TERMS.en.md"
+    path.write_bytes(path.read_bytes() + b"\nSynthetic change.\n")
+    destination = initial(case)
+    assert browser.get(reverse("dashboard"))["Location"] == destination
+    page = browser.get(destination)
+    assert set(page.context["form"].fields) == {"identity", "licensing_confirmed"}
+    before = DepartmentLegalDecision.objects.get(department=case.department)
+    safety_count = AuditEvent.objects.filter(action=ACKNOWLEDGED).count()
+    assert browser.post(destination, onboarding_data(page))["Location"] == reverse("dashboard")
+    after = DepartmentLegalDecision.objects.get(department=case.department)
+    assert before.licensing_identity != after.licensing_identity
+    assert after.decision_identity == before.decision_identity
+    assert AuditEvent.objects.filter(action=ACKNOWLEDGED).count() == safety_count
+    assert browser.get(reverse("dashboard")).status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -234,3 +238,158 @@ def test_initial_gate_never_intercepts_authentication_api_or_emergency(case, mod
 
     view.__module__ = module
     assert InitialLegalChoiceMiddleware(view).process_view(request, view, (), {}) is None
+
+
+@pytest.mark.safety_onboarding
+def test_new_department_administrator_acknowledges_safety_without_reaccepting(browser, case):
+    from apps.accounts.models import User
+    from apps.authorization.models import DepartmentMembership
+
+    destination = initial(case)
+    review = browser.post(destination, onboarding_data(browser.get(destination), action="review"))
+    browser.post(review["Location"], consent())
+    earlier = DepartmentAcceptance.objects.get()
+    new_admin = User.objects.create_user(email="second@example.test", display_name="Second Admin")
+    DepartmentMembership.objects.create(
+        user=new_admin, department=case.department, created_by=case.actor
+    )
+    browser.force_login(new_admin)
+    page = browser.get(destination)
+    assert set(page.context["form"].fields) == {"identity", "safety_confirmed"}
+    assert browser.post(destination, onboarding_data(page))["Location"] == reverse("dashboard")
+    assert DepartmentAcceptance.objects.get() == earlier
+
+
+def test_system_accepted_document_fails_closed_when_verified_text_differs(
+    browser, case, monkeypatch
+):
+    from dataclasses import replace
+
+    from apps.organizations import legal
+    from apps.portal import legal_views
+    from apps.portal.tests.test_legal_ui import infrastructure_fixture
+
+    infrastructure, _ = infrastructure_fixture(case)
+    agreements = services.get_review(
+        request=case.request,
+        department_id=case.department.pk,
+        review_id=services.start_review(request=case.request, department_id=case.department.pk),
+    ).agreements
+    assert infrastructure.acceptance is not None
+    accepted = replace(
+        infrastructure.acceptance,
+        agreement_set_sha256=agreements.agreement_set_sha256,
+        manifest_sha256=agreements.provenance.manifest_sha256,
+        public_key_sha256=agreements.provenance.public_key_sha256,
+    )
+    status = replace(infrastructure, acceptance=accepted)
+    monkeypatch.setattr(legal, "current_infrastructure_status", lambda: status)
+    monkeypatch.setattr(legal_views, "verify_document_set", services.verify_document_set)
+    SystemRole.objects.create(user=case.actor)
+    browser.force_login(case.actor)
+    url = reverse("portal-system-accepted-agreement", args=(accepted.acceptance_id,))
+    assert (
+        browser.get(url, {"language": "en", "download": "1"}).content == agreements.english.content
+    )
+    status = replace(infrastructure, acceptance=replace(accepted, agreement_set_sha256="0" * 64))
+    response = browser.get(url, {"download": "1"})
+    assert response.status_code == 503
+    assert agreements.german.content not in response.content
+    assert b"exact accepted agreement is unavailable" in response.content
+
+
+@pytest.mark.safety_onboarding
+def test_department_reassignment_rejects_stale_form_and_gates_station_post(browser, case):
+    from apps.authorization.models import DepartmentMembership
+    from apps.organizations.models import Department
+
+    first = initial(case)
+    first_data = onboarding_data(browser.get(first))
+    assert browser.post(first, first_data).status_code == 302
+    other = Department.objects.create(
+        name="Second department", short_code="SECOND", created_by=case.actor
+    )
+    case.membership.status = DepartmentMembership.Status.SUSPENDED
+    case.membership.save(update_fields=("status",))
+    DepartmentMembership.objects.create(user=case.actor, department=other, created_by=case.actor)
+    station = Station.objects.create(department=other, name="Second station", short_code="S2")
+    url = reverse("portal-station-edit", args=(station.pk,))
+    destination = reverse("portal-legal-initial", args=(other.pk,))
+    assert browser.post(url, HTTP_HX_REQUEST="true")["HX-Redirect"] == destination
+    stale = browser.post(destination, first_data)
+    assert stale.context["form"].non_field_errors()
+    assert not DepartmentLegalDecision.objects.filter(department=other).exists()
+
+
+def test_system_legal_attention_clears_after_acceptance(browser, case, monkeypatch):
+    from dataclasses import replace
+
+    from apps.organizations import legal
+    from apps.portal.tests.test_legal_ui import infrastructure_fixture
+    from deploy.lib.eula_status import InfrastructureState
+
+    accepted, _ = infrastructure_fixture(case)
+    status = replace(accepted, state=InfrastructureState.NOT_ACCEPTED, acceptance=None)
+    monkeypatch.setattr(legal, "current_infrastructure_status", lambda: status)
+    SystemRole.objects.create(user=case.actor)
+    browser.force_login(case.actor)
+    dashboard = reverse("dashboard")
+    first = browser.get(dashboard)
+    assert first.content.count(b"Supplementary EULA not accepted") == 1
+    assert b"Acceptance is recommended but voluntary." in first.content
+    assert b"Run the installer interactively to acknowledge" in first.content
+    assert first.context["nav_attention_total"] == sum(
+        item.count for item in first.context["attention"]
+    )
+    status = accepted
+    later = browser.get(dashboard)
+    assert b"Supplementary EULA not accepted" not in later.content
+    assert later.context["nav_attention_total"] == first.context["nav_attention_total"] - 1
+
+
+@pytest.mark.safety_onboarding
+def test_provider_failure_preserves_facts_and_leaves_the_voluntary_choice_open(
+    browser, case, monkeypatch
+):
+    from apps.audit.models import AuditEvent
+    from apps.portal.operational_safety import ACKNOWLEDGED
+    from deploy.lib.eula import EULAError
+
+    def unavailable(*args, **kwargs):
+        assert AuditEvent.objects.filter(action=ACKNOWLEDGED, actor_user=case.actor).exists()
+        assert DepartmentLegalDecision.objects.get(
+            department=case.department
+        ).licensing_acknowledged_at
+        raise EULAError("Synthetic provider outage")
+
+    monkeypatch.setattr(services, "verify_document_set", unavailable)
+    destination = initial(case)
+    review = browser.post(destination, onboarding_data(browser.get(destination), action="review"))
+    assert review["Location"] == destination
+    page = browser.get(destination)
+    assert b"Try again or continue" in page.content
+    assert set(page.context["form"].fields) == {"identity", "action"}
+    assert browser.post(destination, onboarding_data(page))["Location"] == reverse("dashboard")
+    assert browser.get(reverse("dashboard")).status_code == 200
+    assert not DepartmentAcceptance.objects.exists()
+
+
+def test_legal_overview_uses_one_current_metadata_lookup_and_no_history(browser, case):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from apps.portal.tests.test_legal_ui import legal_url
+
+    browser.post(start(browser, case), consent())
+    with CaptureQueriesContext(connection) as captured:
+        page = browser.get(legal_url(case))
+    evidence_queries = [
+        item["sql"]
+        for item in captured.captured_queries
+        if 'FROM "organizations_departmentacceptance"' in item["sql"]
+    ]
+    assert len(evidence_queries) == 1
+    assert '"payload"' not in evidence_queries[0]
+    assert b"View accepted agreement" in page.content
+    assert b"Acceptance history" not in page.content
+    assert b"Review agreement" not in page.content

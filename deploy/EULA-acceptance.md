@@ -28,24 +28,38 @@ complete local copies of AGPLv3 and the German and English additional terms.
 German is authoritative. Only the supplementary EULA requires express
 contractual acceptance.
 
-The installer presents both complete approved notices before fresh installation.
-Explicitly type `ACKNOWLEDGE` after taking note of their contents. An operator
-can prepare the same current notice interactively on the target host before
-running unattended with `--eula-agpl-only`. Preparation and fresh installation
-use the same protected, release-local lookup, independent of provider access,
-Minisign and EULA evidence. The 0700 directory `/etc/fire-backend/safety` contains
-root-owned 0600 records identifying the revision, both exact document hashes and
-the UTC acknowledgment time. Earlier identities remain recorded. Switching
-software releases alone does not require reacknowledgment. This record conveys
-no contractual acceptance, waiver or readiness. Quiet mode retains the prompts.
+The installer shows the complete approved notice in the selected presentation
+language and offers both versions from the notice menu. Explicitly type
+`ACKNOWLEDGE` after taking note of its contents. An operator can prepare the
+same current notice interactively on the target host before running unattended
+with `--eula-agpl-only`. The 0700 directory `/etc/fire-backend/safety` contains
+root-owned 0600 records identifying the revision, both exact hashes and the UTC
+acknowledgment time. Earlier identities remain recorded. Quiet mode retains
+required prompts.
 
-Without a mode the installer asks for a presentation language and explicit legal
-choice. An established installation can update or recover without safety
-evidence and, if no explicit supplementary mode was requested, without a
-terminal. A failed, declined or cancelled explicit supplementary EULA request
-stops that run. After an interactive decline, the option without the supplementary
-EULA is a separate choice. This choice preserves historical evidence and does
-not terminate an existing agreement.
+Interactive installation and updates ask for missing or changed safety or
+licensing information and for a decision on a missing or newly approved and
+effective supplementary identity. The license information menu offers the
+full AGPLv3 and both Section 7 documents before factual acknowledgment.
+Displaying a document returns to the menu. A release-only change with current
+records prompts for nothing. A currently applicable legacy acceptance
+supplies its actual acceptance date and supplementary decision. Missing
+factual records still require acknowledgment. An established installation can update or recover
+unattended with missing records. The explicit path without the supplementary
+EULA requires no provider verification. With prepared safety evidence it
+supports fresh unattended installation. Interactive acknowledgment of licensing
+information can follow when the operator next runs the installer.
+
+The agreement review menu shows version, revision and verification information,
+then offers complete German or English text, deliberate acceptance, decline or
+cancellation. Provider identification appears within Annex B. Copy text from
+the terminal or use web downloads. Maintainers can still export verified
+bilingual files using `--eula-preview`.
+
+A failed, declined or cancelled explicit supplementary EULA request stops that
+run. When reviewing after an unflagged installation choice, an interactive
+decline allows a separate explicit choice to continue without the EULA.
+Declining a new agreement preserves earlier acceptance evidence.
 
 See [standard installation and updates](../docs/deployment.md#standard-installation-and-updates)
 for commands and [local evidence](EULA-evidence.md) for storage and repair.

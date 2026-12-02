@@ -10,6 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.authorization.scopes import orphaned_departments
+from apps.organizations.legal import request_infrastructure_status
 from apps.organizations.models import Department, Station
 from apps.personnel.models import Person
 from apps.publications.models import DatasetScopeState
@@ -30,6 +31,7 @@ class AttentionItem:
     count: int
     text: str
     url: str
+    description: str = ""
 
 
 @dataclass(frozen=True)
@@ -209,6 +211,53 @@ def operational_summary(*, department: Department | None = None, station: Statio
     ]
 
 
+def _legal_attention(request, department: Department | None) -> list[AttentionItem]:
+    from apps.portal import operational_safety
+    from apps.portal.views import _legal_status_context
+
+    if department is None:
+        infrastructure = request_infrastructure_status(request)
+        state = infrastructure.state
+        url = reverse("portal-system-legal")
+        facts = operational_safety.infrastructure_acknowledgments(request)
+        missing = [
+            label
+            for key, label in (
+                ("safety_date", "the operational safety notice"),
+                ("licensing_date", "the licensing information"),
+            )
+            if not facts[key]
+        ]
+        factual_attention = []
+        if missing:
+            factual_attention.append(
+                AttentionItem(
+                    "warning",
+                    1,
+                    "Infrastructure acknowledgment missing or outdated",
+                    url,
+                    "Run the installer interactively to acknowledge " + " and ".join(missing) + ".",
+                )
+            )
+    else:
+        status = _legal_status_context(request, department)
+        state = status.eula_state
+        url = reverse("portal-department-legal", args=(department.pk,))
+        factual_attention = []
+    message = {
+        "not_accepted": "Supplementary EULA not accepted",
+        "unconfirmed_scope": "Supplementary EULA not accepted",
+        "new_revision": "New supplementary agreement revision available",
+        "verification_unavailable": "Supplementary verification unavailable",
+    }.get(state)
+    if message:
+        return [
+            AttentionItem("warning", 1, message, url, "Acceptance is recommended but voluntary."),
+            *factual_attention,
+        ]
+    return factual_attention
+
+
 def attention_for_request(
     request, *, department: Department | None = None, station: Station | None = None
 ):
@@ -216,15 +265,14 @@ def attention_for_request(
     scope_id = department.id if department else station.id if station else "system"
     key = f"_firedash_attention_{scope_id}"
     if not hasattr(request, key):
-        setattr(
-            request,
-            key,
-            department_attention(department)
-            if department is not None
-            else station_attention(station)
-            if station is not None
-            else system_attention(),
-        )
+        if station is not None:
+            attention = station_attention(station)
+        else:
+            attention = (
+                department_attention(department) if department is not None else system_attention()
+            )
+            attention.extend(_legal_attention(request, department))
+        setattr(request, key, attention)
     return getattr(request, key)
 
 

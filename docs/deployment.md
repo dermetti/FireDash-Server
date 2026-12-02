@@ -64,7 +64,10 @@ versions of the Section 7 terms. FireDash is always licensed under AGPLv3 with
 the applicable Section 7 additional terms. Choose to review and deliberately
 accept the voluntary supplementary EULA (recommended), or continue under the
 same license and terms without it. Both choices provide identical functionality.
-Safety acknowledgment does not establish contractual acceptance.
+The installer records factual safety and licensing acknowledgments separately
+from the chosen legal mode and any contractual evidence. Interactive updates
+request only missing or changed information and decisions. Updates with
+unchanged inputs and current records proceed without any legal prompts.
 See [installer legal modes](../deploy/EULA-acceptance.md).
 
 Use one of the following legal-mode options. These examples assume the installed
@@ -124,8 +127,11 @@ On a fresh host use the preparation and bootstrap procedure above. Safety
 preflight uses release-local notices and protected local evidence. It requires
 neither provider retrieval nor Minisign. Established hosts can update and
 recover without safety evidence, a controlling terminal or a mode selection.
-The installer reports that applicable acceptance was not established. An
-explicit supplementary failure, decline or cancellation stops that run.
+Protected status reflects what was actually recorded. A fresh unattended run
+records the explicit path without the EULA and uses the prepared safety
+evidence. The operator can acknowledge licensing information on a later
+interactive run. An explicit supplementary failure, decline or cancellation
+stops that run.
 
 Applicable existing acceptance can be validated offline for the exact operating
 organization and unchanged legal inputs. A changed revision or incompatible

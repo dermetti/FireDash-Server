@@ -12,6 +12,8 @@ import os
 import subprocess
 import sys
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from stat import S_IMODE
 
@@ -20,6 +22,7 @@ import pytest
 from deploy.lib import eula, eula_acceptance, eula_evidence, eula_status
 from deploy.lib import eula_installer as installer
 from deploy.lib.eula_modes import parse_legal_mode
+from deploy.lib.safety_notice import read_licensing_information
 from deploy.tests import test_eula_evidence
 from deploy.tests.test_eula_acceptance import affirmative
 
@@ -39,19 +42,25 @@ def unexpected(*args, **kwargs):
 
 
 @pytest.fixture
-def fresh_legal(release_case, monkeypatch, etc_base):
+def preflight_state(release_case, monkeypatch, etc_base):
     for language in ("de", "en"):
         (release_case.legal / f"SAFETY-NOTICE.{language}.md").write_text(
             f"Synthetic safety notice {language}\n\n**Revision:** 1\n", encoding="utf-8"
         )
+    root = Path(__file__).resolve().parents[2]
+    for filename in (
+        "LICENSE",
+        "legal/AGPL-ADDITIONAL-TERMS.de.md",
+        "legal/AGPL-ADDITIONAL-TERMS.en.md",
+    ):
+        (release_case.legal.parent / filename).write_bytes((root / filename).read_bytes())
     monkeypatch.setattr(installer, "_ensure_minisign", unexpected)
     monkeypatch.setattr(installer, "production_terminal", unexpected)
 
-    previous = eula_status.InfrastructureProjection(None)
-    monkeypatch.setattr(installer, "read_projection", lambda: previous)
+    state_holder = [eula_status.InfrastructureProjection(None)]
+    monkeypatch.setattr(installer, "read_projection", lambda: state_holder[0])
 
     def run(args, state="PRISTINE", software=SOFTWARE, *, prepare=False):
-        nonlocal previous
         pending = installer.preflight(
             parse_legal_mode(args),
             state,
@@ -61,17 +70,28 @@ def fresh_legal(release_case, monkeypatch, etc_base):
             prepare_safety=prepare,
         )
         if pending is not None:
-            previous = pending
+            state_holder[0] = pending
         return pending
 
-    return run
+    return run, state_holder
 
 
 @pytest.fixture
-def legal(fresh_legal, monkeypatch):
-    # Existing supplementary workflow tests start after operator acknowledgment.
-    monkeypatch.setattr(installer, "installer_acknowledgment", lambda *args: True)
-    return fresh_legal
+def fresh_legal(preflight_state):
+    return preflight_state[0]
+
+
+@pytest.fixture
+def legal(preflight_state, release_case, monkeypatch):
+    # Other evidence lifecycle scenarios begin with the current factual information.
+    recorded_at = "2026-01-01T00:00:00.000000Z"
+    licensing = eula_status.DocumentAcknowledgment(
+        read_licensing_information(release_case.legal)[1], recorded_at
+    )
+    run, state_holder = preflight_state
+    state_holder[0] = replace(state_holder[0], licensing=licensing)
+    monkeypatch.setattr(installer, "installer_acknowledgment", lambda *args: recorded_at)
+    return run
 
 
 @pytest.mark.parametrize("args", [[], ["--eula-agpl-only"], INTERACTIVE])
@@ -92,28 +112,13 @@ def test_fresh_install_requires_acknowledgment_in_each_mode(
 def test_preparation_is_local_protected_and_reusable_for_the_same_notice(
     fresh_legal, release_case, etc_base, store, monkeypatch
 ):
-    from datetime import UTC, datetime
-
     from deploy.lib.safety_notice import read_safety_notices
 
-    root = Path(__file__).resolve().parents[2]
-    for filename in (
-        "LICENSE",
-        "legal/AGPL-ADDITIONAL-TERMS.de.md",
-        "legal/AGPL-ADDITIONAL-TERMS.en.md",
-    ):
-        (release_case.legal.parent / filename).write_bytes((root / filename).read_bytes())
-    display = terminal(monkeypatch, ["L", "D", "E", "ACKNOWLEDGE"])
+    display = terminal(monkeypatch, ["en", "D", "ACKNOWLEDGE"])
     assert fresh_legal([], prepare=True) is None
     transcript = display.getvalue()
-    for filename in (
-        "LICENSE",
-        "legal/AGPL-ADDITIONAL-TERMS.de.md",
-        "legal/AGPL-ADDITIONAL-TERMS.en.md",
-    ):
-        content = (root / filename).read_text(encoding="utf-8").replace("\t", "    ")
-        assert content in transcript
     assert "Synthetic safety notice de" in transcript and "Synthetic safety notice en" in transcript
+    assert "GNU AGPLv3" not in transcript
     safety = etc_base / "safety"
     (evidence,) = safety.iterdir()
     assert S_IMODE(safety.stat().st_mode) == 0o700
@@ -122,7 +127,9 @@ def test_preparation_is_local_protected_and_reusable_for_the_same_notice(
     assert datetime.fromisoformat(stored.pop("acknowledged_at")).tzinfo is UTC
     assert stored == read_safety_notices(release_case.legal)[1]
     monkeypatch.setattr(installer, "production_terminal", no_terminal)
-    assert fresh_legal(["--eula-agpl-only"]) is None
+    projection = fresh_legal(["--eula-agpl-only"])
+    assert projection.safety and projection.decision.mode == "agpl_only"
+    assert projection.licensing is None
     assert not (etc_base / "eula").exists()
     notice = release_case.legal / "SAFETY-NOTICE.en.md"
     notice.write_bytes(notice.read_bytes() + b"\nChanged content.\n")
@@ -153,10 +160,26 @@ def no_terminal():
 
 @pytest.mark.parametrize(("lang", "model_choice"), [("", "1"), ("en", "2")])
 def test_selection_requires_explicit_choice_and_displays_safety_first(
-    legal, monkeypatch, capsys, lang, model_choice
+    fresh_legal, monkeypatch, capsys, lang, model_choice, release_case
 ):
-    output = terminal(monkeypatch, [lang, "", "agree", "2", "", "yes", model_choice])
-    result = legal([])
+    output = terminal(
+        monkeypatch,
+        [
+            lang,
+            "ACKNOWLEDGE",
+            "L",
+            "D",
+            "E",
+            "ACKNOWLEDGE",
+            "",
+            "agree",
+            "2",
+            "",
+            "yes",
+            model_choice,
+        ],
+    )
+    result = fresh_legal([])
     assert result.acceptance is None
     assert result.operating_model is (
         eula_status.OperatingModel.SELF_HOSTED
@@ -168,6 +191,9 @@ def test_selection_requires_explicit_choice_and_displays_safety_first(
     assert display.index(f"Synthetic safety notice {language}") < display.index(
         installer.PROMPTS[language]
     )
+    assert installer.DOCUMENT_MENU[language] in display
+    for document in read_licensing_information(release_case.legal)[0].values():
+        assert document.decode().replace("\r\n", "\n").replace("\t", "    ") in display
     assert display.count(installer.PROMPTS[language]) == 3
     assert display.count(installer.OPERATING_MODEL_PROMPTS[language]) == 3
     assert display.index(installer.PROMPTS[language]) < display.index(
@@ -177,15 +203,16 @@ def test_selection_requires_explicit_choice_and_displays_safety_first(
 
 
 def test_explicit_agpl_only_and_established_maintenance_need_no_verification(
-    legal, monkeypatch, etc_base, capsys
+    fresh_legal, monkeypatch, etc_base
 ):
     monkeypatch.setattr(installer, "verify_document_set", unexpected)
-    legal(["--eula-agpl-only"])
-    output = capsys.readouterr()
-    assert "Synthetic safety notice de" in output.out and "Synthetic safety notice en" in output.out
+    output = terminal(monkeypatch, ["en", "ACKNOWLEDGE", "ACKNOWLEDGE"])
+    projection = fresh_legal(["--eula-agpl-only"])
+    assert "Synthetic safety notice en" in output.getvalue()
+    assert projection.decision.mode == "agpl_only"
+    assert projection.safety and projection.licensing
     monkeypatch.setattr(installer, "production_terminal", no_terminal)
-    legal([], state="ESTABLISHED")
-    assert "without established current supplementary EULA acceptance" in capsys.readouterr().err
+    assert fresh_legal([], state="ESTABLISHED") is None
     assert not (etc_base / "eula").exists()
 
 
@@ -233,7 +260,10 @@ installer.preflight(
 """
     master, slave = os.openpty()
     try:
-        os.write(master, b"ACKNOWLEDGE\n" if fresh else b"en\n2\n1\n")
+        os.write(
+            master,
+            b"en\nACKNOWLEDGE\nACKNOWLEDGE\n" if fresh else b"en\nACKNOWLEDGE\nACKNOWLEDGE\n2\n1\n",
+        )
         result = subprocess.run(
             [
                 sys.executable,
@@ -264,9 +294,9 @@ installer.preflight(
             except BlockingIOError:
                 break
         assert b"Synthetic safety notice en" in b"".join(blocks)
-        expected = b"Type ACKNOWLEDGE" if fresh else b"Cancel installation"
+        expected = b"acknowledge licensing information" if fresh else b"Cancel installation"
         assert expected in b"".join(blocks)
-        assert (etc_base / "safety").is_dir() is fresh
+        assert (etc_base / "safety").is_dir()
     finally:
         os.close(slave)
         os.close(master)
@@ -297,7 +327,7 @@ def test_preview_cannot_create_an_evidence_store_as_its_destination(legal, etc_b
     [
         (["de", "3"], "Installation cancelled"),
         (["de", "1", "0"], "EULA cancelled"),
-        (["en", "1", "5"], "EULA declined"),
+        (["en", "1", "4"], "EULA declined"),
     ],
 )
 def test_cancel_or_explicit_decline_stops(legal, etc_base, monkeypatch, choices, reason):
@@ -311,7 +341,7 @@ def test_cancel_or_explicit_decline_stops(legal, etc_base, monkeypatch, choices,
 def test_decline_from_menu_requires_separate_explicit_agpl_choice(
     legal, etc_base, monkeypatch, capsys
 ):
-    terminal(monkeypatch, ["en", "1", "2", "5", "", "2"])
+    terminal(monkeypatch, ["en", "1", "2", "4", "", "2"])
     monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
     legal([])
     assert "without the supplementary EULA selected" in capsys.readouterr().out
@@ -441,12 +471,11 @@ def test_cancel_at_operating_model_and_optional_existing_declaration(legal, etc_
     assert not (etc_base / "eula").exists()
 
     terminal(monkeypatch, ["en", "2", "0"])
+    postponed = legal([], state="ESTABLISHED")
+    assert postponed.operating_model is None and postponed.decision.mode == "agpl_only"
+    tty = terminal(monkeypatch, [])
     assert legal([], state="ESTABLISHED") is None
-    terminal(monkeypatch, ["en", "2", "2"])
-    assert legal([], state="ESTABLISHED").operating_model is eula_status.OperatingModel.HOSTED
-    tty = terminal(monkeypatch, ["en", "2"])
-    assert legal([], state="ESTABLISHED") is None
-    assert installer.OPERATING_MODEL_PROMPTS["en"] not in tty.getvalue()
+    assert not tty.getvalue()
 
 
 @pytest.fixture
@@ -463,10 +492,14 @@ def projection_directory(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def retained_projection(legal, projection_directory, monkeypatch):
-    monkeypatch.setattr(
-        installer, "read_projection", lambda: eula_status.read_projection(projection_directory)
-    )
+def retained_projection(legal, preflight_state, projection_directory, monkeypatch):
+    def read():
+        try:
+            return eula_status.read_projection(projection_directory)
+        except FileNotFoundError:
+            return preflight_state[1][0]
+
+    monkeypatch.setattr(installer, "read_projection", read)
     monkeypatch.setattr(
         installer,
         "publish_projection",
@@ -582,9 +615,7 @@ def test_superseded_scope_stays_retired_without_activation(
         assert not staged.exists()
     assert ("could not stage" in capsys.readouterr().err) == (stage == "failed-write")
     assert current_id() is None
-    assert installer.read_projection() == eula_status.InfrastructureProjection(
-        earlier.operating_model
-    )
+    assert installer.read_projection() == replace(earlier, acceptance=None, decision=None)
     second = store.find_applicable(release_case.legal, ORGANIZATION)
     assert second is not None and second.acceptance_id != first_id
     assert second.acceptance.agreement_set_sha256 == first.acceptance.agreement_set_sha256
@@ -596,7 +627,7 @@ def test_superseded_scope_stays_retired_without_activation(
     monkeypatch.setattr(installer, "production_terminal", no_terminal)
     monkeypatch.setattr(installer, "_ensure_minisign", unexpected)
     assert legal([], state="ESTABLISHED") is None
-    assert legal(["--eula-agpl-only"], state="ESTABLISHED") is None
+    assert legal(["--eula-agpl-only"], state="ESTABLISHED").acceptance is None
     assert current_id() is None
 
 
@@ -717,11 +748,10 @@ def test_confirmed_operator_change_does_not_carry_acceptance_to_agpl_maintenance
     previous = legal(INTERACTIVE)
     installer.publish_projection(previous)
     assert previous.acceptance is not None
-    terminal(monkeypatch, ["en", "1", "Different Synthetic Organization", "YES", "", "5", "2"])
-    assert legal([], state="ESTABLISHED") is None
-    assert installer.read_projection() == eula_status.InfrastructureProjection(
-        previous.operating_model
-    )
+    terminal(monkeypatch, ["en", "1", "Different Synthetic Organization", "YES", "", "4", "2"])
+    result = legal([], state="ESTABLISHED")
+    assert result.acceptance is None and result.decision.mode == "agpl_only"
+    assert installer.read_projection() == replace(previous, acceptance=None, decision=None)
     assert (
         eula_status.infrastructure_status(
             release_case.legal, directory=retained_projection
@@ -745,7 +775,9 @@ def test_ordinary_maintenance_preserves_applicable_scope(
     assert installer.read_projection() == previous
     monkeypatch.setattr(installer, "production_terminal", no_terminal)
     assert legal([], state="ESTABLISHED") is None
-    assert legal(["--eula-agpl-only"], state="ESTABLISHED") is None
+    alternative = legal(["--eula-agpl-only"], state="ESTABLISHED")
+    assert alternative.acceptance == previous.acceptance
+    assert alternative.decision.mode == "agpl_only"
     assert installer.read_projection() == previous
 
 
@@ -796,4 +828,82 @@ def test_failed_retirement_stops_new_acceptance_and_reports_recovery(
     assert installer.read_projection() == previous
     assert store.read_historical(previous.acceptance.acceptance_id)
     assert len(list((etc_base / "eula" / "acceptances").iterdir())) == 1
-    assert legal(["--eula-agpl-only"], state="ESTABLISHED") is None
+    monkeypatch.setattr(installer, "production_terminal", no_terminal)
+    assert legal(["--eula-agpl-only"], state="ESTABLISHED").acceptance == previous.acceptance
+
+
+@pytest.mark.parametrize("change", ["software", "safety", "licensing", "supplementary"])
+def test_declined_identity_triggers_only_the_changed_step(
+    fresh_legal, release_case, monkeypatch, change
+):
+    established = terminal(monkeypatch, ["en", "ACKNOWLEDGE", "ACKNOWLEDGE", "2", "1"])
+    first = fresh_legal([], state="ESTABLISHED")
+    assert first.safety and first.licensing and first.decision.mode == "agpl_only"
+    assert "0. Decide later" in established.getvalue()
+    if change == "software":
+        replies = []
+    elif change == "safety":
+        path = release_case.legal / "SAFETY-NOTICE.en.md"
+        path.write_bytes(path.read_bytes() + b"\nChanged notice\n")
+        replies = ["en", "ACKNOWLEDGE"]
+    elif change == "licensing":
+        path = release_case.legal / "AGPL-ADDITIONAL-TERMS.en.md"
+        path.write_bytes(path.read_bytes() + b"\nChanged terms\n")
+        replies = ["en", "ACKNOWLEDGE"]
+    else:
+        release_case.manifest["agreement_revision"] += 1
+        release_case.save()
+        replies = ["en", "2"]
+    output = terminal(monkeypatch, replies)
+    result = fresh_legal([], state="ESTABLISHED", software=eula_evidence.SoftwareRelease("8" * 40))
+    transcript = output.getvalue()
+    if change == "software":
+        assert result is None and not transcript
+        return
+    assert ("Synthetic safety notice en" in transcript) == (change == "safety")
+    assert ("acknowledge licensing information" in transcript) == (change == "licensing")
+    assert (installer.PROMPTS["en"] in transcript) == (change == "supplementary")
+    assert "Infrastructure operating model" not in transcript
+    assert (result.safety.identity != first.safety.identity) == (change == "safety")
+    assert (result.licensing.identity != first.licensing.identity) == (change == "licensing")
+    assert (result.decision.agreement_identity != first.decision.agreement_identity) == (
+        change == "supplementary"
+    )
+
+
+def test_declining_explicit_supplementary_review_preserves_safety_evidence(
+    fresh_legal, etc_base, monkeypatch
+):
+    monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
+    terminal(monkeypatch, ["en", "ACKNOWLEDGE", "ACKNOWLEDGE", "1", "4"])
+    with pytest.raises(eula.EULAError, match="EULA declined"):
+        fresh_legal(INTERACTIVE)
+    assert len(list((etc_base / "safety").iterdir())) == 1
+    assert not (etc_base / "eula").exists()
+
+
+def test_previous_status_schema_keeps_existing_operating_model_and_no_invented_acknowledgment():
+    legacy = b'{"schema_version":1,"operating_model":"hosted","acceptance":null}'
+    projection = eula_status.decode_projection(legacy)
+    assert projection.operating_model is eula_status.OperatingModel.HOSTED
+    assert projection.safety is None and projection.licensing is None
+    assert projection.decision is None
+    assert eula_status.decode_projection(projection.encode()) == projection
+
+
+def test_legacy_applicable_acceptance_keeps_its_date_without_review_on_update(
+    legal, retained_projection, monkeypatch
+):
+    monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
+    terminal(monkeypatch, manual_lines("en"))
+    previous = legal(INTERACTIVE)
+    installer.publish_projection(replace(previous, decision=None, licensing=None))
+    monkeypatch.setattr(installer, "_ensure_minisign", unexpected)
+    monkeypatch.setattr(installer, "verify_document_set", unexpected)
+    output = terminal(monkeypatch, ["en", "ACKNOWLEDGE"])
+    updated = legal([], state="ESTABLISHED")
+    assert updated.acceptance == previous.acceptance
+    assert updated.decision.mode == "supplementary"
+    assert updated.decision.decided_at == previous.acceptance.accepted_at
+    assert updated.licensing is not None
+    assert installer.PROMPTS["en"] not in output.getvalue()

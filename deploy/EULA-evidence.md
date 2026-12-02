@@ -257,6 +257,18 @@ of an operator's identity.
 
 ## Application-readable infrastructure status
 
+The root-controlled runtime projection records the current infrastructure
+decision even when the path without the EULA was selected. Schema 2 adds the
+decision's trusted agreement-input identity and UTC timestamp, the safety
+revision and exact bilingual hashes with UTC acknowledgment time, and the
+licensing version and exact license and additional-terms hashes with a separate
+UTC acknowledgment time. Schema 1 remains readable. Missing fields remain
+unrecorded. The installer stages the projection under its lock and publishes
+it after release activation. Protected factual safety records survive a
+cancelled or declined supplementary review. The web service reads only the
+projection and its release-local files.
+
+
 The installer stages a minimal informational projection under its deployment
 lock and publishes it after activation, before starting the application socket.
 `/var/lib/fire-backend/legal-status` is root-owned, group `fire_backend`, mode
@@ -270,7 +282,7 @@ the operator confirms a different actual organization, or before new manual
 acceptance evidence is persisted. When reusing a different UUID, preflight
 retires the old scope after verifying the replacement and, for explicit repair,
 before changing the evidence-store reference. Retirement unlinks the affirmative
-file and synchronizes its directory before writing a model-only projection.
+file and synchronizes its directory before writing a non-affirmative projection.
 These steps happen independently of the temporary stage and release activation.
 If staging or deployment then fails, the old UUID cannot provide department
 coverage. A later interactive run can validate and publish the applicable
@@ -280,7 +292,7 @@ If retirement fails or its durability cannot be confirmed, the installer
 reports the previous UUID and stops the supplementary path. If the filesystem
 rejects the unlink or directory sync, the previous projection may remain or
 reappear after a crash. Treat that status as unverified until the protected
-filesystem is repaired and retirement or replacement succeeds. If the model-only
+filesystem is repaired and retirement or replacement succeeds. If the replacement
 write fails after the unlink was synced, the status and operating-model
 declaration may be temporarily unavailable. Explicit selection without the supplementary EULA and unattended
 maintenance remain available and do not publish acceptance from evidence.
@@ -298,8 +310,9 @@ incompatible data cannot establish current acceptance. Nginx and the existing
 application and TLS backup selections remain separate from this path.
 
 The evidence store remains authoritative. The projection reports what the
-installer verified for the actual operator at the time. Explicit maintenance without the supplementary EULA leaves the existing projection intact when there is no confirmed
-change. An explicit operator change retires the earlier scope even if the
+installer verified for the actual operator at the time. Explicit maintenance
+without the supplementary EULA records the choice while preserving prior
+applicable evidence. An explicit operator change retires the earlier scope even if the
 operator later declines and independently chooses to proceed without the supplementary EULA. Historical evidence
 remains available through the protected evidence store. After transfer
 or cloning, review the own-department association explicitly and validate or
@@ -311,5 +324,5 @@ confirmed, the UUID whose represented organization and scope the administrator
 attested. Removing the designation clears that binding without changing the
 filesystem evidence. The system administrator can then explicitly designate the
 correct department. These actions require recent reauthentication and create
-audit events. Guest decisions, departmental acceptance evidence, onboarding and
-warnings are handled by later stages.
+audit events. Guest decisions and acceptance evidence are handled through the
+departmental Legal workflow.

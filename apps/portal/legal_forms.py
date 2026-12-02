@@ -3,6 +3,7 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 from django import forms
+from django.utils.datastructures import MultiValueDict
 
 
 class InitialChoiceForm(forms.Form):
@@ -18,6 +19,43 @@ class InitialChoiceForm(forms.Form):
         ),
         widget=forms.RadioSelect(attrs={"class": "form-check-input"}),
     )
+
+    identity = forms.CharField(widget=forms.HiddenInput, max_length=2048)
+    safety_confirmed = forms.BooleanField(
+        label="I acknowledge that I have taken note of the current operational safety information.",
+        widget=forms.CheckboxInput(attrs={"class": "form-check-input"}),
+    )
+    licensing_confirmed = forms.BooleanField(
+        label="I acknowledge that I have taken note of the current licensing information.",
+        widget=forms.CheckboxInput(attrs={"class": "form-check-input"}),
+    )
+
+    def __init__(
+        self,
+        *args,
+        safety_required: bool,
+        licensing_required: bool,
+        choice_required: bool,
+        **kwargs,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        for field, required in (
+            ("safety_confirmed", safety_required),
+            ("licensing_confirmed", licensing_required),
+            ("action", choice_required),
+        ):
+            if not required:
+                del self.fields[field]
+
+    def clean(self):
+        data = super().clean() or {}
+        for field in ("safety_confirmed", "licensing_confirmed"):
+            if field in data and (
+                self.data.get(field) != "on"
+                or (isinstance(self.data, MultiValueDict) and self.data.getlist(field) != ["on"])
+            ):
+                self.add_error(field, "Explicit acknowledgment is required.")
+        return data
 
 
 class AcceptanceForm(forms.Form):
