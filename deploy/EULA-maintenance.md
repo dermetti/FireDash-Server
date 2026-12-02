@@ -29,8 +29,21 @@ Provenance is retained separately and is not part of that identity.
 Provider signatures authenticate the provider documents. They do not sign the
 assembled agreements or establish the identity or authority of a representative.
 The Python result types are internal interfaces: constructing one manually is
-not cryptographic verification. Production callers must obtain provenance from
-`verify_document_set()`; there is no raw-provider assembly entry point.
+not cryptographic verification. Fresh review obtains provenance from
+`verify_document_set()`. Projection repair verifies the retained evidence
+against trusted release inputs.
+
+## Accepted document projection
+
+On an established installation, normal installer maintenance can restore the
+application-readable accepted document pair from the exact retained bundle
+named by current status. The installer verifies the retained signatures
+against trusted release-local inputs. It keeps the original UUID and date
+and requires no provider download, renewed acceptance or operator identity
+entry. If verification or publication fails, maintenance can continue and
+the accepted document page reports the problem. Use the existing interactive
+evidence recovery workflow when the retained bundle or trusted status needs
+operator attention. See [infrastructure evidence](EULA-evidence.md#application-readable-infrastructure-status).
 
 ## Approved Revision 3 comparison
 

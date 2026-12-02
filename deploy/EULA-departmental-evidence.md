@@ -231,6 +231,13 @@ without accepting a new agreement. Legal status and Overview attention share
 request-local results. Mutations and evidence retrieval independently enforce
 authorization and retained-evidence verification.
 
+A designated department with confirmed infrastructure coverage can open and
+download that exact agreement from the
+[local infrastructure projection](EULA-evidence.md#application-readable-infrastructure-status).
+This works without provider availability. The view requires the exact confirmed
+acceptance UUID. Independent departmental evidence continues to use its
+existing retained documents and access checks.
+
 System administrators can explicitly POST to `/system/legal/preview/` for a
 read-only live verified current agreement. Preview language changes and exact
 downloads are explicit POSTs that verify again. No preview document is stored in

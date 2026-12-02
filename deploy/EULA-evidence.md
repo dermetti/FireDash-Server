@@ -255,6 +255,20 @@ record installation completion, operational approval or independent verification
 of an operator's identity.
 
 
+## Protected factual acknowledgments
+
+Explicit safety and licensing acknowledgments are independent of supplementary
+acceptance, decline and installation completion. Under the installer lock,
+the installer durably writes each factual acknowledgment at the time of the
+operator's confirmation. The root-owned directories `/etc/fire-backend/safety`
+and `/etc/fire-backend/licensing` use mode `0700` and their records use `0600`.
+Licensing records retain the AGPL version, the exact hashes of the license and
+both Section 7 documents, and the original UTC timestamp. The installer
+migrates valid existing licensing dates and identities from trusted status
+without requesting confirmation again. Both Section 7 documents must
+declare the same revision. The revision is display metadata. Changes to
+either document's exact bytes still require acknowledgment.
+
 ## Application-readable infrastructure status
 
 The root-controlled runtime projection records the current infrastructure
@@ -264,9 +278,7 @@ revision and exact bilingual hashes with UTC acknowledgment time, and the
 licensing version and exact license and additional-terms hashes with a separate
 UTC acknowledgment time. Schema 1 remains readable. Missing fields remain
 unrecorded. The installer stages the projection under its lock and publishes
-it after release activation. Protected factual safety records survive a
-cancelled or declined supplementary review. The web service reads only the
-projection and its release-local files.
+it after release activation. The web service reads the application projection and its release-local files.
 
 
 The installer stages a minimal informational projection under its deployment
@@ -308,6 +320,25 @@ displaying status. The checks use no provider traffic. An ordinary software
 commit change leaves matching legal inputs applicable. Missing, malformed or
 incompatible data cannot establish current acceptance. Nginx and the existing
 application and TLS backup selections remain separate from this path.
+
+The same directory can contain `accepted-documents`, a bounded binary file
+with both exact accepted Markdown documents, published together by atomic
+rename. It has the same root owner, group and mode as `infrastructure.json`.
+Readers reject unsafe ancestors, symlinks, extra hardlinks, extended ACLs and
+unexpected ownership or permissions. Its header binds it to the active
+acceptance UUID, acceptance timestamp, agreement and provider revisions and
+trusted manifest and key digests. The canonical agreement-set digest binds
+the hash of each language document. The application checks both document
+hashes and the active status before serving either language.
+
+The installer verifies the specific retained bundle and signatures locally
+before publishing. Unchanged maintenance can backfill or repair this file for
+the acceptance already named by the trusted current projection. This uses the
+existing UUID and original acceptance timestamp, including when there is no
+interactive terminal. Missing, damaged or mismatched documents yield an
+unavailable page with recovery guidance while legal status continues to
+reflect the acceptance. Retirement stops the active endpoint serving the
+old documents. Fresh review still verifies provider inputs online.
 
 The evidence store remains authoritative. The projection reports what the
 installer verified for the actual operator at the time. Explicit maintenance

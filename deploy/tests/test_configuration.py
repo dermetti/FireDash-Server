@@ -582,6 +582,8 @@ if sys.argv[1] == "-I":
         class AcknowledgingTerminal:
             def show(self, text):
                 print(text)
+            def show_document(self, content):
+                self.show(content.decode("utf-8"))
             def ask(self, prompt):
                 if "ACKNOWLEDGE" in prompt:
                     return "ACKNOWLEDGE"

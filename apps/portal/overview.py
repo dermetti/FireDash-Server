@@ -10,7 +10,11 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.authorization.scopes import orphaned_departments
-from apps.organizations.legal import request_infrastructure_status
+from apps.organizations.legal import (
+    _infrastructure_department_status,
+    own_department_association,
+    request_infrastructure_status,
+)
 from apps.organizations.models import Department, Station
 from apps.personnel.models import Person
 from apps.publications.models import DatasetScopeState
@@ -239,6 +243,25 @@ def _legal_attention(request, department: Department | None) -> list[AttentionIt
                     "Run the installer interactively to acknowledge " + " and ".join(missing) + ".",
                 )
             )
+        if infrastructure.applicable_acceptance_id:
+            association = own_department_association()
+            if (
+                association
+                and association.department
+                and _infrastructure_department_status(
+                    association.department, association, infrastructure
+                ).can_confirm_scope
+            ):
+                factual_attention.append(
+                    AttentionItem(
+                        "warning",
+                        1,
+                        "Infrastructure department coverage requires confirmation",
+                        reverse("portal-system-department", args=(association.department_id,)),
+                        "Confirm that the designated department belongs to the operating "
+                        "organization covered by the accepted supplementary agreement.",
+                    )
+                )
     else:
         status = _legal_status_context(request, department)
         state = status.eula_state

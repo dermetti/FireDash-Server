@@ -420,7 +420,7 @@ run_step "$ROOT/deploy/deploy-release.sh" activate
 # Service accounts now exist and the target release is active. This projection
 # is informational, so a publication failure does not delay service recovery.
 if [[ -n $LEGAL_STATUS_STAGE && -f $LEGAL_STATUS_STAGE/status ]]; then
-    legal_python publish-status "$LEGAL_STATUS_STAGE/status" \
+    legal_python publish-status "$LEGAL_STATUS_STAGE/status" "$FIREDASH_ETC" \
         || log_warn "could not publish infrastructure legal status"
 fi
 

@@ -330,6 +330,14 @@ class Terminal:
         self.writer.write(_safe(text, multiline=True).replace("\t", "    ") + "\n")
         self.writer.flush()
 
+    def show_document(self, content: bytes) -> None:
+        text = content.decode("utf-8")
+        _safe(text.replace("\r\n", "\n"), multiline=True)
+        self.writer.write(text)
+        if not text.endswith("\n"):
+            self.writer.write("\n")
+        self.writer.flush()
+
     def ask(self, prompt: str) -> str:
         self.show(prompt)
         line = self.reader.readline(4098)
@@ -381,6 +389,54 @@ def production_terminal() -> Iterator[Terminal]:
         yield Terminal(reader, writer)
 
 
+def section_heading(title: str) -> str:
+    rule = "=" * 60
+    return f"{rule}\n FireDash Server — {title}\n{rule}\n"
+
+
+def invalid_selection(language: str) -> str:
+    return (
+        "Ungültige Eingabe. Bitte wählen Sie eine der angegebenen Optionen."
+        if language == "de"
+        else "Invalid input. Please select one of the listed options."
+    )
+
+
+def menu_prompt(language: str, options: tuple[tuple[str, str], ...], *, note: str = "") -> str:
+    width = max(len(key) for key, _ in options)
+    lines = ["", "-" * 60, ""]
+    for key, label in options:
+        first, *continuation = label.splitlines()
+        lines.append(f"  {key:<{width}}  {first}")
+        lines.extend(" " * (width + 4) + line for line in continuation)
+    if note:
+        lines.extend(("", note))
+    lines.extend(("", "Ihre Auswahl:" if language == "de" else "Your selection:"))
+    return "\n".join(lines)
+
+
+def menu_choice(
+    terminal: Terminal,
+    language: str,
+    options: tuple[tuple[str, str], ...],
+    *,
+    note: str = "",
+    exact: bool = False,
+) -> str:
+    prompt = menu_prompt(language, options, note=note)
+    choices = {key for key, _ in options}
+    while True:
+        try:
+            choice = terminal.ask(prompt)
+            if not exact:
+                choice = choice.strip()
+        except _TerminalInputError:
+            choice = None
+        if choice is not None and choice in choices:
+            return choice
+        terminal.show(invalid_selection(language))
+
+
 # Presentation text only; contractual wording is always extracted from Annex A.
 _TEXT = {
     "warning": (
@@ -395,20 +451,6 @@ _TEXT = {
         "to operational readiness. Independent, documented and regularly tested fallback "
         "solutions are required. Acceptance is voluntary; AGPL rights remain unaffected. "
         "The system clock is not independently trusted time.",
-    ),
-    "menu": (
-        "Die ergänzende Vereinbarung ist freiwillig.\n\n"
-        "1. Deutsche Vertragsfassung vollständig anzeigen\n"
-        "2. Englische Vertragsfassung vollständig anzeigen\n"
-        "3. Zur ausdrücklichen Zustimmung\n"
-        "4. Ergänzende Vereinbarung ablehnen\n"
-        "0. Installation abbrechen\n\nBitte wählen:",
-        "The supplementary agreement is voluntary.\n\n"
-        "1. Display complete German agreement\n"
-        "2. Display complete English agreement\n"
-        "3. Proceed to explicit acceptance\n"
-        "4. Decline supplementary agreement\n"
-        "0. Cancel installation\n\nSelect an option:",
     ),
     "privacy": (
         "§ 14(7–8): Organisation, Name und Funktion werden lokal als Nachweis der erklärten "
@@ -439,12 +481,8 @@ _TEXT = {
         "Position or function within the organization:",
     ),
     "authority": (
-        "Vertretungsbefugnis ausdrücklich bestätigen: JA (sonst zurück)",
-        "Explicitly confirm representation authority: YES (otherwise return)",
-    ),
-    "final": (
-        "AKZEPTIEREN = ausdrücklich zustimmen | K = Angaben korrigieren | Z = zurück",
-        "ACCEPT = explicit acceptance | C = correct identity | B = back",
+        "Vertretungsbefugnis ausdrücklich bestätigen.",
+        "Explicitly confirm representation authority.",
     ),
     "invalid": (
         "Ungültige Eingabe. Keine Zustimmung erfasst.",
@@ -479,7 +517,17 @@ def _identity(terminal: Terminal, language: str) -> tuple[str, str, str] | None:
                 break
             except EULAError:
                 terminal.show(_message("invalid", language))
-    if terminal.ask(_message("authority", language)) != ("JA" if language == "de" else "YES"):
+    german = language == "de"
+    terminal.show(_message("authority", language))
+    choices = (
+        (("JA", "Bestätigen"), ("0", "Zurück"))
+        if german
+        else (
+            ("YES", "Confirm"),
+            ("0", "Back"),
+        )
+    )
+    if menu_choice(terminal, language, choices, exact=True) == "0":
         return None
     return values[0], values[1], values[2]
 
@@ -500,8 +548,7 @@ def _review(
     provider_label = "Anbieterrevision" if german else "Provider revision"
     metadata = "\n".join(
         (
-            title,
-            "",
+            section_heading(title),
             f"Version: {agreements.agreement_version}",
             f"Revision: {agreements.agreement_revision}",
             "Maßgebliche Fassung: Deutsch" if german else "Authoritative language: German",
@@ -512,25 +559,49 @@ def _review(
     )
     terminal.show(metadata)
     terminal.show(_message("warning", language))
+    reviews = (
+        (
+            "Deutsche Vertragsfassung vollständig anzeigen",
+            "Englische Vertragsfassung vollständig anzeigen",
+            "Zur ausdrücklichen Zustimmung",
+            "Ergänzende Vereinbarung ablehnen",
+            "Installation abbrechen",
+        )
+        if german
+        else (
+            "Display complete German agreement",
+            "Display complete English agreement",
+            "Proceed to explicit acceptance",
+            "Decline supplementary agreement",
+            "Cancel installation",
+        )
+    )
+    review_options = tuple(zip(("1", "2", "3", "4", "0"), reviews, strict=True))
+    accept, correct, back = ("AKZEPTIEREN", "K", "Z") if german else ("ACCEPT", "C", "B")
+    final_options = (
+        (correct, "Angaben korrigieren" if german else "Correct identity"),
+        (back, "Zurück zur Vertragsprüfung" if german else "Back to review"),
+        (accept, "Ausdrücklich zustimmen" if german else "Deliberately accept"),
+        ("0", "Installation abbrechen" if german else "Cancel installation"),
+    )
     while True:
         try:
-            choice = terminal.ask(_message("menu", language))
+            choice = menu_choice(terminal, language, review_options, exact=True)
             if choice in ("1", "2"):
-                terminal.show(
-                    _document((agreements.german if choice == "1" else agreements.english).content)
+                terminal.show_document(
+                    (agreements.german if choice == "1" else agreements.english).content
                 )
             elif choice == "3":
                 while True:
                     identity = _identity(terminal, language)
                     if identity is None:
-                        terminal.show(_message("invalid", language))
                         break
                     terminal.show(metadata)
                     for key, value in zip(("organization", "name", "role"), identity, strict=True):
                         terminal.show(_message(key, language) + " " + value)
                     terminal.show(statements[language])
-                    response = terminal.ask(_message("final", language))
-                    if response == ("AKZEPTIEREN" if language == "de" else "ACCEPT"):
+                    response = menu_choice(terminal, language, final_options, exact=True)
+                    if response == accept:
                         accepted_at = _utc_now(clock)
                         require(
                             accepted_at >= started, "System clock moved backwards; check the clock"
@@ -555,22 +626,25 @@ def _review(
                             agreements=agreements,
                         )
                         return AcceptanceOutcome("accepted", record)
-                    if response != ("K" if language == "de" else "C"):
-                        terminal.show(_message("invalid", language))
+                    if response == "0":
+                        return AcceptanceOutcome("cancelled")
+                    if response == back:
                         break
             elif choice == "4":
                 terminal.show(_message("declined", language))
                 return AcceptanceOutcome("declined")
             elif choice == "0":
                 return AcceptanceOutcome("cancelled")
-            else:
-                terminal.show(_message("invalid", language))
         except _TerminalInputError:
-            terminal.show(_message("invalid", language))
+            terminal.show(invalid_selection(language))
 
 
 def select_presentation_language(terminal: Terminal) -> str:
-    prompt = "Sprache / Language: Enter = Deutsch; en = English; de = Deutsch"
+    terminal.show(section_heading("Sprache / Language"))
+    prompt = menu_prompt(
+        "de", (("de", "Deutsch (Enter)"), ("en", "English"), ("0", "Abbrechen / Cancel"))
+    )
+    prompt += " / Your selection:"
     while True:
         try:
             answer = terminal.ask(prompt)
@@ -580,7 +654,9 @@ def select_presentation_language(terminal: Terminal) -> str:
             return "de"
         if answer in ("de", "en"):
             return answer
-        prompt = "Bitte de oder en wählen / Select de or en"
+        if answer == "0":
+            raise EOFError
+        terminal.show(invalid_selection("de") + "\n" + invalid_selection("en"))
 
 
 def run_interactive_acceptance(

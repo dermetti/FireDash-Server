@@ -18,7 +18,6 @@ from deploy.lib.eula import (
     MINISIGN,
     EULAError,
     assemble_agreement_set,
-    read_release_file,
     require,
     verify_document_set,
 )
@@ -27,12 +26,15 @@ from deploy.lib.eula_acceptance import (
     AcceptanceRecord,
     Terminal,
     interrupt_on_termination,
+    invalid_selection,
+    menu_choice,
     production_terminal,
     run_interactive_acceptance,
+    section_heading,
     select_presentation_language,
     validate_identity,
 )
-from deploy.lib.eula_evidence import EvidenceStore, SoftwareRelease, _utc
+from deploy.lib.eula_evidence import EvidenceStore, SoftwareRelease, _utc, _uuid
 from deploy.lib.eula_modes import (
     LegalMode,
     LegalModeRequest,
@@ -49,10 +51,12 @@ from deploy.lib.eula_status import (
     ProjectedAcceptance,
     decode_projection,
     evaluate_projection,
+    publish_accepted_documents,
     publish_projection,
+    read_accepted_documents,
     read_projection,
 )
-from deploy.lib.installer_safety import installer_acknowledgment
+from deploy.lib.installer_safety import installer_acknowledgment, installer_licensing_acknowledgment
 from deploy.lib.safety_notice import (
     LICENSE_DOCUMENTS,
     read_licensing_information,
@@ -62,56 +66,29 @@ from deploy.lib.safety_notice import (
 
 WITHOUT_EULA = "AGPLv3 with applicable Section 7 terms, without the supplementary EULA"
 PREPARE_SAFETY = "--prepare-safety-acknowledgment"
-DOCUMENT_OPTIONS = dict(zip(("L", "D", "E"), LICENSE_DOCUMENTS.values(), strict=True))
+DOCUMENT_OPTIONS = dict(zip(("L", "D", "E"), LICENSE_DOCUMENTS, strict=True))
 DOCUMENT_MENU = {
     "de": (
-        "L = GNU AGPLv3 anzeigen\n"
-        "D = Zusatzbedingungen gemäß Ziffer 7 anzeigen (Deutsch, maßgeblich)\n"
-        "E = Zusatzbedingungen gemäß Ziffer 7 anzeigen (Englisch)\n"
-        "Die Anzeige erfasst keine Zustimmung und führt zurück zum Menü."
+        "GNU AGPLv3 anzeigen",
+        "Zusatzbedingungen gemäß Ziffer 7 anzeigen (Deutsch, maßgeblich)",
+        "Zusatzbedingungen gemäß Ziffer 7 anzeigen (Englisch)",
     ),
     "en": (
-        "L = Display GNU AGPLv3\n"
-        "D = Display Section 7 additional terms (German, authoritative)\n"
-        "E = Display Section 7 additional terms (English)\n"
-        "Displaying a document records no acceptance and returns to this menu."
+        "Display GNU AGPLv3",
+        "Display Section 7 additional terms (German, authoritative)",
+        "Display Section 7 additional terms (English)",
     ),
 }
-
-OPERATING_MODEL_PROMPTS = {
-    "de": (
-        "Betriebsmodell der Infrastruktur\n\n"
-        "Für welche Organisationen stellen Sie diese FireDash-Installation bereit?\n\n"
-        "1. Eigenbetrieb\n   Ausschließlich für die eigene Feuerwehr beziehungsweise Abteilung.\n\n"
-        "2. Hosting\n   Für eine oder mehrere weitere, organisatorisch eigenständige Abteilungen."
-    ),
-    "en": (
-        "Infrastructure operating model\n\n"
-        "For whom do you provide this FireDash installation?\n\n"
-        "1. Self-hosted\n   Exclusively for your own fire department or department.\n\n"
-        "2. Hosting\n   For one or more additional, organizationally separate departments."
-    ),
-}
-
 PROMPTS = {
     "de": (
         "FireDash Server steht stets unter AGPLv3 und den anwendbaren Zusatzbedingungen "
         "gemäß Ziffer 7. Die ergänzende Vereinbarung ist freiwillig. "
-        "Beide Wege bieten dieselbe Funktionalität.\n"
-        "1. AGPLv3 + anwendbare Zusatzbedingungen gemäß Ziffer 7 + ergänzende "
-        "Endnutzervereinbarung (empfohlen; zur Prüfung und ausdrücklichen Zustimmung)\n"
-        "2. AGPLv3 + anwendbare Zusatzbedingungen gemäß Ziffer 7 — ohne ergänzende "
-        "Endnutzervereinbarung\n"
-        "3. Installation abbrechen\n"
+        "Beide Wege bieten dieselbe Funktionalität."
     ),
     "en": (
         "FireDash Server is always licensed under AGPLv3 with applicable Section 7 "
         "additional terms. The supplementary EULA is voluntary. "
-        "Both choices provide identical functionality.\n"
-        "1. AGPLv3 + applicable Section 7 terms + supplementary EULA "
-        "(recommended; proceed to review and deliberate acceptance)\n"
-        "2. AGPLv3 + applicable Section 7 terms — without supplementary EULA\n"
-        "3. Cancel installation\n"
+        "Both choices provide identical functionality."
     ),
 }
 
@@ -137,29 +114,33 @@ def _ensure_minisign() -> None:
     require(os.access(MINISIGN, os.X_OK), "Debian-packaged Minisign is unavailable")
 
 
-def _choice(terminal: Terminal, prompt: str, choices: tuple[str, ...]) -> str:
-    while True:
-        try:
-            choice = terminal.ask(prompt).strip()
-        except EULAError:
-            continue  # Terminal.ask rejects unsafe input without echoing it here.
-        if choice in choices:
-            return choice
+def _cancel(language: str) -> tuple[str, str]:
+    return "0", "Abbrechen" if language == "de" else "Cancel"
+
+
+def _acknowledge(language: str) -> tuple[str, str]:
+    if language == "de":
+        return "BESTÄTIGEN", "Kenntnisnahme bestätigen"
+    return "ACKNOWLEDGE", "Confirm acknowledgment"
 
 
 def _choice_with_documents(
-    terminal: Terminal, legal_dir: Path, language: str, prompt: str, choices: tuple[str, ...]
+    terminal: Terminal,
+    documents: dict[str, bytes],
+    language: str,
+    choices: tuple[tuple[str, str], ...],
 ) -> str:
+    options = tuple(zip(DOCUMENT_OPTIONS, DOCUMENT_MENU[language], strict=True)) + choices
+    note = (
+        "Die Anzeige eines Dokuments erfasst keine Zustimmung."
+        if language == "de"
+        else "Displaying a document records no acceptance."
+    )
     while True:
-        choice = _choice(
-            terminal, prompt + "\n" + DOCUMENT_MENU[language], (*choices, *DOCUMENT_OPTIONS)
-        )
+        choice = menu_choice(terminal, language, options, note=note)
         if choice not in DOCUMENT_OPTIONS:
             return choice
-        path = DOCUMENT_OPTIONS[choice]
-        terminal.show(
-            read_release_file(legal_dir / path, 64 * 1024).decode("utf-8").replace("\r\n", "\n")
-        )
+        terminal.show_document(documents[DOCUMENT_OPTIONS[choice]])
 
 
 def _acknowledge_safety(
@@ -169,65 +150,147 @@ def _acknowledge_safety(
     notices: dict[str, bytes],
     identity: dict[str, str],
 ) -> DocumentAcknowledgment:
-    terminal.show(notices[language].decode().replace("\r\n", "\n"))
+    german = language == "de"
+    terminal.show(
+        section_heading("Sicherheitshinweise" if german else "Operational safety information")
+    )
+    terminal.show_document(notices[language])
+    terminal.show(
+        "\nIch habe die aktuellen Sicherheitshinweise für den Betrieb zur Kenntnis genommen."
+        if german
+        else "\nI have taken note of the current operational safety information."
+    )
+    confirm = _acknowledge(language)
+    options = (
+        ("D", "Deutsch anzeigen (maßgeblich)" if german else "Display German (authoritative)"),
+        ("E", "Englisch anzeigen" if german else "Display English"),
+        confirm,
+        _cancel(language),
+    )
     while True:
-        prompt = (
-            "Ich habe die aktuellen Sicherheitshinweise für den Betrieb zur Kenntnis genommen.\n"
-            "D = Deutsch (maßgeblich), E = Englisch, ACKNOWLEDGE = bestätigen, 0 = abbrechen"
-            if language == "de"
-            else "I acknowledge that I have taken note of the current operational safety notice.\n"
-            "D = German (authoritative), E = English, ACKNOWLEDGE = acknowledge, 0 = cancel"
-        )
-        choice = _choice(terminal, prompt, ("ACKNOWLEDGE", "D", "E", "0"))
+        choice = menu_choice(terminal, language, options)
         if choice == "0":
-            raise EULAError("Installation cancelled before safety acknowledgment")
-        if choice == "ACKNOWLEDGE":
+            raise EULAError(
+                "Installation vor Kenntnisnahme der Sicherheitshinweise abgebrochen"
+                if german
+                else "Installation cancelled before safety acknowledgment"
+            )
+        if choice == confirm[0]:
             break
-        terminal.show(notices["de" if choice == "D" else "en"].decode().replace("\r\n", "\n"))
+        terminal.show_document(notices["de" if choice == "D" else "en"])
     timestamp = installer_acknowledgment(etc, identity, record=True)
     if timestamp is None:
         raise EULAError("Could not save local installer safety acknowledgment")
-    print("firedash: operational safety acknowledgment recorded")
+    terminal.show(
+        "Kenntnisnahme der Sicherheitshinweise gespeichert."
+        if german
+        else "Operational safety acknowledgment recorded."
+    )
     return DocumentAcknowledgment(identity, timestamp)
 
 
 def _acknowledge_licensing(
-    terminal: Terminal, language: str, legal_dir: Path, identity: dict[str, str]
+    etc: Path,
+    terminal: Terminal,
+    language: str,
+    documents: dict[str, bytes],
+    identity: dict[str, str],
+    revision: str,
 ) -> DocumentAcknowledgment:
-    prompt = (
-        "FireDash Server steht unter GNU AGPLv3 mit den anwendbaren Zusatzbedingungen "
-        "gemäß Ziffer 7. Nur die ergänzende Vereinbarung erfordert eine vertragliche Zustimmung.\n"
-        "ACKNOWLEDGE = Lizenzinformationen zur Kenntnis genommen, 0 = abbrechen"
-        if language == "de"
-        else "FireDash Server is licensed under GNU AGPLv3 with applicable Section 7 terms. "
-        "Only the supplementary agreement requires contractual acceptance.\n"
-        "ACKNOWLEDGE = acknowledge licensing information, 0 = cancel"
+    german = language == "de"
+    terminal.show(section_heading("Lizenzinformationen" if german else "Licensing information"))
+    terminal.show(
+        f"FireDash Server steht unter GNU AGPLv3 mit den anwendbaren Zusatzbedingungen "
+        f"gemäß Ziffer 7 (Revision {revision}).\n\n"
+        "Nur die freiwillige ergänzende Vereinbarung erfordert eine vertragliche Zustimmung."
+        if german
+        else f"FireDash Server is licensed under GNU AGPLv3 with applicable Section 7 terms "
+        f"(revision {revision}).\n\nOnly the voluntary supplementary agreement requires "
+        "contractual acceptance."
     )
-    if _choice_with_documents(terminal, legal_dir, language, prompt, ("ACKNOWLEDGE", "0")) == "0":
-        raise EULAError("Installation cancelled before acknowledgment of licensing information")
-    return DocumentAcknowledgment(identity, _utc(datetime.now(UTC)))
+    if (
+        _choice_with_documents(
+            terminal, documents, language, (_acknowledge(language), _cancel(language))
+        )
+        == "0"
+    ):
+        raise EULAError(
+            "Installation vor Kenntnisnahme der Lizenzinformationen abgebrochen"
+            if german
+            else "Installation cancelled before acknowledgment of licensing information"
+        )
+    timestamp = installer_licensing_acknowledgment(etc, identity, record=True)
+    if timestamp is None:
+        raise EULAError("Could not save local installer licensing acknowledgment")
+    terminal.show(
+        "Kenntnisnahme der Lizenzinformationen gespeichert."
+        if german
+        else "Licensing acknowledgment recorded."
+    )
+    return DocumentAcknowledgment(identity, timestamp)
 
 
-def _selection(terminal: Terminal, language: str, legal_dir: Path) -> LegalMode:
-    choice = _choice_with_documents(
-        terminal, legal_dir, language, PROMPTS[language], ("1", "2", "3")
+def _selection(terminal: Terminal, language: str, documents: dict[str, bytes]) -> LegalMode:
+    german = language == "de"
+    terminal.show(
+        section_heading("Ergänzende Vereinbarung" if german else "Supplementary agreement")
     )
-    if choice == "3":
-        raise EULAError("Installation abgebrochen / Installation cancelled")
+    terminal.show(PROMPTS[language])
+    choices = (
+        (
+            "1",
+            "Ergänzende Vereinbarung prüfen (empfohlen)"
+            if german
+            else "Review supplementary agreement (recommended)",
+        ),
+        (
+            "2",
+            "Ohne ergänzende Vereinbarung fortfahren"
+            if german
+            else "Continue without the supplementary agreement",
+        ),
+        _cancel(language),
+    )
+    choice = _choice_with_documents(terminal, documents, language, choices)
+    if choice == "0":
+        raise EULAError("Installation abgebrochen" if german else "Installation cancelled")
     return LegalMode.INTERACTIVE if choice == "1" else LegalMode.AGPL_ONLY
 
 
 def _operating_model(terminal: Terminal, language: str, state: str) -> OperatingModel | None:
-    prompt = OPERATING_MODEL_PROMPTS[language]
-    choices: tuple[str, ...] = ("1", "2")
-    if state == "ESTABLISHED":
-        prompt += "\n0. Später festlegen." if language == "de" else "\n0. Decide later."
-        choices += ("0",)
-    options = ", ".join(choices[:-1]) + (" oder " if language == "de" else " or ") + choices[-1]
-    prompt += f"\n\nBitte wählen Sie {options}:" if language == "de" else f"\n\nSelect {options}:"
-    return {"1": OperatingModel.SELF_HOSTED, "2": OperatingModel.HOSTED}.get(
-        _choice(terminal, prompt, choices)
+    german = language == "de"
+    terminal.show(
+        section_heading(
+            "Betriebsmodell der Infrastruktur" if german else "Infrastructure operating model"
+        )
     )
+    terminal.show(
+        "Für welche Organisationen stellen Sie diese FireDash-Installation bereit?"
+        if german
+        else "For whom do you provide this FireDash installation?"
+    )
+    options: tuple[tuple[str, str], ...] = (
+        (
+            "1",
+            "Eigenbetrieb — ausschließlich für die eigene Feuerwehr oder Abteilung"
+            if german
+            else "Self-hosted — exclusively for your own fire department or department",
+        ),
+        (
+            "2",
+            "Hosting — für weitere, eigenständige Abteilungen"
+            if german
+            else "Hosting — for additional, organizationally separate departments",
+        ),
+    )
+    if state == "ESTABLISHED":
+        options += (("0", "Später festlegen" if german else "Decide later"),)
+    else:
+        options += (_cancel(language),)
+    choice = menu_choice(terminal, language, options)
+    if choice == "0" and state != "ESTABLISHED":
+        raise EULAError("Installation abgebrochen" if german else "Installation cancelled")
+    return {"1": OperatingModel.SELF_HOSTED, "2": OperatingModel.HOSTED}.get(choice)
 
 
 def _reuse(
@@ -239,23 +302,45 @@ def _reuse(
     retire_previous: Callable[[str | None], None],
 ) -> AcceptanceRecord | None:
     german = language == "de"
-    candidate = terminal.ask(
+    terminal.show(
+        section_heading("Bestehende Annahme prüfen" if german else "Check existing acceptance")
+    )
+    organization_prompt = (
         "Zur Wiederverwendung oder Reparatur den exakten Namen der tatsächlichen "
         "Betreiberorganisation eingeben. Enter öffnet die erneute Vertragsprüfung."
         if german
         else "To reuse or repair acceptance, enter the exact legal name of the actual "
         "Operating Organization. Press Enter to review the agreement again."
     )
-    if not candidate.strip():
-        return None
-    organization = validate_identity(candidate)
-    confirmation = terminal.ask(
-        "Betreibt diese Organisation FireDash hier weiterhin tatsächlich? JA zum Bestätigen."
+    while True:
+        try:
+            candidate = terminal.ask(organization_prompt)
+            if not candidate.strip():
+                return None
+            organization = validate_identity(candidate)
+            break
+        except EULAError:
+            terminal.show(invalid_selection(language))
+    terminal.show(
+        "Betreibt diese Organisation FireDash hier weiterhin tatsächlich?"
         if german
-        else "Does this organization still actually operate FireDash here? Type YES to confirm."
+        else "Does this organization still actually operate FireDash here?"
     )
-    if confirmation != ("JA" if german else "YES"):
-        raise EULAError("Actual operating organization was not confirmed")
+    affirmative = "JA" if german else "YES"
+    if (
+        menu_choice(
+            terminal,
+            language,
+            ((affirmative, "Bestätigen" if german else "Confirm"), _cancel(language)),
+            exact=True,
+        )
+        == "0"
+    ):
+        raise EULAError(
+            "Betreiberorganisation wurde nicht bestätigt"
+            if german
+            else "Actual operating organization was not confirmed"
+        )
     if previous_id is not None:
         try:
             earlier = store.read_historical(previous_id)
@@ -264,12 +349,19 @@ def _reuse(
         else:
             if earlier.acceptance.organization_legal_name != organization:
                 retire_previous(None)
-    acceptance_id = terminal.ask(
+    reference_prompt = (
         "Annahme-UUID für gezielte Wiederherstellung eingeben. Enter prüft den aktuellen Verweis."
         if german
         else "Enter an acceptance UUID for explicit recovery, "
         "or press Enter to check the current reference."
-    ).strip()
+    )
+    while True:
+        try:
+            choice = terminal.ask(reference_prompt).strip()
+            acceptance_id = _uuid(choice) if choice else ""
+            break
+        except EULAError:
+            terminal.show(invalid_selection(language))
     _ensure_minisign()
     if acceptance_id:
         # Explicit selection avoids searching other organizations' evidence or
@@ -277,7 +369,9 @@ def _reuse(
         store.repair_current(
             legal_dir, organization, acceptance_id, before_reference_update=retire_previous
         )
-        print(f"firedash: supplementary EULA evidence reconciled ({acceptance_id})")
+        terminal.show(
+            "Annahmenachweis abgeglichen." if german else "Acceptance evidence reconciled."
+        )
         return store.read_historical(acceptance_id).acceptance
     try:
         stored = store.find_applicable(legal_dir, organization)
@@ -289,7 +383,9 @@ def _reuse(
         ) from None
     if stored is not None:
         retire_previous(stored.acceptance_id)
-        print(f"firedash: applicable supplementary EULA evidence verified ({stored.acceptance_id})")
+        terminal.show(
+            "Anwendbare Annahme geprüft." if german else "Applicable acceptance evidence verified."
+        )
         return stored.acceptance
     terminal.show(
         "Für diese Betreiberorganisation und diese Vertragsfassung wurde keine anwendbare "
@@ -309,10 +405,16 @@ def _record_acceptance(
     if record is None:
         raise EULAError("Manual acceptance returned no evidence")
     acceptance_id = record.acceptance_id
+    german = record.presentation_language == "de"
     try:
         result = store.persist(outcome, software)
         if result.bundle_synced and result.reference_updated and result.audit_written:
-            print(f"firedash: supplementary EULA acceptance recorded ({acceptance_id})")
+            message = (
+                "Zustimmung zur ergänzenden Vereinbarung gespeichert"
+                if german
+                else "Supplementary agreement acceptance recorded"
+            )
+            print(f"firedash: {message} ({acceptance_id})")
             return record
     except (OSError, EULAError, KeyboardInterrupt):
         # The publication rename may already have succeeded, even if exiting
@@ -334,7 +436,8 @@ def _record_acceptance(
             f"Could not reconcile EULA evidence or confirm durability ({acceptance_id}). "
             "Check that UUID before collecting another acceptance"
         ) from None
-    print(f"firedash: supplementary EULA evidence reconciled ({acceptance_id})")
+    message = "Annahmenachweis abgeglichen" if german else "Acceptance evidence reconciled"
+    print(f"firedash: {message} ({acceptance_id})")
     return record
 
 
@@ -349,23 +452,48 @@ def _after_nonacceptance(
 ) -> None:
     # Decline from the selection menu permits a new, independent choice.
     # An explicit supplementary request always returns nonacceptance.
+    german = language == "de"
     if outcome.status != "declined" or requested is LegalMode.INTERACTIVE:
+        if german:
+            message = (
+                "Ergänzende Vereinbarung abgelehnt"
+                if outcome.status == "declined"
+                else "Prüfung der ergänzenden Vereinbarung abgebrochen"
+            )
+            raise EULAError(f"{message}. Installation abgebrochen.")
         raise EULAError(f"Supplementary EULA {outcome.status}; installation stopped")
     terminal.show(
-        "Ergänzende Vereinbarung abgelehnt. Ohne ergänzende Vereinbarung fortfahren oder abbrechen."
-        if language == "de"
-        else "Supplementary agreement declined. Choose the option without supplementary EULA "
-        "or cancel (2/3)."
-    )
-    if (
-        _choice(
-            terminal,
-            "2 = AGPLv3 + applicable Section 7 terms without EULA, 3 = Abbrechen / Cancel",
-            ("2", "3"),
+        section_heading(
+            "Ergänzende Vereinbarung abgelehnt" if german else "Supplementary agreement declined"
         )
-        == "3"
-    ):
-        raise EULAError("Installation abgebrochen / Installation cancelled")
+    )
+    options = (
+        (
+            "2",
+            "Ohne ergänzende Vereinbarung fortfahren"
+            if german
+            else "Continue without the supplementary agreement",
+        ),
+        _cancel(language),
+    )
+    if menu_choice(terminal, language, options) == "0":
+        raise EULAError("Installation abgebrochen" if german else "Installation cancelled")
+
+
+def _repair_documents(acceptance: ProjectedAcceptance, etc: Path, legal_dir: Path) -> None:
+    try:
+        read_accepted_documents(acceptance)
+        return
+    except (OSError, EULAError, KeyError):
+        pass
+    try:
+        publish_accepted_documents(acceptance, etc, legal_dir)
+    except (OSError, EULAError, KeyError):
+        print(
+            "firedash warning: accepted agreement documents are unavailable locally. "
+            "Verify the retained acceptance bundle and use the installer recovery workflow.",
+            file=sys.stderr,
+        )
 
 
 def preflight(
@@ -406,17 +534,27 @@ def preflight(
     status_read_failed = False
     if not prepare_safety:
         try:
-            with suppress(FileNotFoundError, EULAError, KeyError):
+            with suppress(FileNotFoundError):
                 previous = read_projection()
-        except OSError:
+        except (OSError, EULAError, KeyError):
             status_read_failed = True
+    if previous.acceptance and evaluate_projection(previous, legal_dir).applicable_acceptance_id:
+        _repair_documents(previous.acceptance, etc, legal_dir)
+    if previous.licensing:
+        try:
+            installer_licensing_acknowledgment(
+                etc, previous.licensing.identity, original=previous.licensing.acknowledged_at
+            )
+        except (EULAError, OSError):
+            # Preserve established recovery even when the factual evidence needs repair.
+            print(
+                "firedash warning: could not migrate installer licensing evidence", file=sys.stderr
+            )
     with ExitStack() as stack:
         try:
             terminal = stack.enter_context(production_terminal())
         except EULAError:
             terminal = None
-        if terminal is None and not fresh and request.mode is LegalMode.UNSPECIFIED:
-            return None
         if terminal is None and not fresh and request.mode is LegalMode.INTERACTIVE:
             raise EULAError(
                 "Supplementary EULA selection requires a controlling terminal (/dev/tty)"
@@ -424,19 +562,31 @@ def preflight(
         if terminal is None and not fresh and status_read_failed:
             return None
         if terminal is None and not fresh:
-            # Explicit alternative is a decision, but maintenance need not inspect missing
-            # factual evidence or mark it current.
-            agreement = supplementary_decision_identity(legal_dir)
-            if (
-                previous.decision
-                and previous.decision.mode == "agpl_only"
-                and previous.decision.agreement_identity == agreement
-            ):
+            # Project already recorded facts only after activation. Unavailable evidence
+            # never prevents unattended maintenance or marks a new identity acknowledged.
+            licensing = previous.licensing
+            try:
+                _, identity, _ = read_licensing_information(legal_dir)
+                acknowledged_at = installer_licensing_acknowledgment(etc, identity)
+                if acknowledged_at:
+                    licensing = DocumentAcknowledgment(identity, acknowledged_at)
+            except (OSError, EULAError, UnicodeError):
+                print(
+                    "firedash warning: current installer licensing evidence could not be verified",
+                    file=sys.stderr,
+                )
+            decision = previous.decision
+            if request.mode is LegalMode.AGPL_ONLY:
+                agreement = supplementary_decision_identity(legal_dir)
+                if not (
+                    decision
+                    and decision.mode == "agpl_only"
+                    and decision.agreement_identity == agreement
+                ):
+                    decision = LegalModeDecision("agpl_only", agreement, _utc(datetime.now(UTC)))
+            if decision == previous.decision and licensing == previous.licensing:
                 return None
-            return replace(
-                previous,
-                decision=LegalModeDecision("agpl_only", agreement, _utc(datetime.now(UTC))),
-            )
+            return replace(previous, licensing=licensing, decision=decision)
         notices, identity = read_safety_notices(legal_dir)
         timestamp = None if prepare_safety else installer_acknowledgment(etc, identity)
         safety = DocumentAcknowledgment(identity, timestamp) if timestamp else None
@@ -456,10 +606,25 @@ def preflight(
             raise EULAError(
                 "Supplementary EULA selection requires a controlling terminal (/dev/tty)"
             )
-        _, licensing_identity = read_licensing_information(legal_dir)
+        try:
+            licensing_documents, licensing_identity, licensing_revision = (
+                read_licensing_information(legal_dir)
+            )
+            licensing_timestamp = installer_licensing_acknowledgment(etc, licensing_identity)
+        except (EULAError, OSError, UnicodeError):
+            if fresh or request.mode is LegalMode.INTERACTIVE:
+                raise
+            print(
+                "firedash warning: current installer licensing evidence could not be verified",
+                file=sys.stderr,
+            )
+            return None
         agreement = supplementary_decision_identity(legal_dir)
-        licensing = previous.licensing
-        licensing_current = licensing is not None and licensing.identity == licensing_identity
+        licensing = (
+            DocumentAcknowledgment(licensing_identity, licensing_timestamp)
+            if licensing_timestamp
+            else None
+        )
         decision = previous.decision
         prior_acceptance = previous.acceptance
         prior_applicable = (
@@ -492,14 +657,17 @@ def preflight(
             return replace(
                 previous,
                 safety=safety,
+                licensing=licensing,
                 decision=LegalModeDecision("agpl_only", agreement, _utc(datetime.now(UTC))),
             )
-        if safety and licensing_current:
+        if safety and licensing:
             if request.mode is LegalMode.UNSPECIFIED and decision_current:
                 return (
                     None
-                    if previous.safety == safety and previous.decision == decision
-                    else replace(previous, safety=safety, decision=decision)
+                    if previous.safety == safety
+                    and previous.licensing == licensing
+                    and previous.decision == decision
+                    else replace(previous, safety=safety, licensing=licensing, decision=decision)
                 )
             if request.mode is LegalMode.AGPL_ONLY and not status_read_failed:
                 if (
@@ -507,17 +675,30 @@ def preflight(
                     and decision.mode == "agpl_only"
                     and decision.agreement_identity == agreement
                 ):
-                    return None if previous.safety == safety else replace(previous, safety=safety)
+                    return (
+                        None
+                        if previous.safety == safety and previous.licensing == licensing
+                        else replace(previous, safety=safety, licensing=licensing)
+                    )
                 return replace(
                     previous,
                     safety=safety,
+                    licensing=licensing,
                     decision=LegalModeDecision("agpl_only", agreement, _utc(datetime.now(UTC))),
                 )
         language = select_presentation_language(terminal)
         if safety is None:
             safety = _acknowledge_safety(etc, terminal, language, notices, identity)
-        if not licensing_current:
-            licensing = _acknowledge_licensing(terminal, language, legal_dir, licensing_identity)
+        if licensing is None:
+            if previous.licensing and previous.licensing.identity != licensing_identity:
+                terminal.show(
+                    "Die Lizenzinformationen haben sich seit der letzten Kenntnisnahme geändert."
+                    if language == "de"
+                    else "The licensing information has changed since the previous acknowledgment."
+                )
+            licensing = _acknowledge_licensing(
+                etc, terminal, language, licensing_documents, licensing_identity, licensing_revision
+            )
         if decision_current and (
             request.mode is LegalMode.UNSPECIFIED
             or (request.mode is LegalMode.AGPL_ONLY and decision and decision.mode == "agpl_only")
@@ -533,7 +714,7 @@ def preflight(
                 else "A new supplementary agreement revision is available."
             )
         mode = (
-            _selection(terminal, language, legal_dir)
+            _selection(terminal, language, licensing_documents)
             if request.mode is LegalMode.UNSPECIFIED
             else request.mode
         )
@@ -594,7 +775,13 @@ def preflight(
             licensing,
             LegalModeDecision("supplementary", agreement, _utc(datetime.now(UTC))),
         )
-    print(f"firedash: {WITHOUT_EULA} selected")
+    if language == "de":
+        print(
+            "firedash: AGPLv3 mit anwendbaren Zusatzbedingungen gemäß Ziffer 7 "
+            "ohne ergänzende Vereinbarung ausgewählt."
+        )
+    else:
+        print(f"firedash: {WITHOUT_EULA} selected")
     return InfrastructureProjection(
         model,
         None if retired else previous.acceptance,
@@ -604,18 +791,24 @@ def preflight(
     )
 
 
-def _publish_staged(staged: Path) -> None:
+def _publish_staged(staged: Path, etc: Path, legal_dir: Path) -> None:
     try:
         with staged.open("rb") as stream:
             projection = decode_projection(stream.read(STATUS_LIMIT + 1))
+        if (
+            projection.acceptance
+            and evaluate_projection(projection, legal_dir).applicable_acceptance_id
+        ):
+            _repair_documents(projection.acceptance, etc, legal_dir)
         publish_projection(projection)
     except (OSError, EULAError, KeyError):
         print("firedash warning: could not publish infrastructure legal status", file=sys.stderr)
 
 
 def main(args: list[str]) -> int:
+    legal_dir = Path(__file__).resolve().parents[2] / "legal"
     if args[0] == "publish-status":
-        _publish_staged(Path(args[1]))
+        _publish_staged(Path(args[1]), Path(args[2]), legal_dir)
         return 0
     state, etc, sha, explicit, ref, staged, *legal_args = args
     try:
@@ -634,7 +827,7 @@ def main(args: list[str]) -> int:
             projection = preflight(
                 request,
                 state,
-                Path(__file__).resolve().parents[2] / "legal",
+                legal_dir,
                 Path(etc),
                 software,
                 prepare_safety=prepare_safety,

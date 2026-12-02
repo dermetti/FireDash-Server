@@ -29,8 +29,9 @@ German is authoritative. Only the supplementary EULA requires express
 contractual acceptance.
 
 The installer shows the complete approved notice in the selected presentation
-language and offers both versions from the notice menu. Explicitly type
-`ACKNOWLEDGE` after taking note of its contents. An operator can prepare the
+language and offers both versions from the notice menu. For safety or licensing
+information, type `BESTÄTIGEN` in German or `ACKNOWLEDGE` in English after
+taking note of the information. An operator can prepare the
 same current notice interactively on the target host before running unattended
 with `--eula-agpl-only`. The 0700 directory `/etc/fire-backend/safety` contains
 root-owned 0600 records identifying the revision, both exact hashes and the UTC
@@ -41,7 +42,11 @@ Interactive installation and updates ask for missing or changed safety or
 licensing information and for a decision on a missing or newly approved and
 effective supplementary identity. The license information menu offers the
 full AGPLv3 and both Section 7 documents before factual acknowledgment.
-Displaying a document returns to the menu. A release-only change with current
+The installer displays the matching revision from both Section 7 documents.
+Displaying a document returns to the menu. The installer immediately saves
+explicit licensing acknowledgment in root-only local evidence. Cancellation,
+decline and deployment or activation failure leave that acknowledgment in place.
+A release-only change with current
 records prompts for nothing. A currently applicable legacy acceptance
 supplies its actual acceptance date and supplementary decision. Missing
 factual records still require acknowledgment. An established installation can update or recover
@@ -92,6 +97,7 @@ must separately confirm that the department belongs to the actual legal
 organization represented in the selected infrastructure acceptance and is in
 scope. Check the UUID against the protected record through an authorized
 operator. A different acceptance UUID requires a new scope confirmation.
+**Overview** links to the designated department when confirmation is due.
 
 An installation declared as self-hosted may add guest departments at any time.
 The declaration and the own-department association are retained. Each guest

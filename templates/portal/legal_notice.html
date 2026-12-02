@@ -2,12 +2,14 @@
 {% extends "portal/legal_base.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
-<nav class="mb-3" aria-label="Breadcrumb"><a href="{{ return_url }}">Return to administration</a></nav>
+<nav class="mb-3" aria-label="Breadcrumb"><a href="{{ return_url }}">{{ return_label|default:"Return to Legal" }}</a></nav>
 <h1 class="h2 mb-1">{{ title }}</h1>
 {% if unavailable %}
-  <p class="alert alert-warning">The exact accepted agreement is unavailable here. Ask the infrastructure operator to verify the retained bundle for acceptance {{ acceptance_id }} and retrieve its EULA.de.md or EULA.en.md.</p>
+  {% if acceptance_id %}<p class="alert alert-warning">The exact accepted agreement is unavailable here. Ask the infrastructure operator to verify the retained bundle for acceptance {{ acceptance_id }} and retrieve its EULA.de.md or EULA.en.md.</p>
+  {% else %}<p class="alert alert-warning">Document unavailable. Restore the trusted release.</p>{% endif %}
 {% else %}
   {% if safety_revision %}<p class="text-body-secondary mb-3">Revision {{ safety_revision }} · German authoritative</p>
+  {% elif licensing_revision %}<p class="text-body-secondary mb-3">Additional terms revision {{ licensing_revision }} · German authoritative</p>
   {% elif markdown %}<p class="text-body-secondary mb-3">German authoritative</p>{% endif %}
   <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap mb-4">
     <div class="d-flex gap-2 flex-wrap" aria-label="Available documents">
@@ -26,5 +28,5 @@
     <pre class="legal-document mb-0" lang="{{ language }}">{{ notice }}</pre>
   </div></section>
 {% endif %}
-<a href="{{ return_url }}">Return to administration</a>
+<a href="{{ return_url }}">{{ return_label|default:"Return to Legal" }}</a>
 {% endblock %}

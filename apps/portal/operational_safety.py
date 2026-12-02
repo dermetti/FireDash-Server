@@ -185,11 +185,16 @@ def acknowledgment_status(request: HttpRequest, scope: SafetyScope) -> dict[str,
     return status.copy()
 
 
-def licensing_identity() -> dict[str, str] | None:
+def licensing_bundle() -> tuple[dict[str, bytes], dict[str, str], str] | None:
     try:
-        return read_licensing_information(settings.BASE_DIR / "legal")[1]
+        return read_licensing_information(settings.BASE_DIR / "legal")
     except (OSError, ValueError):
         return None
+
+
+def licensing_identity() -> dict[str, str] | None:
+    bundle = licensing_bundle()
+    return bundle[1] if bundle else None
 
 
 def infrastructure_acknowledgments(request: HttpRequest) -> dict[str, datetime | str | None]:
@@ -200,6 +205,7 @@ def infrastructure_acknowledgments(request: HttpRequest) -> dict[str, datetime |
         notice = bundle[1] if bundle else None
         safety = projection.safety if projection else None
         licensing = projection.licensing if projection else None
+        license_info = licensing_bundle()
         request.__dict__[key] = {
             "safety_revision": notice["revision"] if notice else None,
             "safety_date": (
@@ -207,9 +213,10 @@ def infrastructure_acknowledgments(request: HttpRequest) -> dict[str, datetime |
                 if safety and safety.identity == notice
                 else None
             ),
+            "licensing_revision": license_info[2] if license_info else None,
             "licensing_date": (
                 datetime.fromisoformat(licensing.acknowledged_at)
-                if licensing and licensing.identity == licensing_identity()
+                if licensing and license_info and licensing.identity == license_info[1]
                 else None
             ),
         }

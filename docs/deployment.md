@@ -65,7 +65,10 @@ the applicable Section 7 additional terms. Choose to review and deliberately
 accept the voluntary supplementary EULA (recommended), or continue under the
 same license and terms without it. Both choices provide identical functionality.
 The installer records factual safety and licensing acknowledgments separately
-from the chosen legal mode and any contractual evidence. Interactive updates
+from the chosen legal mode and any contractual evidence. Type `BESTÄTIGEN` in
+German or `ACKNOWLEDGE` in English for factual acknowledgment. The installer
+saves explicit licensing acknowledgment immediately in protected local state,
+including when a later installation step fails. Interactive updates
 request only missing or changed information and decisions. Updates with
 unchanged inputs and current records proceed without any legal prompts.
 See [installer legal modes](../deploy/EULA-acceptance.md).
@@ -132,6 +135,13 @@ records the explicit path without the EULA and uses the prepared safety
 evidence. The operator can acknowledge licensing information on a later
 interactive run. An explicit supplementary failure, decline or cancellation
 stops that run.
+
+The accepted infrastructure agreement page uses a verified local copy of the
+retained German and English documents. Ordinary maintenance can backfill or
+repair that copy without provider access or a new acceptance. The application
+reads the projection only. See
+[infrastructure evidence](../deploy/EULA-evidence.md#application-readable-infrastructure-status)
+for publication and recovery details.
 
 Applicable existing acceptance can be validated offline for the exact operating
 organization and unchanged legal inputs. A changed revision or incompatible

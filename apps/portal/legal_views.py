@@ -34,9 +34,11 @@ from deploy.lib.eula import (
     EULAError,
     assemble_agreement_set,
     read_release_file,
+    read_release_inputs,
     verify_document_set,
 )
 from deploy.lib.eula_acceptance import annex_a_statement, validate_eligibility
+from deploy.lib.eula_status import read_accepted_documents
 
 
 def _url(department_id: UUID) -> str:
@@ -53,6 +55,18 @@ def _return_url(request: HttpRequest, department: Department) -> str:
     return _url(department.pk)
 
 
+def _department_return(request: HttpRequest, department: Department) -> dict[str, str]:
+    url = _return_url(request, department)
+    return {
+        "return_url": url,
+        "return_label": (
+            "Return to legal onboarding"
+            if url == _initial_url(department.pk)
+            else "Return to Legal"
+        ),
+    }
+
+
 def _documents(agreements: AssembledAgreementSet, language: str) -> dict[str, object]:
     return {
         "agreements": agreements,
@@ -67,7 +81,11 @@ def _download(agreements: AssembledAgreementSet, language: str) -> HttpResponse:
     if language not in ("de", "en"):
         raise Http404
     document = agreements.german if language == "de" else agreements.english
-    response = HttpResponse(document.content, content_type="text/markdown; charset=utf-8")
+    return _markdown_download(document.content, language)
+
+
+def _markdown_download(content: bytes, language: str) -> HttpResponse:
+    response = HttpResponse(content, content_type="text/markdown; charset=utf-8")
     response["Content-Disposition"] = f'attachment; filename="EULA.{language}.md"'
     response["X-Content-Type-Options"] = "nosniff"
     response["Cache-Control"] = "no-store, private, must-revalidate"
@@ -165,6 +183,7 @@ def department_legal(request: HttpRequest, department_id: UUID) -> HttpResponse:
                 "portal-legal-evidence", args=(department_id, status.acceptance_id)
             )
     safety = state.safety.get("safety_acknowledgment")
+    license_info = operational_safety.licensing_bundle()
     return render(
         request,
         "portal/legal_department.html",
@@ -174,6 +193,7 @@ def department_legal(request: HttpRequest, department_id: UUID) -> HttpResponse:
                 status.eula_state, status.version, status.revision, status.accepted_at, accepted_url
             ),
             "coverage": status.is_accepted and status.acceptance_source == "infrastructure",
+            "licensing_revision": license_info[2] if license_info else None,
             "licensing_date": None
             if state.licensing_required
             else state.decision.licensing_acknowledged_at,
@@ -233,8 +253,8 @@ def review(request: HttpRequest, department_id: UUID, review_id: UUID) -> HttpRe
             review_id=review_id,
             expires_at=documents.expires_at,
             form=form,
-            return_url=_return_url(request, department),
             focus_acceptance=request.method == "POST",
+            **_department_return(request, department),
         )
         return render(request, "portal/legal_review.html", context)
     except EULAError as error:
@@ -260,7 +280,7 @@ def review_download(
         return _download(documents.agreements, language)
     except EULAError as error:
         messages.error(request, str(error))
-        return redirect(_url(department_id))
+        return redirect(_return_url(request, _department_or_403(request, department_id)))
 
 
 @never_cache
@@ -288,12 +308,12 @@ def evidence(
             department=department,
             acceptance_id=acceptance_id,
             historical=True,
-            return_url=_url(department_id),
+            **_department_return(request, department),
         )
         return render(request, "portal/legal_review.html", context)
     except EULAError as error:
         messages.error(request, str(error))
-        return redirect(_url(department_id))
+        return redirect(_return_url(request, department))
 
 
 @never_cache
@@ -328,8 +348,6 @@ def _eula_row(
     accepted_at: datetime | None,
     url: str,
 ) -> dict[str, object]:
-    from deploy.lib.eula import read_release_inputs
-
     if not version:
         try:
             manifest = read_release_inputs(settings.BASE_DIR / "legal")[0]
@@ -363,48 +381,51 @@ def accepted_infrastructure(
     department = None
     if department_id is None:
         require_system_admin(request.user)
-        return_url = reverse("portal-system-legal")
+        navigation = {"return_url": reverse("portal-system-legal")}
     else:
         department = _department_or_403(request, department_id)
         status = operational_safety.department_onboarding(request, department).legal_status
         if status.acceptance_source != "infrastructure" or status.acceptance_id != acceptance_id:
             raise Http404
-        return_url = _url(department_id)
+        navigation = _department_return(request, department)
     infrastructure = request_infrastructure_status(request)
     accepted = infrastructure.acceptance
     if infrastructure.applicable_acceptance_id != acceptance_id or accepted is None:
         raise Http404
     language = "en" if request.GET.get("language") == "en" else "de"
     try:
-        agreements = assemble_agreement_set(
-            verify_document_set(settings.BASE_DIR / "legal", request_context=True)
-        )
-        validate_eligibility(agreements, timezone.now())
-        if (
-            agreements.agreement_set_sha256 != accepted.agreement_set_sha256
-            or agreements.provenance.manifest_sha256 != accepted.manifest_sha256
-            or agreements.provenance.public_key_sha256 != accepted.public_key_sha256
-        ):
-            raise EULAError("Verified text differs from the accepted agreement")
-    except EULAError:
+        german, english = read_accepted_documents(accepted)
+        content = english if language == "en" else german
+        document = content.decode("utf-8")
+        manifest = read_release_inputs(settings.BASE_DIR / "legal")[0]
+    except (OSError, ValueError, KeyError):
         return render(
             request,
             "portal/legal_notice.html",
             {
+                **navigation,
                 "title": "Accepted supplementary agreement",
-                "return_url": return_url,
                 "unavailable": True,
                 "acceptance_id": acceptance_id,
             },
             status=503,
         )
     if request.GET.get("download") == "1":
-        return _download(agreements, language)
-    context = _documents(agreements, language)
-    context.update(
-        historical=True, infrastructure_document=True, department=department, return_url=return_url
+        return _markdown_download(content, language)
+    return render(
+        request,
+        "portal/legal_review.html",
+        {
+            **navigation,
+            "agreements": accepted,
+            "effective_date": manifest.effective_date,
+            "english" if language == "en" else "german": document,
+            "language": language,
+            "historical": True,
+            "infrastructure_document": True,
+            "department": department,
+        },
     )
-    return render(request, "portal/legal_review.html", context)
 
 
 @never_cache
@@ -475,42 +496,53 @@ def _local_document(
         if department_id != department.pk:
             department = _department_or_403(request, department_id)
         department_query = f"department={department.pk}"
+    if department is None:
+        navigation = {"return_url": reverse("portal-system-legal")}
+    elif scope.station is None:
+        navigation = _department_return(request, department)
+    elif not operational_safety.acknowledgment_status(request, scope).get("safety_acknowledgment"):
+        navigation = {
+            "return_url": reverse("portal-safety-acknowledgment"),
+            "return_label": "Return to safety acknowledgment",
+        }
+    else:
+        navigation = {"return_url": reverse("dashboard"), "return_label": "Return to Overview"}
+    is_safety = path.name.startswith("SAFETY-NOTICE")
+    context = {
+        **navigation,
+        "language": language,
+        "title": title,
+        "markdown": markdown,
+        "department_query": department_query,
+        "is_safety": is_safety,
+    }
     try:
-        content = read_release_file(path, 64 * 1024)
-        document = content.decode("utf-8")
+        if is_safety:
+            bundle = operational_safety.notice_bundle()
+            if bundle is None:
+                raise EULAError("Invalid safety notice")
+            content = bundle[0][language]
+            context["safety_revision"] = bundle[1]["revision"]
+        elif markdown:
+            license_info = operational_safety.licensing_bundle()
+            if license_info is None:
+                raise EULAError("Invalid Section 7 additional terms")
+            content = license_info[0][language]
+            context["licensing_revision"] = license_info[2]
+        else:
+            content = read_release_file(path, 64 * 1024)
+        context["notice"] = content.decode("utf-8")
     except (EULAError, UnicodeError):
-        return HttpResponse("Document unavailable. Restore the trusted release.", status=503)
+        return render(
+            request, "portal/legal_notice.html", {**context, "unavailable": True}, status=503
+        )
     if request.GET.get("download") == "1":
         media_type = "text/markdown" if markdown else "text/plain"
         response = HttpResponse(content, content_type=f"{media_type}; charset=utf-8")
         response["Content-Disposition"] = f'attachment; filename="{path.name}"'
         response["X-Content-Type-Options"] = "nosniff"
         return response
-    if department is None:
-        return_url = reverse("portal-system-legal")
-    elif scope.station is None:
-        return_url = _return_url(request, department)
-    elif not operational_safety.acknowledgment_status(request, scope).get("safety_acknowledgment"):
-        return_url = reverse("portal-safety-acknowledgment")
-    else:
-        return_url = reverse("dashboard")
-    is_safety = path.name.startswith("SAFETY-NOTICE")
-    return render(
-        request,
-        "portal/legal_notice.html",
-        {
-            "notice": document,
-            "language": language,
-            "title": title,
-            "markdown": markdown,
-            "return_url": return_url,
-            "department_query": department_query,
-            "is_safety": is_safety,
-            "safety_revision": (operational_safety.notice_bundle() or ({}, {}))[1].get("revision")
-            if is_safety
-            else None,
-        },
-    )
+    return render(request, "portal/legal_notice.html", context)
 
 
 @never_cache

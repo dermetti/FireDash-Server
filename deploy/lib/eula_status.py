@@ -7,6 +7,7 @@
 import os
 import re
 import stat
+import struct
 import sys
 import uuid
 from collections.abc import Iterator
@@ -16,19 +17,40 @@ from datetime import UTC, date, datetime
 from enum import StrEnum
 from pathlib import Path
 
-from deploy.lib.eula import VERSION, EULAError, read_release_inputs, require, sha256
+from deploy.lib.eula import (
+    DOCUMENT_LIMIT,
+    TEMPLATE_LIMIT,
+    VERSION,
+    EULAError,
+    agreement_identity_bytes,
+    read_release_inputs,
+    require,
+    sha256,
+)
 from deploy.lib.eula_acceptance import AcceptanceRecord
 from deploy.lib.safety_notice import supplementary_decision_identity
 
 if sys.platform == "linux":
     import grp
 
-    from deploy.lib.eula_evidence import _accepted_at, _decode, _digest, _json, _utc, _uuid
+    from deploy.lib.eula_evidence import (
+        EvidenceStore,
+        _accepted_at,
+        _decode,
+        _digest,
+        _json,
+        _utc,
+        _uuid,
+    )
     from deploy.lib.eula_evidence_fs import _fd, _regular_fd, _write_all
 
 STATUS_DIRECTORY = Path("/var/lib/fire-backend/legal-status")
 STATUS_FILE = "infrastructure.json"
 STATUS_LIMIT = 4096
+DOCUMENTS_FILE = "accepted-documents"
+_ASSEMBLED_LIMIT = TEMPLATE_LIMIT + DOCUMENT_LIMIT
+_DOCUMENTS_HEADER = struct.Struct("!64sI")  # SHA-256 of acceptance identity and German byte length.
+_DOCUMENTS_LIMIT = _DOCUMENTS_HEADER.size + 2 * _ASSEMBLED_LIMIT
 SCHEMA_VERSION = 2
 
 
@@ -214,6 +236,10 @@ def _trusted_ancestor(info: os.stat_result) -> bool:
     return info.st_uid == 0 and not info.st_mode & 0o022
 
 
+def _without_extended_acl(fd: int) -> bool:
+    return {"system.posix_acl_access", "system.posix_acl_default"}.isdisjoint(os.listxattr(fd))
+
+
 @contextmanager
 def _status_directory(directory: Path, *, create: bool = False) -> Iterator[int]:
     uid, gid = _owner()
@@ -243,24 +269,102 @@ def _status_directory(directory: Path, *, create: bool = False) -> Iterator[int]
         fd = stack.enter_context(_fd(directory.name, os.O_RDONLY | os.O_DIRECTORY, parent))
         info = os.fstat(fd)
         require(
-            (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (uid, gid, 0o750),
+            (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (uid, gid, 0o750)
+            and _without_extended_acl(fd),
             "Unsafe infrastructure status directory",
         )
         yield fd
 
 
-def _read_at(parent: int, owner: tuple[int, int]) -> InfrastructureProjection:
-    with _regular_fd(parent, STATUS_FILE, os.O_RDONLY) as fd:
+def _read_projected_file(parent: int, owner: tuple[int, int], name: str, limit: int) -> bytes:
+    with _regular_fd(parent, name, os.O_RDONLY) as fd:
         info = os.fstat(fd)
         require(
             (info.st_uid, info.st_gid) == owner
             and stat.S_IMODE(info.st_mode) == 0o640
             and stat.S_ISREG(info.st_mode)
-            and info.st_nlink == 1,
-            "Unsafe infrastructure status file",
+            and info.st_nlink == 1
+            and _without_extended_acl(fd),
+            "Unsafe infrastructure projection file",
         )
         with os.fdopen(fd, "rb", closefd=False) as stream:
-            return decode_projection(stream.read(STATUS_LIMIT + 1))
+            raw = stream.read(limit + 1)
+        require(len(raw) <= limit, "Oversized infrastructure projection file")
+        return raw
+
+
+def _read_at(parent: int, owner: tuple[int, int]) -> InfrastructureProjection:
+    return decode_projection(_read_projected_file(parent, owner, STATUS_FILE, STATUS_LIMIT))
+
+
+def _acceptance_binding(acceptance: ProjectedAcceptance) -> bytes:
+    fields = asdict(acceptance)
+    del fields["verified_at"]  # Reverification can update this time without changing evidence.
+    return sha256(_json(fields)).encode("ascii")
+
+
+def _check_documents(acceptance: ProjectedAcceptance, german: bytes, english: bytes) -> None:
+    require(
+        0 < len(german) <= _ASSEMBLED_LIMIT and 0 < len(english) <= _ASSEMBLED_LIMIT,
+        "Invalid projected agreement size",
+    )
+    canonical = agreement_identity_bytes(
+        acceptance.agreement_version,
+        acceptance.agreement_revision,
+        acceptance.provider_revision,
+        sha256(german),
+        sha256(english),
+    )
+    require(
+        sha256(canonical) == acceptance.agreement_set_sha256,
+        "Projected agreement document digest mismatch",
+    )
+
+
+def read_accepted_documents(
+    acceptance: ProjectedAcceptance, directory: Path = STATUS_DIRECTORY
+) -> tuple[bytes, bytes]:
+    """Read both exact documents only when bound to the active status snapshot."""
+    require(sys.platform == "linux", "Infrastructure document projection is unavailable")
+    owner = _owner()
+    with _status_directory(directory) as parent:
+        raw = _read_projected_file(parent, owner, DOCUMENTS_FILE, _DOCUMENTS_LIMIT)
+        require(len(raw) > _DOCUMENTS_HEADER.size, "Incomplete projected agreement")
+        binding, german_size = _DOCUMENTS_HEADER.unpack_from(raw)
+        require(binding == _acceptance_binding(acceptance), "Projected agreement identity mismatch")
+        start = _DOCUMENTS_HEADER.size
+        german, english = raw[start : start + german_size], raw[start + german_size :]
+        _check_documents(acceptance, german, english)
+        current = _read_at(parent, owner).acceptance
+        require(current == acceptance, "Infrastructure acceptance status changed")
+        return german, english
+
+
+def publish_accepted_documents(
+    acceptance: ProjectedAcceptance,
+    etc: Path,
+    legal_dir: Path,
+    directory: Path = STATUS_DIRECTORY,
+) -> None:
+    """Verify the exact root-only bundle and publish a coherent pair under the installer lock."""
+    owner = _owner()
+    require(os.geteuid() == owner[0], "Infrastructure document publication requires root")
+    stored = EvidenceStore(etc).verify_historical(acceptance.acceptance_id, legal_dir)
+    binding = _acceptance_binding(acceptance)
+    require(
+        _acceptance_binding(ProjectedAcceptance.from_verified(stored.acceptance)) == binding,
+        "Retained evidence differs from projected acceptance",
+    )
+    agreements = stored.acceptance.agreements
+    german, english = agreements.german.content, agreements.english.content
+    _check_documents(acceptance, german, english)
+    with _status_directory(directory, create=True) as parent:
+        _replace_projected_file(
+            parent,
+            owner,
+            DOCUMENTS_FILE,
+            _DOCUMENTS_HEADER.pack(binding, len(german)) + german + english,
+        )
 
 
 def read_projection(directory: Path = STATUS_DIRECTORY) -> InfrastructureProjection:
@@ -289,18 +393,27 @@ def publish_projection(
         ):
             os.unlink(STATUS_FILE, dir_fd=parent)
             os.fsync(parent)
-        staging = f".infrastructure-{uuid.uuid4()}"
-        with _fd(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, parent) as fd:
-            try:
-                _write_all(fd, raw)
-                os.fchown(fd, uid, gid)
-                os.fchmod(fd, 0o640)
-                os.fsync(fd)
-                os.replace(staging, STATUS_FILE, src_dir_fd=parent, dst_dir_fd=parent)
+        _replace_projected_file(parent, (uid, gid), STATUS_FILE, raw)
+        if projection.acceptance is None:
+            with suppress(FileNotFoundError):
+                os.unlink(DOCUMENTS_FILE, dir_fd=parent)
                 os.fsync(parent)
-            finally:
-                with suppress(FileNotFoundError):
-                    os.unlink(staging, dir_fd=parent)
+
+
+def _replace_projected_file(parent: int, owner: tuple[int, int], name: str, raw: bytes) -> None:
+    staging = f".infrastructure-{uuid.uuid4()}"
+    with _fd(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, parent) as fd:
+        try:
+            _write_all(fd, raw)
+            os.fchown(fd, *owner)
+            os.fchmod(fd, 0o640)
+            require(_without_extended_acl(fd), "Unsafe inherited infrastructure projection ACL")
+            os.fsync(fd)
+            os.replace(staging, name, src_dir_fd=parent, dst_dir_fd=parent)
+            os.fsync(parent)
+        finally:
+            with suppress(FileNotFoundError):
+                os.unlink(staging, dir_fd=parent)
 
 
 def infrastructure_status(

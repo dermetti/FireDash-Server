@@ -266,8 +266,8 @@ def _build_nav_context(request):
                         "url": reverse("portal-system-api-compatibility"),
                     },
                     {"label": "System Settings", "url": reverse("portal-system-settings")},
-                    {"label": "Legal", "url": reverse("portal-system-legal")},
                     {"label": "Audit / System Events", "url": reverse("portal-system-audit")},
+                    {"label": "Legal", "url": reverse("portal-system-legal")},
                 ],
             },
         ]
@@ -306,10 +306,6 @@ def _build_nav_context(request):
                 "label": "Administration",
                 "children": [
                     {
-                        "label": "Legal",
-                        "url": reverse("portal-department-legal", args=(department.id,)),
-                    },
-                    {
                         "label": "Administrator Accounts",
                         "url": reverse("portal-department-manage", args=(department.id,)),
                     },
@@ -320,6 +316,10 @@ def _build_nav_context(request):
                     {
                         "label": "Audit Logs",
                         "url": reverse("portal-department-audit", args=(department.id,)),
+                    },
+                    {
+                        "label": "Legal",
+                        "url": reverse("portal-department-legal", args=(department.id,)),
                     },
                 ],
             },

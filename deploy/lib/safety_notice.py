@@ -16,17 +16,23 @@ def read_safety_notices(legal_dir: Path) -> tuple[dict[str, bytes], dict[str, st
     require(not legal_dir.is_symlink(), "Trusted legal directory must not be a symlink")
     notices = {}
     hashes = {}
-    revisions = set()
     for language in ("de", "en"):
         content = read_release_file(legal_dir / f"SAFETY-NOTICE.{language}.md", 64 * 1024)
-        match = re.search(r"^\*\*Revision:\*\* ([1-9][0-9]{0,17})\r?$", content.decode(), re.M)
-        if not match:
-            raise EULAError("Invalid safety notice revision")
-        revisions.add(match[1])
         notices[language] = content
         hashes[f"sha256_{language}"] = sha256(content).hexdigest()
-    require(len(revisions) == 1, "The German and English safety notice revisions differ")
-    return notices, {"revision": revisions.pop(), **hashes}
+    return notices, {"revision": _shared_revision(notices, "safety notice"), **hashes}
+
+
+def _shared_revision(documents: dict[str, bytes], label: str) -> str:
+    revisions: list[str] = []
+    for language in ("de", "en"):
+        fields = re.findall(r"^\*\*Revision:\*\*([^\n]*)$", documents[language].decode(), re.M)
+        match = re.fullmatch(r" ([1-9][0-9]{0,17})\r?", fields[0]) if len(fields) == 1 else None
+        if not match:
+            raise EULAError(f"Invalid {label} revision")
+        revisions.append(match[1])
+    require(revisions[0] == revisions[1], f"The German and English {label} revisions differ")
+    return revisions[0]
 
 
 def notice_fingerprint(identity: dict[str, str]) -> str:
@@ -40,7 +46,7 @@ LICENSE_DOCUMENTS = {
 }
 
 
-def read_licensing_information(legal_dir: Path) -> tuple[dict[str, bytes], dict[str, str]]:
+def read_licensing_information(legal_dir: Path) -> tuple[dict[str, bytes], dict[str, str], str]:
     require(not legal_dir.is_symlink(), "Trusted legal directory must not be a symlink")
     documents = {
         key: read_release_file(legal_dir / path, 64 * 1024)
@@ -48,10 +54,14 @@ def read_licensing_information(legal_dir: Path) -> tuple[dict[str, bytes], dict[
     }
     for content in documents.values():
         content.decode("utf-8")
-    return documents, {
-        "version": "AGPLv3",
-        **{f"sha256_{key}": sha256(content).hexdigest() for key, content in documents.items()},
-    }
+    return (
+        documents,
+        {
+            "version": "AGPLv3",
+            **{f"sha256_{key}": sha256(content).hexdigest() for key, content in documents.items()},
+        },
+        _shared_revision(documents, "Section 7 additional terms"),
+    )
 
 
 def supplementary_decision_identity(legal_dir: Path) -> str | None:

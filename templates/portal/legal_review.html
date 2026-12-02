@@ -3,9 +3,9 @@
 {% block title %}Complete supplementary agreement{% if department %} · {{ department.name }}{% endif %}{% endblock %}
 {% block content %}
 {% if focus_acceptance %}<div data-focus-acceptance hidden></div>{% endif %}
-<nav class="mb-3" aria-label="Breadcrumb"><a href="{{ return_url }}">Return to Legal</a></nav>
+<nav class="mb-3" aria-label="Breadcrumb"><a href="{{ return_url }}">{{ return_label|default:"Return to Legal" }}</a></nav>
 <h1 class="h2 mb-1">{% if preview %}Review supplementary agreement{% elif historical %}Accepted supplementary agreement{% else %}Review supplementary agreement{% endif %}</h1>
-<p class="text-body-secondary mb-3">Version {{ agreements.agreement_version }} · Revision {{ agreements.agreement_revision }} · Provider revision {{ agreements.provider_revision }} · Effective {{ agreements.effective_date }} · German authoritative</p>
+<p class="text-body-secondary mb-3">Version {{ agreements.agreement_version }} · Revision {{ agreements.agreement_revision }} · Provider revision {{ agreements.provider_revision }} · Effective {% if infrastructure_document %}{{ effective_date }}{% else %}{{ agreements.effective_date }}{% endif %} · German authoritative</p>
 {% if not historical %}
   <p class="legal-digest small">Agreement-set SHA-256 {{ agreements.agreement_set_sha256 }}</p>
   <p class="small">This review expires at {{ expires_at }}. Supplementary acceptance is voluntary.</p>
@@ -57,5 +57,5 @@
 
 </div></section>
 {% endif %}
-<a href="{{ return_url }}">Return to Legal</a>
+<a href="{{ return_url }}">{{ return_label|default:"Return to Legal" }}</a>
 {% endblock %}

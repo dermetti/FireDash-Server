@@ -4,6 +4,7 @@
 
 """Final integration regressions; synthetic identities and mocked signatures only."""
 
+import sys
 from html import escape
 
 import pytest
@@ -22,7 +23,13 @@ from apps.portal.tests.test_legal_ui import browser as _browser
 from apps.portal.tests.test_legal_ui import case as _case
 from apps.portal.tests.test_legal_ui import consent, onboarding_data, start
 from apps.portal.tests.test_legal_ui import provider_release as _provider_release
+from deploy.tests.test_eula_evidence import etc_base as _etc_base
+from deploy.tests.test_eula_evidence import store as _store
+from deploy.tests.test_eula_installer import projection_directory as _projection_directory
 
+etc_base = _etc_base
+store = _store
+projection_directory = _projection_directory
 browser = _browser
 case = _case
 provider_release = _provider_release
@@ -260,42 +267,119 @@ def test_new_department_administrator_acknowledges_safety_without_reaccepting(br
     assert DepartmentAcceptance.objects.get() == earlier
 
 
-def test_system_accepted_document_fails_closed_when_verified_text_differs(
-    browser, case, monkeypatch
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux protected projection support")
+def test_accepted_infrastructure_documents_are_local_scoped_and_exact(
+    browser, case, monkeypatch, projection_directory, store, etc_base
 ):
-    from dataclasses import replace
+    from functools import partial
 
+    from apps.accounts.models import User
+    from apps.authorization.models import DepartmentMembership
     from apps.organizations import legal
+    from apps.organizations.models import Department
     from apps.portal import legal_views
     from apps.portal.tests.test_legal_ui import infrastructure_fixture
+    from deploy.lib import eula, eula_evidence, eula_status
+    from deploy.tests.test_eula_acceptance import affirmative, dialogue
 
-    infrastructure, _ = infrastructure_fixture(case)
+    _, association = infrastructure_fixture(case)
     agreements = services.get_review(
         request=case.request,
         department_id=case.department.pk,
         review_id=services.start_review(request=case.request, department_id=case.department.pk),
     ).agreements
-    assert infrastructure.acceptance is not None
-    accepted = replace(
-        infrastructure.acceptance,
-        agreement_set_sha256=agreements.agreement_set_sha256,
-        manifest_sha256=agreements.provenance.manifest_sha256,
-        public_key_sha256=agreements.provenance.public_key_sha256,
+    outcome, _ = dialogue(agreements, affirmative())
+    store.persist(outcome, eula_evidence.SoftwareRelease("1" * 40))
+    assert outcome.acceptance is not None
+    acceptance = eula_status.ProjectedAcceptance.from_verified(outcome.acceptance)
+    projection = eula_status.InfrastructureProjection(
+        eula_status.OperatingModel.SELF_HOSTED, acceptance
     )
-    status = replace(infrastructure, acceptance=accepted)
-    monkeypatch.setattr(legal, "current_infrastructure_status", lambda: status)
-    monkeypatch.setattr(legal_views, "verify_document_set", services.verify_document_set)
-    SystemRole.objects.create(user=case.actor)
+    eula_status.publish_accepted_documents(
+        acceptance, etc_base, case.release.legal, projection_directory
+    )
+    eula_status.publish_projection(projection, projection_directory)
+    monkeypatch.setattr(
+        legal,
+        "current_infrastructure_status",
+        lambda: eula_status.infrastructure_status(
+            case.release.legal, directory=projection_directory
+        ),
+    )
+    monkeypatch.setattr(
+        legal_views,
+        "read_accepted_documents",
+        partial(eula_status.read_accepted_documents, directory=projection_directory),
+    )
+
+    def offline(*args, **kwargs):
+        pytest.fail("Accepted document endpoint attempted provider or signature access")
+
+    monkeypatch.setattr(legal_views, "verify_document_set", offline)
+    monkeypatch.setattr(eula, "CurlTransport", offline)
+    monkeypatch.setattr(eula, "_run", offline)
+    operator = User.objects.create_user(email="operator@example.test", display_name="Operator")
+    SystemRole.objects.create(user=operator)
+    browser.force_login(operator)
+    url = reverse("portal-system-accepted-agreement", args=(acceptance.acceptance_id,))
+    system_legal = reverse("portal-system-legal")
+    for language, key, exact in (
+        ("de", "german", agreements.german.content),
+        ("en", "english", agreements.english.content),
+    ):
+        page = browser.get(url, {"language": language})
+        assert page.status_code == 200 and page.context["return_url"] == system_legal
+        assert page.context[key].encode() == exact
+        assert "no-store" in page["Cache-Control"]
+        download = browser.get(url, {"language": language, "download": "1"})
+        assert download.content == exact
+        assert download["Content-Type"] == "text/markdown; charset=utf-8"
+        assert download["Content-Disposition"] == f'attachment; filename="EULA.{language}.md"'
+        assert "no-store" in download["Cache-Control"]
+
+    department_url = reverse(
+        "portal-department-accepted-infrastructure",
+        args=(case.department.pk, acceptance.acceptance_id),
+    )
     browser.force_login(case.actor)
-    url = reverse("portal-system-accepted-agreement", args=(accepted.acceptance_id,))
+    assert browser.get(department_url).status_code == 404
+    association.confirmed_acceptance_id = acceptance.acceptance_id
+    association.save()
+    assert browser.get(department_url).status_code == 200
     assert (
-        browser.get(url, {"language": "en", "download": "1"}).content == agreements.english.content
+        browser.get(department_url, {"language": "en", "download": "1"}).content
+        == agreements.english.content
     )
-    status = replace(infrastructure, acceptance=replace(accepted, agreement_set_sha256="0" * 64))
-    response = browser.get(url, {"download": "1"})
-    assert response.status_code == 503
-    assert agreements.german.content not in response.content
-    assert b"exact accepted agreement is unavailable" in response.content
+
+    guest = User.objects.create_user(email="guest@example.test", display_name="Guest")
+    guest_department = Department.objects.create(name="Guest", short_code="G", created_by=operator)
+    DepartmentMembership.objects.create(
+        user=guest, department=guest_department, created_by=operator
+    )
+    browser.force_login(guest)
+    assert browser.get(department_url).status_code == 403
+    assert (
+        browser.get(
+            reverse(
+                "portal-department-accepted-infrastructure",
+                args=(guest_department.pk, acceptance.acceptance_id),
+            )
+        ).status_code
+        == 404
+    )
+
+    browser.force_login(operator)
+    path = projection_directory / eula_status.DOCUMENTS_FILE
+    path.write_bytes(path.read_bytes()[:-1] + b"X")
+    unavailable = browser.get(url, {"download": "1"})
+    assert unavailable.status_code == 503
+    assert unavailable.context["return_url"] == system_legal
+    assert agreements.german.content not in unavailable.content
+    assert b"exact accepted agreement is unavailable" in unavailable.content
+    eula_status.publish_projection(
+        eula_status.InfrastructureProjection(projection.operating_model), projection_directory
+    )
+    assert browser.get(url).status_code == 404
 
 
 @pytest.mark.safety_onboarding
@@ -328,7 +412,9 @@ def test_system_legal_attention_clears_after_acceptance(browser, case, monkeypat
     from apps.portal.tests.test_legal_ui import infrastructure_fixture
     from deploy.lib.eula_status import InfrastructureState
 
-    accepted, _ = infrastructure_fixture(case)
+    accepted, association = infrastructure_fixture(case)
+    association.confirmed_acceptance_id = accepted.applicable_acceptance_id
+    association.save()
     status = replace(accepted, state=InfrastructureState.NOT_ACCEPTED, acceptance=None)
     monkeypatch.setattr(legal, "current_infrastructure_status", lambda: status)
     SystemRole.objects.create(user=case.actor)
@@ -393,3 +479,110 @@ def test_legal_overview_uses_one_current_metadata_lookup_and_no_history(browser,
     assert b"View accepted agreement" in page.content
     assert b"Acceptance history" not in page.content
     assert b"Review agreement" not in page.content
+
+
+@pytest.mark.parametrize("role", ["system", "department"])
+def test_local_documents_return_to_scoped_legal_and_show_section_7_revision(browser, case, role):
+    if role == "system":
+        SystemRole.objects.create(user=case.actor)
+        browser.force_login(case.actor)
+        destination = reverse("portal-system-legal")
+        scope = {}
+    else:
+        destination = reverse("portal-department-legal", args=(case.department.pk,))
+        scope = {"department": case.department.pk}
+    assert browser.get(destination).context["licensing_revision"] == "1"
+    for route, keys in (
+        ("portal-legal-safety", ("de", "en")),
+        ("portal-license-document", ("agpl", "de", "en")),
+    ):
+        for key in keys:
+            document = browser.get(reverse(route, args=(key,)), scope)
+            assert document.context["return_url"] == destination
+            if route == "portal-license-document" and key in ("de", "en"):
+                assert document.context["licensing_revision"] == "1"
+            assert document.content.count(b"Return to Legal") == 2
+
+
+@pytest.mark.safety_onboarding
+def test_document_return_keeps_pending_legal_onboarding(browser, case):
+    start_url = initial(case)
+    for route, key in (("portal-legal-safety", "en"), ("portal-license-document", "de")):
+        document = browser.get(reverse(route, args=(key,)), {"department": case.department.pk})
+        assert document.context["return_url"] == start_url
+        assert document.context["return_label"] == "Return to legal onboarding"
+        assert browser.get(document.context["return_url"]).context["form"]
+    assert browser.get(reverse("dashboard"))["Location"] == start_url
+    assert not DepartmentLegalDecision.objects.exists()
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [b"**Revision:** 2", b"**Revision:** invalid", b"**Revision:** 1\n**Revision:** invalid"],
+)
+def test_invalid_bilingual_terms_revision_is_unavailable_without_changing_acknowledgment(
+    browser, case, replacement
+):
+    from apps.portal import operational_safety
+
+    legal_url = reverse("portal-department-legal", args=(case.department.pk,))
+    original_status = browser.get(legal_url)
+    assert original_status.context["licensing_date"]
+    decision = DepartmentLegalDecision.objects.get(department=case.department)
+    file = case.release.legal / "AGPL-ADDITIONAL-TERMS.en.md"
+    original = file.read_bytes()
+    file.write_bytes(original.replace(b"**Revision:** 1", replacement))
+    assert operational_safety.licensing_bundle() is None
+    unavailable = browser.get(reverse("portal-license-document", args=("de",)))
+    assert unavailable.status_code == 503
+    assert unavailable.context["return_url"] == initial(case)
+    file.write_bytes(original)
+    assert (
+        browser.get(legal_url).context["licensing_date"]
+        == original_status.context["licensing_date"]
+    )
+    decision.refresh_from_db()
+    assert decision.licensing_acknowledged_at == original_status.context["licensing_date"]
+
+
+def test_infrastructure_scope_attention_counts_once_and_follows_confirmation(
+    browser, case, monkeypatch
+):
+    from uuid import uuid4
+
+    from apps.organizations import legal
+    from apps.portal.overview import attention_total
+    from apps.portal.tests.test_legal_ui import infrastructure_fixture
+
+    infrastructure, association = infrastructure_fixture(case)
+    monkeypatch.setattr(legal, "current_infrastructure_status", lambda: infrastructure)
+    SystemRole.objects.create(user=case.actor)
+    browser.force_login(case.actor)
+
+    def verify(expected):
+        page = browser.get(reverse("dashboard"))
+        items = page.context["nav_attention"]
+        coverage = [
+            item
+            for item in items
+            if item.text == "Infrastructure department coverage requires confirmation"
+        ]
+        assert page.context["attention"] == items
+        assert page.context["nav_attention_total"] == attention_total(items)
+        assert len(coverage) == expected
+        if coverage:
+            assert coverage[0].count == 1
+            assert coverage[0].url == reverse(
+                "portal-system-department", args=(case.department.pk,)
+            )
+        assert not any(item.text == "Supplementary EULA not accepted" for item in items)
+
+    verify(1)
+    association.confirmed_acceptance_id = infrastructure.applicable_acceptance_id
+    association.save()
+    verify(0)
+    association.confirmed_acceptance_id = uuid4()
+    association.save()
+    verify(1)
+    association.delete()
+    verify(0)

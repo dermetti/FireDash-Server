@@ -376,6 +376,12 @@ def test_legal_navigation_and_reminders_only_for_appropriate_administrators(brow
         for item in section.get("children", [])
         if item["label"] == "Legal"
     ]
+    if role != "station":
+        group_label = "System Administration" if role == "system" else "Administration"
+        group = next(
+            section for section in page.context["nav_sections"] if section["label"] == group_label
+        )
+        assert group["children"][-1] == legal_links[0]
     assert bool(legal_links) is (role != "station")
     assert any("Supplementary" in item.text for item in page.context["nav_attention"]) is (
         role != "station"

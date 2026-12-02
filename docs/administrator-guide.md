@@ -22,7 +22,9 @@ and submit the action deliberately again.
 The installer records infrastructure safety and licensing information. System
 administrators can check the installation's status and review the complete
 supplementary agreement from **Legal**. The operator can accept later through
-the [interactive installer](../deploy/EULA-acceptance.md).
+the [interactive installer](../deploy/EULA-acceptance.md). **Legal** is the
+last entry in both administration navigation groups. System and department
+Legal pages show the AGPL version and the released Section 7 revision.
 
 The web onboarding form asks department administrators to take note of the
 current operational safety notice personally and to acknowledge licensing
@@ -34,6 +36,10 @@ agreement or explicitly continue without accepting it. That decision remains
 current for the revision. The **Legal** page offers later review and acceptance
 and links to complete documents and exact downloads. **Overview** and the
 header attention count indicate missing or outdated supplementary acceptance.
+System administrators also see an attention item linking to the designated
+department when its infrastructure coverage needs confirmation. Accepted
+infrastructure agreements open and download from verified local evidence.
+Fresh supplementary agreement review requires provider access.
 
 Station administrators acknowledge the notice within their own station scope.
 They can open the notices from Overview and have no authority to make a

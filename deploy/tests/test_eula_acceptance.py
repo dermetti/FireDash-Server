@@ -170,7 +170,8 @@ def test_ambiguous_final_never_accepts(agreements, response):
 def test_authority_is_separate_and_explicit(agreements, authority):
     lines = affirmative()
     lines[-2] = authority
-    outcome, _ = dialogue(agreements, lines + ["4"])
+    outcome, text = dialogue(agreements, lines + ["0", "4"])
+    assert a.invalid_selection("de") in text
     assert outcome == a.AcceptanceOutcome("declined")
 
 
@@ -511,8 +512,8 @@ def test_review_decline_does_not_export_or_display_provider_separately(agreement
     outcome, text = dialogue(agreements, ["en", "4"])
     assert outcome == a.AcceptanceOutcome("declined")
     assert "Synthetic Confidential Provider" not in text
-    assert "3. Proceed to explicit acceptance" in text
-    assert "4. Decline supplementary agreement" in text
+    assert "Proceed to explicit acceptance" in text
+    assert "Decline supplementary agreement" in text
     assert "destination directory" not in text
 
 
