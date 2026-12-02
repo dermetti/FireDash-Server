@@ -72,7 +72,112 @@ The public `GET /health/live` returns HTTP 200 with `{"status":"ok"}` when
 Django responds. It is independent of PostgreSQL. The public
 `GET /health/ready` checks PostgreSQL/PostGIS and returns the same HTTP 200
 response on success or HTTP 503 with `{"status":"unavailable"}` on a database
-error. Neither endpoint runs the local application checks.
+error. These two public probes are separate from the application checks.
+The authenticated `GET /health/application` reports the shared application
+health result over HTTPS.
+
+### Application Health API
+
+In **System Settings → Monitoring API**, generate a token to enable the API.
+Recent MFA reauthentication is required. After reauthentication, return to
+System Settings and deliberately submit the action again. Copy the full token
+from the one-time result, then select **Done**. If the result was lost, renew
+the token to obtain a replacement. Renewal invalidates the old token for
+subsequent authentication attempts. Revocation disables the API. An already
+admitted request may finish after renewal or revocation.
+
+Send the credential only in `Authorization: Bearer <monitoring-token>`. The
+token is 47 ASCII characters: `fdm_` followed by 43 unpadded URL-safe Base64
+characters generated from 32 random bytes. The API accepts no query parameters.
+Store the token as a secret in the polling service and keep it out of command
+histories, URLs, tickets and screenshots. Authentication uses installation-local
+state even when PostgreSQL is unavailable. Browser sessions have no authority
+for this API.
+
+| HTTP | Result |
+| --- | --- |
+| 200 | Shared result with `ok` or `degraded` |
+| 503 | Shared result with `critical` or `unknown`, or a generic unavailable error if evaluation could not return a result |
+| 401 | Enabled API, missing or rejected credential or query parameters |
+| 404 | API disabled or credential state fails closed |
+| 405 | Unsupported method |
+| 429 | Rate or concurrency limit reached |
+
+Responses from the application are JSON with `Cache-Control: no-store`.
+Within Django, the method is checked first, then credential availability, then
+the query string and Bearer credential. The proxy may reject before Django.
+The HTTP result has the same schema and metrics described below, with
+`checks.liveness` set to `ok`. A confirmed PostgreSQL outage has
+`status: "critical"`, `checks.database: "critical"`, and the issue
+`database_unavailable`, with dependent counts set to `null`.
+
+#### External monitoring
+
+An HTTPS monitor such as Uptime Kuma can use these settings.
+
+| Setting | Recommended value |
+| --- | --- |
+| URL | `https://<firedash-host>/health/application` |
+| Method | GET |
+| Authorization | Bearer monitoring token |
+| Interval | 120–300 seconds |
+| HTTP timeout | 10 seconds |
+| TLS certificate verification | Enabled |
+
+A status-only monitor sees both `ok` and `degraded` as HTTP 200. To detect
+degraded components, use a JSON-aware rule against `status` or a component
+such as `checks.publication_build`. Both `critical` and `unknown` return
+503. A JSON-aware monitor may record non-2xx as a failure before running its
+JSON assertions. Consider confirming two consecutive failures before alarming.
+At five-minute intervals, this can take up to about ten minutes plus request
+time.
+
+Nginx permits 6 requests per minute per socket-peer IP and 12 per minute
+globally, each with a burst of 2 additional requests and immediate rejection
+of excess requests. The global proxy concurrency limit is one, with a second
+nonblocking process-shared guard for authenticated evaluations. The guard
+continues to cover work after a proxy timeout or client disconnect. Nginx
+uses a 2-second connect, 5-second send and 9-second upstream read timeout
+for this route. The read timeout applies between upstream reads and does
+not cancel an evaluation. Runtime or transport failures can prevent a
+structured result.
+
+These controls protect the two synchronous application workers from concurrent
+monitoring evaluations. A stolen token is subject to the same limits. Global
+saturation can reject legitimate polls. Volumetric attacks require mitigation
+at the hosting provider or network boundary.
+
+#### Credential recovery and restore
+
+The `fire_backend` runtime owns `/var/lib/fire-backend/monitoring` (0700).
+`token.json` and the lock files are 0600. The state file contains schema
+version, a SHA-256 digest, a UTC state timestamp and a random non-secret
+generation. Revocation retains the generation marker with a null digest to
+prevent stale forms from restoring access. Each authentication reads the
+current state. Updates and restarts preserve it.
+
+If System Settings reports unavailable credential state, a host operator
+should isolate ingress, stop the web service before touching monitoring
+state or locks, and inspect ownership and file types without displaying the
+contents. Repair trusted directory provisioning or quarantine unsafe state
+outside the served and backed-up trees using protected storage. Treat unsafe
+credential state as revoked and generate a new token once the directory is
+private and available. Never repair state by inserting a known digest or by
+copying a historical token file.
+
+A committed administrative audit attempt is required before changing the
+file. A separate event records the outcome. A failed write before replacement
+leaves the previous credential in effect. If replacement is visible but
+directory sync or outcome auditing fails, System Settings reports the
+uncertainty. The new state is already in effect and the old credential is
+never restored automatically. After a response-rendering failure, review
+the state and renew the active credential to obtain a new one-time result.
+
+Application backups exclude the monitoring directory. A replacement host
+requires deliberate provisioning. A database-only restore leaves local
+credential state in place. If a manual host snapshot includes monitoring
+state, keep ingress isolated until the restored credential is revoked and a
+new one is provisioned. Use synthetic credentials in isolated restore tests.
 
 ### Local application health
 
@@ -110,7 +215,7 @@ the database probe also leaves dependent checks unknown.
 
 | Check | Metric | Rule |
 | --- | --- | --- |
-| `liveness` | — | The local command records `not_checked`. |
+| `liveness` | — | The local command records `not_checked`; authenticated HTTP evaluation records `ok`. |
 | `database` | — | The shared PostgreSQL/PostGIS probe tests `postgis_version()`. |
 | `publication_build` | `publication_jobs_stalled` | Counts running jobs with a heartbeat strictly older than `PUBLICATION_JOB_HEARTBEAT_TIMEOUT_SECONDS` (default 300), or with no heartbeat and a start strictly older than that threshold. |
 | `publication_build` | `recent_publication_failures` | Counts failed jobs using `completed_at`. |
@@ -168,6 +273,11 @@ bound is needed. A process stopped externally can exit without a JSON result.
 Query count is independent of row count. The current schema has no dedicated
 completion-time or mail-state/window indexes for these checks, so the cost
 of scanning qualifying history can increase as tables grow.
+
+The application performs no periodic polling, keeps no monitoring history
+and performs no automatic repair. Coverage excludes active email delivery
+verification, delivery-worker heartbeats, end-to-end tablet synchronization
+and operating-system, storage, backup, TLS and CrowdSec monitoring.
 
 A healthy monitoring status does not establish complete operational
 functionality, correctness, data freshness or suitability for emergency use.

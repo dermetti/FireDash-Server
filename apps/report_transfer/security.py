@@ -16,9 +16,15 @@ from django.core.checks import Error, register
 from django.http import HttpRequest, HttpResponse, QueryDict
 from django.urls import ResolverMatch
 
+from apps.health.tokens import APPLICATION_PATH
+
 TOKEN_PATH = re.compile(r"/reports/access/[^/\s?\"'<>]+")
 SETUP_PATH = re.compile(r"/accounts/setup[^\s\"'<>]*", re.IGNORECASE)
+MONITORING_PATH = re.compile(r"/health/application[^\s\"'<>]*")
+MONITORING_TOKEN = re.compile(r"fdm_[A-Za-z0-9_-]+")
+MONITORING_DIGEST = re.compile(r"\b[0-9a-f]{64}\b")
 request_credentials: ContextVar[tuple[str, ...]] = ContextVar("request_credentials", default=())
+monitoring_diagnostics: ContextVar[bool] = ContextVar("monitoring_diagnostics", default=False)
 
 
 def _decoded_diagnostic(value: str) -> str:
@@ -32,6 +38,12 @@ def _decoded_diagnostic(value: str) -> str:
     return "[redacted encoded diagnostic]"
 
 
+def monitoring_request(request):
+    return request.path_info.startswith(APPLICATION_PATH) or getattr(
+        request, "sensitive_monitoring_action", False
+    )
+
+
 def credentials(request):
     values = [request.path, request.get_full_path()]
     values.extend(str(request.META.get(k, "")) for k in ("RAW_URI", "REQUEST_URI", "HTTP_REFERER"))
@@ -40,6 +52,16 @@ def credentials(request):
         for match in SETUP_PATH.finditer(_decoded_diagnostic(value)):
             tail = match.group().removeprefix("/accounts/setup").strip("/")
             found.extend(part for part in re.split(r"[/?&=]", tail) if part)
+    if monitoring_request(request):
+        authorization = request.META.get("HTTP_AUTHORIZATION", "")
+        query = request.META.get("QUERY_STRING", "")
+        for value in (authorization, query):
+            if value:
+                decoded_value = _decoded_diagnostic(value)
+                found.extend((value, decoded_value))
+        if authorization:
+            parts = authorization.split(None, 1)
+            found.append(_decoded_diagnostic(parts[-1] if parts else authorization))
     return tuple(found)
 
 
@@ -51,13 +73,21 @@ def redact(value):
         if (
             SETUP_PATH.search(decoded)
             or TOKEN_PATH.search(decoded)
+            or MONITORING_TOKEN.search(decoded)
+            or MONITORING_PATH.search(decoded)
+            or monitoring_diagnostics.get()
             or decoded == "[redacted encoded diagnostic]"
         ):
             value = decoded
         value = SETUP_PATH.sub("/accounts/setup/[redacted]", value)
         value = TOKEN_PATH.sub("/reports/access/[redacted]", value)
+        value = MONITORING_PATH.sub(APPLICATION_PATH, value)
+        value = MONITORING_TOKEN.sub("[redacted monitoring token]", value)
+        if monitoring_diagnostics.get():
+            value = MONITORING_DIGEST.sub("[redacted]", value)
         for credential in request_credentials.get():
-            value = value.replace(credential, "[redacted]")
+            if credential:
+                value = value.replace(credential, "[redacted]")
         return value
     if isinstance(value, tuple):
         return tuple(redact(v) for v in value)
@@ -75,6 +105,10 @@ class TokenLogFilter(logging.Filter):
         if not isinstance(request, HttpRequest):
             request = None
         marker = request_credentials.set(credentials(request)) if request else None
+        monitoring = (
+            monitoring_request(request) if request is not None else monitoring_diagnostics.get()
+        )
+        monitoring_marker = monitoring_diagnostics.set(monitoring)
         try:
             record.msg = str(record.msg)
             for key, value in vars(record).copy().items():
@@ -86,12 +120,18 @@ class TokenLogFilter(logging.Filter):
             if rendered != sanitized_message:
                 record.msg, record.args = sanitized_message, ()
             if record.exc_info:
-                diagnostic = "".join(traceback.format_exception(*record.exc_info))
-                sanitized = redact(diagnostic)
-                if sanitized != diagnostic or request_credentials.get():
-                    record.exc_text = sanitized
+                if monitoring:
+                    record.exc_text = (
+                        "Monitoring request failed. Diagnostic details have been suppressed."
+                    )
                     record.exc_info = None
-            if request is not None and request_credentials.get():
+                else:
+                    diagnostic = "".join(traceback.format_exception(*record.exc_info))
+                    sanitized = redact(diagnostic)
+                    if sanitized != diagnostic or request_credentials.get():
+                        record.exc_text = sanitized
+                        record.exc_info = None
+            if request is not None and (request_credentials.get() or monitoring):
                 # Keep an HttpRequest for Django's diagnostic handlers, without
                 # changing the live request still used for routing/validation.
                 record.request = copy(request)
@@ -101,8 +141,12 @@ class TokenLogFilter(logging.Filter):
                 if hasattr(request, "environ"):
                     record.request.environ = record.request.META
                 record.request.GET = QueryDict(mutable=True)
-                for key, values in request.GET.lists():
-                    record.request.GET.setlist(redact(key), redact(values))
+                if monitoring:
+                    for key in ("QUERY_STRING", "HTTP_AUTHORIZATION", "RAW_URI", "REQUEST_URI"):
+                        record.request.META.pop(key, None)
+                else:
+                    for key, values in request.GET.lists():
+                        record.request.GET.setlist(redact(key), redact(values))
                 # Do not parse a rejected request body while reporting its error.
                 record.request.POST = QueryDict()
                 if request.resolver_match is not None:
@@ -120,6 +164,7 @@ class TokenLogFilter(logging.Filter):
                         extra_kwargs=redact(getattr(match, "extra_kwargs", None)),
                     )
         finally:
+            monitoring_diagnostics.reset(monitoring_marker)
             if marker is not None:
                 request_credentials.reset(marker)
         return True

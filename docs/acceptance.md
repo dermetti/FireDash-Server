@@ -13,6 +13,7 @@ production-ready. A source implementation is not itself acceptance evidence.
 | --- | --- |
 | Installer convergence | Run the installer twice; confirm units, files, and symlinks converge. |
 | HTTPS and health | `nginx -t`, reload through the approved process, and HTTPS `/health/` check. |
+| Application Health API | Use the [monitoring acceptance checks](#application-health-monitoring) with synthetic credentials. |
 | PostgreSQL | Deployment verifier confirms PostGIS, separated roles, constraints, and audit immutability. |
 | Credentials | Verifier proves web cannot read KEK/private signing key; delivery/build can, maintenance cannot. |
 | PDF boundary | Upload/sanitise an allowed fixture and confirm broker/sandbox limits and private paths. |
@@ -34,6 +35,25 @@ production-ready. A source implementation is not itself acceptance evidence.
 Automated tests and the deployment verifier support these checks; they do not
 replace environment-specific operator evidence. Record results in the release
 process rather than retroactively marking this checklist complete.
+
+## Application Health monitoring
+
+- On a fresh host verify API 404, the protected directory mode, and unchanged
+  liveness and readiness. Verify an existing token survives a repeated update.
+- In System Settings exercise MFA reauthentication, generation, copy and Done,
+  renewal, stale confirmation and revocation as system administrator. Check
+  keyboard focus, feedback and narrow-screen layout down to about 375 px.
+- With controlled downtime in an isolated environment, verify a valid token
+  returns structured critical JSON during a PostgreSQL outage. Verify invalid
+  and revoked tokens, and browser cookies without a token, are rejected.
+- Validate the per-peer and global rate limits from multiple controlled client
+  addresses, normalized route variants, HTTPS-only access and JSON 429 responses.
+  Verify a second monitoring request is refused while the first evaluates, and
+  that ordinary traffic remains serviceable. Exercise disconnect or timeout with
+  an evaluation still running to confirm the upstream guard remains effective.
+- Verify canonical logs and audit events omit synthetic credential values.
+  Confirm an isolated replacement-host restore starts disabled and requires
+  a newly provisioned monitoring token.
 
 ## Beta exact-SHA gate
 

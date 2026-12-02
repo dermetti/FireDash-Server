@@ -6,7 +6,13 @@
 
 from django.views.debug import ExceptionReporter, SafeExceptionReporterFilter
 
-from apps.report_transfer.security import credentials, redact, request_credentials
+from apps.report_transfer.security import (
+    credentials,
+    monitoring_diagnostics,
+    monitoring_request,
+    redact,
+    request_credentials,
+)
 
 
 class SetupSecurityMiddleware:
@@ -15,11 +21,13 @@ class SetupSecurityMiddleware:
 
     def __call__(self, request):
         marker = request_credentials.set(credentials(request))
-        if request_credentials.get():
+        monitoring_marker = monitoring_diagnostics.set(monitoring_request(request))
+        if request_credentials.get() or monitoring_diagnostics.get():
             request.sensitive_post_parameters = "__ALL__"
         try:
             return self.get_response(request)
         finally:
+            monitoring_diagnostics.reset(monitoring_marker)
             request_credentials.reset(marker)
 
 
@@ -39,6 +47,7 @@ class CredentialExceptionFilter(SafeExceptionReporterFilter):
         if (
             legal_page
             or request_credentials.get()
+            or (request is not None and monitoring_request(request))
             or (request is not None and credentials(request))
         ):
             return [(name, "[redacted]") for name in tb_frame.f_locals]
@@ -47,6 +56,10 @@ class CredentialExceptionFilter(SafeExceptionReporterFilter):
 
 class CredentialExceptionReporter(ExceptionReporter):
     def _safe_report(self, render):
+        if (
+            self.request is not None and monitoring_request(self.request)
+        ) or monitoring_diagnostics.get():
+            return "Monitoring request failed. Diagnostic details have been suppressed."
         marker = request_credentials.set(
             credentials(self.request) if self.request else request_credentials.get()
         )

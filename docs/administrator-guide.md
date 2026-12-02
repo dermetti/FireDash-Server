@@ -380,13 +380,20 @@ physical asset's identity.
 ## System Settings
 
 System administrators use **System Settings** for **Outbound Email**,
-**FireDash App Compatibility**, and **Locale and time display**. Department
+**FireDash App Compatibility**, **Locale and time display**, and **Monitoring API**. Department
 administrators use their department's **System Settings** for department
 information and Legal, file storage quotas, tablet authorization, personnel
 retention, tablet asset numbering, locale and time display, and outbound email.
 Save each inline group independently. The Outbound Email card shows saved
 status and links to a dedicated configuration page. **Back to System Settings**
 returns to the same administrative scope.
+
+The **Monitoring API** card shows the configured endpoint and whether an
+external monitor can authenticate. Generate a token, complete MFA
+reauthentication if requested, and submit the action again. Copy the token
+from the one-time response and select **Done**. Renew the token when replacing
+or recovering a lost credential and update the polling system immediately.
+Revoke the token to disable the API. See [monitoring operations](operations.md#application-health-api).
 
 ### Outbound Email
 

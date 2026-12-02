@@ -33,7 +33,7 @@
     </div>
   </div>
   <script src="{% static 'vendor/bootstrap/bootstrap.bundle.min.js' %}"></script>
-  <script>window.addEventListener('pageshow',function(e){if(e.persisted)location.reload()});</script>
+  {% block history_restore %}<script>window.addEventListener('pageshow',function(e){if(e.persisted)location.reload()});</script>{% endblock %}
   {% block scripts %}{% endblock %}
 </body>
 </html>

@@ -1,0 +1,26 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Monitoring token{% endblock %}
+{% block body_attributes %}hx-history="false"{% endblock %}
+{% block history_restore %}{% endblock %}
+{% block content %}
+<header class="mb-4">
+  {% if renewed %}
+    {% include "components/_page_header.html" with breadcrumb="System Settings" title="Monitoring token renewed" %}
+  {% else %}
+    {% include "components/_page_header.html" with breadcrumb="System Settings" title="Monitoring token generated" %}
+  {% endif %}
+</header>
+<section class="card"><div class="card-body">
+  <p id="monitoring-token-help">Copy this token now. It cannot be displayed again. Configure your monitoring system to send it as a Bearer token in the Authorization header.</p>
+  <label class="form-label" for="monitoring-token">Monitoring token</label>
+  <textarea class="form-control font-monospace text-break mb-3" id="monitoring-token" rows="2" readonly autocomplete="off" spellcheck="false" aria-describedby="monitoring-token-help">{{ monitoring_token }}</textarea>
+  <div class="d-flex flex-wrap gap-2">
+    <button class="btn btn-outline-primary" type="button" id="monitoring-copy" hidden>Copy token</button>
+    <a class="btn btn-primary" id="monitoring-done" href="{% url 'portal-system-settings' %}#monitoring">Done</a>
+  </div>
+  <p class="small text-body-secondary mt-2 mb-0" id="monitoring-copy-status" role="status"></p>
+</div></section>
+{% endblock %}
+{% block scripts %}<script src="{% static 'portal/monitoring-token.js' %}"></script>{% endblock %}

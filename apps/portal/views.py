@@ -572,7 +572,11 @@ def system_api_compatibility(request: HttpRequest) -> HttpResponse:
 def system_settings(request: HttpRequest) -> HttpResponse:
     if not is_system_admin(request.user):
         raise PermissionDenied("System administrator role is required.")
+    from apps.health import administration as monitoring
+
     action = request.POST.get("action") if request.method == "POST" else None
+    if action in monitoring.ACTIONS:
+        return monitoring.change_token(request, action)
     supported = tablet_versions.SUPPORTED_API_MAJORS
     selected_major = None
     if request.method == "POST":
@@ -635,6 +639,7 @@ def system_settings(request: HttpRequest) -> HttpResponse:
         "portal/system_settings.html",
         {
             "mail_summary": _system_mail_summary(get_system_mail_configuration()),
+            "monitoring": monitoring.settings_context(request),
             "compatibility_rows": compatibility_rows,
             "locale_time_form": locale_time_form,
         },

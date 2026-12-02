@@ -23,6 +23,13 @@ assets, and migrations. Re-running it must repair the intended state without
 depending on a prior partial run. Run the deployment verifier after every
 installation or upgrade.
 
+The installer provisions the private monitoring state directory and verifies
+the Nginx monitoring location and limits. Upgrades and repeated installation
+preserve the current credential. Fresh and replacement hosts start disabled
+until a system administrator provisions a token. See
+[monitoring operations](operations.md#application-health-api) for recovery
+and backup behavior.
+
 The installer is Bash (`deploy/install-local.sh` and shared `deploy/lib/`
 helpers). Installer B supports `manual`, `letsencrypt-http01` (fresh public VPS
 default) and `letsencrypt-dns01` (provider-independent, including explicit existing-lineage

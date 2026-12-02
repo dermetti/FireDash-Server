@@ -44,6 +44,21 @@ fi
 # of root-only backup/restore trees or other service identities' directories.
 install -d -o root -g root -m 0711 /var/lib/fire-backend
 install -d -o root -g root -m 0755 /var/lib/fire-backend/static
+monitoring_dir=/var/lib/fire-backend/monitoring
+monitoring_parent=$(dirname "$monitoring_dir")
+if [[ $(readlink -f "$monitoring_parent") != "$monitoring_parent" ]]; then
+    echo "Unsafe monitoring state parent directory." >&2
+    exit 1
+fi
+if [[ -e $monitoring_dir || -L $monitoring_dir ]]; then
+    if [[ -L $monitoring_dir || ! -d $monitoring_dir ||
+          $(stat -c '%U:%G:%a' "$monitoring_dir") != fire_backend:fire_backend:700 ]]; then
+        echo "Unsafe monitoring state directory; review the protected directory before installing." >&2
+        exit 1
+    fi
+else
+    install -d -o fire_backend -g fire_backend -m 0700 "$monitoring_dir"
+fi
 install -d -o root -g fire_backend -m 0750 /etc/fire-backend
 install -d -o fire_backend -g fire_pdf_sanitizer -m 2710 /var/lib/fire-backend/quarantine
 install -d -o fire_backend -g fire_pdf_sanitizer -m 2710 /var/lib/fire-backend/sanitizer-output

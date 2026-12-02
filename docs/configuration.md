@@ -21,6 +21,11 @@ setting names without their values. An absent override uses the application defa
 The installer preserves protected credential files in their existing directory.
 Do not edit the generated runtime file.
 
+`FIREDASH_PUBLIC_ORIGIN` supplies the Monitoring API URL shown in System
+Settings. The credential itself is installation-local state in
+`/var/lib/fire-backend/monitoring`, managed through System Settings.
+Production uses this fixed location. See [monitoring operations](operations.md#application-health-api).
+
 | Approved override | Default | Accepted range |
 | --- | --- | --- |
 | `MAX_INGEST_UPLOAD_BYTES` | 268435456 | Integer 1 to 536870912 (archive expansion ceiling) |

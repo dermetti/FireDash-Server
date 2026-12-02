@@ -20,6 +20,7 @@ SECRET_KEY = get_env("DJANGO_SECRET_KEY", default="")
 DEBUG = False
 ALLOWED_HOSTS = get_list("DJANGO_ALLOWED_HOSTS")
 FIREDASH_PUBLIC_ORIGIN = get_env("FIREDASH_PUBLIC_ORIGIN", default="")
+MONITORING_STATE_DIR = "/var/lib/fire-backend/monitoring"
 
 
 def validate_public_origin(origin: str) -> None:

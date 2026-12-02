@@ -402,6 +402,23 @@ fi
 [[ $(stat -c '%U:%G:%a' /var/lib/fire-backend/fire-plans) == "fire_backend:fire_document_readers:2750" ]] && ok "accepted document root 2750" || fail "accepted document root ownership/mode unexpected"
 [[ $(stat -c '%U:%G:%a' /var/lib/fire-backend/fire-plans/plans) == "fire_backend:fire_document_readers:2750" ]] && ok "accepted KLGV directory 2750" || fail "accepted KLGV directory ownership/mode unexpected"
 [[ $(stat -c '%U:%G:%a' /var/lib/fire-backend/import-staging) == "fire_backend:fire_backend:750" ]] && ok "import staging 0750" || fail "import staging ownership/mode unexpected"
+monitoring_dir=/var/lib/fire-backend/monitoring
+if [[ ! -L $monitoring_dir && -d $monitoring_dir &&
+      $(readlink -f "$monitoring_dir") == "$monitoring_dir" &&
+      $(stat -c '%U:%G:%a' "$monitoring_dir") == fire_backend:fire_backend:700 ]]; then
+    ok "monitoring state directory is private"
+else
+    fail "monitoring state directory ownership/mode unexpected"
+fi
+for monitoring_file in token.json .manage.lock .evaluate.lock; do
+    monitoring_path="$monitoring_dir/$monitoring_file"
+    if [[ -e $monitoring_path || -L $monitoring_path ]]; then
+        if [[ -L $monitoring_path || ! -f $monitoring_path ||
+              $(stat -c '%U:%G:%a:%h' "$monitoring_path") != fire_backend:fire_backend:600:1 ]]; then
+            fail "unsafe monitoring state or lock file"
+        fi
+    fi
+done
 
 if id -nG fire_backend | tr ' ' '\n' | grep -qx fire_document_readers; then
     ok "fire_backend belongs to accepted-document reader group"
@@ -560,6 +577,32 @@ fi
 grep -Eq '^[[:space:]]*limit_req_status[[:space:]]+429;' "$nginx_site" \
     && ok "Nginx anonymous entry rate rejection is 429" \
     || fail "Nginx anonymous entry rate protection is missing"
+monitoring_location=$(awk '
+    $1 == "location" && $2 == "=" && $3 == "/health/application" { active = 1; block = ""; next }
+    active && $1 == "}" {
+        if (block ~ /proxy_pass/) print block
+        active = 0
+    }
+    active { block = block $0 "\n" }
+' "$nginx_site")
+for directive in \
+    'limit_req zone=fire_monitoring_ip burst=2 nodelay;' \
+    'limit_req zone=fire_monitoring_global burst=2 nodelay;' \
+    'limit_req_status 429;' \
+    'limit_conn fire_monitoring_concurrency 1;' \
+    'limit_conn_status 429;' \
+    'proxy_pass http://fire_backend/health/application;' \
+    'proxy_read_timeout 9s;'; do
+    grep -Fq "$directive" <<<"$monitoring_location" || fail "Nginx monitoring location missing $directive"
+done
+for directive in \
+    'map $uri $fire_monitoring_global_key {' \
+    '/health/application monitoring;' \
+    'limit_req_zone $binary_remote_addr zone=fire_monitoring_ip:1m rate=6r/m;' \
+    'limit_req_zone $fire_monitoring_global_key zone=fire_monitoring_global:1m rate=12r/m;' \
+    'limit_conn_zone $fire_monitoring_global_key zone=fire_monitoring_concurrency:1m;'; do
+    grep -Fq "$directive" "$nginx_site" || fail "Nginx monitoring zones missing $directive"
+done
 grep -Eq '^[[:space:]]*proxy_read_timeout[[:space:]]+95s;[[:space:]]*$' "$nginx_site" \
     && ok "Nginx proxy_read_timeout is 95s (above the 90s Gunicorn timeout)" \
     || fail "Nginx proxy_read_timeout is not 95s"
