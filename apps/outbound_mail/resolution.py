@@ -85,7 +85,7 @@ def _is_current_department_smtp_verification(*, configuration: DepartmentMailCon
     )
 
 
-def _resolve_system_provider() -> DepartmentMailProviderResolution:
+def resolve_system_mail_provider() -> DepartmentMailProviderResolution:
     """Resolve only an already-verified active system provider."""
     configuration = SystemMailConfiguration.objects.filter(singleton=True).first()
     if (
@@ -170,7 +170,7 @@ def resolve_department_mail_provider(*, department: Department) -> DepartmentMai
     if configuration.delivery_mode == DepartmentMailConfiguration.DeliveryMode.SYSTEM:
         if not is_system_managed_mail_allowed(department=department):
             return _unavailable(OutboundMailUnavailableReason.MANAGED_MAIL_NOT_ALLOWED)
-        return _resolve_system_provider()
+        return resolve_system_mail_provider()
     if configuration.delivery_mode == DepartmentMailConfiguration.DeliveryMode.CUSTOM_SMTP:
         return _resolve_department_smtp_provider(configuration=configuration, department=department)
     return _unavailable(OutboundMailUnavailableReason.DEPARTMENT_DISABLED)

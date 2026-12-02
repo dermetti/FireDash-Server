@@ -213,8 +213,9 @@ version is unchanged; otherwise it clears the unknown build. Build without a
 version, or malformed telemetry, is ignored without changing authorization.
 
 Every `/api/v1/...` handler selects API major 1 from its server route. System
-administrators may configure a database-backed minimum app version for that
-major; no policy row or blank value is unrestricted. If configured and the
+administrators may configure an independent minimum app version per supported
+generation in **System Settings → FireDash App Compatibility**. A missing row
+or blank value imposes no additional minimum for that generation. If configured and the
 effective current version is lower, non-status calls return 426 with
 `code: "client_update_required"` and `minimum_app_version`. Check-in and
 Refresh process valid telemetry before this decision, then do not renew or top

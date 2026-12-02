@@ -7,6 +7,9 @@
 import re
 from dataclasses import dataclass
 
+API_V1 = 1
+SUPPORTED_API_MAJORS = (API_V1,)
+
 _VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 _MAX_COMPONENT = 2_147_483_647
 _MAX_BUILD = 9_223_372_036_854_775_807

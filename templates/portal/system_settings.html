@@ -1,5 +1,50 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "base.html" %}
+{% load department_presentation %}
 {% block title %}System Settings{% endblock %}
 {% block content %}
-<h1 class="h2">System Settings</h1><p class="text-body-secondary">Only existing server-wide policy is presented here. Infrastructure health, backups, storage, and deployment settings are intentionally managed outside this administrative UI.</p><section class="card"><div class="card-body"><h2 class="h5">Supported policy areas</h2><ul class="mb-0"><li><a href="{% url 'portal-system-api-compatibility' %}">API Compatibility</a> controls the configured minimum supported app version for each API generation.</li><li><a href="{% url 'portal-system-outbound-email' %}">Outbound Email</a> configures system-level transactional email delivery.</li><li>Department-specific tablet authorization leases are managed from the relevant <a href="{% url 'portal-system-departments' %}">Department detail</a>.</li></ul></div></section>
+<header class="mb-4">
+  {% include "components/_page_header.html" with breadcrumb="FireDash Server" title="System Settings" description="Manage server-wide application settings and services." %}
+</header>
+
+<section class="card mb-4"><div class="card-body">
+  <h2 class="h5">Outbound Email</h2>
+  <p class="text-body-secondary">Configure email delivery for FireDash system services and authorized departments.</p>
+  {% include "portal/_system_mail_summary.html" %}
+  <a class="btn btn-outline-primary" href="{% url 'portal-system-outbound-email' %}">Configure outbound email</a>
+</div></section>
+
+<section class="card mb-4"><div class="card-body">
+  <h2 class="h5">FireDash App Compatibility</h2>
+  <p class="text-body-secondary">Configure the minimum supported FireDash app version for each API generation supported by this server.</p>
+  <p class="alert alert-warning">Only set a minimum version after the required FireDash app update is available to affected tablets. This setting applies across all departments.</p>
+  {% for row in compatibility_rows %}
+    <form method="post" class="{% if not forloop.first %}border-top pt-3 mt-3{% endif %}">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="app-compatibility">
+      <input type="hidden" name="api_major" value="{{ row.api_major }}">
+      <fieldset>
+        <legend class="h6">API v{{ row.api_major }}</legend>
+        {% if row.minimum %}
+          <p class="small text-body-secondary">Current minimum <strong>{{ row.minimum }}</strong></p>
+        {% else %}
+          <p class="small text-body-secondary">No additional minimum app version enforced.</p>
+        {% endif %}
+        {% with field=row.form.minimum_app_version %}
+          <div class="mb-3">
+            <label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+            {{ field }}
+            <div class="form-text" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</div>
+            {% for error in field.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+          </div>
+        {% endwith %}
+        {% if row.policy %}
+          <p class="small text-body-secondary">Last updated {% system_datetime row.policy.updated_at %}{% if row.policy.updated_by %} by {{ row.policy.updated_by.display_name }}{% endif %}</p>
+        {% endif %}
+        <button class="btn btn-primary" type="submit">Save app compatibility</button>
+      </fieldset>
+    </form>
+  {% endfor %}
+</div></section>
+
+{% include "portal/_locale_time_settings.html" with description="Controls date and time formatting in the system administration interface." %}
 {% endblock %}

@@ -12,11 +12,22 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
+from apps.application_secrets.crypto import ApplicationSecretError
+from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership, SystemRole
 from apps.authorization.services import grant_system_managed_mail_eligibility
 from apps.organizations.models import Department
 from apps.outbound_mail.models import DepartmentMailConfiguration
 from apps.outbound_mail.runtime import ProviderUnavailableError
+from apps.outbound_mail.services import (
+    configure_brevo,
+    get_department_mail_configuration,
+    get_department_recipient_policy,
+    is_department_recipient_allowed,
+    replace_brevo_api_key,
+    set_delivery_mode,
+    verify_system_mail_configuration,
+)
 
 
 @pytest.fixture
@@ -47,7 +58,7 @@ def _reauth(client):
 
 
 def _url(department):
-    return reverse("portal-department-settings", args=(department.id,))
+    return reverse("portal-department-outbound-email", args=(department.id,))
 
 
 def _smtp_payload(**changes):
@@ -68,15 +79,21 @@ def _smtp_payload(**changes):
 
 
 @pytest.mark.django_db
-def test_email_is_one_settings_card_not_navigation_and_mode_is_adaptive(client, scope):
+def test_dedicated_email_workflow_requires_department_scope_and_reauth(client, scope):
     system, admin, department, other = scope
     client.force_login(admin)
-    content = client.get(_url(department)).content.decode()
-    assert "SMTP password" not in content
-    partial = client.get(_url(department), {"delivery_mode": "CUSTOM_SMTP"}, HTTP_HX_REQUEST="true")
-    assert partial.status_code == 200
+    url = _url(department)
+    assert client.get(url).status_code == 200
     assert client.get(_url(other)).status_code == 403
-    grant_system_managed_mail_eligibility(actor=system, department=department)
+    assert client.post(_url(other), _smtp_payload()).status_code == 403
+    settings_url = reverse("portal-department-settings", args=(department.id,))
+    assert client.post(settings_url, _smtp_payload()).status_code == 403
+    assert client.post(url, _smtp_payload()).status_code == 302
+    assert client.session["pending_reauth"]["return_url"] == url
+    assert not DepartmentMailConfiguration.objects.exists()
+    client.force_login(system)
+    assert client.get(url).status_code == 403
+    assert client.post(url, _smtp_payload()).status_code == 403
 
 
 @pytest.mark.django_db
@@ -86,18 +103,142 @@ def test_one_apply_preserves_blank_password_sets_domains_and_verifies(
     _system, admin, department, _other = scope
     client.force_login(admin)
     _reauth(client)
+    url = _url(department)
     with patch(
         "apps.outbound_mail.smtp.SmtpProvider.verify", side_effect=ProviderUnavailableError()
-    ):
-        response = client.post(_url(department), _smtp_payload())
-    assert response.status_code == 302
+    ) as verify:
+        response = client.post(url, _smtp_payload())
+    verify.assert_called_once()
+    assert response.url == url
     config = DepartmentMailConfiguration.objects.get(department=department)
     encrypted = config.smtp_password_encrypted
     assert config.delivery_mode == "CUSTOM_SMTP"
     assert config.last_smtp_verification_outcome == "FAILED"
-    response = client.post(_url(department), _smtp_payload(password="", approved_domains=""))
-    assert response.status_code == 302
+    assert get_department_recipient_policy(department=department).restriction_enabled
+    assert is_department_recipient_allowed(
+        department=department, recipient_email="test@example.test"
+    )
+    assert not is_department_recipient_allowed(
+        department=department, recipient_email="test@elsewhere.test"
+    )
+
+    with patch("apps.outbound_mail.smtp.SmtpProvider.verify") as verify:
+        response = client.post(url, _smtp_payload(password="", approved_domains=""))
+    verify.assert_called_once()
+    assert response.url == url
     config.refresh_from_db()
     assert config.smtp_password_encrypted == encrypted
-    content = client.get(_url(department)).content.decode()
-    assert "write-only-secret" not in content and encrypted not in content
+    assert config.last_smtp_verification_outcome == "SUCCESS"
+    assert not get_department_recipient_policy(department=department).restriction_enabled
+    with patch("apps.outbound_mail.smtp.SmtpProvider.verify") as verify:
+        response = client.get(url)
+        overview = client.get(reverse("portal-department-settings", args=(department.id,)))
+    verify.assert_not_called()
+    assert overview.context["smtp_complete"]
+    assert overview.context["mail"].last_smtp_verification_outcome == "SUCCESS"
+    assert response.context["email_form"]["username"].value() is None
+    assert (
+        "write-only-secret" not in response.content.decode()
+        and encrypted not in response.content.decode()
+    )
+    assert "no-store" in response["Cache-Control"]
+
+    with patch("apps.outbound_mail.smtp.SmtpProvider.verify"):
+        assert (
+            client.post(
+                url, _smtp_payload(username="replacement-user", password="replacement-secret")
+            ).url
+            == url
+        )
+    config.refresh_from_db()
+    assert config.smtp_password_encrypted != encrypted
+    assert config.smtp_username == "replacement-user"
+    assert client.post(url, {"action": "smtp-clear"}).url == url
+    config.refresh_from_db()
+    assert not config.smtp_username and not config.smtp_password_encrypted
+    assert not config.last_smtp_verification_outcome
+
+    with patch("apps.outbound_mail.smtp.SmtpProvider.verify") as verify:
+        assert client.post(url, {"action": "smtp-verify"}).url == url
+    verify.assert_called_once()
+
+
+@pytest.mark.django_db
+def test_invalid_or_failed_apply_preserves_form_state_and_rolls_back_related_mutations(
+    client, scope, secret_settings
+):
+    _system, admin, department, _other = scope
+    client.force_login(admin)
+    _reauth(client)
+    url = _url(department)
+    invalid = client.post(url, _smtp_payload(port="0", username="submitted-user"))
+    assert invalid.context["email_form"].has_error("port")
+    assert invalid.context["email_form"]["host"].value() == "smtp.example.test"
+    assert b"write-only-secret" not in invalid.content and b"submitted-user" not in invalid.content
+
+    with patch(
+        "apps.outbound_mail.services.encrypt_application_secret",
+        side_effect=ApplicationSecretError("secret details"),
+    ):
+        failed = client.post(url, _smtp_payload())
+    assert failed.context["email_form"].non_field_errors()
+    assert b"secret details" not in failed.content
+    with patch("apps.outbound_mail.smtp.SmtpProvider.verify") as verify:
+        invalid_domains = client.post(url, _smtp_payload(approved_domains="invalid domain"))
+        verify.assert_not_called()
+    assert invalid_domains.context["email_form"].non_field_errors()
+    assert invalid_domains.context["email_form"]["approved_domains"].value() == "invalid domain"
+    assert not DepartmentMailConfiguration.objects.exists()
+    assert not get_department_recipient_policy(department=department).restriction_enabled
+    assert not AuditEvent.objects.filter(action__startswith="outbound_mail.department_").exists()
+
+
+@pytest.mark.django_db
+def test_managed_availability_uses_effective_provider_and_does_not_expose_system_settings(
+    client, scope, secret_settings
+):
+    system, admin, department, _other = scope
+    client.force_login(admin)
+    _reauth(client)
+    url = _url(department)
+    overview_url = reverse("portal-department-settings", args=(department.id,))
+    managed = {
+        "action": "email-settings",
+        "delivery_mode": "SYSTEM",
+        "approved_domains": "example.test",
+    }
+
+    rejected = client.post(url, managed)
+    assert rejected.context["email_form"].non_field_errors()
+    assert not get_department_recipient_policy(department=department).restriction_enabled
+
+    grant_system_managed_mail_eligibility(actor=system, department=department)
+    assert client.post(url, managed).url == url
+    status = client.get(overview_url).context
+    assert status["system_managed_allowed"] and not status["system_managed_available"]
+    assert status["mail"].delivery_mode == "SYSTEM"
+
+    configure_brevo(
+        actor=system, sender_name="Internal Sender", sender_email="internal@example.test"
+    )
+    replace_brevo_api_key(actor=system, api_key="private-provider-value")
+    set_delivery_mode(actor=system, delivery_mode="API", api_provider="BREVO")
+    assert not client.get(overview_url).context["system_managed_available"]
+    with patch("apps.outbound_mail.brevo.BrevoProvider.verify") as verify:
+        verify_system_mail_configuration(actor=system)
+        verify.reset_mock()
+        dedicated = client.get(url)
+        overview = client.get(overview_url)
+        verify.assert_not_called()
+    for response in (dedicated, overview):
+        assert response.context["system_managed_available"]
+        assert b"private-provider-value" not in response.content
+        assert b"internal@example.test" not in response.content
+
+    set_delivery_mode(actor=system, delivery_mode="DISABLED")
+    unavailable = client.get(overview_url).context
+    assert not unavailable["system_managed_available"]
+    assert unavailable["mail"].delivery_mode == "SYSTEM"
+
+    assert client.post(url, {"action": "email-settings", "delivery_mode": "DISABLED"}).url == url
+    assert get_department_mail_configuration(department=department).delivery_mode == "DISABLED"

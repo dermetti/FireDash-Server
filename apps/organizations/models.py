@@ -79,6 +79,23 @@ class Department(models.Model):
         return self.name
 
 
+class SystemPresentationPolicy(models.Model):
+    """The shared date and time display policy for system administration."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    locale = models.CharField(
+        max_length=8, choices=DEPARTMENT_LOCALE_CHOICES, default=DEFAULT_DEPARTMENT_LOCALE
+    )
+    timezone = models.CharField(
+        max_length=64, choices=DEPARTMENT_TIMEZONE_CHOICES, default=DEFAULT_DEPARTMENT_TIMEZONE
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(id=1), name="one_system_presentation_policy")
+        ]
+
+
 class InfrastructureDepartmentAssociation(models.Model):
     """One designated department, optionally confirmed against one acceptance UUID."""
 

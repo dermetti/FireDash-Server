@@ -335,7 +335,11 @@ def _scope_row_context(scope: DatasetScopeState) -> dict[str, Any]:
     rows = _decorate_scope_rows(scope_operational_states_for_scopes([scope]))
     if not rows:
         raise PermissionDenied("Dataset scope is unavailable.")
-    context: dict[str, Any] = {"row": rows[0], "department": scope.department}
+    context: dict[str, Any] = {
+        "row": rows[0],
+        "department": scope.department,
+        "system_scope": scope.scope_type == DatasetScopeState.ScopeType.SYSTEM,
+    }
     if (
         scope.current_published_publication_id
         and get_dataset_definition(scope.dataset_type_code).artifact_format

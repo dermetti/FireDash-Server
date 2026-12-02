@@ -1,7 +1,9 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "base.html" %}
 {% block title %}{{ department.name }} System Settings{% endblock %}
 {% block content %}
-{% include "components/_page_header.html" with breadcrumb=department.name title="System Settings" description="Supported per-department authorization, retention, Tablet-numbering, and presentation settings." %}
+<header class="mb-4">
+{% include "components/_page_header.html" with breadcrumb=department.name title="System Settings" description="Manage this department’s operational policies and outbound email." %}
+</header>
 <section class="card mb-4"><div class="card-body"><h2 class="h5">Department information</h2><p>{{ department.name }} · {{ department.short_code }}</p><p>Supplementary agreement: {{ legal_status.supplementary_label }}{% if legal_status.revision %} · {{ legal_status.version }} · Revision {{ legal_status.revision }}{% endif %}</p>{% if legal_status.acceptance_source %}<p>{% if legal_status.acceptance_source == 'departmental_web' %}Independent departmental web acceptance{% else %}Infrastructure acceptance{% endif %} · {{ legal_status.accepted_at }}</p>{% endif %}{% if legal_status.explicit_agpl_only %}<p>AGPLv3 with applicable Section 7 terms, without the supplementary EULA, was explicitly selected. Any earlier agreement retains its existing applicability.</p>{% endif %}<a href="{% url 'portal-department-legal' department.pk %}">Legal status, agreements and safety notices</a></div></section>
 
 <section class="card mb-4"><div class="card-body">
@@ -52,6 +54,12 @@
   </form>
 </div></section>
 
-<section class="card mb-4"><div class="card-body"><h2 class="h5">Locale and time display</h2><p class="text-body-secondary">Controls administrator-facing date and time formatting for this Department. Stored, signed, API, and security timestamps remain UTC.</p><form method="post">{% csrf_token %}<input type="hidden" name="action" value="locale-time">{% for error in locale_time_form.non_field_errors %}<div class="alert alert-danger py-2">{{ error }}</div>{% endfor %}<div class="mb-3"><label class="form-label" for="{{ locale_time_form.locale.id_for_label }}">{{ locale_time_form.locale.label }}</label>{{ locale_time_form.locale }}{% for error in locale_time_form.locale.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}<div class="form-text">Controls administrator-facing date and time formatting for this Department.</div></div><div class="mb-3"><label class="form-label" for="{{ locale_time_form.timezone.id_for_label }}">{{ locale_time_form.timezone.label }}</label>{{ locale_time_form.timezone }}{% for error in locale_time_form.timezone.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}<div class="form-text">Controls how administrator-facing timestamps are displayed. Stored, signed, API, and security timestamps remain UTC.</div></div><button type="submit" class="btn btn-primary">Apply locale and time display</button></form></div></section>
-{% include "portal/_department_outbound_email_card.html" %}
+{% include "portal/_locale_time_settings.html" with description="Controls date and time formatting in department and station administration." %}
+
+<section class="card mb-4"><div class="card-body">
+  <h2 class="h5">Outbound Email</h2>
+  <p class="text-body-secondary">Configure email delivery and recipient restrictions for this department.</p>
+  {% include "portal/_department_mail_summary.html" %}
+  <a class="btn btn-outline-primary" href="{% url 'portal-department-outbound-email' department.id %}">Configure outbound email</a>
+</div></section>
 {% endblock %}

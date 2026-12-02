@@ -29,7 +29,12 @@ from apps.authorization.scopes import (
     is_system_admin,
 )
 from apps.organizations.legal import current_infrastructure_status
-from apps.organizations.models import Department, InfrastructureDepartmentAssociation, Station
+from apps.organizations.models import (
+    Department,
+    InfrastructureDepartmentAssociation,
+    Station,
+    SystemPresentationPolicy,
+)
 from apps.organizations.presentation import (
     DEPARTMENT_LOCALE_CHOICES,
     DEPARTMENT_TIMEZONE_CHOICES,
@@ -427,28 +432,28 @@ def set_department_locale_time_policy(
 
 
 @transaction.atomic
-def set_system_department_tablet_lease(
-    *, actor, department: Department, tablet_lease_days: int
-) -> Department:
-    """Set an existing department lease from the System Administrator context."""
+def set_system_locale_time_policy(*, actor, locale: str, timezone_name: str) -> None:
     require_system_admin(actor)
-    if tablet_lease_days < 3 or tablet_lease_days > 365:
-        raise ValueError("Tablet lease duration must be between 3 and 365 days.")
-    department = Department.objects.select_for_update().get(pk=department.pk)
-    old_value = department.tablet_lease_days
-    if old_value == tablet_lease_days:
-        return department
-    department.tablet_lease_days = tablet_lease_days
-    department.save(update_fields=("tablet_lease_days",))
+    policy, _ = SystemPresentationPolicy.objects.select_for_update().get_or_create(pk=1)
+    old_locale, old_timezone = policy.locale, policy.timezone
+    if (locale, timezone_name) == (old_locale, old_timezone):
+        return
+    policy.locale = locale
+    policy.timezone = timezone_name
+    policy.clean_fields()
+    policy.save(update_fields=("locale", "timezone"))
     record_event(
-        action="authorization.department_tablet_lease_changed",
+        action="authorization.system_locale_time_policy_changed",
         actor_user=actor,
-        department=department,
-        target_type="department",
-        target_uuid=department.id,
-        metadata={"old_days": old_value, "new_days": tablet_lease_days},
+        target_type="system_presentation_policy",
+        target_uuid=None,
+        metadata={
+            "old_locale": old_locale,
+            "new_locale": locale,
+            "old_timezone": old_timezone,
+            "new_timezone": timezone_name,
+        },
     )
-    return department
 
 
 @transaction.atomic

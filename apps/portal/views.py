@@ -19,7 +19,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.dateparse import parse_datetime
 from django.views.decorators.cache import never_cache
-from django.views.decorators.debug import sensitive_variables
+from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_http_methods
 
 from apps.accounts.models import AccountSetupToken, User
@@ -58,7 +58,7 @@ from apps.authorization.services import (
     set_department_locale_time_policy,
     set_department_tablet_asset_number_policy,
     set_department_tablet_lease,
-    set_system_department_tablet_lease,
+    set_system_locale_time_policy,
     set_vehicle_rescue_guides_web_url,
     suspend_department_admin,
     suspend_station_admin,
@@ -71,6 +71,7 @@ from apps.organizations.legal import (
     request_infrastructure_status,
 )
 from apps.organizations.models import Department, Station, Vehicle
+from apps.organizations.presentation import system_presentation_policy
 from apps.organizations.services import (
     create_station,
     create_vehicle,
@@ -86,16 +87,13 @@ from apps.portal.forms import (
     ApiVersionCompatibilityPolicyForm,
     BrevoMailConfigurationForm,
     DepartmentForm,
-    DepartmentLocaleTimePolicyForm,
-    DepartmentMailDeliveryModeForm,
     DepartmentOutboundEmailSettingsForm,
     DepartmentPersonnelRetentionForm,
-    DepartmentRecipientPolicyForm,
     DepartmentStatusForm,
-    DepartmentSystemSettingsForm,
     DepartmentTabletAssetNumberPolicyForm,
     DepartmentTabletLeaseForm,
     FileLibraryQuotaForm,
+    LocaleTimePolicyForm,
     OutboundMailHttpsProxyForm,
     OwnDepartmentForm,
     ReplaceBrevoApiKeyForm,
@@ -110,6 +108,7 @@ from apps.portal.forms import (
 )
 from apps.portal.operational_safety import request_safety_scope
 from apps.portal.overview import attention_for_request, attention_total, operational_summary
+from apps.tablets import versions as tablet_versions
 from deploy.lib.eula import EULAError
 from deploy.lib.eula_status import read_acceptance_identity
 
@@ -266,10 +265,6 @@ def _build_nav_context(request):
                 "children": [
                     {"label": "System Data Hub", "url": reverse("portal-system-data-hub")},
                     {"label": "System Publications", "url": reverse("system-publications-list")},
-                    {
-                        "label": "API Compatibility",
-                        "url": reverse("portal-system-api-compatibility"),
-                    },
                     {"label": "System Settings", "url": reverse("portal-system-settings")},
                     {"label": "Audit / System Events", "url": reverse("portal-system-audit")},
                     {"label": "Legal", "url": reverse("portal-system-legal")},
@@ -564,86 +559,86 @@ def system_departments(request: HttpRequest) -> HttpResponse:
 
 
 @login_required
-@require_http_methods(["GET", "POST"])
+@require_http_methods(["GET"])
 def system_api_compatibility(request: HttpRequest) -> HttpResponse:
     if not is_system_admin(request.user):
         raise PermissionDenied("System administrator role is required.")
-    policy = ApiVersionCompatibilityPolicy.objects.filter(api_major=1).first()
-    form = ApiVersionCompatibilityPolicyForm(
-        request.POST or None,
-        initial={"minimum_app_version": policy.minimum_app_version if policy else None},
-    )
-    if request.method == "POST" and form.is_valid():
-        require_recent_reauthentication(
-            request, return_url=reverse("portal-system-api-compatibility")
-        )
-        set_api_version_compatibility_policy(
-            actor=request.user,
-            api_major=1,
-            minimum_app_version=form.cleaned_data["minimum_app_version"],
-        )
-        return redirect("portal-system-api-compatibility")
-    policies = list(
-        ApiVersionCompatibilityPolicy.objects.select_related("updated_by").order_by("api_major")
-    )
-    by_major = {policy.api_major: policy for policy in policies}
-    v1_policy = by_major.get(1)
-    rows = [
-        {
-            "api_major": 1,
-            "policy": v1_policy,
-            "minimum": v1_policy.minimum_app_version if v1_policy else None,
-        }
-    ]
-    rows.extend(
-        {"api_major": item.api_major, "policy": item, "minimum": item.minimum_app_version}
-        for item in policies
-        if item.api_major != 1
-    )
-    return render(
-        request,
-        "portal/system_api_compatibility.html",
-        {"form": form, "policy": policy, "rows": rows},
-    )
+    return redirect("portal-system-settings")
 
 
 @login_required
+@never_cache
 @require_http_methods(["GET", "POST"])
-def system_api_compatibility_edit_modal(request: HttpRequest, api_major: int) -> HttpResponse:
-    if not is_system_admin(request.user):
-        raise PermissionDenied("System administrator role is required.")
-    policy = ApiVersionCompatibilityPolicy.objects.filter(api_major=api_major).first()
-    form = ApiVersionCompatibilityPolicyForm(
-        request.POST or None,
-        initial={"minimum_app_version": policy.minimum_app_version if policy else None},
-    )
-    if request.method == "POST" and form.is_valid():
-        require_recent_reauthentication(
-            request, return_url=reverse("portal-system-api-compatibility")
-        )
-        set_api_version_compatibility_policy(
-            actor=request.user,
-            api_major=api_major,
-            minimum_app_version=form.cleaned_data["minimum_app_version"],
-        )
-        if request.headers.get("HX-Request") != "true":
-            return redirect("portal-system-api-compatibility")
-        response = HttpResponse()
-        response["HX-Redirect"] = reverse("portal-system-api-compatibility")
-        return response
-    return render(
-        request,
-        "portal/_api_compatibility_modal.html",
-        {"form": form, "api_major": api_major},
-    )
-
-
-@login_required
-@require_http_methods(["GET"])
 def system_settings(request: HttpRequest) -> HttpResponse:
     if not is_system_admin(request.user):
         raise PermissionDenied("System administrator role is required.")
-    return render(request, "portal/system_settings.html")
+    action = request.POST.get("action") if request.method == "POST" else None
+    supported = tablet_versions.SUPPORTED_API_MAJORS
+    selected_major = None
+    if request.method == "POST":
+        if action == "app-compatibility":
+            selected_major = {str(major): major for major in supported}.get(
+                request.POST.get("api_major", "")
+            )
+            if selected_major is None or "minimum_app_version" not in request.POST:
+                raise PermissionDenied("A supported API generation and version field are required.")
+        elif action != "locale-time":
+            raise PermissionDenied("A supported system settings action is required.")
+
+    policy = system_presentation_policy(request)
+    locale_time_form = LocaleTimePolicyForm(
+        request.POST if action == "locale-time" else None,
+        initial={"locale": policy.locale, "timezone": policy.timezone},
+    )
+    return_url = reverse("portal-system-settings")
+    if action == "locale-time" and locale_time_form.is_valid():
+        require_recent_reauthentication(request, return_url=return_url)
+        set_system_locale_time_policy(
+            actor=request.user,
+            locale=locale_time_form.cleaned_data["locale"],
+            timezone_name=locale_time_form.cleaned_data["timezone"],
+        )
+        messages.success(request, "Locale and time display policy was updated.")
+        return redirect(return_url)
+
+    policies = {
+        row.api_major: row
+        for row in ApiVersionCompatibilityPolicy.objects.filter(
+            api_major__in=supported
+        ).select_related("updated_by")
+    }
+    compatibility_rows = []
+    for major in supported:
+        version_policy = policies.get(major)
+        minimum = version_policy.minimum_app_version if version_policy else None
+        form = ApiVersionCompatibilityPolicyForm(
+            request.POST if major == selected_major else None,
+            initial={"minimum_app_version": minimum},
+            auto_id=f"id_api_{major}_%s",
+        )
+        if major == selected_major and form.is_valid():
+            require_recent_reauthentication(request, return_url=return_url)
+            set_api_version_compatibility_policy(
+                actor=request.user,
+                api_major=major,
+                minimum_app_version=form.cleaned_data["minimum_app_version"],
+            )
+            messages.success(request, f"FireDash app compatibility for API v{major} was updated.")
+            return redirect(return_url)
+        compatibility_rows.append(
+            {"api_major": major, "policy": version_policy, "minimum": minimum, "form": form}
+        )
+    from apps.outbound_mail.services import get_system_mail_configuration
+
+    return render(
+        request,
+        "portal/system_settings.html",
+        {
+            "mail_summary": _system_mail_summary(get_system_mail_configuration()),
+            "compatibility_rows": compatibility_rows,
+            "locale_time_form": locale_time_form,
+        },
+    )
 
 
 def _system_dangerous_goods_state():
@@ -753,8 +748,49 @@ def _mail_forms(state, *, data=None, action: str = ""):
     }
 
 
+def _add_mail_form_errors(form: BaseForm, error: ValidationError) -> None:
+    """Map mail model field names to their form fields."""
+    if not hasattr(error, "error_dict"):
+        form.add_error(None, error)
+        return
+    for model_field, errors in error.error_dict.items():
+        field = model_field.removeprefix("smtp_").removeprefix("brevo_")
+        form.add_error(field if field in form.fields else None, ValidationError(errors))
+
+
+def _system_mail_summary(state) -> dict[str, Any]:
+    from apps.outbound_mail.resolution import (
+        OutboundMailUnavailableReason,
+        resolve_system_mail_provider,
+    )
+
+    if state.delivery_mode == "DISABLED":
+        return {"mode": "Disabled"}
+    if state.delivery_mode == "API":
+        mode, provider = "Email API", state.api_provider
+        sender_name, sender_email = state.brevo_sender_name, state.brevo_sender_email
+    else:
+        mode = provider = "SMTP"
+        sender_name, sender_email = state.smtp_sender_name, state.smtp_sender_email
+    reason = resolve_system_mail_provider().unavailable_reason
+    verified_at = state.last_verified_at if state.verification_provider == provider else None
+    return {
+        "mode": mode,
+        "provider": "System SMTP" if provider == "SMTP" else provider.title(),
+        "sender_name": sender_name,
+        "sender_email": sender_email,
+        "complete": reason != OutboundMailUnavailableReason.SYSTEM_CONFIGURATION_INCOMPLETE,
+        "unavailable": reason == OutboundMailUnavailableReason.PROVIDER_CONFIGURATION,
+        "verified_at": verified_at,
+        "verification_outcome": state.last_verification_outcome if verified_at else "",
+        "verification_code": state.last_verification_code if verified_at else "",
+    }
+
+
 @login_required
 @never_cache
+@sensitive_post_parameters("api_key", "username", "password", "proxy_url")
+@sensitive_variables()
 @require_http_methods(["GET", "POST"])
 def system_outbound_email(request: HttpRequest) -> HttpResponse:
     """System-admin UI over the audited, write-only outbound-mail services."""
@@ -851,11 +887,16 @@ def system_outbound_email(request: HttpRequest) -> HttpResponse:
                     messages.error(request, "Outbound email operation is unavailable.")
             except ValidationError as error:
                 if form is not None:
-                    form.add_error(None, error)
+                    _add_mail_form_errors(form, error)
                 else:
                     messages.error(
                         request, "Outbound email configuration is incomplete or invalid."
                     )
+
+    if action == "https_proxy" and form is not None and "@" in request.POST.get("proxy_url", ""):
+        # Keep field errors while omitting any submitted URL containing credentials.
+        form.data = request.POST.copy()
+        form.data["proxy_url"] = ""
 
     from apps.outbound_mail.providers import API_PROVIDER_REGISTRY
 
@@ -885,6 +926,8 @@ def system_outbound_email(request: HttpRequest) -> HttpResponse:
     }
     if request.method == "GET" and request.headers.get("HX-Request") == "true":
         return render(request, "portal/_system_outbound_email_settings.html", context)
+    context["mail_summary"] = _system_mail_summary(state)
+    context["settings_url"] = reverse("portal-system-settings")
     return render(request, "portal/system_outbound_email.html", context)
 
 
@@ -955,10 +998,13 @@ def system_department_detail(request: HttpRequest, department_id) -> HttpRespons
     if not is_system_admin(request.user):
         raise PermissionDenied("System administrator role is required.")
     department = get_object_or_404(Department, pk=department_id)
+    if request.method == "POST" and request.POST.get("action") not in {
+        "status",
+        "provision",
+        "managed-mail-eligibility",
+    }:
+        raise PermissionDenied("A supported department administration action is required.")
     status_form = DepartmentStatusForm(request.POST or None, initial={"status": department.status})
-    lease_form = DepartmentTabletLeaseForm(
-        initial={"tablet_lease_days": department.tablet_lease_days}
-    )
     admin_form = AdministratorForm()
     if (
         request.method == "POST"
@@ -986,19 +1032,6 @@ def system_department_detail(request: HttpRequest, department_id) -> HttpRespons
                 )
             except DuplicateEmailError as error:
                 admin_form.add_error("email", str(error))
-    if request.method == "POST" and request.POST.get("action") == "tablet-lease":
-        lease_form = DepartmentTabletLeaseForm(request.POST)
-        if lease_form.is_valid():
-            require_recent_reauthentication(
-                request,
-                return_url=reverse("portal-system-department", args=(department.id,)),
-            )
-            set_system_department_tablet_lease(
-                actor=request.user,
-                department=department,
-                tablet_lease_days=lease_form.cleaned_data["tablet_lease_days"],
-            )
-            return redirect("portal-system-department", department_id=department.id)
     if request.method == "POST" and request.POST.get("action") == "managed-mail-eligibility":
         allowed = request.POST.get("allowed")
         if allowed not in {"grant", "revoke"}:
@@ -1052,7 +1085,6 @@ def system_department_detail(request: HttpRequest, department_id) -> HttpRespons
             "department": department,
             "status_form": status_form,
             "admin_form": admin_form,
-            "lease_form": lease_form,
             "can_bootstrap_admin": can_bootstrap_admin,
             "legal_status": legal_status,
             "can_confirm_infrastructure_scope": infrastructure_scope.can_confirm_scope,
@@ -1437,12 +1469,23 @@ def department_admin_revoke_modal(
 
 
 @login_required
+@never_cache
 @require_http_methods(["GET", "POST"])
 def department_settings(request: HttpRequest, department_id) -> HttpResponse:
     """Edit only existing, authoritative per-department settings."""
     department = _department_or_403(request, department_id)
     from apps.file_library.models import DepartmentQuotaPolicy, Library
     from apps.file_library.services import set_department_quotas
+
+    action = request.POST.get("action", "") if request.method == "POST" else ""
+    if request.method == "POST" and action not in {
+        "tablet-lease",
+        "personnel-retention",
+        "asset-numbering",
+        "locale-time",
+        "file-library-quota",
+    }:
+        raise PermissionDenied("A supported department settings action is required.")
 
     department_library, _ = Library.objects.get_or_create(department=department)
     policy = getattr(department, "personnel_retention_policy", None)
@@ -1453,7 +1496,6 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
         "prefix": department.tablet_asset_number_prefix,
         "width": department.tablet_asset_number_width,
     }
-    action = request.POST.get("action", "") if request.method == "POST" else ""
     lease_form = DepartmentTabletLeaseForm(
         request.POST if action == "tablet-lease" else None, initial=lease_initial
     )
@@ -1465,7 +1507,7 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
         request.POST if action == "asset-numbering" else None,
         initial=asset_number_initial,
     )
-    locale_time_form = DepartmentLocaleTimePolicyForm(
+    locale_time_form = LocaleTimePolicyForm(
         request.POST if action == "locale-time" else None,
         initial={"locale": department.locale, "timezone": department.timezone},
     )
@@ -1481,45 +1523,6 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
             "station_unit": station_unit,
         },
     )
-    from apps.outbound_mail.services import (
-        configure_department_smtp,
-        get_department_mail_configuration,
-        get_department_recipient_policy,
-        replace_department_smtp_credentials,
-        set_department_delivery_mode,
-        set_department_recipient_policy,
-        verify_department_smtp_configuration,
-    )
-
-    mail = get_department_mail_configuration(department=department)
-    recipient_policy = get_department_recipient_policy(department=department)
-    mail_initial = {
-        "delivery_mode": mail.delivery_mode,
-        "host": mail.smtp_host,
-        "port": mail.smtp_port,
-        "tls_mode": mail.smtp_tls_mode,
-        "sender_name": mail.smtp_sender_name,
-        "sender_email": mail.smtp_sender_email,
-        "username": mail.smtp_username,
-        "approved_domains": "\n".join(recipient_policy.approved_domains),
-        "smtp_password_configured": mail.smtp_password_configured,
-    }
-    mail_mode = request.GET.get("delivery_mode", mail.delivery_mode)
-    if request.headers.get("HX-Request") and request.method == "GET":
-        mail_initial["delivery_mode"] = mail_mode
-        return render(
-            request,
-            "portal/_department_outbound_email_card.html",
-            {
-                "department": department,
-                "mail": mail,
-                "system_managed_allowed": is_system_managed_mail_allowed(department=department),
-                "email_form": DepartmentOutboundEmailSettingsForm(initial=mail_initial),
-            },
-        )
-    email_form = DepartmentOutboundEmailSettingsForm(
-        request.POST if action == "email-settings" else None, initial=mail_initial
-    )
     if action == "file-library-quota" and quota_form.is_valid():
         require_recent_reauthentication(
             request,
@@ -1533,55 +1536,6 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
         )
         messages.success(request, "File storage quotas were updated.")
         return redirect("portal-department-settings", department_id=department.id)
-    if action == "email-settings" and email_form.is_valid():
-        try:
-            require_recent_reauthentication(
-                request, return_url=reverse("portal-department-settings", args=(department.id,))
-            )
-            values = email_form.cleaned_data
-            set_department_recipient_policy(
-                actor=request.user,
-                department=department,
-                restriction_enabled=bool(values["approved_domains"]),
-                approved_domains=values["approved_domains"],
-            )
-            if values["delivery_mode"] == "CUSTOM_SMTP":
-                configure_department_smtp(
-                    actor=request.user,
-                    department=department,
-                    host=values["host"],
-                    port=values["port"],
-                    tls_mode=values["tls_mode"],
-                    sender_name=values["sender_name"],
-                    sender_email=values["sender_email"],
-                )
-                if values["password"]:
-                    replace_department_smtp_credentials(
-                        actor=request.user,
-                        department=department,
-                        username=values["username"],
-                        password=values["password"],
-                    )
-                set_department_delivery_mode(
-                    actor=request.user, department=department, delivery_mode=values["delivery_mode"]
-                )
-                result = verify_department_smtp_configuration(
-                    actor=request.user, department=department
-                )
-                messages.info(
-                    request,
-                    "SMTP verification succeeded."
-                    if result.outcome == "SUCCESS"
-                    else "SMTP verification did not succeed.",
-                )
-            else:
-                set_department_delivery_mode(
-                    actor=request.user, department=department, delivery_mode=values["delivery_mode"]
-                )
-                messages.success(request, "Outbound email settings were updated.")
-            return redirect("portal-department-settings", department_id=department.id)
-        except (ValidationError, ApplicationSecretError) as error:
-            email_form.add_error(None, error if isinstance(error, ValidationError) else str(error))
     if action == "asset-numbering" and asset_number_form.is_valid():
         require_recent_reauthentication(
             request,
@@ -1635,31 +1589,6 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
         )
         messages.success(request, "Locale and time display policy was updated.")
         return redirect("portal-department-settings", department_id=department.id)
-    # Existing POST callers predate independent cards. Keep their atomic
-    # behavior as a compatibility path while all rendered cards use actions.
-    legacy_form = DepartmentSystemSettingsForm(
-        request.POST if request.method == "POST" and not action else None,
-        initial={**lease_initial, **retention_initial},
-    )
-    if request.method == "POST" and not action and legacy_form.is_valid():
-        require_recent_reauthentication(
-            request, return_url=reverse("portal-department-settings", args=(department.id,))
-        )
-        with transaction.atomic():
-            set_department_tablet_lease(
-                actor=request.user,
-                department=department,
-                tablet_lease_days=legacy_form.cleaned_data["tablet_lease_days"],
-            )
-            from datetime import timedelta
-
-            set_retention_policy(
-                actor=request.user,
-                department=department,
-                retention_period=timedelta(days=legacy_form.cleaned_data["retention_days"]),
-            )
-        messages.success(request, "Department system settings were updated.")
-        return redirect("portal-department-settings", department_id=department.id)
     return render(
         request,
         "portal/department_settings.html",
@@ -1673,148 +1602,151 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
             "quota_form": quota_form,
             "department_library": department_library,
             "retention_policy": policy,
-            "mail": mail,
-            "system_managed_allowed": is_system_managed_mail_allowed(department=department),
-            "email_form": email_form,
+            **_department_mail_context(department),
         },
     )
 
 
-def _department_mail_forms(*, state, policy, data=None, action=""):
-    """Build only safe form projections; credentials never populate initials."""
+def _department_mail_context(department: Department) -> dict[str, Any]:
+    from apps.outbound_mail.resolution import (
+        OutboundMailUnavailableReason,
+        resolve_department_mail_provider,
+        resolve_system_mail_provider,
+    )
+    from apps.outbound_mail.services import (
+        get_department_mail_configuration,
+        get_department_recipient_policy,
+    )
+
+    mail = get_department_mail_configuration(department=department)
+    recipient_policy = get_department_recipient_policy(department=department)
+    managed_allowed = is_system_managed_mail_allowed(department=department)
+    managed_available = managed_allowed and resolve_system_mail_provider().is_usable
+    smtp_active = mail.delivery_mode == "CUSTOM_SMTP"
+    reason = (
+        resolve_department_mail_provider(department=department).unavailable_reason
+        if smtp_active
+        else ""
+    )
     return {
-        "mode_form": DepartmentMailDeliveryModeForm(
-            data if action == "mode" else None, initial={"delivery_mode": state.delivery_mode}
-        ),
-        "smtp_form": SmtpMailConfigurationForm(
-            data if action == "smtp_configuration" else None,
-            initial={
-                "host": state.smtp_host,
-                "port": state.smtp_port,
-                "tls_mode": state.smtp_tls_mode,
-                "sender_name": state.smtp_sender_name,
-                "sender_email": state.smtp_sender_email,
-            },
-        ),
-        "smtp_credentials_form": ReplaceSmtpCredentialsForm(
-            data if action == "smtp_credentials" else None
-        ),
-        "recipient_policy_form": DepartmentRecipientPolicyForm(
-            data if action == "recipient_policy" else None,
-            initial={
-                "restriction_enabled": policy.restriction_enabled,
-                "approved_domains": "\n".join(policy.approved_domains),
-            },
-        ),
+        "mail": mail,
+        "recipient_policy": recipient_policy,
+        "system_managed_allowed": managed_allowed,
+        "system_managed_available": managed_available,
+        "smtp_complete": reason
+        != OutboundMailUnavailableReason.DEPARTMENT_SMTP_CONFIGURATION_INCOMPLETE,
+        "smtp_unavailable": reason == OutboundMailUnavailableReason.PROVIDER_CONFIGURATION,
     }
 
 
 @login_required
 @never_cache
+@sensitive_post_parameters("username", "password")
+@sensitive_variables()
 @require_http_methods(["GET", "POST"])
 def department_outbound_email(request: HttpRequest, department_id) -> HttpResponse:
-    """Compatibility redirect after consolidation into Department System Settings."""
+    """Configure outbound email within an explicitly authorized department."""
     department = _department_or_403(request, department_id)
-    return redirect("portal-department-settings", department_id=department.id)
-    """Department-admin UI over the bounded Phase 4A outbound-mail services."""
-    department = _department_or_403(request, department_id)
-    from apps.application_secrets.crypto import ApplicationSecretError
-    from apps.authorization.services import is_system_managed_mail_allowed
     from apps.outbound_mail.services import (
         clear_department_smtp_credentials,
         configure_department_smtp,
-        get_department_mail_configuration,
-        get_department_recipient_policy,
         replace_department_smtp_credentials,
         set_department_delivery_mode,
         set_department_recipient_policy,
         verify_department_smtp_configuration,
     )
 
-    state = get_department_mail_configuration(department=department)
-    policy = get_department_recipient_policy(department=department)
-    system_managed_allowed = is_system_managed_mail_allowed(department=department)
     action = request.POST.get("action", "") if request.method == "POST" else ""
-    forms = _department_mail_forms(state=state, policy=policy, data=request.POST, action=action)
-    form = {
-        "mode": forms["mode_form"],
-        "smtp_configuration": forms["smtp_form"],
-        "smtp_credentials": forms["smtp_credentials_form"],
-        "recipient_policy": forms["recipient_policy_form"],
-    }.get(action)
-    if request.method == "POST":
-        if action not in {
-            "mode",
-            "smtp_configuration",
-            "smtp_credentials",
-            "smtp_clear",
-            "recipient_policy",
-            "verify_smtp",
-        }:
-            raise PermissionDenied("A supported outbound-email action is required.")
-        if form is None or form.is_valid():
-            try:
-                require_recent_reauthentication(
-                    request,
-                    return_url=reverse("portal-department-outbound-email", args=(department.id,)),
-                )
-                if action == "mode":
+    if request.method == "POST" and action not in {"email-settings", "smtp-clear", "smtp-verify"}:
+        raise PermissionDenied("A supported outbound-email action is required.")
+    context = _department_mail_context(department)
+    mail = context["mail"]
+    recipient_policy = context["recipient_policy"]
+    form = DepartmentOutboundEmailSettingsForm(
+        request.POST if action == "email-settings" else None,
+        initial={
+            "delivery_mode": mail.delivery_mode,
+            "host": mail.smtp_host,
+            "port": mail.smtp_port,
+            "tls_mode": mail.smtp_tls_mode,
+            "sender_name": mail.smtp_sender_name,
+            "sender_email": mail.smtp_sender_email,
+            "approved_domains": "\n".join(recipient_policy.approved_domains),
+            "smtp_password_configured": mail.smtp_password_configured,
+        },
+    )
+    return_url = reverse("portal-department-outbound-email", args=(department.id,))
+    if request.method == "POST" and (action != "email-settings" or form.is_valid()):
+        require_recent_reauthentication(request, return_url=return_url)
+        verify = action == "smtp-verify"
+        try:
+            if action == "email-settings":
+                values = form.cleaned_data
+                verify = values["delivery_mode"] == "CUSTOM_SMTP"
+                with transaction.atomic():
+                    if verify:
+                        configure_department_smtp(
+                            actor=request.user,
+                            department=department,
+                            host=values["host"],
+                            port=values["port"],
+                            tls_mode=values["tls_mode"],
+                            sender_name=values["sender_name"],
+                            sender_email=values["sender_email"],
+                        )
+                        if values["password"]:
+                            replace_department_smtp_credentials(
+                                actor=request.user,
+                                department=department,
+                                username=values["username"],
+                                password=values["password"],
+                            )
                     set_department_delivery_mode(
-                        actor=request.user, department=department, **form.cleaned_data
+                        actor=request.user,
+                        department=department,
+                        delivery_mode=values["delivery_mode"],
                     )
-                    messages.success(request, "Outbound email delivery mode was updated.")
-                elif action == "smtp_configuration":
-                    configure_department_smtp(
-                        actor=request.user, department=department, **form.cleaned_data
+                    set_department_recipient_policy(
+                        actor=request.user,
+                        department=department,
+                        restriction_enabled=bool(values["approved_domains"]),
+                        approved_domains=values["approved_domains"],
                     )
-                    messages.success(request, "SMTP configuration was updated.")
-                elif action == "smtp_credentials":
-                    replace_department_smtp_credentials(
-                        actor=request.user, department=department, **form.cleaned_data
-                    )
-                    messages.success(request, "SMTP credentials were replaced.")
-                elif action == "smtp_clear":
-                    clear_department_smtp_credentials(actor=request.user, department=department)
-                    messages.success(request, "SMTP credentials were cleared.")
-                elif action == "verify_smtp":
+                messages.success(request, "Outbound email settings were updated.")
+            elif action == "smtp-clear":
+                clear_department_smtp_credentials(actor=request.user, department=department)
+                messages.success(request, "SMTP credentials were cleared.")
+        except ApplicationSecretError:
+            form.add_error(
+                None, "Credential storage is unavailable. Check deployment configuration."
+            )
+        except ValidationError as error:
+            _add_mail_form_errors(form, error)
+        else:
+            if verify:
+                try:
                     result = verify_department_smtp_configuration(
                         actor=request.user, department=department
                     )
+                except ValidationError:
+                    messages.error(request, "SMTP configuration is incomplete or invalid.")
+                else:
                     messages.info(
                         request,
                         "SMTP verification succeeded."
                         if result.outcome == "SUCCESS"
                         else "SMTP verification did not succeed.",
                     )
-                else:
-                    set_department_recipient_policy(
-                        actor=request.user, department=department, **form.cleaned_data
-                    )
-                    messages.success(request, "Recipient restriction policy was updated.")
-                return redirect("portal-department-outbound-email", department_id=department.id)
-            except ApplicationSecretError:
-                if form is not None:
-                    form.add_error(
-                        None, "Credential storage is unavailable. Check deployment configuration."
-                    )
-                else:
-                    messages.error(request, "Outbound email operation is unavailable.")
-            except ValidationError as error:
-                if form is not None:
-                    form.add_error(None, error)
-                else:
-                    messages.error(
-                        request, "Outbound email configuration is incomplete or invalid."
-                    )
+            return redirect(return_url)
+
     return render(
         request,
         "portal/department_outbound_email.html",
         {
             "department": department,
-            "mail": state,
-            "recipient_policy": policy,
-            "system_managed_allowed": system_managed_allowed,
-            **forms,
+            "email_form": form,
+            "settings_url": reverse("portal-department-settings", args=(department.id,)),
+            **context,
         },
     )
 

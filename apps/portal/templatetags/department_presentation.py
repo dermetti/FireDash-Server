@@ -4,7 +4,11 @@
 
 from django import template
 
-from apps.organizations.presentation import format_department_datetime
+from apps.organizations.presentation import (
+    format_admin_datetime,
+    format_department_datetime,
+    system_presentation_policy,
+)
 
 register = template.Library()
 
@@ -13,3 +17,11 @@ register = template.Library()
 def department_datetime(value, department) -> str:
     """Department-local HTML presentation; never used for protocol timestamps."""
     return format_department_datetime(value, department)
+
+
+@register.simple_tag(takes_context=True)
+def system_datetime(context, value) -> str:
+    """Opt in to system display in the template's actual administrative scope."""
+    if value is None:
+        return "—"
+    return format_admin_datetime(value, system_presentation_policy(context["request"]))

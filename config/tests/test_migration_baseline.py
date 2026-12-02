@@ -56,11 +56,48 @@ LICENSING_ACKNOWLEDGMENT_MIGRATION = (
     "organizations",
     "0010_departmentlegaldecision_decision_identity_and_more",
 )
+SYSTEM_PRESENTATION_MIGRATION = ("organizations", "0011_system_presentation_policy")
 APPROVED_FORWARD_MIGRATIONS = {
     ("tablets", "0010_installation_credential_index"),
     ("organizations", "0008_infrastructure_department_association"),
     ("organizations", "0009_departmental_legal_evidence"),
     LICENSING_ACKNOWLEDGMENT_MIGRATION,
+    SYSTEM_PRESENTATION_MIGRATION,
+}
+PRESENTATION_TABLE = "organizations_systempresentationpolicy"
+PRESENTATION_COLUMNS = {
+    (PRESENTATION_TABLE, "id", "smallint", True, "", None),
+    (PRESENTATION_TABLE, "locale", "character varying(8)", True, "", None),
+    (PRESENTATION_TABLE, "timezone", "character varying(64)", True, "", None),
+}
+PRESENTATION_CONSTRAINTS = {
+    (
+        PRESENTATION_TABLE,
+        f"{PRESENTATION_TABLE}_id_check",
+        "c",
+        "CHECK ((id >= 0))",
+        False,
+        False,
+        True,
+    ),
+    (
+        PRESENTATION_TABLE,
+        "one_system_presentation_policy",
+        "c",
+        "CHECK ((id = 1))",
+        False,
+        False,
+        True,
+    ),
+    (PRESENTATION_TABLE, f"{PRESENTATION_TABLE}_pkey", "p", "PRIMARY KEY (id)", False, False, True),
+}
+PRESENTATION_INDEXES = {
+    (
+        PRESENTATION_TABLE,
+        f"{PRESENTATION_TABLE}_pkey",
+        f"CREATE UNIQUE INDEX {PRESENTATION_TABLE}_pkey "
+        f"ON public.{PRESENTATION_TABLE} USING btree (id)",
+    )
 }
 ASSOCIATION_TABLE = "organizations_infrastructuredepartmentassociation"
 # Exact PostgreSQL catalog additions, reviewed independently of the live model.
@@ -159,10 +196,13 @@ def assert_only_approved_forward_additions(before, after, *, pg_version):
         if name == "organizations_department" and kind == "r"
     )
     additions: dict[str, Set[tuple[object, ...]]] = {
-        "columns": ASSOCIATION_COLUMNS | LEGAL_DECISION_COLUMNS,
-        "constraints": ASSOCIATION_CONSTRAINTS,
-        "indexes": TABLET_INDEXES | ASSOCIATION_INDEXES,
-        "ownership": {(ASSOCIATION_TABLE, "r", department_owner, department_acl)},
+        "columns": ASSOCIATION_COLUMNS | LEGAL_DECISION_COLUMNS | PRESENTATION_COLUMNS,
+        "constraints": ASSOCIATION_CONSTRAINTS | PRESENTATION_CONSTRAINTS,
+        "indexes": TABLET_INDEXES | ASSOCIATION_INDEXES | PRESENTATION_INDEXES,
+        "ownership": {
+            (table, "r", department_owner, department_acl)
+            for table in (ASSOCIATION_TABLE, PRESENTATION_TABLE)
+        },
     }
     departmental = departmental_forward_additions(department_owner, pg_version=pg_version)
     for category, rows in departmental.items():
@@ -219,6 +259,8 @@ def assert_unassigned_upgrade_fingerprints(db, before):
     assert ASSOCIATION_TABLE not in before
     # No association row means neither a designated department nor inferred acceptance.
     assert after.pop(ASSOCIATION_TABLE) == (0, None)
+    assert PRESENTATION_TABLE not in before
+    assert after.pop(PRESENTATION_TABLE) == (0, None)
     for table in (
         "organizations_departmentacceptance",
         "organizations_departmentagreementreview",
@@ -434,6 +476,11 @@ def test_permanent_graph_and_accepted_source_are_unchanged():
     assert loader.disk_migrations[
         ("organizations", "0009_departmental_legal_evidence")
     ].dependencies == [("organizations", "0008_infrastructure_department_association")]
+    presentation = loader.disk_migrations[SYSTEM_PRESENTATION_MIGRATION]
+    assert presentation.dependencies == [LICENSING_ACKNOWLEDGMENT_MIGRATION]
+    assert len(presentation.operations) == 1
+    assert isinstance(presentation.operations[0], CreateModel)
+    assert presentation.operations[0].name == "SystemPresentationPolicy"
     hashes = json.loads((HISTORY_DIR / "beta-phase1-source-hashes.json").read_text())
     assert set(hashes) == set(PHASE1_MAPPING)
     for app, name in HISTORICAL_MIGRATIONS:
@@ -540,11 +587,12 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
         current_owners = index_ownership(db)
         assert {name: current_owners[name] for name in owners} == owners
         assert current_owners.keys() - owners.keys() == {
-            row[1] for row in TABLET_INDEXES | ASSOCIATION_INDEXES
+            row[1] for row in TABLET_INDEXES | ASSOCIATION_INDEXES | PRESENTATION_INDEXES
         } | {row[1] for row in departmental_forward_additions("")["indexes"]}
         for table, indexes in (
             ("tablets_appinstallation", TABLET_INDEXES),
             (ASSOCIATION_TABLE, ASSOCIATION_INDEXES),
+            (PRESENTATION_TABLE, PRESENTATION_INDEXES),
         ):
             table_owner, table_acl = next(
                 (owner, acl) for name, _, owner, acl in upgraded["ownership"] if name == table

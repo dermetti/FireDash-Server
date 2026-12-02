@@ -211,7 +211,6 @@ def operational_summary(*, department: Department | None = None, station: Statio
         OperationalMetric(
             f"{active_departments} active department(s)", reverse("portal-system-departments")
         ),
-        OperationalMetric("API compatibility policies", reverse("portal-system-api-compatibility")),
     ]
 
 

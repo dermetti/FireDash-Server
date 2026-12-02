@@ -248,8 +248,18 @@ def test_invalid_or_incomplete_configuration_is_safe_form_feedback(client, syste
     assert "api-key" not in content.lower()
 
     response = client.post(url, {"action": "smtp_configuration", "host": ""})
-    content = response.content.decode()
     assert response.status_code == 200
+    assert response.context["smtp_form"].has_error("host")
+    response = client.post(
+        url,
+        {
+            "action": "https_proxy",
+            "proxy_url": "https://proxy-user:submitted-secret@proxy.example.test:3128",
+        },
+    )
+    assert response.context["https_proxy_form"].has_error("proxy_url")
+    assert b"submitted-secret" not in response.content
+    assert b"proxy-user" not in response.content
 
 
 @pytest.mark.django_db
@@ -303,3 +313,33 @@ def test_managed_mail_eligibility_is_on_the_system_department_detail(
         ).status_code
         == 403
     )
+
+
+@pytest.mark.django_db
+def test_system_settings_mail_projection_tracks_active_configuration_without_transport(
+    client, system_admin, application_secret_settings
+):
+    from apps.outbound_mail.services import (
+        configure_brevo,
+        replace_brevo_api_key,
+        set_delivery_mode,
+    )
+
+    client.force_login(system_admin)
+    url = reverse("portal-system-settings")
+    assert client.get(url).context["mail_summary"]["mode"] == "Disabled"
+    configure_brevo(actor=system_admin, sender_name="FireDash", sender_email="sender@example.test")
+    replace_brevo_api_key(actor=system_admin, api_key="fixture-value")
+    set_delivery_mode(actor=system_admin, delivery_mode="API", api_provider="BREVO")
+    with (
+        patch("apps.outbound_mail.brevo.BrevoProvider.verify") as verify,
+        patch("apps.outbound_mail.brevo.BrevoProvider.send") as send,
+    ):
+        summary = client.get(url).context["mail_summary"]
+        verify.assert_not_called()
+        send.assert_not_called()
+    assert summary["mode"] == "Email API"
+    assert summary["provider"] == "Brevo"
+    assert summary["sender_email"] == "sender@example.test"
+    assert summary["complete"] is True
+    assert summary["verified_at"] is None

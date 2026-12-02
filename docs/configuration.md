@@ -259,8 +259,9 @@ API mail providers use direct HTTPS egress by default. Set
 `OUTBOUND_MAIL_HTTPS_PROXY` only when the deployment requires a dedicated HTTPS
 egress proxy; it accepts an `http://` or `https://` proxy URL. When configured,
 outbound-mail requests use that proxy exclusively and do not retry directly.
-This deployment setting is not stored in PostgreSQL or configurable by an
-administrator.
+This environment value supplies the deployment default. System administrators
+can save an application override in **System Settings → Outbound Email**.
+Saving an empty override selects direct HTTPS egress.
 
 | Setting | Default |
 | --- | --- |
@@ -281,10 +282,21 @@ they are not Department or System Admin settings. SMTP connects are pinned to
 the checked DNS answers to prevent a later resolver result from changing the
 destination.
 
+## Application compatibility and time display
+
+System administrators manage FireDash app minimum versions and system date and
+time display in **System Settings**. Minimum versions are stored independently
+per server-supported API generation. The shared system locale and timezone policy
+defaults to `de-DE` and `Europe/Berlin` when no row has been saved. Departments
+and their stations use their own department policy. Both use the same supported
+locale and timezone choices for HTML presentation. Stored, API, canonical,
+legal-evidence, and security timestamps retain their existing representations.
+
 ## Tablets, backups, and restore
 
-Tablet lease duration belongs to each department, not an environment variable:
-the default is seven days and the minimum is three days. Automatic check-in
+Department administrators set the maximum offline tablet lease in their
+department's **System Settings → Tablet authorization**. The default is seven
+days, with an allowed range of 3–365 days. Automatic check-in
 renewal occurs only with 48 hours or less remaining; authenticated tablet
 refresh explicitly tops up an eligible active installation.
 

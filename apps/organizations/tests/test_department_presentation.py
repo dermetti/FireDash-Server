@@ -13,8 +13,8 @@ from apps.accounts.models import User
 from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership, StationAdminAssignment
 from apps.authorization.services import set_department_locale_time_policy
-from apps.organizations.models import Department, Station
-from apps.organizations.presentation import format_department_datetime
+from apps.organizations.models import Department, Station, SystemPresentationPolicy
+from apps.organizations.presentation import format_admin_datetime, format_department_datetime
 from apps.tablets.services import canonical_protocol_datetime
 
 
@@ -136,3 +136,14 @@ def test_locale_time_settings_card_is_authorized_and_preserves_other_policy(
         ).status_code
         == 403
     )
+
+
+def test_system_presentation_uses_shared_formatting_and_handles_missing_time():
+    policy = SystemPresentationPolicy()
+    winter = datetime(2026, 1, 15, 12, tzinfo=UTC)
+    summer = datetime(2026, 7, 15, 12, tzinfo=UTC)
+    assert format_admin_datetime(winter, policy) == "15.01.2026 · 13:00"
+    assert format_admin_datetime(summer, policy) == "15.07.2026 · 14:00"
+    policy.locale, policy.timezone = "en-GB", "Europe/London"
+    assert format_admin_datetime(summer, policy) == "15 Jul 2026 · 13:00"
+    assert format_admin_datetime(None, policy) == "—"

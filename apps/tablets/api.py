@@ -63,9 +63,7 @@ from apps.tablets.services import (
     create_adoption_request,
     refresh_installation_lease,
 )
-from apps.tablets.versions import AppVersionError, parse_app_build, parse_app_version
-
-API_MAJOR = 1
+from apps.tablets.versions import API_V1, AppVersionError, parse_app_build, parse_app_version
 
 
 class ClientUpdateRequired(exceptions.APIException):
@@ -248,7 +246,7 @@ def _problem_from_service(error: Exception) -> exceptions.APIException:
 
 
 def _minimum_or_none():
-    return minimum_supported_app_version(api_major=API_MAJOR)
+    return minimum_supported_app_version(api_major=API_V1)
 
 
 def _raise_if_incompatible(app_version: str) -> None:

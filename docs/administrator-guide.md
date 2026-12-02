@@ -302,8 +302,9 @@ Stale). A Tablet can be Active while its current installation is Stale. Assign
 the tablet to an operational vehicle and issue an adoption invitation; the iPad
 completes the adoption protocol and receives an installation credential. Do not
 record that credential in tickets or audit notes. Then explicitly activate the
-Tablet when it is ready for service. Departments set the maximum offline lease
-(default seven days, minimum three days).
+Tablet when it is ready for service. Department administrators set the
+maximum offline lease under **System Settings → Tablet authorization**. The
+default is seven days, with an allowed range of 3–365 days.
 
 An ordinary successful check-in always records activity but renews the lease
 only when 48 hours or less remain. A current Stale installation automatically
@@ -376,19 +377,45 @@ create a new Tablet asset for the new device, then assign/transfer and provision
 it as appropriate. Do **not** use **Re-provision FireDash** to overwrite a
 physical asset's identity.
 
-System administrators can set the minimum supported FireDash application
-version for API v1 from **API Compatibility** on the system dashboard. Leave
-the value blank to permit all v1 applications. Setting a value makes older
-installed apps receive **Upgrade Required** and should be used only after the
-required release is available to affected tablets.
+## System Settings
 
-## Locale and time display
+System administrators use **System Settings** for **Outbound Email**,
+**FireDash App Compatibility**, and **Locale and time display**. Department
+administrators use their department's **System Settings** for department
+information and Legal, file storage quotas, tablet authorization, personnel
+retention, tablet asset numbering, locale and time display, and outbound email.
+Save each inline group independently. The Outbound Email card shows saved
+status and links to a dedicated configuration page. **Back to System Settings**
+returns to the same administrative scope.
 
-Department **Locale and time display** is an administrator presentation policy.
-It uses the supported locale and IANA timezone choices for Department pages;
-Station Administrators inherit the policy of their Department. It does not
-change stored timestamps, audit timestamps, signatures, API timestamps, lease
-calculation, or any other protocol/security meaning: those remain UTC.
+### Outbound Email
+
+System administrators configure server-wide Email API (Brevo) or SMTP delivery
+and verify the active provider. Department administrators can disable delivery,
+select the FireDash managed service when eligible, or use their own SMTP server.
+The department card shows whether the managed service is currently available.
+On the dedicated page, an empty approved-domain list leaves recipients
+unrestricted by domain. A saved list restricts recipients to those exact domains.
+When editing SMTP settings, leave the password blank to keep saved credentials.
+Configuration verification checks the provider without sending a message.
+
+### FireDash App Compatibility
+
+System administrators can save an independent minimum FireDash app version for
+each API generation supported by the installed server. API v1 is currently the
+only supported generation. Leave a minimum blank to impose no additional version
+requirement for that generation. Apps below a configured minimum receive
+**Upgrade Required**. Only set a minimum after the required app update is
+available to affected tablets. The policy applies across all departments.
+
+### Locale and time display
+
+The system presentation policy applies to all system administrators and defaults
+to **de-DE** and **Europe/Berlin**. Department administrators manage a separate
+policy for their department and its stations using the same supported choices.
+Locale affects date formatting. Stored UTC timestamps, API and canonical
+representations, legal evidence, signatures, and security calculations keep
+their existing semantics.
 
 ## Tablet storage telemetry disabled
 

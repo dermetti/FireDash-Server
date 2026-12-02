@@ -1,0 +1,15 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% load department_presentation %}
+{% if outcome == "SUCCESS" %}
+  <span class="badge text-bg-success">Successful</span>
+{% elif outcome == "FAILED" %}
+  <span class="badge text-bg-warning">Failed</span>
+{% else %}
+  <span class="badge text-bg-secondary">Not verified</span>
+{% endif %}
+{% if verified_at %}
+  <span class="ms-1">
+    {% if system_scope %}{% system_datetime verified_at %}{% else %}{{ verified_at|department_datetime:department }}{% endif %}
+    {% if code and outcome == "FAILED" %} · {{ code }}{% endif %}
+  </span>
+{% endif %}

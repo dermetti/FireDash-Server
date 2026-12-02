@@ -105,12 +105,26 @@ def test_department_settings_are_validated_scoped_and_audited(client, stage4_sco
     response = client.get(url)
     assert response.status_code == 200
     _recent_reauth(client)
-    invalid = client.post(url, {"tablet_lease_days": "2", "retention_days": "30"})
+    invalid = client.post(url, {"action": "tablet-lease", "tablet_lease_days": "2"})
+    assert invalid.context["lease_form"].has_error("tablet_lease_days")
     assert invalid.status_code == 200
     department.refresh_from_db()
     assert department.tablet_lease_days == 7
-    valid = client.post(url, {"tablet_lease_days": "14", "retention_days": "45"})
+    assert client.post(url, {"tablet_lease_days": "14", "retention_days": "45"}).status_code == 403
+    valid = client.post(
+        url, {"action": "tablet-lease", "tablet_lease_days": "14", "retention_days": "45"}
+    )
     assert valid.status_code == 302
+    department.refresh_from_db()
+    assert department.tablet_lease_days == 14
+    assert not PersonnelRetentionPolicy.objects.filter(department=department).exists()
+    assert (
+        client.post(
+            url,
+            {"action": "personnel-retention", "retention_days": "45", "tablet_lease_days": "35"},
+        ).status_code
+        == 302
+    )
     department.refresh_from_db()
     assert department.tablet_lease_days == 14
     assert PersonnelRetentionPolicy.objects.get(
@@ -128,10 +142,19 @@ def test_department_settings_are_validated_scoped_and_audited(client, stage4_sco
         ).status_code
         == 403
     )
+    assert (
+        client.post(
+            reverse("portal-department-settings", args=(stage4_scope["other_department"].id,)),
+            {"action": "tablet-lease", "tablet_lease_days": 21},
+        ).status_code
+        == 403
+    )
+    client.force_login(stage4_scope["station_admin"])
+    assert client.post(url, {"action": "tablet-lease", "tablet_lease_days": 21}).status_code == 403
     csrf_client = Client(enforce_csrf_checks=True)
     csrf_client.force_login(stage4_scope["admin"])
     assert (
-        csrf_client.post(url, {"tablet_lease_days": "21", "retention_days": "60"}).status_code
+        csrf_client.post(url, {"action": "tablet-lease", "tablet_lease_days": "21"}).status_code
         == 403
     )
 

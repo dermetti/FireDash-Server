@@ -100,7 +100,9 @@ def _configuration() -> SystemMailConfiguration:
 
 
 def get_system_mail_configuration() -> SystemMailConfigurationState:
-    configuration = _configuration()
+    configuration = SystemMailConfiguration.objects.filter(singleton=True).first()
+    if configuration is None:
+        configuration = SystemMailConfiguration()
     proxy_uses_deployment_default = configuration.outbound_mail_https_proxy is None
     effective_proxy = (
         settings.OUTBOUND_MAIL_HTTPS_PROXY
@@ -483,7 +485,6 @@ class DepartmentMailConfigurationState:
     smtp_tls_mode: str
     smtp_sender_name: str
     smtp_sender_email: str
-    smtp_username: str
     smtp_username_configured: bool
     smtp_password_configured: bool
     last_smtp_verification_outcome: str
@@ -517,7 +518,6 @@ def get_department_mail_configuration(
             smtp_tls_mode="",
             smtp_sender_name="",
             smtp_sender_email="",
-            smtp_username="",
             smtp_username_configured=False,
             smtp_password_configured=False,
             last_smtp_verification_outcome="",
@@ -531,7 +531,6 @@ def get_department_mail_configuration(
         smtp_tls_mode=configuration.smtp_tls_mode,
         smtp_sender_name=configuration.smtp_sender_name,
         smtp_sender_email=configuration.smtp_sender_email,
-        smtp_username=configuration.smtp_username,
         smtp_username_configured=bool(configuration.smtp_username),
         smtp_password_configured=configuration.smtp_password_configured,
         last_smtp_verification_outcome=configuration.last_smtp_verification_outcome,

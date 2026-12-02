@@ -1,0 +1,21 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<section class="card mb-4"><div class="card-body">
+  <h2 class="h5">Locale and time display</h2>
+  <p class="text-body-secondary">{{ description }}</p>
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="locale-time">
+    {{ locale_time_form.non_field_errors }}
+    <div class="row g-3 mb-3">
+      {% for field in locale_time_form %}
+        <div class="col-md-6">
+          <label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+          {{ field }}
+          {% for error in field.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+        </div>
+      {% endfor %}
+    </div>
+    <p class="form-text">Stored timestamps, API timestamps, signatures and security calculations remain unchanged.</p>
+    <button class="btn btn-primary" type="submit">Save locale and time display</button>
+  </form>
+</div></section>

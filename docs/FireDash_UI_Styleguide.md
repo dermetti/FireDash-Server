@@ -862,13 +862,13 @@ Locale and time display
 [Apply]
 ```
 
-Each card:
+Use the standard page header and a short scope description. Each card covers
+one coherent settings group. Keep simple groups inline with an independent form,
+persistent field help where needed, validation feedback, and one save action.
 
-- has a clear title;
-- explains what the setting changes;
-- contains only one coherent settings group;
-- has its own Apply action;
-- explains destructive or operational consequences.
+For a complex workflow, show the persisted summary and relevant configuration
+or verification state in its card. Link to a dedicated page with one
+**Back to System Settings** link near the header that returns to the same scope.
 
 Do not expose backend implementation details as user-facing settings unless they represent an authoritative supported policy.
 
@@ -918,7 +918,6 @@ Departments
 System Administration
     System Data Hub
         Vehicle Rescue Guides
-    API Compatibility
     System Settings
     Audit / System Events
 ```
@@ -952,8 +951,10 @@ Do not change signed/protocol/security timestamp semantics merely for display.
 Department locale/time policy is presentation-only: use bounded IANA timezone
 choices and render Department-scoped administrator pages at the presentation
 boundary. Station Administrators inherit their Department policy. Global System
-Administrator views use a stable system presentation and never inherit an
-arbitrary tenant policy.
+Administrator views use the shared system presentation policy. Resolve the
+policy from the page's administrative scope, including when a system page
+displays a department record. Both policies use the same formatting rules.
+Keep authoritative legal and explicitly required UTC representations intact.
 
 ---
 

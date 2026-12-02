@@ -214,19 +214,6 @@ class FileLibraryQuotaForm(forms.Form):
         return cleaned
 
 
-class DepartmentSystemSettingsForm(DepartmentTabletLeaseForm):
-    retention_days = forms.IntegerField(
-        min_value=1,
-        max_value=36500,
-        label="Personnel retention period after offboarding (days)",
-    )
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        for field in self.fields.values():
-            field.widget.attrs["class"] = "form-control"
-
-
 class DepartmentPersonnelRetentionForm(forms.Form):
     retention_days = forms.IntegerField(
         min_value=1,
@@ -236,7 +223,7 @@ class DepartmentPersonnelRetentionForm(forms.Form):
     )
 
 
-class DepartmentLocaleTimePolicyForm(forms.Form):
+class LocaleTimePolicyForm(forms.Form):
     locale = forms.ChoiceField(
         choices=DEPARTMENT_LOCALE_CHOICES,
         label="Locale",
@@ -290,7 +277,10 @@ class ApiVersionCompatibilityPolicyForm(forms.Form):
         max_length=64,
         required=False,
         label="Minimum supported FireDash app version",
-        help_text="Leave blank to allow all app versions using this API generation.",
+        help_text=(
+            "Leave blank to allow all otherwise compatible app versions using this API generation. "
+            "Apps below the configured minimum receive an Upgrade Required response from the server."
+        ),
         widget=forms.TextInput(attrs={"class": "form-control"}),
     )
 
@@ -386,10 +376,10 @@ class OutboundMailHttpsProxyForm(forms.Form):
         value = self.cleaned_data["proxy_url"].strip()
         try:
             validate_outbound_mail_https_proxy(value)
-        except OutboundMailTransportError:
+            parsed = urlsplit(value)
+        except (ValueError, OutboundMailTransportError):
             raise forms.ValidationError("Enter an HTTP(S) proxy URL with a hostname.") from None
-        parsed = urlsplit(value)
-        if parsed.username or parsed.password:
+        if parsed.username is not None or parsed.password is not None:
             raise forms.ValidationError(
                 "Proxy URLs with embedded credentials are not supported here."
             )
@@ -425,7 +415,12 @@ class SmtpMailConfigurationForm(forms.Form):
 
 class ReplaceSmtpCredentialsForm(forms.Form):
     username = forms.CharField(
-        max_length=255, label="Username", widget=forms.TextInput(attrs={"class": "form-control"})
+        max_length=255,
+        label="Username",
+        widget=forms.PasswordInput(
+            attrs={"class": "form-control", "type": "text", "autocomplete": "off"},
+            render_value=False,
+        ),
     )
     password = forms.CharField(
         label="Password",
@@ -435,9 +430,7 @@ class ReplaceSmtpCredentialsForm(forms.Form):
     )
 
 
-class DepartmentMailDeliveryModeForm(forms.Form):
-    """Department mail mode selection; service remains authoritative for eligibility."""
-
+class DepartmentOutboundEmailSettingsForm(forms.Form):
     delivery_mode = forms.ChoiceField(
         choices=(
             ("DISABLED", "Disabled"),
@@ -447,32 +440,6 @@ class DepartmentMailDeliveryModeForm(forms.Form):
         label="Outbound email mode",
         widget=forms.Select(attrs={"class": "form-select"}),
     )
-
-
-class DepartmentRecipientPolicyForm(forms.Form):
-    restriction_enabled = forms.BooleanField(
-        required=False,
-        label="Restrict recipients to approved domains",
-        widget=forms.CheckboxInput(attrs={"class": "form-check-input"}),
-    )
-    approved_domains = forms.CharField(
-        required=False,
-        label="Approved recipient domains",
-        help_text=(
-            "One exact domain per line, for example feuerwehr.hamburg.de. Do not include @; "
-            "subdomains are not included."
-        ),
-        widget=forms.Textarea(attrs={"class": "form-control", "rows": 4, "spellcheck": "false"}),
-    )
-
-    def clean_approved_domains(self):
-        # Domain canonicalization and validation deliberately remain in the
-        # outbound-mail service, so all callers share its exact policy.
-        return [domain for domain in self.cleaned_data["approved_domains"].splitlines() if domain]
-
-
-class DepartmentOutboundEmailSettingsForm(forms.Form):
-    delivery_mode = DepartmentMailDeliveryModeForm.base_fields["delivery_mode"]
     host = forms.CharField(
         required=False,
         max_length=255,
@@ -508,7 +475,10 @@ class DepartmentOutboundEmailSettingsForm(forms.Form):
         required=False,
         max_length=255,
         label="Username",
-        widget=forms.TextInput(attrs={"class": "form-control"}),
+        widget=forms.PasswordInput(
+            attrs={"class": "form-control", "type": "text", "autocomplete": "off"},
+            render_value=False,
+        ),
     )
     password = forms.CharField(
         required=False,
@@ -531,14 +501,14 @@ class DepartmentOutboundEmailSettingsForm(forms.Form):
         cleaned = cast(dict[str, Any], super().clean())
         if cleaned.get("delivery_mode") == "CUSTOM_SMTP":
             for name in ("host", "port", "tls_mode", "sender_name", "sender_email"):
-                if not cleaned.get(name):
+                if not cleaned.get(name) and name not in self.errors:
                     self.add_error(name, "This field is required for Own SMTP server.")
             if (
                 cleaned.get("username")
                 and not cleaned.get("password")
                 and not self.initial.get("smtp_password_configured")
             ):
-                self.add_error(
-                    "password", "A password is required when configuring SMTP authentication."
-                )
+                self.add_error("password", "Enter a password to configure SMTP authentication.")
+            if cleaned.get("password") and not cleaned.get("username"):
+                self.add_error("username", "Enter a username to replace SMTP credentials.")
         return cleaned
