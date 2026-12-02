@@ -13,6 +13,7 @@ from django.http import HttpRequest
 from django.utils import timezone
 
 from apps.accounts.services import create_setup_token, permanently_deactivate_and_anonymize_user
+from apps.audit.models import AuditEvent
 from apps.audit.services import record_event
 from apps.authorization.models import (
     ApiVersionCompatibilityPolicy,
@@ -34,6 +35,24 @@ from apps.organizations.presentation import (
     DEPARTMENT_TIMEZONE_CHOICES,
 )
 from apps.tablets.versions import AppVersionError, parse_app_version
+from deploy.lib.eula import EULAError
+from deploy.lib.eula_status import read_acceptance_identity
+
+OWN_DEPARTMENT_EVENTS = {
+    "designate": "organization.own_department_designated",
+    "remove": "organization.own_department_association_removed",
+    "confirm": "organization.own_department_acceptance_scope_confirmed",
+}
+
+
+def own_department_scope_reference(department: Department) -> int | None:
+    """Use the append-only association history to reject stale confirmation forms."""
+    return (
+        AuditEvent.objects.filter(
+            department=department, action__in=OWN_DEPARTMENT_EVENTS.values()
+        ).count()
+        or None
+    )
 
 
 def require_system_admin(actor) -> None:
@@ -457,7 +476,12 @@ def create_department(
 
 @transaction.atomic
 def change_own_department(
-    *, actor, department: Department, action: str, acceptance_id: UUID | None = None
+    *,
+    actor,
+    department: Department,
+    action: str,
+    acceptance_id: UUID | None = None,
+    scope_reference: int | None = None,
 ) -> None:
     require_system_admin(actor)
     association, _ = InfrastructureDepartmentAssociation.objects.select_for_update().get_or_create(
@@ -477,14 +501,28 @@ def change_own_department(
     elif action == "confirm":
         if association.department_id != department.pk:
             raise ValidationError("This department is no longer designated.")
+        status = current_infrastructure_status()
         if (
-            acceptance_id is None
-            or current_infrastructure_status().applicable_acceptance_id != acceptance_id
+            status.acceptance is None
+            or acceptance_id is None
+            or status.applicable_acceptance_id != acceptance_id
         ):
             raise ValidationError(
                 "The applicable infrastructure acceptance changed. Review it again.",
                 code="infrastructure_acceptance_changed",
             )
+        if scope_reference != own_department_scope_reference(department):
+            raise ValidationError(
+                "The own-department association changed. Review it again.",
+                code="infrastructure_association_changed",
+            )
+        try:
+            read_acceptance_identity(status.acceptance)
+        except (OSError, EULAError, KeyError):
+            raise ValidationError(
+                "The recorded acceptance identity could not be validated. Review it again.",
+                code="infrastructure_identity_unavailable",
+            ) from None
         if association.confirmed_acceptance_id == acceptance_id:
             return
         association.confirmed_acceptance_id = acceptance_id
@@ -492,11 +530,7 @@ def change_own_department(
         raise ValueError("Unsupported own department action")
     association.save(update_fields=("department", "confirmed_acceptance_id"))
     record_event(
-        action={
-            "designate": "organization.own_department_designated",
-            "remove": "organization.own_department_association_removed",
-            "confirm": "organization.own_department_acceptance_scope_confirmed",
-        }[action],
+        action=OWN_DEPARTMENT_EVENTS[action],
         actor_user=actor,
         department=department,
         target_type="department",

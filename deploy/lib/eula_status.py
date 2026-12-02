@@ -12,7 +12,7 @@ import sys
 import uuid
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -38,6 +38,7 @@ if sys.platform == "linux":
         _accepted_at,
         _decode,
         _digest,
+        _identity,
         _json,
         _utc,
         _uuid,
@@ -48,6 +49,8 @@ STATUS_DIRECTORY = Path("/var/lib/fire-backend/legal-status")
 STATUS_FILE = "infrastructure.json"
 STATUS_LIMIT = 4096
 DOCUMENTS_FILE = "accepted-documents"
+IDENTITY_FILE = "acceptance-identity.json"
+_IDENTITY_LIMIT = 8192
 _ASSEMBLED_LIMIT = TEMPLATE_LIMIT + DOCUMENT_LIMIT
 _DOCUMENTS_HEADER = struct.Struct("!64sI")  # SHA-256 of acceptance identity and German byte length.
 _DOCUMENTS_LIMIT = _DOCUMENTS_HEADER.size + 2 * _ASSEMBLED_LIMIT
@@ -92,6 +95,13 @@ class ProjectedAcceptance:
             _utc(record.accepted_at),
             _utc(datetime.now(UTC)),
         )
+
+
+@dataclass(frozen=True)
+class ProjectedAcceptanceIdentity:
+    organization_legal_name: str = field(repr=False)
+    representative_full_name: str = field(repr=False)
+    representative_role: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -340,31 +350,87 @@ def read_accepted_documents(
         return german, english
 
 
-def publish_accepted_documents(
+def read_acceptance_identity(
+    acceptance: ProjectedAcceptance, directory: Path = STATUS_DIRECTORY
+) -> ProjectedAcceptanceIdentity:
+    """Read self-declared identity from the projection of the active acceptance."""
+    require(sys.platform == "linux", "Infrastructure acceptance identity is unavailable")
+    owner = _owner()
+    with _status_directory(directory) as parent:
+        data = _decode(_read_projected_file(parent, owner, IDENTITY_FILE, _IDENTITY_LIMIT))
+        require(
+            data.keys() == {"binding", "identity", "sha256"},
+            "Invalid infrastructure acceptance identity schema",
+        )
+        binding, identity = data["binding"], data["identity"]
+        require(
+            binding == _acceptance_binding(acceptance).decode("ascii"),
+            "Projected infrastructure acceptance identity mismatch",
+        )
+        if (
+            not isinstance(identity, dict)
+            or identity.keys() != ProjectedAcceptanceIdentity.__dataclass_fields__.keys()
+        ):
+            raise EULAError("Invalid projected identity fields")
+        require(
+            data["sha256"] == sha256(_json({"binding": binding, "identity": identity})),
+            "Projected acceptance identity digest mismatch",
+        )
+        result = ProjectedAcceptanceIdentity(
+            _identity(identity["organization_legal_name"]),
+            _identity(identity["representative_full_name"], representative=True),
+            _identity(identity["representative_role"]),
+        )
+        require(
+            _read_at(parent, owner).acceptance == acceptance,
+            "Infrastructure acceptance status changed",
+        )
+        return result
+
+
+def publish_accepted_evidence(
     acceptance: ProjectedAcceptance,
     etc: Path,
     legal_dir: Path,
     directory: Path = STATUS_DIRECTORY,
+    *,
+    documents: bool = True,
+    identity: bool = True,
 ) -> None:
-    """Verify the exact root-only bundle and publish a coherent pair under the installer lock."""
+    """Verify the exact root-only bundle once under the installer lock."""
     owner = _owner()
-    require(os.geteuid() == owner[0], "Infrastructure document publication requires root")
-    stored = EvidenceStore(etc).verify_historical(acceptance.acceptance_id, legal_dir)
+    require(os.geteuid() == owner[0], "Infrastructure evidence publication requires root")
+    record = EvidenceStore(etc).verify_historical(acceptance.acceptance_id, legal_dir).acceptance
     binding = _acceptance_binding(acceptance)
     require(
-        _acceptance_binding(ProjectedAcceptance.from_verified(stored.acceptance)) == binding,
+        _acceptance_binding(ProjectedAcceptance.from_verified(record)) == binding,
         "Retained evidence differs from projected acceptance",
     )
-    agreements = stored.acceptance.agreements
-    german, english = agreements.german.content, agreements.english.content
-    _check_documents(acceptance, german, english)
     with _status_directory(directory, create=True) as parent:
-        _replace_projected_file(
-            parent,
-            owner,
-            DOCUMENTS_FILE,
-            _DOCUMENTS_HEADER.pack(binding, len(german)) + german + english,
-        )
+        if documents:
+            agreements = record.agreements
+            german, english = agreements.german.content, agreements.english.content
+            _check_documents(acceptance, german, english)
+            _replace_projected_file(
+                parent,
+                owner,
+                DOCUMENTS_FILE,
+                _DOCUMENTS_HEADER.pack(binding, len(german)) + german + english,
+            )
+        if identity:
+            fields = {
+                "binding": binding.decode("ascii"),
+                "identity": asdict(
+                    ProjectedAcceptanceIdentity(
+                        record.organization_legal_name,
+                        record.representative_full_name,
+                        record.representative_role,
+                    )
+                ),
+            }
+            raw = _json({**fields, "sha256": sha256(_json(fields))})
+            require(len(raw) <= _IDENTITY_LIMIT, "Oversized projected acceptance identity")
+            _replace_projected_file(parent, owner, IDENTITY_FILE, raw)
 
 
 def read_projection(directory: Path = STATUS_DIRECTORY) -> InfrastructureProjection:
@@ -395,9 +461,10 @@ def publish_projection(
             os.fsync(parent)
         _replace_projected_file(parent, (uid, gid), STATUS_FILE, raw)
         if projection.acceptance is None:
-            with suppress(FileNotFoundError):
-                os.unlink(DOCUMENTS_FILE, dir_fd=parent)
-                os.fsync(parent)
+            for name in (DOCUMENTS_FILE, IDENTITY_FILE):
+                with suppress(FileNotFoundError):
+                    os.unlink(name, dir_fd=parent)
+                    os.fsync(parent)
 
 
 def _replace_projected_file(parent: int, owner: tuple[int, int], name: str, raw: bytes) -> None:

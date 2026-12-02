@@ -41,6 +41,14 @@ department when its infrastructure coverage needs confirmation. Accepted
 infrastructure agreements open and download from verified local evidence.
 Fresh supplementary agreement review requires provider access.
 
+The designated department's scope confirmation shows the organization,
+representative and position declared in the applicable infrastructure
+acceptance, along with its original date and time and evidence reference.
+Only system administrators can view these details in the confirmation
+workflow. If they are unavailable, ask the infrastructure operator to verify
+the retained evidence and repair its local projection. Existing valid
+confirmed coverage remains in effect.
+
 Station administrators acknowledge the notice within their own station scope.
 They can open the notices from Overview and have no authority to make a
 department's contractual decision.

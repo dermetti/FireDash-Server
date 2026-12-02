@@ -1,22 +1,43 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
-<p>{{ department.name }} · {{ department.short_code }}</p>
+<p class="fw-semibold text-break">{{ department.name }} · {{ department.short_code }}</p>
 <p class="text-body-secondary">{{ description }}</p>
 {% if confirmation_notice %}
   <div class="alert alert-warning" role="alert">{{ confirmation_notice }}</div>
 {% endif %}
-{% if acceptance %}
-  <p class="small">Infrastructure acceptance {{ acceptance.agreement_version }} · Rev. {{ acceptance.agreement_revision }}<br>
-    Reference <span class="text-break">{{ acceptance.acceptance_id }}</span>
-  </p>
+{% if acceptance_identity %}
+  {% if modal %}<h3 class="h6 mb-3">Infrastructure acceptance</h3>{% else %}<h2 class="h6 mb-3">Infrastructure acceptance</h2>{% endif %}
+  <dl class="row mb-3">
+    <dt class="col-sm-4">Legal organization</dt>
+    <dd class="col-sm-8 text-break">{{ acceptance_identity.organization_legal_name }}</dd>
+    <dt class="col-sm-4">Accepted by</dt>
+    <dd class="col-sm-8 text-break">{{ acceptance_identity.representative_full_name }}</dd>
+    <dt class="col-sm-4">Position / function</dt>
+    <dd class="col-sm-8 text-break">{{ acceptance_identity.representative_role }}</dd>
+    <dt class="col-sm-4 text-body-secondary">Agreement</dt>
+    <dd class="col-sm-8 text-body-secondary">Version {{ acceptance.agreement_version }} · Revision {{ acceptance.agreement_revision }}</dd>
+    <dt class="col-sm-4">Accepted on</dt>
+    <dd class="col-sm-8"><time datetime="{{ accepted_at|date:'c' }}">{{ accepted_at|date:"j M Y, H:i:s T" }}</time></dd>
+  </dl>
+  <p class="small text-body-secondary text-break">Reference: {{ acceptance.acceptance_id }}</p>
+  <p class="small text-body-secondary">The organization and representative details were declared at acceptance.</p>
+  <hr>
+{% elif acceptance %}
+  <div class="alert alert-warning mb-0" role="alert">
+    {% if modal %}<h3 class="h6">Infrastructure acceptance identity unavailable</h3>{% else %}<h2 class="h6">Infrastructure acceptance identity unavailable</h2>{% endif %}
+    <p>The organization and representative recorded in the acceptance could not be retrieved.</p>
+    <p class="mb-0">The infrastructure operator must verify the retained acceptance evidence and restore its local projection before departmental coverage can be confirmed.</p>
+  </div>
 {% endif %}
-{% if form.non_field_errors or form.acceptance_id.errors %}
-  <div class="alert alert-danger" role="alert">{{ form.non_field_errors }}{{ form.acceptance_id.errors }}</div>
-{% endif %}
-{{ form.acceptance_id }}
-<div class="form-check">
-  {{ form.confirmation }}
-  <label class="form-check-label" for="{{ form.confirmation.id_for_label }}">{{ form.confirmation.label }}</label>
-  {% if form.confirmation.errors %}
-    <div class="invalid-feedback d-block">{{ form.confirmation.errors }}</div>
+{% if can_submit %}
+  {% if form.non_field_errors or form.acceptance_id.errors or form.scope_reference.errors %}
+    <div class="alert alert-danger" role="alert">{{ form.non_field_errors }}{{ form.acceptance_id.errors }}{{ form.scope_reference.errors }}</div>
   {% endif %}
-</div>
+  {% if acceptance %}{{ form.acceptance_id }}{{ form.scope_reference }}{% endif %}
+  <div class="form-check">
+    {{ form.confirmation }}
+    <label class="form-check-label" for="{{ form.confirmation.id_for_label }}">{{ form.confirmation.label }}</label>
+    {% if form.confirmation.errors %}
+      <div class="invalid-feedback d-block">{{ form.confirmation.errors }}</div>
+    {% endif %}
+  </div>
+{% endif %}

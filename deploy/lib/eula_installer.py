@@ -51,8 +51,9 @@ from deploy.lib.eula_status import (
     ProjectedAcceptance,
     decode_projection,
     evaluate_projection,
-    publish_accepted_documents,
+    publish_accepted_evidence,
     publish_projection,
+    read_acceptance_identity,
     read_accepted_documents,
     read_projection,
 )
@@ -81,13 +82,15 @@ DOCUMENT_MENU = {
 }
 PROMPTS = {
     "de": (
-        "FireDash Server steht stets unter AGPLv3 und den anwendbaren Zusatzbedingungen "
-        "gemäß Ziffer 7. Die ergänzende Vereinbarung ist freiwillig. "
+        "FireDash Server steht stets unter AGPLv3 und den\n"
+        "anwendbaren Zusatzbedingungen gemäß Ziffer 7.\n\n"
+        "Die ergänzende Vereinbarung ist freiwillig.\n"
         "Beide Wege bieten dieselbe Funktionalität."
     ),
     "en": (
-        "FireDash Server is always licensed under AGPLv3 with applicable Section 7 "
-        "additional terms. The supplementary EULA is voluntary. "
+        "FireDash Server is always licensed under AGPLv3 with\n"
+        "the applicable Section 7 additional terms.\n\n"
+        "The supplementary agreement is voluntary.\n"
         "Both choices provide identical functionality."
     ),
 }
@@ -230,7 +233,7 @@ def _acknowledge_licensing(
     return DocumentAcknowledgment(identity, timestamp)
 
 
-def _selection(terminal: Terminal, language: str, documents: dict[str, bytes]) -> LegalMode:
+def _selection(terminal: Terminal, language: str) -> LegalMode:
     german = language == "de"
     terminal.show(
         section_heading("Ergänzende Vereinbarung" if german else "Supplementary agreement")
@@ -251,7 +254,7 @@ def _selection(terminal: Terminal, language: str, documents: dict[str, bytes]) -
         ),
         _cancel(language),
     )
-    choice = _choice_with_documents(terminal, documents, language, choices)
+    choice = menu_choice(terminal, language, choices)
     if choice == "0":
         raise EULAError("Installation abgebrochen" if german else "Installation cancelled")
     return LegalMode.INTERACTIVE if choice == "1" else LegalMode.AGPL_ONLY
@@ -480,17 +483,29 @@ def _after_nonacceptance(
         raise EULAError("Installation abgebrochen" if german else "Installation cancelled")
 
 
-def _repair_documents(acceptance: ProjectedAcceptance, etc: Path, legal_dir: Path) -> None:
-    try:
-        read_accepted_documents(acceptance)
+def _repair_accepted_evidence(acceptance: ProjectedAcceptance, etc: Path, legal_dir: Path) -> None:
+    missing = set()
+    for component, reader in (
+        ("documents", read_accepted_documents),
+        ("identity", read_acceptance_identity),
+    ):
+        try:
+            reader(acceptance)
+        except (OSError, EULAError, KeyError):
+            missing.add(component)
+    if not missing:
         return
-    except (OSError, EULAError, KeyError):
-        pass
     try:
-        publish_accepted_documents(acceptance, etc, legal_dir)
+        publish_accepted_evidence(
+            acceptance,
+            etc,
+            legal_dir,
+            documents="documents" in missing,
+            identity="identity" in missing,
+        )
     except (OSError, EULAError, KeyError):
         print(
-            "firedash warning: accepted agreement documents are unavailable locally. "
+            "firedash warning: accepted agreement evidence could not be fully projected. "
             "Verify the retained acceptance bundle and use the installer recovery workflow.",
             file=sys.stderr,
         )
@@ -539,7 +554,7 @@ def preflight(
         except (OSError, EULAError, KeyError):
             status_read_failed = True
     if previous.acceptance and evaluate_projection(previous, legal_dir).applicable_acceptance_id:
-        _repair_documents(previous.acceptance, etc, legal_dir)
+        _repair_accepted_evidence(previous.acceptance, etc, legal_dir)
     if previous.licensing:
         try:
             installer_licensing_acknowledgment(
@@ -714,7 +729,7 @@ def preflight(
                 else "A new supplementary agreement revision is available."
             )
         mode = (
-            _selection(terminal, language, licensing_documents)
+            _selection(terminal, language)
             if request.mode is LegalMode.UNSPECIFIED
             else request.mode
         )
@@ -799,7 +814,7 @@ def _publish_staged(staged: Path, etc: Path, legal_dir: Path) -> None:
             projection.acceptance
             and evaluate_projection(projection, legal_dir).applicable_acceptance_id
         ):
-            _repair_documents(projection.acceptance, etc, legal_dir)
+            _repair_accepted_evidence(projection.acceptance, etc, legal_dir)
         publish_projection(projection)
     except (OSError, EULAError, KeyError):
         print("firedash warning: could not publish infrastructure legal status", file=sys.stderr)

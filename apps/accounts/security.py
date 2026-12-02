@@ -25,11 +25,17 @@ class SetupSecurityMiddleware:
 
 class CredentialExceptionFilter(SafeExceptionReporterFilter):
     def get_traceback_frame_variables(self, request, tb_frame):
-        # Legal templates contain complete private documents and submitted identity.
+        # Legal templates can contain private documents and acceptance identity.
         # Redact lower rendering frames too, including GET evidence pages where the
         # sensitive-POST decorator alone cannot protect template/context locals.
         match = request.resolver_match if request is not None else None
-        legal_page = match is not None and match.func.__module__ == "apps.portal.legal_views"
+        legal_page = match is not None and (
+            match.func.__module__ == "apps.portal.legal_views"
+            or (
+                match.url_name == "portal-system-own-department-association"
+                and match.kwargs.get("action") == "confirm"
+            )
+        )
         if (
             legal_page
             or request_credentials.get()

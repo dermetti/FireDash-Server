@@ -5,14 +5,14 @@
   <a href="{% url 'portal-system-departments' %}">Departments</a> /
   <a href="{{ detail_url }}">{{ department.name }}</a>
 </nav>
-<h1 class="h2 mb-4">{{ action_title }}</h1>
-<section class="card">
+<h1 class="h2 mb-4" id="own-department-action-title">{{ action_title }}</h1>
+<section class="card mb-4" aria-labelledby="own-department-action-title">
   <div class="card-body">
     <form method="post">
       {% csrf_token %}
       {% include "portal/_own_department_fields.html" %}
       <div class="d-flex flex-wrap gap-2 mt-3">
-        <button type="submit" class="btn btn-primary">Confirm</button>
+        {% if can_submit %}<button type="submit" class="btn btn-primary">{{ submit_label }}</button>{% endif %}
         <a href="{{ detail_url }}" class="btn btn-outline-secondary">Cancel</a>
       </div>
     </form>

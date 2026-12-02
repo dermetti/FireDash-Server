@@ -340,6 +340,25 @@ unavailable page with recovery guidance while legal status continues to
 reflect the acceptance. Retirement stops the active endpoint serving the
 old documents. Fresh review still verifies provider inputs online.
 
+The same status directory can contain a separate bounded
+`acceptance-identity.json` projection with the exact legal organization,
+representative name and position from the verified retained record. These
+are self-declared details. The installer atomically publishes the file with
+mode `0640` and owner `root:fire_backend` in the protected `0750` status
+directory. The identity payload digest covers the fields and the same
+acceptance binding used for the documents. The application validates that
+binding against active status and checks permissions, links, ACLs, schema,
+field limits and digest before use.
+
+Only the system administrator workflow for confirming the designated
+department's coverage reads these values. Ordinary status, navigation and
+attention exclude them. Confirmation rechecks identity and applicability
+under the association lock after recent reauthentication. Missing or invalid
+identity blocks new confirmation and leaves existing confirmed coverage
+intact. Maintenance backfills or repairs the file from the exact current
+retained bundle without prompting or contacting the provider. When both
+documents and identity need repair, the installer verifies the bundle once.
+
 The evidence store remains authoritative. The projection reports what the
 installer verified for the actual operator at the time. Explicit maintenance
 without the supplementary EULA records the choice while preserving prior

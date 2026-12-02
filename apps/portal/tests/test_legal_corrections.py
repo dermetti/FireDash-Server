@@ -295,7 +295,7 @@ def test_accepted_infrastructure_documents_are_local_scoped_and_exact(
     projection = eula_status.InfrastructureProjection(
         eula_status.OperatingModel.SELF_HOSTED, acceptance
     )
-    eula_status.publish_accepted_documents(
+    eula_status.publish_accepted_evidence(
         acceptance, etc_base, case.release.legal, projection_directory
     )
     eula_status.publish_projection(projection, projection_directory)
@@ -491,7 +491,13 @@ def test_local_documents_return_to_scoped_legal_and_show_section_7_revision(brow
     else:
         destination = reverse("portal-department-legal", args=(case.department.pk,))
         scope = {"department": case.department.pk}
-    assert browser.get(destination).context["licensing_revision"] == "1"
+    status = browser.get(destination)
+    assert status.context["licensing_revision"] == "1"
+    assert b"Additional terms revision 1" in status.content
+    assert b"Version 3" not in status.content
+    assert f"Revision {status.context['safety_revision']}".encode() in status.content
+    if role == "department":
+        assert status.context["licensing_date"]
     for route, keys in (
         ("portal-legal-safety", ("de", "en")),
         ("portal-license-document", ("agpl", "de", "en")),
@@ -586,3 +592,164 @@ def test_infrastructure_scope_attention_counts_once_and_follows_confirmation(
     verify(1)
     association.delete()
     verify(0)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux protected projection support")
+def test_scope_confirmation_uses_private_local_identity_and_fails_closed(
+    browser, case, monkeypatch, projection_directory, store, etc_base, caplog
+):
+    from functools import partial
+
+    from django.test import Client
+
+    from apps.accounts.models import User
+    from apps.accounts.security import CredentialExceptionReporter
+    from apps.audit.models import AuditEvent
+    from apps.authorization import services as authorization
+    from apps.authorization.models import StationAdminAssignment
+    from apps.organizations import legal
+    from apps.organizations.models import Department
+    from apps.portal import views
+    from apps.portal.tests.test_legal_ui import infrastructure_fixture
+    from apps.portal.tests.test_stage5_system_administration import _reauthenticate
+    from deploy.lib import eula, eula_evidence, eula_status
+    from deploy.tests.test_eula_acceptance import affirmative, dialogue
+
+    agreement_url = start(browser, case)
+    review = browser.get(agreement_url)
+    agreements = services.get_review(
+        request=review.wsgi_request,
+        department_id=case.department.pk,
+        review_id=review.context["review_id"],
+    ).agreements
+    browser.post(agreement_url, consent())
+    independent = DepartmentAcceptance.objects.get()
+
+    _, association = infrastructure_fixture(case)
+    names = ("<Synthetic> Infrastructure", "Example <Representative>", "Chief & Operator")
+    lines = affirmative("en")
+    lines[2:5] = names
+    outcome, _ = dialogue(agreements, lines)
+    store.persist(outcome, eula_evidence.SoftwareRelease("1" * 40))
+    record = outcome.acceptance
+    assert record is not None
+    acceptance = eula_status.ProjectedAcceptance.from_verified(record)
+    projection = eula_status.InfrastructureProjection(
+        eula_status.OperatingModel.SELF_HOSTED, acceptance
+    )
+    eula_status.publish_accepted_evidence(
+        acceptance, etc_base, case.release.legal, projection_directory
+    )
+    eula_status.publish_projection(projection, projection_directory)
+    local_status = partial(
+        eula_status.infrastructure_status, case.release.legal, directory=projection_directory
+    )
+    for module in (legal, views, authorization):
+        monkeypatch.setattr(module, "current_infrastructure_status", local_status)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Unexpected identity, provider or signature read")
+
+    monkeypatch.setattr(eula, "CurlTransport", unexpected)
+    monkeypatch.setattr(eula, "_run", unexpected)
+    for module in (views, authorization):
+        monkeypatch.setattr(module, "read_acceptance_identity", unexpected)
+    operator = User.objects.create_user(email="operator@example.test", display_name="Operator")
+    SystemRole.objects.create(user=operator)
+    station_user = User.objects.create_user(email="station@example.test", display_name="Station")
+    station = Station.objects.create(
+        department=case.department, name="Synthetic station", short_code="STA"
+    )
+    StationAdminAssignment.objects.create(user=station_user, station=station, created_by=operator)
+    url = reverse("portal-system-own-department-association", args=(case.department.pk, "confirm"))
+    for user in (None, case.actor, station_user):
+        browser.logout()
+        if user:
+            browser.force_login(user)
+        assert browser.get(url).status_code == (403 if user else 302)
+        assert browser.post(url, {"confirmation": "on"}).status_code == (403 if user else 302)
+    browser.force_login(operator)
+    guest = Department.objects.create(name="Synthetic guest", short_code="G", created_by=operator)
+    guest_url = reverse("portal-system-own-department-association", args=(guest.pk, "confirm"))
+    assert browser.get(guest_url).status_code == 302
+    detail_url = reverse("portal-system-department", args=(case.department.pk,))
+    for route in (reverse("dashboard"), reverse("portal-system-legal"), detail_url):
+        page = browser.get(route)
+        assert page.status_code == 200
+        assert all(escape(value) not in page.content.decode() for value in names)
+    assert all(value not in repr(local_status()) for value in names)
+
+    reader = partial(eula_status.read_acceptance_identity, directory=projection_directory)
+    for module in (views, authorization):
+        monkeypatch.setattr(module, "read_acceptance_identity", reader)
+    response = browser.get(url)
+    assert "no-store" in response["Cache-Control"]
+    assert response.context["acceptance_identity"] == eula_status.ProjectedAcceptanceIdentity(
+        *names
+    )
+    assert response.context["accepted_at"] == record.accepted_at
+    assert response.context["acceptance"].acceptance_id == record.acceptance_id
+    assert not response.context["form"]["confirmation"].value()
+    html = response.content.decode()
+    assert all(escape(value) in html and value not in html for value in names)
+    assert record.acceptance_id in html
+
+    def broken_render(request, template, context):
+        try:
+            raise RuntimeError("Synthetic render failure")
+        except RuntimeError as error:
+            report = CredentialExceptionReporter(
+                request, type(error), error, error.__traceback__, is_email=True
+            )
+            assert all(
+                value not in report.get_traceback_text() for value in (*names, *map(escape, names))
+            )
+        return response
+
+    with monkeypatch.context() as render_context:
+        render_context.setattr(views, "render", broken_render)
+        assert browser.get(url).status_code == 200
+
+    payload = {"confirmation": "on", "acceptance_id": record.acceptance_id}
+    csrf_client = Client(enforce_csrf_checks=True)
+    csrf_client.force_login(operator)
+    assert csrf_client.post(url, payload).status_code == 403
+    assert browser.post(url, payload)["Location"].startswith(
+        reverse("accounts-reauthenticate") + "?"
+    )
+    _reauthenticate(browser)
+    identity_file = projection_directory / eula_status.IDENTITY_FILE
+    original = identity_file.read_bytes()
+    identity_file.unlink()
+    for repair in (
+        None,
+        b"{}",
+        original.replace(record.representative_role.encode(), b"Different"),
+    ):
+        if repair is not None:
+            identity_file.write_bytes(repair)
+            identity_file.chmod(0o640)
+        page = browser.get(url)
+        assert page.context["acceptance_identity"] is None
+        assert not page.context["can_submit"]
+        assert b"Infrastructure acceptance identity unavailable" in page.content
+        assert b'name="confirmation"' not in page.content
+        rejected = browser.post(url, payload)
+        assert not rejected.context["can_submit"]
+        association.refresh_from_db()
+        assert association.confirmed_acceptance_id is None
+
+    identity_file.write_bytes(original)
+    identity_file.chmod(0o640)
+    assert browser.post(url, payload).status_code == 302
+    association.refresh_from_db()
+    assert str(association.confirmed_acceptance_id) == record.acceptance_id
+    audit = AuditEvent.objects.get(action="organization.own_department_acceptance_scope_confirmed")
+    assert audit.metadata == {"acceptance_id": record.acceptance_id}
+    assert all(value not in caplog.text for value in names)
+    identity_file.unlink()
+    assert browser.get(url)["Location"] == detail_url
+    assert browser.get(detail_url).context["legal_status"].is_own_department
+    association.refresh_from_db()
+    assert str(association.confirmed_acceptance_id) == record.acceptance_id
+    assert DepartmentAcceptance.objects.get() == independent

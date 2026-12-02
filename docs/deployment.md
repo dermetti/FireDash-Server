@@ -137,9 +137,11 @@ interactive run. An explicit supplementary failure, decline or cancellation
 stops that run.
 
 The accepted infrastructure agreement page uses a verified local copy of the
-retained German and English documents. Ordinary maintenance can backfill or
-repair that copy without provider access or a new acceptance. The application
-reads the projection only. See
+retained German and English documents. The scope confirmation workflow for
+system administrators reads a separate local projection of the organization
+and representative declared at acceptance. Ordinary maintenance can backfill
+or repair these files without provider access or a new acceptance. The web
+service has read access to the projections. See
 [infrastructure evidence](../deploy/EULA-evidence.md#application-readable-infrastructure-status)
 for publication and recovery details.
 

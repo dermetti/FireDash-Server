@@ -332,6 +332,8 @@ def test_actual_web_source_and_independent_infrastructure_scope_controls(
     assert "· Infrastructure acceptance</div>" not in detail.content.decode()
     overview = browser.get(reverse("portal-system-legal"))
     assert overview.context["eula"]["accepted"]
+    eula = overview.context["eula"]
+    assert f"Version {eula['version']} · Revision {eula['revision']}".encode() in overview.content
     assert b"Operating model:" not in overview.content
 
 

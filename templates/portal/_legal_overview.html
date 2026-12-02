@@ -4,7 +4,7 @@
   {% url 'portal-license-document' 'agpl' as license_url %}
   {% url 'portal-legal-safety' 'de' as safety_url %}
   {% include "portal/_legal_status_row.html" with title="Supplementary EULA" color=eula.color label=eula.label version=eula.version revision=eula.revision date=eula.date date_label="Accepted" url=eula.url link="View accepted agreement" coverage_note=coverage divider=True %}
-  {% include "portal/_legal_status_row.html" with title="AGPLv3 + Section 7 additional terms" version="3" revision=licensing_revision revision_label="Additional terms revision" date=licensing_date date_label="Acknowledged" url=license_url document_scope=department.pk link="View license and additional terms" factual=True divider=True %}
+  {% include "portal/_legal_status_row.html" with title="AGPLv3 + Section 7 additional terms" revision=licensing_revision revision_label="Additional terms revision" date=licensing_date date_label="Acknowledged" url=license_url document_scope=department.pk link="View license and additional terms" factual=True divider=True %}
   {% include "portal/_legal_status_row.html" with title="Operational safety notice" revision=safety_revision date=safety_date date_label="Acknowledged" url=safety_url document_scope=department.pk link="View safety notice" factual=True %}
   {% if infrastructure_scope %}{% if not licensing_date or not safety_date %}
     <p class="small text-body-secondary mb-0 mt-3">Run the installer interactively to acknowledge current information for this installation.</p>

@@ -23,9 +23,18 @@ from deploy.lib.eula_status import (
     InfrastructureStatus,
     OperatingModel,
     ProjectedAcceptance,
+    ProjectedAcceptanceIdentity,
 )
 
 system_scope = fixtures.system_scope
+
+
+@pytest.fixture
+def projected_identity(monkeypatch):
+    identity = ProjectedAcceptanceIdentity("Synthetic Fire Authority", "Example Person", "Director")
+    for module in (services, views):
+        monkeypatch.setattr(module, "read_acceptance_identity", lambda acceptance: identity)
+    return identity
 
 
 def action_url(department, action):
@@ -116,7 +125,7 @@ def test_existing_association_authorization_reauth_and_explicit_correction(clien
 
 
 def test_only_current_explicitly_confirmed_acceptance_covers_own_department(
-    system_scope, client, monkeypatch
+    system_scope, client, monkeypatch, projected_identity
 ):
     actor, _, _, department, _ = system_scope
     guest = Department.objects.create(name="Guest", short_code="G", created_by=actor)
@@ -146,8 +155,15 @@ def test_only_current_explicitly_confirmed_acceptance_covers_own_department(
     )
     assert detail(department).can_confirm_scope
     assert detail(department).version is None
-    payload = {"confirmation": "on", "acceptance_id": current.acceptance_id}
-    assert client.post(action_url(department, "confirm"), payload).status_code == 302
+    url = action_url(department, "confirm")
+    review = client.get(url)
+    assert review.context["acceptance_identity"] == projected_identity
+    payload = {
+        "confirmation": "on",
+        "acceptance_id": current.acceptance_id,
+        "scope_reference": review.context["form"]["scope_reference"].value(),
+    }
+    assert client.post(url, payload).status_code == 302
     assert detail(department).version == current.agreement_version
     assert detail(guest).version is None
     assert (
@@ -176,7 +192,7 @@ def test_only_current_explicitly_confirmed_acceptance_covers_own_department(
 
 @pytest.mark.parametrize("htmx", [False, True])
 def test_stale_scope_confirmation_refreshes_reference_and_requires_new_confirmation(
-    system_scope, client, monkeypatch, htmx
+    system_scope, client, monkeypatch, htmx, projected_identity
 ):
     actor, _, _, department, _ = system_scope
     association = InfrastructureDepartmentAssociation.objects.create(department=department)
@@ -202,6 +218,7 @@ def test_stale_scope_confirmation_refreshes_reference_and_requires_new_confirmat
     fixtures._reauthenticate(client)
     url = action_url(department, "confirm")
     headers = {"HTTP_HX_REQUEST": "true"} if htmx else {}
+    assert client.get(url, **headers).context["acceptance"] == previous
     response = client.post(
         url, {"confirmation": "on", "acceptance_id": previous.acceptance_id}, **headers
     )
@@ -224,6 +241,45 @@ def test_stale_scope_confirmation_refreshes_reference_and_requires_new_confirmat
     response = client.post(url, {**refreshed, "confirmation": "on"}, **headers)
     detail = reverse("portal-system-department", args=(department.pk,))
     assert response["HX-Redirect" if htmx else "Location"] == detail
+
+
+def test_scope_form_is_stale_after_removal_and_redesignation(
+    system_scope, client, monkeypatch, projected_identity
+):
+    actor, _, _, department, _ = system_scope
+    current = ProjectedAcceptance(
+        str(uuid.uuid4()),
+        "1.0-beta",
+        3,
+        1,
+        "a" * 64,
+        "b" * 64,
+        "c" * 64,
+        "2026-11-25T10:00:00+00:00",
+        "2026-11-25T10:00:00+00:00",
+    )
+    status = InfrastructureStatus(InfrastructureState.ACCEPTED, OperatingModel.HOSTED, current)
+    for module in (services, views):
+        monkeypatch.setattr(module, "current_infrastructure_status", lambda: status)
+    client.force_login(actor)
+    fixtures._reauthenticate(client)
+    url = action_url(department, "confirm")
+    services.change_own_department(actor=actor, department=department, action="designate")
+    previous_reference = client.get(url).context["form"]["scope_reference"].value()
+    services.change_own_department(actor=actor, department=department, action="remove")
+    services.change_own_department(actor=actor, department=department, action="designate")
+    response = client.post(
+        url,
+        {
+            "confirmation": "on",
+            "acceptance_id": current.acceptance_id,
+            "scope_reference": previous_reference,
+        },
+    )
+    assert response.context["confirmation_notice"]
+    assert not response.context["form"]["confirmation"].value()
+    assert response.context["form"]["scope_reference"].value() != previous_reference
+    assert InfrastructureDepartmentAssociation.objects.get().confirmed_acceptance_id is None
 
 
 @pytest.mark.django_db(transaction=True)

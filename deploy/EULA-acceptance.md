@@ -95,8 +95,12 @@ page. The designation records an organizational relationship. To have an
 applicable infrastructure acceptance cover that department, the administrator
 must separately confirm that the department belongs to the actual legal
 organization represented in the selected infrastructure acceptance and is in
-scope. Check the UUID against the protected record through an authorized
-operator. A different acceptance UUID requires a new scope confirmation.
+scope. The confirmation shows the recorded legal organization, representative
+and position as declared at acceptance, together with the original date and
+time, agreement version and revision, and acceptance UUID. A different
+acceptance UUID requires a new scope confirmation. If the identity is
+unavailable, the infrastructure operator must verify the retained evidence and
+restore its local projection before any new confirmation.
 **Overview** links to the designated department when confirmation is due.
 
 An installation declared as self-hosted may add guest departments at any time.
@@ -144,6 +148,11 @@ The parser raises `EULAError` for conflicts, duplicates, missing arguments,
 invalid path syntax and unsupported arguments. Supply the
 preview directory as a separate absolute-path token. Hashes, authorization files,
 environment variables and generic confirmation flags cannot convey consent.
+
+The interactive licensing acknowledgment offers **L**, **D** and **E** to
+view AGPLv3 and the German and English Section 7 terms. The subsequent
+supplementary agreement selection offers **1** to open the existing EULA
+review, **2** to continue without the agreement, and **0** to cancel.
 
 The caller supplies the trusted release-local `legal_dir`. The preview and
 interactive modes call `verify_document_set()` followed by

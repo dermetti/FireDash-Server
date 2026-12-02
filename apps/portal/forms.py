@@ -45,6 +45,7 @@ class OwnDepartmentForm(forms.Form):
         widget=forms.CheckboxInput(attrs={"class": "form-check-input"})
     )
     acceptance_id = forms.UUIDField(required=False, widget=forms.HiddenInput)
+    scope_reference = forms.IntegerField(required=False, min_value=1, widget=forms.HiddenInput)
 
     def __init__(self, *args, confirmation_label: str, **kwargs):
         super().__init__(*args, **kwargs)

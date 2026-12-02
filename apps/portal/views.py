@@ -17,7 +17,9 @@ from django.forms import BaseForm
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils.dateparse import parse_datetime
 from django.views.decorators.cache import never_cache
+from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.http import require_http_methods
 
 from apps.accounts.models import AccountSetupToken, User
@@ -44,6 +46,7 @@ from apps.authorization.services import (
     create_department,
     grant_station_admin,
     is_system_managed_mail_allowed,
+    own_department_scope_reference,
     permanently_remove_administrator,
     provision_department_admin,
     provision_station_admin,
@@ -107,6 +110,8 @@ from apps.portal.forms import (
 )
 from apps.portal.operational_safety import request_safety_scope
 from apps.portal.overview import attention_for_request, attention_total, operational_summary
+from deploy.lib.eula import EULAError
+from deploy.lib.eula_status import read_acceptance_identity
 
 
 @dataclass(frozen=True)
@@ -1067,10 +1072,10 @@ _OWN_DEPARTMENT_ACTIONS = {
     ),
     "confirm": (
         "Confirm infrastructure acceptance scope",
-        "Verify the organization represented in the installer evidence before confirming. "
-        "The confirmation applies to the infrastructure acceptance shown below.",
-        "This department belongs to the same actual legal organization represented in "
-        "that acceptance, and the acceptance covers this department.",
+        "Verify that this department belongs to the legal organization represented "
+        "in the following acceptance.",
+        "I confirm that this department belongs to the legal organization identified above "
+        "and is covered by this infrastructure acceptance.",
     ),
     "remove": (
         "Remove own-department association",
@@ -1082,7 +1087,9 @@ _OWN_DEPARTMENT_ACTIONS = {
 
 
 @login_required
+@never_cache
 @require_http_methods(["GET", "POST"])
+@sensitive_variables()
 def system_department_association(request: HttpRequest, department_id, action: str) -> HttpResponse:
     if not is_system_admin(request.user):
         raise PermissionDenied("System administrator role is required.")
@@ -1090,22 +1097,10 @@ def system_department_association(request: HttpRequest, department_id, action: s
         raise Http404
     department = get_object_or_404(Department, pk=department_id)
     title, description, confirmation_label = _OWN_DEPARTMENT_ACTIONS[action]
-    status = current_infrastructure_status() if action == "confirm" else None
-    acceptance_id = status.applicable_acceptance_id if status else None
     detail_url = reverse("portal-system-department", args=(department.pk,))
-    if action == "confirm" and acceptance_id is None:
-        messages.warning(
-            request,
-            "The applicable infrastructure acceptance changed and is no longer available."
-            if request.method == "POST"
-            else "No applicable infrastructure acceptance is available to confirm.",
-        )
-        return _modal_redirect(request, detail_url)
-
     form = OwnDepartmentForm(
         request.POST if request.method == "POST" else None,
         confirmation_label=confirmation_label,
-        initial={"acceptance_id": acceptance_id},
     )
     confirmation_notice = None
     if request.method == "POST" and form.is_valid():
@@ -1116,34 +1111,62 @@ def system_department_association(request: HttpRequest, department_id, action: s
                 department=department,
                 action=action,
                 acceptance_id=form.cleaned_data["acceptance_id"],
+                scope_reference=form.cleaned_data["scope_reference"],
             )
         except ValidationError as error:
-            if getattr(error, "code", None) == "infrastructure_acceptance_changed":
-                status = current_infrastructure_status()
-                acceptance_id = status.applicable_acceptance_id
-                if acceptance_id is None:
-                    messages.warning(
-                        request,
-                        "The applicable infrastructure acceptance changed and is no longer available.",
-                    )
-                    return _modal_redirect(request, detail_url)
+            if getattr(error, "code", None) in {
+                "infrastructure_acceptance_changed",
+                "infrastructure_association_changed",
+                "infrastructure_identity_unavailable",
+            }:
                 confirmation_notice = error.message
-                form = OwnDepartmentForm(
-                    confirmation_label=confirmation_label,
-                    initial={"acceptance_id": acceptance_id},
-                )
             else:
                 form.add_error(None, error)
         else:
             messages.success(request, "Own-department association updated.")
             return _modal_redirect(request, detail_url)
+    acceptance = None
+    identity = None
+    accepted_at = None
+    if action == "confirm":
+        status = current_infrastructure_status()
+        association = own_department_association()
+        if (
+            status.acceptance is None
+            or not _infrastructure_department_status(
+                department, association, status
+            ).can_confirm_scope
+        ):
+            messages.warning(
+                request,
+                "There is no infrastructure acceptance scope to confirm for this department.",
+            )
+            return _modal_redirect(request, detail_url)
+        acceptance = status.acceptance
+        accepted_at = parse_datetime(acceptance.accepted_at)
+        if request.method == "GET" or confirmation_notice:
+            form = OwnDepartmentForm(
+                confirmation_label=confirmation_label,
+                initial={
+                    "acceptance_id": status.applicable_acceptance_id,
+                    "scope_reference": own_department_scope_reference(department),
+                },
+            )
+        try:
+            identity = read_acceptance_identity(acceptance)
+        except (OSError, EULAError, KeyError):
+            pass
     context = {
         "form": form,
         "action_title": title,
         "description": description,
         "department": department,
         "detail_url": detail_url,
-        "acceptance": status.acceptance if status and acceptance_id else None,
+        "acceptance": acceptance,
+        "acceptance_identity": identity,
+        "accepted_at": accepted_at,
+        "can_submit": action != "confirm" or identity is not None,
+        "submit_label": "Confirm acceptance scope" if action == "confirm" else "Confirm",
         "confirmation_notice": confirmation_notice,
     }
     template = (
