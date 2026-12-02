@@ -59,8 +59,19 @@ def test_credential_logging_boundaries():
         assert f"listen {listen} default_server;" in nginx
     assert nginx.count("error_log /dev/null crit;") == 4
     assert "location ^~ /accounts/setup {" in nginx
-    # Preserve Report Transfer stripping and setup CSRF Referer fallback.
-    assert nginx.count('proxy_set_header Referer "";') == 1
+    # Select proxy locations so the HTTP-only monitoring rejection is excluded.
+    proxy_locations = {
+        location: block.splitlines()
+        for location, block in re.findall(
+            r"^    location ([^\n]+) \{\n(.*?)^    \}", nginx, re.M | re.S
+        )
+        if "        proxy_pass http://fire_backend" in block
+    }
+    strip_referer = '        proxy_set_header Referer "";'
+    for location in ("^~ /reports/access/", "= /health/application"):
+        assert strip_referer in proxy_locations[location], location
+    # Setup must retain the Referer for the CSRF fallback.
+    assert strip_referer not in proxy_locations["^~ /accounts/setup"]
     format_ = nginx.split("log_format fire_backend_safe", 1)[1].split(";", 1)[0]
     assert format_.strip() == "'$request_id $status $body_bytes_sent $request_time'"
     config = runpy.run_path(str(root / "deploy/gunicorn/gunicorn.conf.py"))
