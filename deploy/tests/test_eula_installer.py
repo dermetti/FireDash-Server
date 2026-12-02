@@ -42,7 +42,7 @@ def unexpected(*args, **kwargs):
 
 
 @pytest.fixture
-def preflight_state(release_case, monkeypatch, etc_base):
+def preflight_state(release_case, monkeypatch, etc_base, store):
     for language in ("de", "en"):
         (release_case.legal / f"SAFETY-NOTICE.{language}.md").write_text(
             f"Synthetic safety notice {language}\n\n**Revision:** 1\n", encoding="utf-8"
@@ -740,26 +740,51 @@ def test_projection_rejects_unsafe_paths_and_application_publication(
         eula_status.publish_projection(projection, projection_directory)
 
 
+@pytest.mark.parametrize("explicit", [False, True], ids=["changed-revision", "explicit"])
 def test_confirmed_operator_change_does_not_carry_acceptance_to_agpl_maintenance(
-    legal, etc_base, monkeypatch, store, retained_projection, release_case
+    legal, etc_base, monkeypatch, store, retained_projection, release_case, explicit
 ):
     monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
     terminal(monkeypatch, manual_lines("en"))
     previous = legal(INTERACTIVE)
     installer.publish_projection(previous)
     assert previous.acceptance is not None
-    terminal(monkeypatch, ["en", "1", "Different Synthetic Organization", "YES", "", "4", "2"])
-    result = legal([], state="ESTABLISHED")
-    assert result.acceptance is None and result.decision.mode == "agpl_only"
+    acceptance_id = previous.acceptance.acceptance_id
+    historical = store.read_historical(acceptance_id)
+    original_revision = release_case.manifest["agreement_revision"]
+    decline = ["Different Synthetic Organization", "YES", "", "4"]
+    result = None
+    if explicit:
+        terminal(monkeypatch, ["en", *decline])
+        with pytest.raises(eula.EULAError, match="EULA declined"):
+            legal(INTERACTIVE, state="ESTABLISHED")
+    else:
+        terminal(monkeypatch, [])
+        assert legal([], state="ESTABLISHED") is None
+        release_case.manifest["agreement_revision"] += 1
+        release_case.save()
+        terminal(monkeypatch, ["en", "1", *decline, "2"])
+        result = legal([], state="ESTABLISHED")
+        assert result.acceptance is None and result.decision.mode == "agpl_only"
     assert installer.read_projection() == replace(previous, acceptance=None, decision=None)
+    if result is not None:
+        installer.publish_projection(result)
+
+    # The original agreement can be current again while its retired scope remains absent.
+    release_case.manifest["agreement_revision"] = original_revision
+    release_case.save()
+    monkeypatch.setattr(installer, "production_terminal", no_terminal)
+    maintenance = legal(["--eula-agpl-only"], state="ESTABLISHED")
+    assert maintenance.acceptance is None and maintenance.decision.mode == "agpl_only"
+    installer.publish_projection(maintenance)
     assert (
         eula_status.infrastructure_status(
             release_case.legal, directory=retained_projection
         ).applicable_acceptance_id
         is None
     )
-    assert store.read_historical(previous.acceptance.acceptance_id)
-    assert len(list((etc_base / "eula" / "acceptances").iterdir())) == 1
+    assert store.read_historical(acceptance_id) == historical
+    assert {path.name for path in (etc_base / "eula" / "acceptances").iterdir()} == {acceptance_id}
 
 
 def test_ordinary_maintenance_preserves_applicable_scope(

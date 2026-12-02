@@ -110,8 +110,10 @@ def test_verified_mfa_login_sets_a_fresh_reauthentication_timestamp(client) -> N
     assert client.session["_auth_user_id"] == str(user.id)
     assert client.session["recent_reauthentication_at"] >= time() - 5
     assert "pending_mfa_user_id" not in client.session
-    assert client.get(response.url).url == reverse("portal-safety-acknowledgment")
-    assert client.get(reverse("portal-safety-acknowledgment")).status_code == 200
+    assert client.get(response.url).status_code == 200
+    legacy_safety_response = client.get(reverse("portal-safety-acknowledgment"))
+    assert legacy_safety_response.status_code == 302
+    assert legacy_safety_response.url == reverse("portal-system-legal")
 
 
 @pytest.mark.django_db

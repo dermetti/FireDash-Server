@@ -52,10 +52,15 @@ PHASE1_MAPPING = json.loads(
     (HISTORY_DIR / "beta-baseline-mapping.json").read_text(encoding="utf-8")
 )
 HISTORICAL_MIGRATIONS = {tuple(name.split(".", 1)) for name in PHASE1_MAPPING}
+LICENSING_ACKNOWLEDGMENT_MIGRATION = (
+    "organizations",
+    "0010_departmentlegaldecision_decision_identity_and_more",
+)
 APPROVED_FORWARD_MIGRATIONS = {
     ("tablets", "0010_installation_credential_index"),
     ("organizations", "0008_infrastructure_department_association"),
     ("organizations", "0009_departmental_legal_evidence"),
+    LICENSING_ACKNOWLEDGMENT_MIGRATION,
 }
 ASSOCIATION_TABLE = "organizations_infrastructuredepartmentassociation"
 # Exact PostgreSQL catalog additions, reviewed independently of the live model.
@@ -63,6 +68,20 @@ ASSOCIATION_COLUMNS = {
     (ASSOCIATION_TABLE, "confirmed_acceptance_id", "uuid", False, "", None),
     (ASSOCIATION_TABLE, "department_id", "uuid", False, "", None),
     (ASSOCIATION_TABLE, "id", "smallint", True, "", None),
+}
+LEGAL_DECISION_TABLE = "organizations_departmentlegaldecision"
+# The empty identity backfills existing rows. PostgreSQL retains no column defaults.
+LEGAL_DECISION_COLUMNS = {
+    (LEGAL_DECISION_TABLE, "decision_identity", "character varying(64)", True, "", None),
+    (
+        LEGAL_DECISION_TABLE,
+        "licensing_acknowledged_at",
+        "timestamp with time zone",
+        False,
+        "",
+        None,
+    ),
+    (LEGAL_DECISION_TABLE, "licensing_identity", "jsonb", False, "", None),
 }
 ASSOCIATION_CONSTRAINTS = {
     (ASSOCIATION_TABLE, name, kind, definition, deferred, deferred, True)
@@ -140,7 +159,7 @@ def assert_only_approved_forward_additions(before, after, *, pg_version):
         if name == "organizations_department" and kind == "r"
     )
     additions: dict[str, Set[tuple[object, ...]]] = {
-        "columns": ASSOCIATION_COLUMNS,
+        "columns": ASSOCIATION_COLUMNS | LEGAL_DECISION_COLUMNS,
         "constraints": ASSOCIATION_CONSTRAINTS,
         "indexes": TABLET_INDEXES | ASSOCIATION_INDEXES,
         "ownership": {(ASSOCIATION_TABLE, "r", department_owner, department_acl)},
@@ -564,6 +583,77 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
             assert catalog(db) == schema
             assert MigrationRecorder(db).applied_migrations() == records
             assert recorder_rows(db) == current_rows
+
+
+@pytest.mark.django_db(transaction=True)
+def test_legal_decision_upgrade_preserves_acceptance_without_licensing_evidence():
+    before_target = ("organizations", "0009_departmental_legal_evidence")
+    after_target = LICENSING_ACKNOWLEDGMENT_MIGRATION
+    with disposable_database() as db:
+        executor = MigrationExecutor(db)
+        executor.migrate([before_target])
+        before = executor.loader.project_state([before_target]).apps
+        user = before.get_model("accounts", "User").objects.create(
+            email="operator@example.test", display_name="Synthetic operator"
+        )
+        department = before.get_model("organizations", "Department").objects.create(
+            name="Synthetic department", short_code="LEGAL", created_by_id=user.pk
+        )
+        acceptances = before.get_model("organizations", "DepartmentAcceptance").objects
+        decisions = before.get_model("organizations", "DepartmentLegalDecision").objects
+        now = timezone.now()
+        payload = b"synthetic acceptance evidence"
+        acceptance = acceptances.create(
+            department_id=department.pk,
+            department_name=department.name,
+            department_short_code=department.short_code,
+            actor_id=user.pk,
+            organization_name="Synthetic organization",
+            representative_name=user.display_name,
+            representative_role="Operator",
+            authority_confirmed=True,
+            annex_a_confirmed=True,
+            final_confirmed=True,
+            agreement_version="1",
+            agreement_revision=1,
+            provider_revision=1,
+            effective_date=now.date(),
+            presentation_language="en",
+            german_sha256="a" * 64,
+            english_sha256="b" * 64,
+            agreement_set_sha256="c" * 64,
+            manifest_sha256="d" * 64,
+            public_key_sha256="e" * 64,
+            payload=payload,
+            payload_sha256=hashlib.sha256(payload).hexdigest(),
+            accepted_at=now,
+            review_id=uuid4(),
+        )
+        decisions.create(
+            department_id=department.pk,
+            mode="SUPPLEMENTARY",
+            decided_at=now,
+            actor_id=user.pk,
+            generation=3,
+            onboarding_required=True,
+            onboarding_completed_at=now,
+            current_acceptance_id=acceptance.pk,
+        )
+        previous_decision = decisions.values().get(pk=department.pk)
+        previous_acceptance = acceptances.values().get(pk=acceptance.pk)
+
+        executor = MigrationExecutor(db)
+        executor.migrate([after_target])
+        after = executor.loader.project_state([after_target]).apps
+        upgraded = after.get_model("organizations", "DepartmentLegalDecision").objects
+        assert upgraded.values().get(pk=department.pk) == {
+            **previous_decision,
+            "decision_identity": "",
+            "licensing_acknowledged_at": None,
+            "licensing_identity": None,
+        }
+        retained = after.get_model("organizations", "DepartmentAcceptance").objects
+        assert retained.values().get(pk=acceptance.pk) == previous_acceptance
 
 
 @pytest.mark.django_db(transaction=True)

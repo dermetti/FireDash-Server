@@ -119,12 +119,12 @@ def test_browser_query_scaling(publication_ui_context, scope_count, client):
     assert response.status_code == 200
     assert len(response.context["scope_rows"]) == scope_count
     assert stats["snapshots"] == 0
-    # Three constant shell queries: initial decision, own-department association,
-    # and minimal legal decision projection. No evidence payloads are loaded.
+    # Two constant shell queries cover the own-department association and the
+    # shared minimal legal decision lookup, without loading evidence payloads.
     # Safety and navigation share the role lookup. Resolving membership and its
     # department together pays for one actor/scope/notice evidence lookup.
     assert sum('FROM "audit_event"' in q["sql"] for q in queries) == 1
-    assert stats["queries"] == 26 + 3
+    assert stats["queries"] == 26 + 2
     print(f"browser request scopes={scope_count}: {stats}")
 
 
@@ -170,7 +170,7 @@ def test_history_payload_scaling(publication_ui_context, history_count, page_num
     assert stats["snapshots"] == 0
     assert response.context["history_page"].number == page.number
     assert sum('FROM "audit_event"' in q["sql"] for q in queries) == 1
-    assert stats["queries"] == 25 + 3  # Same bounded legal shell projection as the list.
+    assert stats["queries"] == 25 + 2  # Same shared legal decision lookup as the list.
     print(f"history request={history_count} page={page_number}: {stats}")
 
 
