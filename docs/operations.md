@@ -127,11 +127,12 @@ non-failure terminal states do not count as disturbances.
 
 A running job with no heartbeat and a recent or missing start makes the
 stalled-job total unknown. The check remains critical when another job is
-confirmed stalled. A failed build, grant or manifest with a missing or future
-completion timestamp makes its historical total unknown. Confirmed in-window
-failures still contribute their issue code. The monitor validates the existing
-heartbeat threshold and can still evaluate failure history if that threshold
-is invalid.
+confirmed stalled. A failed build, grant or manifest with a missing completion
+timestamp makes the affected historical total unknown. Confirmed in-window
+failures still contribute their issue code. Records completed after `checked_at`
+are excluded from the current observation and may count in a subsequent
+evaluation. The monitor validates the existing heartbeat threshold and can
+still evaluate failure history if that threshold is invalid.
 
 Issue codes appear in this fixed order when applicable.
 
@@ -151,11 +152,11 @@ The shared evaluator uses a separate connection with the ordinary runtime
 database identity and short PostgreSQL read-only transactions. It counts
 records in SQL without reading payloads, private keys or stored diagnostics.
 An unsuccessful query rolls back its own transaction so later checks can
-continue while the connection and budget permit. All checks use the same UTC
-time reference and can observe commits made between transactions. A failed
-transfer aggregation leaves both Report Transfer and Outbound Mail unknown.
-Evaluation does not change
-records, enqueue work, contact providers or record per-poll audit events.
+continue while the connection and budget permit. Separate transactions can
+observe records committed during evaluation, and all checks use the same UTC
+reference timestamp. A failed transfer aggregation leaves both Report Transfer
+and Outbound Mail unknown. Evaluation does not change records, enqueue work,
+contact providers or record per-poll audit events.
 
 The evaluator targets a five-second database budget measured with a monotonic
 clock. It uses a five-second driver connect timeout, a PostgreSQL statement

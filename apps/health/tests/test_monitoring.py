@@ -49,6 +49,7 @@ def evaluation_clock(monkeypatch, settings):
 
     monkeypatch.setattr(services, "datetime", FixedClock)
     settings.PUBLICATION_JOB_HEARTBEAT_TIMEOUT_SECONDS = 300
+    return FixedClock
 
 
 @pytest.fixture
@@ -255,9 +256,39 @@ def test_build_history_excludes_normal_scheduled_and_terminal_nonfailure_jobs(de
     assert result["issues"] == ["publication_job_failed"]
 
 
-@pytest.mark.parametrize("completion", [None, NOW + timedelta(microseconds=1)])
-def test_unreliable_build_completion_keeps_independent_findings(department, completion):
+def test_build_completion_after_reference_is_counted_in_subsequent_evaluation(
+    department, evaluation_clock
+):
+    completion = NOW + timedelta(microseconds=1)
     make_job(department, Job.FAILED, completed_at=completion)
+
+    result = evaluate()
+    assert result["checks"]["publication_build"] == result["status"] == "ok"
+    assert result["metrics"]["recent_publication_failures"] == 0
+    assert result["issues"] == []
+
+    make_job(department, Job.FAILED, completed_at=NOW)
+    result = evaluate()
+    assert result["checks"]["publication_build"] == result["status"] == "degraded"
+    assert result["metrics"]["recent_publication_failures"] == 1
+    assert result["issues"] == ["publication_job_failed"]
+
+    with patch.object(evaluation_clock, "now", return_value=completion):
+        result = evaluate()
+    assert result["checked_at"] == "2026-12-01T15:00:00.000001Z"
+    assert result["checks"]["publication_build"] == result["status"] == "degraded"
+    assert result["metrics"]["recent_publication_failures"] == 2
+    assert result["issues"] == ["publication_job_failed"]
+
+
+def test_missing_build_completion_keeps_independent_findings(department):
+    make_job(department, Job.FAILED, completed_at=None)
+
+    result = evaluate()
+    assert result["checks"]["publication_build"] == result["status"] == "unknown"
+    assert result["metrics"]["recent_publication_failures"] is None
+    assert result["issues"] == ["monitoring_unavailable"]
+
     make_job(department, Job.FAILED, completed_at=RECENT)
     make_job(department, Job.RUNNING, heartbeat_at=OLD)
 
@@ -311,14 +342,32 @@ def test_delivery_sums_records_across_models_and_excludes_other_states(installat
     assert result["issues"] == ["publication_delivery_failed"]
 
 
-@pytest.mark.parametrize("completion", [None, NOW + timedelta(microseconds=1)])
-def test_incomplete_delivery_total_keeps_confirmed_failure(installation, publication, completion):
+@pytest.mark.parametrize("model", DELIVERY)
+def test_delivery_completion_after_reference_preserves_reliable_total(
+    installation, publication, model
+):
+    make_delivery(model, installation, publication, "FAILED", NOW + timedelta(microseconds=1))
+
+    result = evaluate()
+    assert result["checks"]["publication_delivery"] == result["status"] == "ok"
+    assert result["metrics"]["recent_delivery_failures"] == 0
+    assert result["issues"] == []
+
+    recent_publication = make_publication(publication.scope_state, 2)
+    make_delivery(model, installation, recent_publication, "FAILED", NOW)
+    result = evaluate()
+    assert result["checks"]["publication_delivery"] == result["status"] == "degraded"
+    assert result["metrics"]["recent_delivery_failures"] == 1
+    assert result["issues"] == ["publication_delivery_failed"]
+
+
+def test_missing_delivery_completion_keeps_confirmed_failure(installation, publication):
     make_delivery(DatasetKeyGrant, installation, publication, "FAILED", NOW)
-    make_delivery(DocumentGenerationKeyGrant, installation, publication, "FAILED", completion)
+    make_delivery(DocumentGenerationKeyGrant, installation, publication, "FAILED", None)
 
     result = evaluate()
 
-    assert result["status"] == "unknown"
+    assert result["checks"]["publication_delivery"] == result["status"] == "unknown"
     assert result["metrics"]["recent_delivery_failures"] is None
     assert result["issues"] == ["publication_delivery_failed", "monitoring_unavailable"]
 

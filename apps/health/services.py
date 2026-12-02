@@ -229,7 +229,7 @@ def _failure_counts(failed: QuerySet[Model], since: datetime, now: datetime) -> 
     missing = Q(completed_at__isnull=True)
     counts = failed.filter(Q(completed_at__gte=since) | missing).aggregate(
         recent=Count(Value(1), filter=Q(completed_at__lte=now)),
-        unreliable=Count(Value(1), filter=missing | Q(completed_at__gt=now)),
+        unreliable=Count(Value(1), filter=missing),
     )
     return counts["recent"], counts["unreliable"]
 
