@@ -5,22 +5,41 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from django.db import connection
 from django.db.utils import OperationalError
 from django.test import Client
 from django.urls import reverse
 
+from apps.health import services
+
 
 @pytest.mark.django_db
-def test_liveness_is_available_without_database_access(client: Client) -> None:
-    response = client.get(reverse("health-live"))
+@pytest.mark.parametrize("monitoring_enabled", [False, True])
+def test_liveness_is_available_without_database_access(
+    client: Client, settings, monitoring_enabled
+) -> None:
+    settings.MONITORING_API_ENABLED = monitoring_enabled
+    with (
+        patch.object(connection, "cursor", side_effect=OperationalError("database down")) as cursor,
+        patch.object(services, "evaluate_health") as evaluator,
+    ):
+        response = client.get(reverse("health-live"))
+
+    cursor.assert_not_called()
+    evaluator.assert_not_called()
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
 
 
 @pytest.mark.django_db
-def test_readiness_checks_postgis(client: Client) -> None:
-    response = client.get(reverse("health-ready"))
+@pytest.mark.parametrize("monitoring_enabled", [False, True])
+def test_readiness_checks_postgis(client: Client, settings, monitoring_enabled) -> None:
+    settings.MONITORING_API_ENABLED = monitoring_enabled
+    with patch.object(services, "evaluate_health") as evaluator:
+        response = client.get(reverse("health-ready"))
+
+    evaluator.assert_not_called()
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
@@ -35,3 +54,4 @@ def test_readiness_hides_database_errors(mock_connections: MagicMock, client: Cl
 
     assert response.status_code == 503
     assert response.json() == {"status": "unavailable"}
+    assert b"sensitive connection detail" not in response.content

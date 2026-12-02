@@ -16,10 +16,11 @@ def live(request: HttpRequest) -> JsonResponse:
 
 @require_GET
 def ready(request: HttpRequest) -> JsonResponse:
+    # Keep the application evaluator import off the liveness path.
+    from apps.health.services import check_postgis
+
     try:
-        with connections["default"].cursor() as cursor:
-            cursor.execute("SELECT postgis_version()")
-            cursor.fetchone()
+        check_postgis(connections["default"])
     except DatabaseError:
         return JsonResponse({"status": "unavailable"}, status=503)
     return JsonResponse({"status": "ok"})

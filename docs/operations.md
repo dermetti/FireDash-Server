@@ -55,17 +55,123 @@ independent of those steps.
 
 ## Health and logs
 
-Check the health endpoint through the deployed proxy and inspect only the
-relevant service journal, for example:
+Check liveness and readiness through the deployed proxy and inspect the
+relevant service journal.
 
 ```sh
 systemctl status fire-backend fire-publication-delivery
 journalctl -u fire-backend -u fire-publication-delivery --since '30 minutes ago'
-curl --fail https://<host>/health/
+curl --fail "https://<host>/health/live"
+curl --fail "https://<host>/health/ready"
 ```
 
 Do not paste credentials, bearer tokens, CEKs, KEKs, private keys, adoption
 tokens, or complete signed payloads into tickets or journals.
+
+The public `GET /health/live` returns HTTP 200 with `{"status":"ok"}` when
+Django responds. It is independent of PostgreSQL. The public
+`GET /health/ready` checks PostgreSQL/PostGIS and returns the same HTTP 200
+response on success or HTTP 503 with `{"status":"unavailable"}` on a database
+error. Neither endpoint runs the local application checks.
+
+### Local application health
+
+Run from the FireDash release directory with its Python environment and
+ordinary Django runtime settings. Use the existing application runtime identity
+and database access, such as the provisioned `fire_backend` application
+environment on an installed host. The command needs neither root privileges nor
+a monitoring token, a publication signing credential or a report decryption
+credential.
+
+```sh
+timeout 15s python manage.py monitoring_status --json
+```
+
+JSON mode writes one compact object with integer `schema_version` 1, an
+ISO-8601 UTC `checked_at`, aggregate `status`, component `checks`, aggregate
+`metrics` and an ordered `issues` array. The default output is indented JSON.
+Django must load the runtime settings before an evaluation can return JSON.
+The local `liveness` value is `not_checked` and has no effect on the aggregate.
+Use the public proxy checks to assess HTTP availability separately.
+
+| Exit code | Status | Meaning |
+| --- | --- | --- |
+| 0 | `ok` | No abnormality was found by the checks. |
+| 1 | `degraded` | A component disturbance was confirmed. |
+| 2 | `critical` | Database/PostGIS unavailability or a stalled build was confirmed. |
+| 3 | `unknown` | The evaluation could not establish a reliable result for at least one check. |
+
+Aggregate priority is `critical > unknown > degraded > ok`. Confirmed findings
+still appear in `issues` when another observation is incomplete. A metric is a
+nonnegative integer, including zero for an evaluated count with no matches.
+An incomplete count is `null`. Confirmed database unavailability leaves every
+dependent check `unknown` and every metric `null`. A technical error during
+the database probe also leaves dependent checks unknown.
+
+| Check | Metric | Rule |
+| --- | --- | --- |
+| `liveness` | — | The local command records `not_checked`. |
+| `database` | — | The shared PostgreSQL/PostGIS probe tests `postgis_version()`. |
+| `publication_build` | `publication_jobs_stalled` | Counts running jobs with a heartbeat strictly older than `PUBLICATION_JOB_HEARTBEAT_TIMEOUT_SECONDS` (default 300), or with no heartbeat and a start strictly older than that threshold. |
+| `publication_build` | `recent_publication_failures` | Counts failed jobs using `completed_at`. |
+| `publication_delivery` | `recent_delivery_failures` | Counts failed dataset key grants, document-generation key grants and signed manifests using `completed_at`. Each failed record counts separately. |
+| `report_transfer` | `stalled_report_transfers` | Counts PROCESSING transfers issued strictly more than 600 seconds ago, with no revocation and token expiry strictly after `checked_at`. |
+| `outbound_mail` | `recent_mail_failures`, `recent_mail_unknown` | Counts transfers with FAILED or UNKNOWN mail state, respectively, using `issued_at`. Expired and revoked transfers still count within the window. |
+
+Historical counts use the same inclusive window from `checked_at` minus
+3,600 seconds through `checked_at`. Mail has no failure-state timestamp, so
+`issued_at` is a proxy for when the mail disturbance occurred. The mail
+check does not verify recipient delivery or contact providers. Active stalls
+are independent of the historical window. Regular queueing, scheduling and
+non-failure terminal states do not count as disturbances.
+
+A running job with no heartbeat and a recent or missing start makes the
+stalled-job total unknown. The check remains critical when another job is
+confirmed stalled. A failed build, grant or manifest with a missing or future
+completion timestamp makes its historical total unknown. Confirmed in-window
+failures still contribute their issue code. The monitor validates the existing
+heartbeat threshold and can still evaluate failure history if that threshold
+is invalid.
+
+Issue codes appear in this fixed order when applicable.
+
+| Issue | Meaning |
+| --- | --- |
+| `database_unavailable` | PostgreSQL or the PostGIS probe is confirmed unavailable. |
+| `publication_job_stalled` | At least one running publication job is confirmed stalled. |
+| `publication_heartbeat_missing` | A running job without a heartbeat cannot be classified reliably. |
+| `publication_job_failed` | A recent failed publication job was confirmed. |
+| `publication_delivery_failed` | A recent failed delivery record was confirmed. |
+| `report_transfer_stalled` | A valid, unrevoked transfer was confirmed stalled in PROCESSING. |
+| `report_mail_failed` | A recently issued transfer has FAILED mail state. |
+| `report_mail_unknown` | A recently issued transfer has UNKNOWN mail state. |
+| `monitoring_unavailable` | A technical failure, exhausted budget, invalid threshold or incomplete completion evidence prevents reliable evaluation. |
+
+The shared evaluator uses a separate connection with the ordinary runtime
+database identity and short PostgreSQL read-only transactions. It counts
+records in SQL without reading payloads, private keys or stored diagnostics.
+An unsuccessful query rolls back its own transaction so later checks can
+continue while the connection and budget permit. All checks use the same UTC
+time reference and can observe commits made between transactions. A failed
+transfer aggregation leaves both Report Transfer and Outbound Mail unknown.
+Evaluation does not change
+records, enqueue work, contact providers or record per-poll audit events.
+
+The evaluator targets a five-second database budget measured with a monotonic
+clock. It uses a five-second driver connect timeout, a PostgreSQL statement
+timeout based on the remaining budget and a lock timeout capped at 500 ms.
+This is a best-effort budget. Connection setup (including name resolution and
+per-address connection attempts), transport stalls, and transaction cleanup
+can exceed it. Use a 15-second external process timeout when a wall-clock
+bound is needed. A process stopped externally can exit without a JSON result.
+Query count is independent of row count. The current schema has no dedicated
+completion-time or mail-state/window indexes for these checks, so the cost
+of scanning qualifying history can increase as tables grow.
+
+A healthy monitoring status does not establish complete operational
+functionality, correctness, data freshness or suitability for emergency use.
+FireDash remains a supplementary tool, and independent operational fallback
+solutions remain necessary.
 
 ## Schedulers and workers
 
