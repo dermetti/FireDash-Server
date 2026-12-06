@@ -2,6 +2,7 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
+import pytest
 from django.test import Client
 
 
@@ -38,6 +39,7 @@ def test_setup_page_csrf_accepts_same_origin_and_rejects_null_origin() -> None:
     assert null_origin.status_code == 403
 
 
+@pytest.mark.django_db
 def test_login_page_csrf_accepts_same_origin_and_rejects_null_origin() -> None:
     client = Client(enforce_csrf_checks=True)
     path = "/accounts/login/"
