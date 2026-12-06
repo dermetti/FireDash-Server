@@ -9,3 +9,10 @@
   </form>
 </div>
 {% endblock %}
+{% block auth_footer %}
+  {% if impressum_url %}
+    <footer class="text-center mt-3">
+      <a class="small text-body-secondary text-decoration-underline" href="{{ impressum_url }}" rel="noreferrer">Impressum</a>
+    </footer>
+  {% endif %}
+{% endblock %}

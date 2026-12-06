@@ -380,7 +380,7 @@ physical asset's identity.
 ## System Settings
 
 System administrators use **System Settings** for **Outbound Email**,
-**FireDash App Compatibility**, **Locale and time display**, and **Monitoring API**. Department
+**FireDash App Compatibility**, **Locale and time display**, **Monitoring API**, and **Impressum**. Department
 administrators use their department's **System Settings** for department
 information and Legal, file storage quotas, tablet authorization, personnel
 retention, tablet asset numbering, locale and time display, and outbound email.
@@ -394,6 +394,19 @@ reauthentication if requested, and submit the action again. Copy the token
 from the one-time response and select **Done**. Renew the token when replacing
 or recovering a lost credential and update the polling system immediately.
 Revoke the token to disable the API. See [monitoring operations](operations.md#application-health-api).
+
+### Impressum
+
+The **Impressum** card configures provider identification for this installation.
+**Not configured** is the default and hides the link. **External Impressum URL**
+links directly to an HTTPS page for the responsible operator. **Locally hosted
+Impressum** publishes plain text and a clickable contact email at `/impressum/`,
+accessible without signing in. Replace or remove all placeholders from the German
+example before saving. Only the login page displays the link.
+
+Select **Save Impressum settings** to publish the chosen mode. If prompted for
+MFA reauthentication, return to System Settings and submit the changes again.
+Switching modes retains previously saved content and the external URL for later use.
 
 ### Outbound Email
 

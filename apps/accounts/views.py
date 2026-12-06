@@ -4,14 +4,16 @@
 
 import base64
 from io import BytesIO
+from urllib.parse import quote
 
 import qrcode
 from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
-from django.core.exceptions import PermissionDenied
-from django.http import HttpRequest, HttpResponse
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.http import HttpRequest, HttpResponse, HttpResponseNotFound
 from django.shortcuts import redirect, render
+from django.urls import reverse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
@@ -27,6 +29,7 @@ from apps.accounts.services import (
     verify_totp,
 )
 from apps.audit.services import record_event
+from apps.organizations.models import SystemImpressum
 
 AUTH_PAGE_CSP = (
     "default-src 'self'; base-uri 'none'; form-action 'self'; "
@@ -40,6 +43,18 @@ def _no_store(response: HttpResponse) -> HttpResponse:
     # Do not sandbox these top-level pages: it gives form POSTs an opaque Origin.
     response["Content-Security-Policy"] = AUTH_PAGE_CSP
     return response
+
+
+def _published_impressum() -> SystemImpressum | None:
+    impressum = SystemImpressum.objects.filter(
+        pk=1, mode__in=(SystemImpressum.Mode.EXTERNAL, SystemImpressum.Mode.LOCAL)
+    ).first()
+    if impressum is not None:
+        try:
+            impressum.validate_active_fields()
+        except ValidationError:
+            return None
+    return impressum
 
 
 @never_cache
@@ -75,7 +90,34 @@ def account_login(request: HttpRequest) -> HttpResponse:
                 return redirect(
                     "accounts-mfa-verify" if user.mfa_enabled else "accounts-mfa-enroll"
                 )
-    return _no_store(render(request, "accounts/login.html", {"form": form}))
+    impressum_url = None
+    if (impressum := _published_impressum()) is not None:
+        impressum_url = (
+            impressum.external_url
+            if impressum.mode == SystemImpressum.Mode.EXTERNAL
+            else reverse("accounts-impressum")
+        )
+    return _no_store(
+        render(request, "accounts/login.html", {"form": form, "impressum_url": impressum_url})
+    )
+
+
+@require_http_methods(["GET", "HEAD"])
+def public_impressum(request: HttpRequest) -> HttpResponse:
+    impressum = _published_impressum()
+    if impressum is None or impressum.mode != SystemImpressum.Mode.LOCAL:
+        return _no_store(HttpResponseNotFound())
+    local_part, domain = impressum.contact_email.rsplit("@", 1)
+    return _no_store(
+        render(
+            request,
+            "accounts/impressum.html",
+            {
+                "impressum": impressum,
+                "impressum_mailto": f"mailto:{quote(local_part, safe='')}@{quote(domain, safe='')}",
+            },
+        )
+    )
 
 
 def timezone_now_timestamp() -> float:

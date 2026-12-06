@@ -9,9 +9,11 @@ from urllib.parse import urlsplit
 # ruff: noqa: E501
 from django import forms
 from django.conf import settings
+from django.core.exceptions import ValidationError
 
 from apps.accounts.services import DuplicateEmailError, validate_new_account_email
 from apps.authorization.models import validate_vehicle_rescue_guides_web_url
+from apps.organizations.models import SystemImpressum
 from apps.organizations.presentation import DEPARTMENT_LOCALE_CHOICES, DEPARTMENT_TIMEZONE_CHOICES
 from apps.outbound_mail.http_transport import (
     OutboundMailTransportError,
@@ -21,6 +23,63 @@ from apps.outbound_mail.models import SystemMailConfiguration
 from apps.outbound_mail.providers import API_PROVIDER_REGISTRY
 from apps.tablets.models import Tablet
 from apps.tablets.versions import AppVersionError, parse_app_version
+
+
+class ImpressumForm(forms.Form):
+    mode = forms.ChoiceField(
+        label="Impressum mode",
+        choices=SystemImpressum.Mode.choices,
+        widget=forms.Select(attrs={"class": "form-select", "x-model": "mode"}),
+    )
+    external_url = forms.Field(
+        required=False,
+        label="External Impressum URL",
+        help_text="The linked Impressum must cover the responsible operator of this installation.",
+        widget=forms.URLInput(
+            attrs={
+                "class": "form-control",
+                "maxlength": SystemImpressum.URL_MAX_LENGTH,
+                "placeholder": "https://www.gemeinde.example/impressum",
+            }
+        ),
+    )
+    content = forms.Field(
+        required=False,
+        label="Impressum content",
+        help_text="Plain text only. Paragraphs and line breaks are preserved. This content is public.",
+        widget=forms.Textarea(
+            attrs={
+                "class": "form-control",
+                "maxlength": SystemImpressum.CONTENT_MAX_LENGTH,
+                "rows": 12,
+            }
+        ),
+    )
+    contact_email = forms.Field(
+        required=False,
+        help_text="Displayed publicly as a clickable email address.",
+        widget=forms.EmailInput(
+            attrs={
+                "class": "form-control",
+                "maxlength": SystemImpressum.EMAIL_MAX_LENGTH,
+                "placeholder": "kontakt@gemeinde.example",
+            }
+        ),
+    )
+
+    def clean(self) -> dict[str, Any]:
+        cleaned_data = super().clean() or {}
+        if "mode" in cleaned_data:
+            configuration = SystemImpressum(mode=cleaned_data["mode"])
+            for field in configuration.active_content_fields:
+                setattr(configuration, field, cleaned_data[field] or "")
+            try:
+                configuration.validate_active_fields()
+            except ValidationError as error:
+                self.add_error(None, error)
+            else:
+                self.configuration = configuration
+        return cleaned_data
 
 
 class DepartmentForm(forms.Form):

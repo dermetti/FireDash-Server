@@ -57,12 +57,14 @@ LICENSING_ACKNOWLEDGMENT_MIGRATION = (
     "0010_departmentlegaldecision_decision_identity_and_more",
 )
 SYSTEM_PRESENTATION_MIGRATION = ("organizations", "0011_system_presentation_policy")
+SYSTEM_IMPRESSUM_MIGRATION = ("organizations", "0012_system_impressum")
 APPROVED_FORWARD_MIGRATIONS = {
     ("tablets", "0010_installation_credential_index"),
     ("organizations", "0008_infrastructure_department_association"),
     ("organizations", "0009_departmental_legal_evidence"),
     LICENSING_ACKNOWLEDGMENT_MIGRATION,
     SYSTEM_PRESENTATION_MIGRATION,
+    SYSTEM_IMPRESSUM_MIGRATION,
 }
 PRESENTATION_TABLE = "organizations_systempresentationpolicy"
 PRESENTATION_COLUMNS = {
@@ -97,6 +99,32 @@ PRESENTATION_INDEXES = {
         f"{PRESENTATION_TABLE}_pkey",
         f"CREATE UNIQUE INDEX {PRESENTATION_TABLE}_pkey "
         f"ON public.{PRESENTATION_TABLE} USING btree (id)",
+    )
+}
+IMPRESSUM_TABLE = "organizations_systemimpressum"
+IMPRESSUM_COLUMNS = {
+    (IMPRESSUM_TABLE, name, data_type, True, "", None)
+    for name, data_type in (
+        ("id", "smallint"),
+        ("mode", "character varying(8)"),
+        ("external_url", "character varying(2048)"),
+        ("content", "text"),
+        ("contact_email", "character varying(254)"),
+    )
+}
+IMPRESSUM_CONSTRAINTS = {
+    (IMPRESSUM_TABLE, name, kind, definition, False, False, True)
+    for name, kind, definition in (
+        (f"{IMPRESSUM_TABLE}_id_check", "c", "CHECK ((id >= 0))"),
+        ("one_system_impressum", "c", "CHECK ((id = 1))"),
+        (f"{IMPRESSUM_TABLE}_pkey", "p", "PRIMARY KEY (id)"),
+    )
+}
+IMPRESSUM_INDEXES = {
+    (
+        IMPRESSUM_TABLE,
+        f"{IMPRESSUM_TABLE}_pkey",
+        f"CREATE UNIQUE INDEX {IMPRESSUM_TABLE}_pkey ON public.{IMPRESSUM_TABLE} USING btree (id)",
     )
 }
 ASSOCIATION_TABLE = "organizations_infrastructuredepartmentassociation"
@@ -196,12 +224,15 @@ def assert_only_approved_forward_additions(before, after, *, pg_version):
         if name == "organizations_department" and kind == "r"
     )
     additions: dict[str, Set[tuple[object, ...]]] = {
-        "columns": ASSOCIATION_COLUMNS | LEGAL_DECISION_COLUMNS | PRESENTATION_COLUMNS,
-        "constraints": ASSOCIATION_CONSTRAINTS | PRESENTATION_CONSTRAINTS,
-        "indexes": TABLET_INDEXES | ASSOCIATION_INDEXES | PRESENTATION_INDEXES,
+        "columns": ASSOCIATION_COLUMNS
+        | LEGAL_DECISION_COLUMNS
+        | PRESENTATION_COLUMNS
+        | IMPRESSUM_COLUMNS,
+        "constraints": ASSOCIATION_CONSTRAINTS | PRESENTATION_CONSTRAINTS | IMPRESSUM_CONSTRAINTS,
+        "indexes": TABLET_INDEXES | ASSOCIATION_INDEXES | PRESENTATION_INDEXES | IMPRESSUM_INDEXES,
         "ownership": {
             (table, "r", department_owner, department_acl)
-            for table in (ASSOCIATION_TABLE, PRESENTATION_TABLE)
+            for table in (ASSOCIATION_TABLE, PRESENTATION_TABLE, IMPRESSUM_TABLE)
         },
     }
     departmental = departmental_forward_additions(department_owner, pg_version=pg_version)
@@ -261,6 +292,8 @@ def assert_unassigned_upgrade_fingerprints(db, before):
     assert after.pop(ASSOCIATION_TABLE) == (0, None)
     assert PRESENTATION_TABLE not in before
     assert after.pop(PRESENTATION_TABLE) == (0, None)
+    assert IMPRESSUM_TABLE not in before
+    assert after.pop(IMPRESSUM_TABLE) == (0, None)
     for table in (
         "organizations_departmentacceptance",
         "organizations_departmentagreementreview",
@@ -481,6 +514,11 @@ def test_permanent_graph_and_accepted_source_are_unchanged():
     assert len(presentation.operations) == 1
     assert isinstance(presentation.operations[0], CreateModel)
     assert presentation.operations[0].name == "SystemPresentationPolicy"
+    impressum = loader.disk_migrations[SYSTEM_IMPRESSUM_MIGRATION]
+    assert impressum.dependencies == [SYSTEM_PRESENTATION_MIGRATION]
+    assert len(impressum.operations) == 1
+    assert isinstance(impressum.operations[0], CreateModel)
+    assert impressum.operations[0].name == "SystemImpressum"
     hashes = json.loads((HISTORY_DIR / "beta-phase1-source-hashes.json").read_text())
     assert set(hashes) == set(PHASE1_MAPPING)
     for app, name in HISTORICAL_MIGRATIONS:
@@ -587,12 +625,17 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
         current_owners = index_ownership(db)
         assert {name: current_owners[name] for name in owners} == owners
         assert current_owners.keys() - owners.keys() == {
-            row[1] for row in TABLET_INDEXES | ASSOCIATION_INDEXES | PRESENTATION_INDEXES
+            row[1]
+            for row in TABLET_INDEXES
+            | ASSOCIATION_INDEXES
+            | PRESENTATION_INDEXES
+            | IMPRESSUM_INDEXES
         } | {row[1] for row in departmental_forward_additions("")["indexes"]}
         for table, indexes in (
             ("tablets_appinstallation", TABLET_INDEXES),
             (ASSOCIATION_TABLE, ASSOCIATION_INDEXES),
             (PRESENTATION_TABLE, PRESENTATION_INDEXES),
+            (IMPRESSUM_TABLE, IMPRESSUM_INDEXES),
         ):
             table_owner, table_acl = next(
                 (owner, acl) for name, _, owner, acl in upgraded["ownership"] if name == table

@@ -1,0 +1,45 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<section class="card mb-4" id="impressum">
+  <div class="card-body">
+    <h2 class="h5">Impressum</h2>
+    <p class="text-body-secondary">
+      Configure the public provider identification for this FireDash Server installation.
+    </p>
+    <p class="small text-body-secondary">Current configuration: <strong>{{ impressum_mode_display }}</strong></p>
+
+    <form method="post" action="{% url 'portal-system-settings' %}#impressum"
+          novalidate x-data="{ mode: $el.querySelector('select').value }">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="impressum">
+      {{ impressum_form.non_field_errors }}
+      {% include "components/_form_field.html" with field=impressum_form.mode %}
+      <noscript><p class="form-text">Complete only the fields for the selected mode.</p></noscript>
+
+      <p class="form-text mb-3" x-show="mode === 'none'">
+        In Not configured mode, the login page has no Impressum link.
+        Review the applicable legal requirements before making this installation publicly accessible.
+      </p>
+      <div x-show="mode === 'external'">
+        {% include "components/_form_field.html" with field=impressum_form.external_url %}
+      </div>
+      <div x-show="mode === 'local'">
+        <div class="mb-3">
+          <p class="small text-body-secondary mb-2">
+            Identify the responsible operator of this installation. Adapt the example to your
+            organization, replace the placeholders and remove inapplicable sections.
+            Review your organization's legal requirements.
+          </p>
+          <p class="small mb-0">
+            Legal references:
+            <a href="https://www.gesetze-im-internet.de/ddg/__5.html" rel="noreferrer">§ 5 DDG</a>
+            ·
+            <a href="https://www.gesetze-bayern.de/Content/Document/MStV-18" rel="noreferrer">§ 18 MStV</a>
+          </p>
+        </div>
+        {% include "components/_form_field.html" with field=impressum_form.content %}
+        {% include "components/_form_field.html" with field=impressum_form.contact_email %}
+      </div>
+      <button class="btn btn-primary" type="submit">Save Impressum settings</button>
+    </form>
+  </div>
+</section>

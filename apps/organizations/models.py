@@ -5,11 +5,16 @@
 import uuid
 
 from django.conf import settings
-from django.core.validators import MaxValueValidator, MinValueValidator
+from django.core.validators import MaxLengthValidator, MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models.functions import Length
 from django.db.models.lookups import GreaterThan, LessThanOrEqual
 
+from apps.organizations.impressum import (
+    validate_impressum_content,
+    validate_impressum_email,
+    validate_impressum_url,
+)
 from apps.organizations.presentation import (
     DEFAULT_DEPARTMENT_LOCALE,
     DEFAULT_DEPARTMENT_TIMEZONE,
@@ -94,6 +99,47 @@ class SystemPresentationPolicy(models.Model):
         constraints = [
             models.CheckConstraint(condition=models.Q(id=1), name="one_system_presentation_policy")
         ]
+
+
+class SystemImpressum(models.Model):
+    class Mode(models.TextChoices):
+        NONE = "none", "Not configured"
+        EXTERNAL = "external", "External Impressum URL"
+        LOCAL = "local", "Locally hosted Impressum"
+
+    URL_MAX_LENGTH = 2048
+    CONTENT_MAX_LENGTH = 10000
+    EMAIL_MAX_LENGTH = 254
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    mode = models.CharField(max_length=8, choices=Mode.choices, default=Mode.NONE)
+    external_url = models.CharField(max_length=URL_MAX_LENGTH, validators=[validate_impressum_url])
+    content = models.TextField(
+        max_length=CONTENT_MAX_LENGTH,
+        validators=[MaxLengthValidator(CONTENT_MAX_LENGTH), validate_impressum_content],
+    )
+    contact_email = models.EmailField(
+        max_length=EMAIL_MAX_LENGTH, validators=[validate_impressum_email]
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(id=1), name="one_system_impressum"),
+        ]
+
+    @property
+    def active_content_fields(self) -> tuple[str, ...]:
+        if self.mode == self.Mode.EXTERNAL:
+            return ("external_url",)
+        if self.mode == self.Mode.LOCAL:
+            return ("content", "contact_email")
+        return ()
+
+    def validate_active_fields(self) -> None:
+        inactive = {"id", "external_url", "content", "contact_email"} - set(
+            self.active_content_fields
+        )
+        self.clean_fields(exclude=inactive)
 
 
 class InfrastructureDepartmentAssociation(models.Model):

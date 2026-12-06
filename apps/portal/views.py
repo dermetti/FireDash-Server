@@ -58,11 +58,13 @@ from apps.authorization.services import (
     set_department_locale_time_policy,
     set_department_tablet_asset_number_policy,
     set_department_tablet_lease,
+    set_system_impressum,
     set_system_locale_time_policy,
     set_vehicle_rescue_guides_web_url,
     suspend_department_admin,
     suspend_station_admin,
 )
+from apps.organizations.impressum import IMPRESSUM_EXAMPLE
 from apps.organizations.legal import (
     _infrastructure_department_status,
     current_infrastructure_status,
@@ -70,7 +72,7 @@ from apps.organizations.legal import (
     own_department_association,
     request_infrastructure_status,
 )
-from apps.organizations.models import Department, Station, Vehicle
+from apps.organizations.models import Department, Station, SystemImpressum, Vehicle
 from apps.organizations.presentation import system_presentation_policy
 from apps.organizations.services import (
     create_station,
@@ -93,6 +95,7 @@ from apps.portal.forms import (
     DepartmentTabletAssetNumberPolicyForm,
     DepartmentTabletLeaseForm,
     FileLibraryQuotaForm,
+    ImpressumForm,
     LocaleTimePolicyForm,
     OutboundMailHttpsProxyForm,
     OwnDepartmentForm,
@@ -586,7 +589,7 @@ def system_settings(request: HttpRequest) -> HttpResponse:
             )
             if selected_major is None or "minimum_app_version" not in request.POST:
                 raise PermissionDenied("A supported API generation and version field are required.")
-        elif action != "locale-time":
+        elif action not in {"locale-time", "impressum"}:
             raise PermissionDenied("A supported system settings action is required.")
 
     policy = system_presentation_policy(request)
@@ -634,6 +637,23 @@ def system_settings(request: HttpRequest) -> HttpResponse:
         )
     from apps.outbound_mail.services import get_system_mail_configuration
 
+    impressum = SystemImpressum.objects.filter(pk=1).first() or SystemImpressum()
+    impressum_form = ImpressumForm(
+        request.POST if action == "impressum" else None,
+        initial={
+            "mode": impressum.mode,
+            "external_url": impressum.external_url,
+            "content": impressum.content or IMPRESSUM_EXAMPLE,
+            "contact_email": impressum.contact_email,
+        },
+        auto_id="id_impressum_%s",
+    )
+    if action == "impressum" and impressum_form.is_valid():
+        require_recent_reauthentication(request, return_url=return_url)
+        set_system_impressum(actor=request.user, configuration=impressum_form.configuration)
+        messages.success(request, "Impressum settings were saved.")
+        return redirect(f"{return_url}#impressum")
+
     return render(
         request,
         "portal/system_settings.html",
@@ -642,6 +662,8 @@ def system_settings(request: HttpRequest) -> HttpResponse:
             "monitoring": monitoring.settings_context(request),
             "compatibility_rows": compatibility_rows,
             "locale_time_form": locale_time_form,
+            "impressum_mode_display": impressum.get_mode_display(),
+            "impressum_form": impressum_form,
         },
     )
 

@@ -33,6 +33,7 @@ from apps.organizations.models import (
     Department,
     InfrastructureDepartmentAssociation,
     Station,
+    SystemImpressum,
     SystemPresentationPolicy,
 )
 from apps.organizations.presentation import (
@@ -453,6 +454,30 @@ def set_system_locale_time_policy(*, actor, locale: str, timezone_name: str) -> 
             "old_timezone": old_timezone,
             "new_timezone": timezone_name,
         },
+    )
+
+
+@transaction.atomic
+def set_system_impressum(*, actor, configuration: SystemImpressum) -> None:
+    require_system_admin(actor)
+    configuration.validate_active_fields()
+    current, _ = SystemImpressum.objects.select_for_update().get_or_create(pk=1)
+    updates = {
+        field: getattr(configuration, field)
+        for field in ("mode", *configuration.active_content_fields)
+        if getattr(configuration, field) != getattr(current, field)
+    }
+    if not updates:
+        return
+    old_mode = current.mode
+    for field, value in updates.items():
+        setattr(current, field, value)
+    current.save(update_fields=updates)
+    record_event(
+        action="authorization.system_impressum_changed",
+        actor_user=actor,
+        target_type="system_impressum",
+        metadata={"old_mode": old_mode, "new_mode": current.mode},
     )
 
 

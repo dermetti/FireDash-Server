@@ -5,6 +5,8 @@
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
+from apps.accounts.views import public_impressum
+
 urlpatterns = [
     path("reports/", include("apps.report_transfer.urls")),
     path("api/v1/", include("apps.tablets.api_urls")),
@@ -15,6 +17,7 @@ urlpatterns = [
         name="openapi-docs",
     ),
     path("accounts/", include("apps.accounts.urls")),
+    path("impressum/", public_impressum, name="accounts-impressum"),
     path("", include("apps.file_library.urls")),
     path("", include("apps.reference_data.urls")),
     path("", include("apps.ingestion.urls")),

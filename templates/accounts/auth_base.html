@@ -10,7 +10,7 @@
   {% block head %}{% endblock %}
 </head>
 <body class="bg-body-tertiary" hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>
-  <main class="container py-5" style="max-width:30rem">
+  <main class="container py-5{% block auth_container_classes %}{% endblock %}" style="max-width:30rem">
     <div class="text-center mb-4">
       <a class="h2 text-decoration-none text-body" href="{% url 'accounts-login' %}">FireDash</a>
       <p class="text-body-secondary mb-0">Secure administration</p>
@@ -25,6 +25,7 @@
         {% block auth_content %}{% endblock %}
       </div>
     </section>
+    {% block auth_footer %}{% endblock %}
   </main>
   <script src="{% static 'vendor/bootstrap/bootstrap.bundle.min.js' %}"></script>
   {% block scripts %}{% endblock %}
