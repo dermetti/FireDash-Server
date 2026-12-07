@@ -115,6 +115,27 @@ def test_domain_migration_requires_acknowledgements_even_with_confirmation(tree,
     assert not migration.journal_path().exists()
 
 
+def test_domain_migration_refuses_unreadable_announcement_directory(tree, monkeypatch):
+    def deny_traversal(args):
+        assert args == [
+            "runuser",
+            "-u",
+            "fire_backend",
+            "-g",
+            "fire_backend",
+            "--",
+            "/usr/bin/test",
+            "-x",
+            str(tls.ETC),
+        ]
+        raise tls.TLSError("permission denied")
+
+    monkeypatch.setattr(tls, "run", deny_traversal)
+    with pytest.raises(tls.TLSError, match="fire_backend cannot access the domain announcement"):
+        migration.migrate(tree, transition_values(tree), finalizing=False, lock_fd=9)
+    assert not migration.journal_path().exists()
+
+
 def test_domain_migration_requires_exact_certificate_names(tree, certificate, openssl):
     values = transition_values(tree)
     assert configuration.normalize_origin("HTTPS://Department.Example.org/") == NEW
@@ -137,6 +158,7 @@ def test_domain_migration_requires_exact_certificate_names(tree, certificate, op
         ("challenge", False, (OLD,)),
         ("health", False, (OLD,)),
         ("publication", False, (NEW, OLD)),
+        ("unreadable", False, (NEW, OLD)),
         ("health", True, (NEW, OLD)),
     ],
 )
@@ -160,8 +182,6 @@ def test_domain_migration_recovery_commit_boundary(
     renewal = migration.renewal_file(values)
     renewal.parent.mkdir()
     renewal.write_text("working renewal")
-    migration.publish(values)
-
     monkeypatch.setattr(migration, "TEMPLATE", ROOT / "deploy/nginx/fire-backend.conf")
     monkeypatch.setattr(migration, "runtime_write", runtime.write_text)
     monkeypatch.setattr(migration, "managed", lambda values: None)
@@ -183,7 +203,16 @@ def test_domain_migration_recovery_commit_boundary(
     monkeypatch.setattr(tls, "dns_recovery_record", lambda values, snapshot: {})
     monkeypatch.setattr(tls, "restore_live_links", lambda *args, **kwargs: None)
     monkeypatch.setattr(tls, "check_lineage", lambda values: None)
-    monkeypatch.setattr(tls, "run", lambda args: b"")
+
+    def run(args):
+        if args[0] == "runuser" and args[6] == "/usr/bin/cat":
+            if failure == "unreadable":
+                raise tls.TLSError("permission denied")
+            return Path(args[-1]).read_bytes()
+        return b""
+
+    monkeypatch.setattr(tls, "run", run)
+    migration.publish(values)
     publish = migration.publish
 
     def interrupt_publication(values):
@@ -206,7 +235,14 @@ def test_domain_migration_recovery_commit_boundary(
         monkeypatch.setattr(migration, "verify_live", interrupt_health)
     else:
         monkeypatch.setattr(migration, "verify_live", lambda values, **kwargs: None)
-    if failure:
+    if failure == "unreadable":
+        with pytest.raises(tls.TLSError, match="migration recovery incomplete"):
+            migration.migrate(values, candidate, finalizing=finalizing, lock_fd=9)
+        assert migration.journal_path().exists()
+        assert configuration.origins(tls.settings()) == expected_origins
+        failure = None
+        migration.recover()
+    elif failure:
         with pytest.raises(InterruptedError, match=failure):
             migration.migrate(values, candidate, finalizing=finalizing, lock_fd=9)
     else:
@@ -256,7 +292,7 @@ def migration_install(tree, certificate, openssl, monkeypatch):
     renewal = migration.renewal_file(values)
     renewal.parent.mkdir()
     versions = []
-    calls = []
+    calls: list[list[str]] = []
 
     def issue(hosts):
         versions.append(hosts)
@@ -303,6 +339,11 @@ def migration_install(tree, certificate, openssl, monkeypatch):
             return b'{"status":"ok"}'
         if args[0] == "systemd-run":
             return json.dumps([state.pending, 1]).encode()
+        if args[0] == "runuser":
+            if args[6:8] == ["/usr/bin/cat", "--"]:
+                return Path(args[-1]).read_bytes()
+            assert args[6:] == ["/usr/bin/test", "-x", str(tls.ETC)]
+            return b""
         assert args[0] in {"systemctl", "nginx"}
         return b""
 

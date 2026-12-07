@@ -332,14 +332,17 @@ Plan a short application restart during activation and finalization.
    have migrated. The announcement expires after ten minutes and successful
    tablet requests can get a fresh announcement. Dual-domain service continues
    until an administrator finalizes. Finalization checks installations whose
-   persisted status is ACTIVE. Use existing tablet lifecycle controls for
+   persisted status is ACTIVE. Before finalizing, bring any operationally
+   required STALE tablets online so they can recover through check-in and
+   acknowledge on the new origin. Use existing tablet lifecycle controls for
    installations that are no longer operationally required.
 5. After status reports that finalization is permitted, run
    `sudo firedash-migrate-domain finalize` and type `finalize` when prompted.
    For an explicitly confirmed noninteractive invocation, use
    `sudo firedash-migrate-domain finalize --confirm`. Verify with `status`.
-   Keep a fresh private TLS backup after finalization. Existing report portal
-   links issued at the old origin may need regeneration.
+   Keep a fresh private TLS backup after finalization. Retain control of the
+   previous domain for as long as any installation might still trust it.
+   Existing report portal links issued at the old origin may need regeneration.
 
 The installer and ordinary updates reject active or interrupted transitions.
 Finish the transition before updating. Managed renewal continues with both
@@ -351,10 +354,19 @@ lineage. If interrupted or if recovery reports a failure, retain both DNS
 records and the private journal under `/etc/fire-backend/tls/`. Run
 `sudo firedash-migrate-domain recover` under the same installer lock, then
 check `status`. Once publication is committed, recovery keeps the dual-domain
-configuration because tablets may already have switched. If recovery still
-fails, inspect protected service and ACME logs and reconcile from the private
-TLS backup before retrying. Leave automatic renewal suspended by the journal
-until recovery succeeds.
+configuration because tablets may already have switched. If publication fails
+because `/etc/fire-backend` still has the old `root:root` ownership,
+restore `root:fire_backend` ownership and mode `0750` on that directory only.
+Retry the command, or run `recover` if a journal remains. If recovery still
+fails, inspect protected service and ACME logs. Leave automatic renewal
+suspended by the journal until recovery succeeds.
+
+A TLS snapshot taken during a healthy transition includes the dual-name TLS
+material and installation settings. It omits `domain-transition.json` and the
+application runtime configuration. Restoring that snapshot alone cannot resume
+the announcement. If you need a restorable copy of an active transition, retain
+the matching runtime configuration and announcement in a separate protected
+backup. Reconcile both origins and the same migration ID before serving tablets.
 
 The migration trusts HTTPS authentication of the previously trusted origin.
 An attacker who controls that origin and can serve valid HTTPS can issue

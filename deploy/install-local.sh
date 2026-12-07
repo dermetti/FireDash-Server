@@ -315,7 +315,7 @@ export FIREDASH_INITIAL_ADMIN_EMAIL FIREDASH_INITIAL_ADMIN_DISPLAY_NAME
 # --- stage non-secret configuration; preserve successful history until completion ---
 persist_install_conf() {
     local tmp sha
-    install -d -m 0750 -o root -g root /etc/fire-backend
+    install -d -m 0750 -o root -g fire_backend /etc/fire-backend
     tmp=$(mktemp)
     cat > "$tmp" <<EOF
 FIREDASH_INSTALL_SCHEMA_VERSION=2

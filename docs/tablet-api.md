@@ -459,7 +459,10 @@ check-in to the new origin. The server records acknowledgement after successful
 authentication, lifecycle and compatibility checks. Repeating the same
 acknowledgement is idempotent. A mismatched ID, absent transition, or
 acknowledgement sent to the previous origin yields HTTP 400. A regular check-in
-on the new hostname leaves the installation pending. Refresh stays bodyless.
+on the new hostname leaves the installation pending. This includes active
+tablets registered directly on the new origin during the transition. They must
+acknowledge the matching announcement at their already trusted origin to count
+toward finalization. Refresh stays bodyless.
 
 ### Requirements for the future App
 
@@ -480,8 +483,13 @@ on the new hostname leaves the installation pending. Refresh stays bodyless.
   they cannot mix old and new origin state.
 - Commit the new trusted origin atomically, then acknowledge at the new origin.
   Retry unsuccessful transitions with the existing trusted origin, and retry
-  acknowledgement after a successful local commit. Preserve the installation
-  UUID, credentials, encryption keys, vault, PIN, and downloaded data.
+  acknowledgement after a successful local commit. If a retry is rejected,
+  perform an ordinary authenticated check-in at the committed origin. Once a
+  successful check-in no longer announces that migration ID, clear the pending
+  acknowledgement and continue using the committed origin. Finalization can
+  make a retry obsolete if the original acknowledgement was recorded but its
+  response was lost. Preserve the installation UUID, credentials, encryption
+  keys, vault, PIN, and downloaded data.
 
 The current App still permits unrestricted server URL changes. A compatible App
 release is required to enforce this trust contract.

@@ -50,7 +50,9 @@ def publish(values):
     path = announcement_path()
     record = announcement(values)
     if record:
+        tls.protected_acme_file(path.parent / "install.conf")
         tls.atomic(path, json.dumps(record).encode(), 0o644)
+        check_announcement(values)
     else:
         path.unlink(missing_ok=True)
         tls.sync_directory(path.parent)
@@ -77,13 +79,23 @@ def check_configuration(values):
     )
 
 
+def announcement_access(*args):
+    try:
+        return tls.run(["runuser", "-u", "fire_backend", "-g", "fire_backend", "--", *args])
+    except (tls.TLSError, OSError, subprocess.SubprocessError) as error:
+        raise tls.TLSError(
+            "fire_backend cannot access the domain announcement; "
+            "check /etc/fire-backend ownership and permissions"
+        ) from error
+
+
 def check_announcement(values):
     path = announcement_path()
     record = None
     if os.path.lexists(path):
         tls.protected_acme_file(path)
         tls.require(not path.is_symlink(), "invalid domain announcement file")
-        record = json.loads(path.read_bytes())
+        record = json.loads(announcement_access("/usr/bin/cat", "--", str(path)))
     tls.require(record == announcement(values), "domain announcement and installation differ")
 
 
@@ -377,6 +389,8 @@ def issue(values, lock_fd):
 
 
 def migrate(values, candidate, *, finalizing, lock_fd):
+    if not finalizing:
+        announcement_access("/usr/bin/test", "-x", str(announcement_path().parent))
     addresses = {host: tls.dns_addresses(host) for host in tls.hostnames(candidate)}
     tls.protected_acme_file(tls.SITE)
     tls.protected_acme_file(TEMPLATE)

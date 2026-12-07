@@ -465,7 +465,9 @@ def installer_harness(tmp_path, legacy, install):
     orchestrator = orchestrator.replace(
         "/run/lock/firedash-install.lock", (tmp_path / "lock").as_posix()
     )
-    orchestrator = orchestrator.replace("install -d -m 0750 -o root -g root /etc/fire-backend", ":")
+    orchestrator = orchestrator.replace(
+        "install -d -m 0750 -o root -g fire_backend /etc/fire-backend", ":"
+    )
     helper_target = tmp_path / "installed-helpers"
     helper_target.mkdir()
     orchestrator = orchestrator.replace(

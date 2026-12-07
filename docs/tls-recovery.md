@@ -152,6 +152,11 @@ repository access/encryption secrets. Relative symlinks must resolve inside the
 selected inventory. No plaintext archive or credential bundle is staged. The
 manifest has metadata and hashes, not secret contents, and is encrypted too.
 
+During a hostname transition, this inventory includes the dual-name TLS state
+and installation settings. To resume tablet announcements after restore, also
+retain the matching `fire-backend.env` and `domain-transition.json` in a separate
+protected backup. See the [domain migration procedure](installer-b-tls.md#migrate-a-managed-http-01-hostname).
+
 After reviewed unit/helper installation and explicit repository provisioning:
 
 ```sh

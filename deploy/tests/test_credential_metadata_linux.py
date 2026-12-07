@@ -12,7 +12,9 @@ import builtins
 import importlib.util
 import io
 import os
+import shlex
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -206,6 +208,48 @@ class CredentialMetadataTests(unittest.TestCase):
                     self.validate(rejected=True)
                 finally:
                     self.write_placeholder(path)
+
+    def test_installer_directory_allows_backend_to_read_domain_announcement(self):
+        import grp
+
+        # Use the service's real primary group and a disposable non-root UID.
+        # The CI root test already provisions fire_backend for the rotation test.
+        backend_gid = grp.getgrnam("fire_backend").gr_gid
+        self.config.chmod(0o711)
+        directory = self.config / "fire-backend"
+        directory.mkdir(mode=0o750)  # Previous installer's root:root directory.
+        announcement = directory / c.MIGRATION_ANNOUNCEMENT
+        announcement.write_bytes(b"{}")
+        announcement.chmod(0o644)
+        private = directory / "install.conf"
+        self.write_placeholder(private)
+        private.chmod(0o640)
+
+        def access(flag, path, *, group=backend_gid):
+            return (
+                subprocess.run(
+                    ["/usr/bin/test", flag, str(path)],
+                    user=65534,
+                    group=group,
+                    extra_groups=[],
+                    check=False,
+                    timeout=10,
+                ).returncode
+                == 0
+            )
+
+        self.assertFalse(access("-r", announcement))
+        installer = (Path(__file__).resolve().parents[1] / "install-local.sh").read_text()
+        persist = installer.split("persist_install_conf() {\n", 1)[1].split("\n}\n", 1)[0]
+        args = shlex.split(next(line for line in persist.splitlines() if "install -d " in line))
+        self.assertEqual(args[-1], "/etc/fire-backend")
+        subprocess.run(["/usr/bin/install", *args[1:-1], str(directory)], check=True, timeout=10)
+
+        self.assertTrue(access("-r", announcement))
+        self.assertFalse(access("-w", announcement))
+        self.assertFalse(access("-w", directory))
+        self.assertFalse(access("-r", announcement, group=65534))
+        self.assertFalse(access("-r", private))
 
     def test_invalid_versions(self):
         for name in ("0", "01", "-1", "1.0", "9" * 65, ".prepare.interrupted"):

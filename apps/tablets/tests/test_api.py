@@ -1318,8 +1318,12 @@ def test_announcement_requires_authorized_https_and_publication(api_context, tra
         ("check-in", "demo.example.test"),
         ("refresh", "department.example.test"),
     ):
-        response = client.post(
-            f"/api/v1/tablet/{endpoint}", secure=True, HTTP_HOST=host, **_authorization(credential)
+        response = client.generic(
+            "POST",
+            f"/api/v1/tablet/{endpoint}",
+            secure=True,
+            HTTP_HOST=host,
+            **_authorization(credential),
         )
         assert response.status_code == 200
         assert response["Cache-Control"] == "no-store"
@@ -1329,12 +1333,12 @@ def test_announcement_requires_authorized_https_and_publication(api_context, tra
         valid = datetime.fromisoformat(announcement["valid_until"])
         assert valid - datetime.fromisoformat(body["server_time"]) == timedelta(minutes=10)
     endpoint = "/api/v1/tablet/check-in"
-    unauthorized = client.post(endpoint, secure=True, HTTP_HOST="demo.example.test")
+    unauthorized = client.generic("POST", endpoint, secure=True, HTTP_HOST="demo.example.test")
     assert unauthorized.status_code == 403
     assert "domain_transition" not in unauthorized.json()
     path.unlink()
-    ordinary = client.post(
-        endpoint, secure=True, HTTP_HOST="demo.example.test", **_authorization(credential)
+    ordinary = client.generic(
+        "POST", endpoint, secure=True, HTTP_HOST="demo.example.test", **_authorization(credential)
     )
     assert set(ordinary.json()) == {"status", "server_time", "authorization_valid_until"}
 
