@@ -21,11 +21,13 @@ import stat
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from cryptography import x509
@@ -33,7 +35,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from deploy.lib import tls, tls_backup
+from deploy.lib import configuration, tls, tls_backup
+from deploy.lib import domain_migration as migration
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SCHEDULES = tls.check_schedules
@@ -45,6 +48,387 @@ LINUX = pytest.mark.skipif(sys.platform != "linux", reason="native Linux symlink
 @pytest.fixture
 def backup_module():
     return tls_backup
+
+
+OLD = "https://firedash.example.org"
+NEW = "https://department.example.org"
+
+
+def transition_values(values):
+    return dict(
+        values,
+        FIREDASH_BASE_URL=NEW,
+        FIREDASH_PREVIOUS_ORIGIN=OLD,
+        FIREDASH_MIGRATION_ID=str(uuid4()),
+    )
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://department.example.org",
+        "https://*.example.org",
+        "https://127.0.0.1",
+        "https://department.example.org:443",
+        "https://admin@department.example.org",
+        "https://department.example.org/path",
+        "https://department.example.org/?",
+        " https://department.example.org",
+        "https://department.example.org.",
+    ],
+)
+def test_domain_migration_rejects_invalid_origins(origin):
+    with pytest.raises(configuration.ConfigurationError):
+        configuration.normalize_origin(origin)
+
+
+def test_domain_migration_root_and_unsupported_modes(tree, monkeypatch):
+    monkeypatch.setattr(migration.tls.os, "geteuid", lambda: 1000, raising=False)
+    with pytest.raises(tls.TLSError, match="requires root"):
+        migration.main(["status"])
+    monkeypatch.setattr(migration.tls.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(tls, "renewal_lock", nullcontext)
+    monkeypatch.setattr(tls, "settings", lambda: tree)
+    for mode in ("manual", "letsencrypt-dns01"):
+        tree["FIREDASH_TLS_MODE"] = mode
+        with pytest.raises(tls.TLSError, match="managed HTTP-01"):
+            migration.main(["begin", "--base-url", NEW])
+
+
+@LINUX
+def test_domain_migration_cannot_bypass_shared_installer_lock(tree, monkeypatch):
+    monkeypatch.setattr(migration.tls.os, "geteuid", lambda: 0)
+    with tls.renewal_lock(), pytest.raises(BlockingIOError):
+        migration.main(["status"])
+
+
+def test_domain_migration_requires_acknowledgements_even_with_confirmation(tree, monkeypatch):
+    values = transition_values(tree)
+    monkeypatch.setattr(migration.tls.os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(tls, "renewal_lock", nullcontext)
+    monkeypatch.setattr(tls, "settings", lambda: values)
+    for check in ("managed", "check_configuration", "check_announcement"):
+        monkeypatch.setattr(migration, check, lambda values: None)
+    monkeypatch.setattr(migration, "counts", lambda values: (1, 2))
+    with pytest.raises(tls.TLSError, match="await acknowledgement"):
+        migration.main(["finalize", "--confirm"])
+    assert not migration.journal_path().exists()
+
+
+def test_domain_migration_requires_exact_certificate_names(tree, certificate, openssl):
+    values = transition_values(tree)
+    assert configuration.normalize_origin("HTTPS://Department.Example.org/") == NEW
+    expected = tls.hostnames(values)
+    pair = certificate(host=expected[0], hosts=expected)
+    assert tls.validate_pair(values, *pair) > 0
+    for index, names in enumerate(
+        [expected[:1], ("*.example.org", expected[1]), (*expected, "unrelated.example.org")]
+    ):
+        pair = certificate(f"invalid-{index}", host=expected[0], hosts=names)
+        with pytest.raises(tls.TLSError, match="hostname set"):
+            tls.validate_pair(values, *pair)
+
+
+@pytest.mark.parametrize(
+    "failure,finalizing,expected_origins",
+    [
+        (None, False, (NEW, OLD)),
+        (None, True, (NEW,)),
+        ("challenge", False, (OLD,)),
+        ("health", False, (OLD,)),
+        ("publication", False, (NEW, OLD)),
+        ("health", True, (NEW, OLD)),
+    ],
+)
+def test_domain_migration_recovery_commit_boundary(
+    tree, monkeypatch, failure, finalizing, expected_origins
+):
+    # Mock systemd, Nginx and the platform-specific certificate symlink operations.
+    # Use real protected journal, announcement, runtime and installation file promotion.
+    dual = transition_values(tree)
+    values, candidate = (dual, dict(tree, FIREDASH_BASE_URL=NEW)) if finalizing else (tree, dual)
+    runtime = tls.ETC / migration.RUNTIME
+    install = tls.ETC / "install.conf"
+    runtime_values = configuration.prepare({}, values, {}, password="fixture-db", secret="fixture")
+    runtime.write_text("".join(f"{key}={value}\n" for key, value in runtime_values.items()))
+    install.write_text("".join(f"{key}={value}\n" for key, value in values.items()))
+    (tls.ETC / "tls").mkdir()
+    tls.SITE.parent.mkdir(parents=True)
+    tls.SITE.write_text("working configuration")
+    tls.lineage(values).mkdir(parents=True)
+    (tls.acme_root(values) / "archive/firedash").mkdir(parents=True)
+    renewal = migration.renewal_file(values)
+    renewal.parent.mkdir()
+    renewal.write_text("working renewal")
+    migration.publish(values)
+
+    monkeypatch.setattr(migration, "TEMPLATE", ROOT / "deploy/nginx/fire-backend.conf")
+    monkeypatch.setattr(migration, "runtime_write", runtime.write_text)
+    monkeypatch.setattr(migration, "managed", lambda values: None)
+    monkeypatch.setattr(migration, "verify_managed", lambda values: None)
+    monkeypatch.setattr(migration, "probe_http", lambda addresses: None)
+    monkeypatch.setattr(migration, "start_backend", lambda: None)
+    monkeypatch.setattr(migration, "counts", lambda values: (0, 0))
+    monkeypatch.setattr(migration, "newer_archive_files", lambda values, snapshot: [])
+    monkeypatch.setattr(migration, "issue", lambda values, lock_fd: renewal.write_text("candidate"))
+    monkeypatch.setattr(configuration, "validate_files", lambda path: None)
+    monkeypatch.setattr(configuration, "validate_credential_metadata", lambda path: None)
+    monkeypatch.setattr(tls, "dns_addresses", lambda host: {"192.0.2.1"})
+    monkeypatch.setattr(tls, "deploy", lambda values, **kwargs: None)
+    monkeypatch.setattr(
+        tls, "activate_nginx", lambda values, **kwargs: tls.SITE.write_text("candidate")
+    )
+    monkeypatch.setattr(tls, "nginx_apply", tls.SITE.write_text)
+    monkeypatch.setattr(tls, "lineage_snapshot", lambda values: {"identity": "fixture-generation"})
+    monkeypatch.setattr(tls, "dns_recovery_record", lambda values, snapshot: {})
+    monkeypatch.setattr(tls, "restore_live_links", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tls, "check_lineage", lambda values: None)
+    monkeypatch.setattr(tls, "run", lambda args: b"")
+    publish = migration.publish
+
+    def interrupt_publication(values):
+        publish(values)
+        monkeypatch.setattr(migration, "publish", publish)
+        raise InterruptedError("publication")
+
+    def interrupt_health(values, **kwargs):
+        monkeypatch.setattr(migration, "verify_live", lambda values: None)
+        raise InterruptedError("health")
+
+    def interrupt_probe(addresses):
+        raise InterruptedError("challenge")
+
+    if failure == "publication":
+        monkeypatch.setattr(migration, "publish", interrupt_publication)
+    if failure == "challenge":
+        monkeypatch.setattr(migration, "probe_http", interrupt_probe)
+    if failure == "health":
+        monkeypatch.setattr(migration, "verify_live", interrupt_health)
+    else:
+        monkeypatch.setattr(migration, "verify_live", lambda values, **kwargs: None)
+    if failure:
+        with pytest.raises(InterruptedError, match=failure):
+            migration.migrate(values, candidate, finalizing=finalizing, lock_fd=9)
+    else:
+        migration.migrate(values, candidate, finalizing=finalizing, lock_fd=9)
+    restored = tls.settings()
+    assert configuration.origins(restored) == expected_origins
+    assert runtime_values["DJANGO_SECRET_KEY"] == configuration.read(runtime)["DJANGO_SECRET_KEY"]
+    assert not migration.journal_path().exists()
+    assert not (tls.ETC / "install.conf.pending").exists()
+    migration.check_announcement(restored)
+    if failure in {"challenge", "health"}:
+        assert tls.SITE.read_text() == "working configuration"
+        assert renewal.read_text() == "working renewal"
+
+
+@pytest.fixture
+def migration_install(tree, certificate, openssl, monkeypatch):
+    values = tree
+    runtime = configuration.prepare({}, values, {}, password="fixture-db", secret="fixture-django")
+    runtime["PUBLICATION_SIGNING_KEY_VERSION"] = "9"
+    runtime["REPORT_TRANSFER_ACTIVE_KEY"] = "3"
+    runtime_text = "".join(f"{key}={value}\n" for key, value in runtime.items())
+    install = tls.ETC / "install.conf"
+    install.write_text("".join(f"{key}={value}\n" for key, value in tree.items()))
+    (tls.ETC / migration.RUNTIME).write_text(runtime_text)
+    monkeypatch.setattr(configuration, "validate_files", lambda path: None)
+    monkeypatch.setattr(configuration, "validate_credential_metadata", lambda path: None)
+    monkeypatch.setattr(migration, "TEMPLATE", ROOT / "deploy/nginx/fire-backend.conf")
+    monkeypatch.setattr(tls, "verify_renewal_units", lambda source: None)
+    monkeypatch.setattr(
+        migration, "runtime_write", lambda data: (tls.ETC / migration.RUNTIME).write_text(data)
+    )
+    monkeypatch.setattr(tls.os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(tls, "dns_addresses", lambda host: {ipaddress.ip_address("192.0.2.1")})
+    monkeypatch.setattr(
+        tls, "secure_directory", lambda path, mode: path.mkdir(parents=True, exist_ok=True)
+    )
+    tls.SITE.parent.mkdir(parents=True)
+    tls.ENABLED.parent.mkdir(parents=True)
+    tls.ENABLED.symlink_to(tls.SITE)
+    monkeypatch.setattr(tls, "nginx_apply", lambda text: tls.SITE.write_text(text))
+    acme = tls.acme_root(values)
+    archive = acme / "archive/firedash"
+    archive.mkdir(parents=True)
+    source = tls.lineage(values)
+    source.mkdir(parents=True)
+    renewal = migration.renewal_file(values)
+    renewal.parent.mkdir()
+    versions = []
+    calls = []
+
+    def issue(hosts):
+        versions.append(hosts)
+        version = len(versions)
+        cert, key = certificate(f"issuance-{version}", host=hosts[0], hosts=hosts)
+        lines = [f"archive_dir = {archive}"]
+        for kind in ("cert", "chain", "fullchain", "privkey"):
+            target = archive / f"{kind}{version}.pem"
+            target.write_bytes((key if kind == "privkey" else cert).read_bytes())
+            target.chmod(0o600 if kind == "privkey" else 0o644)
+            live = source / f"{kind}.pem"
+            live.unlink(missing_ok=True)
+            live.symlink_to(Path("../../archive/firedash") / target.name)
+            lines.append(f"{kind} = {live}")
+        renewal.write_text(
+            "\n".join(lines)
+            + f"\n[renewalparams]\nauthenticator = webroot\nserver = {tls.SERVER}\n"
+            "account = 0123456789abcdef0123456789abcdef\n"
+            f"webroot_path = {tls.WEBROOT},\n"
+        )
+
+    issue(tls.hostnames(values))
+    run_openssl = tls.run
+    state = SimpleNamespace(versions=versions, calls=calls, pending=0, failed_health=None)
+
+    def run(args, **kwargs):
+        if args[0] == "openssl":
+            return run_openssl(args, **kwargs)
+        calls.append(args)
+        if args[0] == tls.CERTBOT:
+            if "certonly" in args:
+                assert kwargs["pass_fds"]
+                assert "--renew-with-new-domains" in args and "--no-directory-hooks" in args
+                issue(tuple(args[i + 1] for i, arg in enumerate(args) if arg == "-d"))
+            return b""
+        if args[0] == "curl":
+            if args[-1].startswith("http:"):
+                return (
+                    tls.WEBROOT / ".well-known/acme-challenge" / args[-1].split("/")[-1]
+                ).read_bytes()
+            if state.failed_health and state.failed_health in args[-1]:
+                state.failed_health = None
+                raise tls.TLSError("simulated HTTPS health failure")
+            return b'{"status":"ok"}'
+        if args[0] == "systemd-run":
+            return json.dumps([state.pending, 1]).encode()
+        assert args[0] in {"systemctl", "nginx"}
+        return b""
+
+    monkeypatch.setattr(tls, "run", run)
+    tls.deploy(values, reload=False)
+    tls.activate_nginx(values, template=migration.TEMPLATE)
+    state.runtime = runtime
+    state.install = install
+    state.renewal = renewal
+    state.archive = archive
+    return state
+
+
+@LINUX
+def test_domain_migration_lifecycle_and_renewal(migration_install, monkeypatch, capsys):
+    state = migration_install
+    migration.main(["begin", "--base-url", NEW])
+    values = tls.settings()
+    assert configuration.origins(values) == (NEW, OLD)
+    announce = json.loads(migration.announcement_path().read_bytes())
+    assert announce == migration.announcement(values)
+    assert (
+        tls.SITE.read_text().count("server_name department.example.org firedash.example.org;") == 2
+    )
+    assert "$ssl_server_name != $host" in tls.SITE.read_text()
+    runtime = configuration.read(tls.ETC / migration.RUNTIME)
+    assert runtime == dict(
+        state.runtime,
+        FIREDASH_PUBLIC_ORIGIN=NEW,
+        DJANGO_ALLOWED_HOSTS="department.example.org,firedash.example.org",
+        DJANGO_CSRF_TRUSTED_ORIGINS=f"{NEW},{OLD}",
+    )
+    with pytest.raises(tls.TLSError, match="already active"):
+        migration.main(["begin", "--base-url", "https://third.example.org"])
+    monkeypatch.setenv("FIREDASH_ETC", str(tls.ETC))
+    monkeypatch.setattr(sys, "argv", ["configuration.py", "check-installer"])
+    with pytest.raises(configuration.ConfigurationError, match="finalize"):
+        configuration.main()
+    tls.renew(values)
+    tls.dry_run(values)
+    state.pending = 1
+    migration.main(["status"])
+    assert "Finalization permitted: no" in capsys.readouterr().out
+    with pytest.raises(tls.TLSError, match="await acknowledgement"):
+        migration.main(["finalize", "--confirm"])
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    with pytest.raises(tls.TLSError, match="confirmation"):
+        migration.main(["finalize"])
+    assert len(state.versions) == 2
+    state.pending = 0
+    migration.main(["finalize", "--confirm"])
+    assert configuration.origins(tls.settings()) == (NEW,)
+    assert not migration.announcement_path().exists()
+    assert tls.SITE.read_text().count("server_name department.example.org;") == 2
+    assert "firedash.example.org" not in tls.SITE.read_text()
+    assert state.versions == [
+        ("firedash.example.org",),
+        ("department.example.org", "firedash.example.org"),
+        ("department.example.org",),
+    ]
+    tls.renew(tls.settings())
+    tls.dry_run(tls.settings())
+    assert len([args for args in state.calls if "renew" in args]) == 4
+    assert configuration.read(tls.ETC / migration.RUNTIME) == dict(
+        state.runtime,
+        FIREDASH_PUBLIC_ORIGIN=NEW,
+        DJANGO_ALLOWED_HOSTS="department.example.org",
+        DJANGO_CSRF_TRUSTED_ORIGINS=NEW,
+    )
+
+
+@LINUX
+def test_domain_migration_activation_and_finalization_rollback(migration_install, monkeypatch):
+    state = migration_install
+    old_site = tls.SITE.read_bytes()
+    old_renewal = state.renewal.read_bytes()
+    state.failed_health = "department.example.org"
+    with pytest.raises(tls.TLSError, match="HTTPS health"):
+        migration.main(["begin", "--base-url", NEW])
+    assert configuration.origins(tls.settings()) == (OLD,)
+    assert tls.SITE.read_bytes() == old_site and state.renewal.read_bytes() == old_renewal
+    assert not list(state.archive.glob("*2.pem"))
+    assert not migration.announcement_path().exists()
+    migration.main(["begin", "--base-url", NEW])
+    saved_announcement = migration.announcement_path().read_bytes()
+    recovery = migration.recover
+    monkeypatch.setattr(migration, "recover", lambda: (_ for _ in ()).throw(InterruptedError()))
+    previous_runtime = (tls.ETC / migration.RUNTIME).read_bytes()
+    original_promote = migration.promote
+
+    def interrupted_promote(values, runtime):
+        original_promote(values, runtime)
+        raise InterruptedError()
+
+    monkeypatch.setattr(migration, "promote", interrupted_promote)
+    with pytest.raises(tls.TLSError, match="recovery incomplete"):
+        migration.main(["finalize", "--confirm"])
+    with pytest.raises(tls.TLSError, match="recovery pending"):
+        tls.dry_run(tls.settings())
+    monkeypatch.setattr(migration, "recover", recovery)
+    migration.main(["recover"])
+    assert configuration.origins(tls.settings()) == (NEW, OLD)
+    assert (tls.ETC / migration.RUNTIME).read_bytes() == previous_runtime
+    assert migration.announcement_path().read_bytes() == saved_announcement
+    assert not list(state.archive.glob("*4.pem"))
+    assert not migration.journal_path().exists()
+    tls.dry_run(tls.settings())
+
+
+@LINUX
+def test_domain_migration_preserves_both_names_after_publication(migration_install, monkeypatch):
+    publish = migration.publish
+
+    def interrupted_publish(values):
+        publish(values)
+        monkeypatch.setattr(migration, "publish", publish)
+        raise InterruptedError()
+
+    monkeypatch.setattr(migration, "publish", interrupted_publish)
+    with pytest.raises(InterruptedError):
+        migration.main(["begin", "--base-url", NEW])
+    values = tls.settings()
+    assert configuration.origins(values) == (NEW, OLD)
+    assert json.loads(migration.announcement_path().read_bytes()) == migration.announcement(values)
+    assert not migration.journal_path().exists()
+    tls.dry_run(values)
 
 
 @pytest.fixture
@@ -97,7 +481,9 @@ def openssl(monkeypatch):
 
 @pytest.fixture
 def certificate(tmp_path):
-    def make(name="valid", *, days=90, host="firedash.example.org") -> tuple[Path, Path]:
+    def make(
+        name="valid", *, days=90, host="firedash.example.org", hosts=None
+    ) -> tuple[Path, Path]:
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         now = datetime.now(UTC)
         cert = (
@@ -108,7 +494,10 @@ def certificate(tmp_path):
             .serial_number(x509.random_serial_number())
             .not_valid_before(now - timedelta(days=10))
             .not_valid_after(now + timedelta(days=days))
-            .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), critical=False)
+            .add_extension(
+                x509.SubjectAlternativeName([x509.DNSName(item) for item in hosts or [host]]),
+                critical=False,
+            )
             .sign(key, hashes.SHA256())
         )
         directory = tmp_path / name
@@ -353,11 +742,16 @@ def test_verified_copy_activation_rolls_back(tree, certificate, openssl, monkeyp
         assert (tls.ETC / "tls/current/privkey.pem").stat().st_mode & 0o077 == 0
 
 
-def test_failed_renewal_never_deploys_or_touches_application(tree, certificate, monkeypatch):
+def test_failed_renewal_never_deploys_or_touches_application(
+    tree, certificate, openssl, monkeypatch
+):
     put_lineage(certificate())
+    verify = tls.run
     calls = []
 
     def failed(args, **kwargs):
+        if args[0] == "openssl":
+            return verify(args, **kwargs)
         calls.append(args)
         raise tls.TLSError("network failure")
 
@@ -373,10 +767,13 @@ def test_failed_renewal_never_deploys_or_touches_application(tree, certificate, 
     assert not any("gunicorn" in arg or "manage.py" in arg for arg in calls[0])
 
 
-def test_dry_run_is_scoped_and_never_runs_deploy_hook(tree, certificate, monkeypatch):
+def test_dry_run_is_scoped_and_never_runs_deploy_hook(tree, certificate, openssl, monkeypatch):
     put_lineage(certificate())
     calls = []
-    monkeypatch.setattr(tls, "run", lambda args: calls.append(args))
+    verify = tls.run
+    monkeypatch.setattr(
+        tls, "run", lambda args: verify(args) if args[0] == "openssl" else calls.append(args)
+    )
     monkeypatch.setattr(tls, "deploy", lambda *a, **k: pytest.fail("dry run must not deploy"))
     tls.dry_run(tree)
     assert len(calls) == 1 and "--dry-run" in calls[0]
@@ -402,7 +799,11 @@ def test_final_https_render_and_activation_marker(
     tls.main()
     expected = (ROOT / "deploy/nginx/fire-backend.conf").read_text()
     expected = (
-        expected.replace("__SERVER_NAME__", "firedash.example.org")
+        expected.replace(
+            "server_name __SERVER_NAME__;",
+            "server_name firedash.example.org;\n"
+            '    if ($host !~ "^(?:firedash[.]example[.]org)$") { return 421; }',
+        )
         .replace("__TLS_CERT_PATH__", tree["FIREDASH_TLS_CERT_PATH"])
         .replace("__TLS_KEY_PATH__", tree["FIREDASH_TLS_KEY_PATH"])
     )

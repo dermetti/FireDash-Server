@@ -1,0 +1,527 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+"""Move an established HTTP-01 installation between public HTTPS origins."""
+
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess  # nosec B404
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING
+from uuid import uuid4
+
+if TYPE_CHECKING or __package__:
+    from . import configuration as config
+    from . import tls
+else:
+    import configuration as config
+    import tls
+
+RELEASE = Path("/srv/firedash/current")
+TEMPLATE = RELEASE / "deploy/nginx/fire-backend.conf"
+RUNTIME = "fire-backend.env"
+ARCHIVE_FILE = re.compile(r"(?:cert|chain|fullchain|privkey)([1-9][0-9]*)\.pem")
+
+
+def journal_path():
+    return tls.ETC / "tls" / config.MIGRATION_JOURNAL
+
+
+def announcement_path():
+    return tls.ETC / config.MIGRATION_ANNOUNCEMENT
+
+
+def announcement(values):
+    if "FIREDASH_MIGRATION_ID" not in values:
+        return None
+    return {
+        "migration_id": values["FIREDASH_MIGRATION_ID"],
+        "previous_origin": values["FIREDASH_PREVIOUS_ORIGIN"],
+        "new_origin": values["FIREDASH_BASE_URL"],
+    }
+
+
+def publish(values):
+    path = announcement_path()
+    record = announcement(values)
+    if record:
+        tls.atomic(path, json.dumps(record).encode(), 0o644)
+    else:
+        path.unlink(missing_ok=True)
+        tls.sync_directory(path.parent)
+
+
+def managed(values):
+    tls.require(
+        tls.mode(values) == "letsencrypt-http01"
+        and not tls.adopted(values)
+        and tls.cert_name(values) == "firedash"
+        and tuple(map(str, tls.paths()))
+        == (values["FIREDASH_TLS_CERT_PATH"], values["FIREDASH_TLS_KEY_PATH"]),
+        "domain migration requires an established FireDash-managed HTTP-01 installation",
+    )
+
+
+def check_configuration(values):
+    runtime = config.read(tls.ETC / RUNTIME)
+    tls.require(bool(runtime), "established runtime configuration is missing")
+    config.prepare(runtime, values, config.read(tls.ETC / "overrides.env"))
+    tls.require(
+        not os.path.lexists(tls.ETC / "install.conf.pending"),
+        "resolve pending installer configuration before migration",
+    )
+
+
+def check_announcement(values):
+    path = announcement_path()
+    record = None
+    if os.path.lexists(path):
+        tls.protected_acme_file(path)
+        tls.require(not path.is_symlink(), "invalid domain announcement file")
+        record = json.loads(path.read_bytes())
+    tls.require(record == announcement(values), "domain announcement and installation differ")
+
+
+def counts(values):
+    # Read with the normal runtime role and environment. No secret is passed as an argument.
+    output = tls.run(
+        [
+            "systemd-run",
+            "--quiet",
+            "--wait",
+            "--pipe",
+            "--collect",
+            "--property=User=fire_backend",
+            "--property=Group=fire_backend",
+            f"--property=EnvironmentFile={tls.ETC / RUNTIME}",
+            "--setenv=DJANGO_SETTINGS_MODULE=config.settings.production",
+            f"--working-directory={RELEASE}",
+            str(RELEASE / "venv/bin/python"),
+            str(RELEASE / "manage.py"),
+            "domain_transition_counts",
+            values["FIREDASH_MIGRATION_ID"],
+        ]
+    )
+    result = json.loads(output)
+    tls.require(
+        isinstance(result, list)
+        and len(result) == 2
+        and all(type(value) is int and value >= 0 for value in result),
+        "invalid tablet acknowledgement counts",
+    )
+    return result
+
+
+def curl(host, scheme, port, address, path):
+    address = f"[{address}]" if ":" in address else address
+    return tls.run(
+        [
+            "curl",
+            "-q",
+            "--noproxy",
+            "*",
+            "--fail",
+            "--silent",
+            "--max-time",
+            "15",
+            "--resolve",
+            f"{host}:{port}:{address}",
+            f"{scheme}://{host}{path}",
+        ]
+    )
+
+
+def verify_live(values, *, addresses=None):
+    for service in ("nginx", "fire-backend.socket"):
+        tls.run(["systemctl", "is-active", "--quiet", service])
+    for host in tls.hostnames(values):
+        for address in addresses[host] if addresses else ("127.0.0.1",):
+            for path in ("/health/live", "/health/ready"):
+                tls.require(
+                    json.loads(curl(host, "https", 443, str(address), path)) == {"status": "ok"},
+                    "HTTPS application health verification failed",
+                )
+    tls.run(["systemctl", "is-active", "--quiet", "fire-backend.service"])
+
+
+def verify_managed(values):
+    tls.certbot_args(values)
+    tls.check_lineage(values)
+    check_lineage_paths(values)
+    tls.check_schedules(values)
+    tls.validate_pair(values)
+    tls.require(
+        tls.SITE.read_text() == tls.nginx_text(values, template=TEMPLATE)
+        and tls.ENABLED.is_symlink()
+        and tls.ENABLED.resolve() == tls.SITE
+        and tls.nginx_ownership_preflight() is None,
+        "migration requires the installed FireDash Nginx site without local modifications",
+    )
+    target = tls.ETC / "tls"
+    identity = tls.certificate_identity(values)
+    tls.require(
+        (target / "current").is_symlink()
+        and os.readlink(target / "current") == identity
+        and (target / "deployed").read_text() == identity,
+        "deployed certificate generation and renewal lineage differ; reconcile TLS first",
+    )
+    tls.run(["nginx", "-t"])
+    tls.verify_renewal_units(RELEASE / "deploy/systemd")
+
+
+def renewal_file(values):
+    return tls.acme_root(values) / "renewal/firedash.conf"
+
+
+def check_lineage_paths(values):
+    source = tls.lineage(values)
+    top = {}
+    for line in renewal_file(values).read_text().splitlines():
+        if line.strip().startswith("["):
+            break
+        key, separator, value = line.partition("=")
+        if separator:
+            tls.require(key.strip() not in top, "duplicate Certbot lineage path setting")
+            top[key.strip()] = value.strip()
+    expected = {"archive_dir": tls.acme_root(values) / "archive/firedash"}
+    expected.update(
+        {name: source / f"{name}.pem" for name in ("cert", "chain", "fullchain", "privkey")}
+    )
+    tls.require(
+        all(top.get(key) == str(path) for key, path in expected.items()),
+        "renewal metadata does not point to the isolated FireDash lineage",
+    )
+
+
+def newer_archive_files(values, snapshot):
+    fullchain = Path(snapshot["links"]["fullchain.pem"]).name
+    generation = int(fullchain.removeprefix("fullchain").removesuffix(".pem"))
+    archive = tls.acme_root(values) / "archive/firedash"
+    for path in archive.iterdir():
+        match = ARCHIVE_FILE.fullmatch(path.name)
+        if match and int(match[1]) > generation:
+            yield path
+
+
+def save_snapshot(values):
+    snapshot = tls.lineage_snapshot(values)
+    tls.require(
+        not list(newer_archive_files(values, snapshot))
+        and not any(tls.lineage(values).glob("previous_*.pem")),
+        "Certbot lineage has an incomplete deployment; reconcile it before migrating",
+    )
+    record = {
+        "phase": "preparation",
+        "install": (tls.ETC / "install.conf").read_text(),
+        "runtime": (tls.ETC / RUNTIME).read_text(),
+        "site": tls.SITE.read_text(),
+        "renewal": renewal_file(values).read_text(),
+        "lineage": snapshot,
+    }
+    tls.atomic(journal_path(), json.dumps(record).encode(), 0o600, exclusive=True)
+    return record
+
+
+def runtime_write(data):
+    import grp
+
+    tls.atomic(tls.ETC / RUNTIME, data.encode(), 0o640, group=grp.getgrnam("fire_backend").gr_gid)
+
+
+def promote(values, old_runtime):
+    origins = config.origins(values)
+    replacements = {
+        "FIREDASH_PUBLIC_ORIGIN": origins[0],
+        "DJANGO_ALLOWED_HOSTS": ",".join(tls.hostnames(values)),
+        "DJANGO_CSRF_TRUSTED_ORIGINS": ",".join(origins),
+    }
+    runtime = "".join(
+        f"{key}={replacements[key]}\n" if (key := line.partition("=")[0]) in replacements else line
+        for line in old_runtime.splitlines(keepends=True)
+    )
+    config.prepare(config.parse(runtime), values, config.read(tls.ETC / "overrides.env"))
+    pending = tls.ETC / "install.conf.pending"
+    data = "".join(f"{key}={value}\n" for key, value in values.items()).encode()
+    tls.atomic(pending, data, 0o640, exclusive=True)
+    runtime_write(runtime)
+    os.replace(pending, tls.ETC / "install.conf")
+    tls.sync_directory(tls.ETC)
+
+
+def start_backend():
+    tls.run(["systemctl", "start", "fire-backend.socket"])
+    tls.run(["systemctl", "restart", "fire-backend.service"])
+
+
+def recover():
+    path = journal_path()
+    if not os.path.lexists(path):
+        return
+    config.validate_credential_metadata(path)
+    record = json.loads(path.read_bytes())
+    phase = record["phase"]
+    if phase == "publish":
+        # A durable commit precedes visibility to any tablet. Roll forward from here.
+        values = tls.settings()
+        managed(values)
+        active = announcement(values)
+        tls.require(
+            active is not None and active == record["announcement"],
+            "committed domain transition differs from the installation; preserve both origins",
+        )
+        check_configuration(values)
+        verify_managed(values)
+        start_backend()
+        verify_live(values)
+        publish(values)
+    else:
+        tls.require(phase in {"preparation", "activation"}, "invalid migration journal phase")
+        values = config.parse(record["install"])
+        config.validate_install(values)
+        managed(values)
+        snapshot = record["lineage"]
+        links = tls.dns_recovery_record(values, snapshot)
+        tls.restore_live_links(values, links, interrupted_issuance=True)
+        for name in links:
+            (tls.lineage(values) / ("previous_" + name)).unlink(missing_ok=True)
+        tls.sync_directory(tls.lineage(values))
+        # Certbot can automatically relink a newer complete archive on renewal.
+        # Remove only versions created by this uncommitted operation.
+        for candidate in newer_archive_files(values, snapshot):
+            candidate.unlink()
+        tls.sync_directory(tls.acme_root(values) / "archive/firedash")
+        tls.atomic(renewal_file(values), record["renewal"].encode(), 0o600)
+        tls.check_lineage(values)
+        if phase == "activation":
+            runtime_write(record["runtime"])
+            tls.atomic(tls.ETC / "install.conf", record["install"].encode(), 0o640)
+            (tls.ETC / "install.conf.pending").unlink(missing_ok=True)
+            tls.sync_directory(tls.ETC)
+            tls.deploy(values, reload=False)
+        tls.nginx_apply(record["site"])
+        if phase == "activation":
+            tls.atomic(tls.ETC / "tls/deployed", snapshot["identity"].encode(), 0o600)
+            start_backend()
+        verify_managed(values)
+        verify_live(values)
+        publish(values)
+    path.unlink()
+    tls.sync_directory(path.parent)
+
+
+def probe_http(addresses):
+    well_known = tls.WEBROOT / ".well-known"
+    challenge = well_known / "acme-challenge"
+    for directory in (tls.WEBROOT, well_known, challenge):
+        tls.secure_directory(directory, 0o755)
+    token = uuid4().hex
+    probe = challenge / ("firedash-" + token)
+    tls.atomic(probe, token.encode(), 0o644, exclusive=True)
+    try:
+        for host, records in addresses.items():
+            for address in records:
+                tls.require(
+                    curl(
+                        host, "http", 80, str(address), f"/.well-known/acme-challenge/{probe.name}"
+                    )
+                    == token.encode(),
+                    "HTTP-01 probe failed; check public DNS, TCP 80 and firewall",
+                )
+    finally:
+        probe.unlink(missing_ok=True)
+
+
+def issue(values, lock_fd):
+    account = tls.check_lineage(values).get("account", "")
+    tls.require(
+        bool(re.fullmatch(r"[a-f0-9]{32}", account)), "managed ACME account identifier is invalid"
+    )
+    args = tls.certbot_args(values) + [
+        "certonly",
+        "--webroot",
+        "-w",
+        str(tls.WEBROOT),
+        "--cert-name",
+        "firedash",
+        "--account",
+        account,
+        "--renew-with-new-domains",
+        "--email",
+        values["FIREDASH_ACME_EMAIL"],
+        "--agree-tos",
+        "--server",
+        tls.SERVER,
+    ]
+    for host in tls.hostnames(values):
+        args += ["-d", host]
+    tls.run(args, pass_fds=(lock_fd,))
+    tls.require(tls.check_lineage(values).get("account") == account, "managed ACME account changed")
+    check_lineage_paths(values)
+    source = tls.lineage(values)
+    tls.validate_pair(values, source / "fullchain.pem", source / "privkey.pem")
+    snapshot = tls.lineage_snapshot(values)
+    tls.require(
+        not list(newer_archive_files(values, snapshot)),
+        "Certbot did not activate its latest archive generation",
+    )
+    for path in (renewal_file(values), *(source / link for link in snapshot["links"].values())):
+        with path.open("rb") as file:
+            os.fsync(file.fileno())
+        tls.sync_directory(path.resolve().parent)
+    tls.sync_directory(source)
+
+
+def migrate(values, candidate, *, finalizing, lock_fd):
+    addresses = {host: tls.dns_addresses(host) for host in tls.hostnames(candidate)}
+    tls.protected_acme_file(tls.SITE)
+    tls.protected_acme_file(TEMPLATE)
+    record = save_snapshot(values)
+    try:
+        if not finalizing:
+            # Add the second name on port 80 while leaving HTTPS on its original certificate.
+            tls.nginx_apply(
+                tls.nginx_text(values, http_hosts=tls.hostnames(candidate), template=TEMPLATE)
+            )
+        probe_http(addresses)
+        issue(candidate, lock_fd)
+        record["phase"] = "activation"
+        tls.atomic(journal_path(), json.dumps(record).encode(), 0o600)
+        if finalizing:
+            # Drain old-origin traffic before the final count. With the socket
+            # stopped there can be no old-origin adoption or stale recovery
+            # between the count and starting the one-origin application.
+            tls.run(["systemctl", "stop", "fire-backend.socket"])
+            tls.run(["systemctl", "stop", "fire-backend.service"])
+            require_acknowledged(values)
+        tls.deploy(candidate, reload=False)
+        promote(candidate, record["runtime"])
+        tls.activate_nginx(candidate, template=TEMPLATE)
+        start_backend()
+        check_configuration(candidate)
+        verify_managed(candidate)
+        verify_live(candidate, addresses=addresses)
+        if not finalizing:
+            record["phase"] = "publish"
+            record["announcement"] = announcement(candidate)
+            tls.atomic(journal_path(), json.dumps(record).encode(), 0o600)
+        publish(candidate)
+        journal_path().unlink()
+        tls.sync_directory(journal_path().parent)
+    except BaseException:
+        try:
+            recover()
+        except BaseException as error:
+            raise tls.TLSError(
+                "migration recovery incomplete; preserve both DNS records and the private "
+                "journal, then run firedash-migrate-domain recover"
+            ) from error
+        raise
+
+
+def require_acknowledged(values):
+    pending, _ = counts(values)
+    tls.require(pending == 0, "active tablet installations still await acknowledgement")
+
+
+def status(values):
+    active = announcement(values)
+    certificate_valid = False
+    coverage = "invalid or unavailable"
+    validity = "invalid or unavailable"
+    try:
+        start, end = tls.certificate_dates(values["FIREDASH_TLS_CERT_PATH"])
+        validity = f"{start.isoformat()} through {end.isoformat()}"
+        tls.require_http01_names(values, values["FIREDASH_TLS_CERT_PATH"])
+        coverage = ", ".join(tls.hostnames(values))
+        tls.validate_pair(values)
+        certificate_valid = True
+    except (tls.TLSError, OSError, ValueError, KeyError, subprocess.SubprocessError):
+        pass
+    pending, acknowledged = counts(values) if active else (0, 0)
+    print(f"Transition active: {'yes' if active else 'no'}")
+    print(f"Migration ID: {active['migration_id'] if active else '-'}")
+    print(f"Previous origin: {active['previous_origin'] if active else '-'}")
+    print(f"Canonical origin: {values['FIREDASH_BASE_URL']}")
+    print(f"Certificate currently valid: {'yes' if certificate_valid else 'no'} ({validity})")
+    print(f"Certificate hostname coverage: {coverage}")
+    print(f"Active installations awaiting acknowledgement: {pending}")
+    print(f"Active installations acknowledged: {acknowledged}")
+    permitted = active is not None and pending == 0 and certificate_valid
+    print(f"Finalization permitted: {'yes' if permitted else 'no'}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="firedash-migrate-domain")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("begin").add_argument("--base-url", required=True)
+    commands.add_parser("status")
+    commands.add_parser("finalize").add_argument("--confirm", action="store_true")
+    commands.add_parser("recover")
+    args = parser.parse_args(argv)
+    tls.require(os.geteuid() == 0, "domain migration requires root")
+    with tls.renewal_lock() as lock:
+        if args.command == "recover":
+            recover()
+            return
+        tls.require_migration_reconciled()
+        values = tls.settings()
+        managed(values)
+        check_configuration(values)
+        check_announcement(values)
+        active = announcement(values)
+        if args.command == "status":
+            status(values)
+            return
+        finalizing = args.command == "finalize"
+        if finalizing:
+            tls.require(active is not None, "no active domain transition")
+            tls.require(
+                args.confirm
+                or (sys.stdin.isatty() and input("Type finalize to proceed: ") == "finalize"),
+                "explicit confirmation required",
+            )
+            require_acknowledged(values)
+            candidate = {
+                key: value for key, value in values.items() if key not in config.MIGRATION_KEYS
+            }
+        else:
+            tls.require(not active, "a domain transition is already active")
+            origin = config.normalize_origin(args.base_url)
+            tls.require(
+                origin != values["FIREDASH_BASE_URL"], "proposed origin is already canonical"
+            )
+            candidate = dict(
+                values,
+                FIREDASH_BASE_URL=origin,
+                FIREDASH_PREVIOUS_ORIGIN=values["FIREDASH_BASE_URL"],
+                FIREDASH_MIGRATION_ID=str(uuid4()),
+            )
+        config.validate_install(candidate)
+        verify_managed(values)
+        verify_live(values)
+        migrate(values, candidate, finalizing=finalizing, lock_fd=lock.fileno())
+        print(f"Canonical origin: {candidate['FIREDASH_BASE_URL']}")
+        print(f"Transition active: {'no' if finalizing else 'yes'}")
+
+
+def interrupted(signum, frame):
+    raise InterruptedError("domain migration interrupted")
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupted)
+    try:
+        main()
+    except (tls.TLSError, config.ConfigurationError) as error:
+        sys.exit(f"firedash error: {error}")
+    except BlockingIOError:
+        sys.exit("firedash error: the shared FireDash installer lock is held")
+    except (OSError, EOFError, ValueError, KeyError, subprocess.SubprocessError, KeyboardInterrupt):
+        sys.exit(
+            "firedash error: migration operation failed; check status and protected service logs"
+        )

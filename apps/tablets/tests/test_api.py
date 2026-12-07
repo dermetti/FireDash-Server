@@ -7,7 +7,7 @@ import hashlib
 import hmac
 import json
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 import yaml
@@ -26,6 +26,7 @@ from rest_framework.test import APIRequestFactory
 
 from apps.accounts.models import User
 from apps.assignments.models import TabletVehicleAssignment
+from apps.audit.services import record_event
 from apps.authorization.models import (
     ApiVersionCompatibilityPolicy,
     DepartmentMembership,
@@ -50,6 +51,11 @@ from apps.publications.models import (
 )
 from apps.publications.worker_grants import process_next_signed_manifest
 from apps.tablets.api import DownloadView, InstallationBearerAuthentication
+from apps.tablets.domain_transition import (
+    ACKNOWLEDGED,
+    acknowledgement_counts,
+    acknowledgement_events,
+)
 from apps.tablets.models import AppInstallation, Tablet
 from apps.tablets.services import (
     activate_tablet,
@@ -1275,14 +1281,128 @@ def test_download_content_negotiation_accepts_octet_stream():
     assert accepted_renderer.media_type == "application/octet-stream"
 
 
-def test_check_in_openapi_accepts_optional_empty_object():
+def test_check_in_openapi_accepts_optional_migration_acknowledgement():
     schema = yaml.safe_load(Client().get("/api/v1/schema/").content)
     operation = schema["paths"]["/api/v1/tablet/check-in"]["post"]
     assert operation["security"] == [{"InstallationBearer": []}]
     assert not operation["requestBody"].get("required", False)
     body = operation["requestBody"]["content"]["application/json"]["schema"]
-    assert body == {"type": "object", "properties": {}}
+    request = schema["components"]["schemas"][body["$ref"].split("/")[-1]]
+    assert request["properties"]["domain_transition_ack"]["format"] == "uuid"
+    assert "required" not in request
+    response = schema["components"]["schemas"]["CheckInResponse"]
+    assert "domain_transition" in response["properties"]
+    assert "domain_transition" not in response["required"]
     assert "400" in operation["responses"]
+
+
+@pytest.fixture
+def transition(tmp_path, settings, monkeypatch):
+    settings.ALLOWED_HOSTS = ["demo.example.test", "department.example.test"]
+    settings.FIREDASH_PUBLIC_ORIGIN = "https://department.example.test"
+    path = tmp_path / "announcement.json"
+    monkeypatch.setattr("apps.tablets.domain_transition.ANNOUNCEMENT", path)
+    record = {
+        "migration_id": str(uuid.uuid4()),
+        "previous_origin": "https://demo.example.test",
+        "new_origin": settings.FIREDASH_PUBLIC_ORIGIN,
+    }
+    path.write_text(json.dumps(record))
+    return record, path
+
+
+def test_announcement_requires_authorized_https_and_publication(api_context, transition):
+    client, _, credential, _ = api_context
+    record, path = transition
+    for endpoint, host in (
+        ("check-in", "demo.example.test"),
+        ("refresh", "department.example.test"),
+    ):
+        response = client.post(
+            f"/api/v1/tablet/{endpoint}", secure=True, HTTP_HOST=host, **_authorization(credential)
+        )
+        assert response.status_code == 200
+        assert response["Cache-Control"] == "no-store"
+        body = response.json()
+        announcement = body["domain_transition"]
+        assert {k: announcement[k] for k in record} == record
+        valid = datetime.fromisoformat(announcement["valid_until"])
+        assert valid - datetime.fromisoformat(body["server_time"]) == timedelta(minutes=10)
+    endpoint = "/api/v1/tablet/check-in"
+    unauthorized = client.post(endpoint, secure=True, HTTP_HOST="demo.example.test")
+    assert unauthorized.status_code == 403
+    assert "domain_transition" not in unauthorized.json()
+    path.unlink()
+    ordinary = client.post(
+        endpoint, secure=True, HTTP_HOST="demo.example.test", **_authorization(credential)
+    )
+    assert set(ordinary.json()) == {"status", "server_time", "authorization_valid_until"}
+
+
+def test_migration_acknowledgement_is_scoped_and_idempotent(api_context, transition):
+    client, installation, credential, _ = api_context
+    record, _ = transition
+    migration_id = uuid.UUID(record["migration_id"])
+    url = "/api/v1/tablet/check-in"
+
+    def check_in(payload, *, host="department.example.test", auth=credential, secure=True):
+        return client.post(
+            url,
+            payload,
+            content_type="application/json",
+            secure=secure,
+            HTTP_HOST=host,
+            **_authorization(auth),
+        )
+
+    ack = {"domain_transition_ack": str(migration_id)}
+    assert check_in({}).status_code == 200
+    assert check_in(ack, auth="invalid").status_code == 403
+    assert check_in(ack, host="demo.example.test").status_code == 400
+    assert check_in(ack, secure=False).status_code == 400
+    assert check_in({"domain_transition_ack": str(uuid.uuid4())}).status_code == 400
+    other_department = Department.objects.create(
+        name="Other migration department",
+        short_code="OMD",
+        created_by=installation.tablet.department.created_by,
+    )
+    record_event(
+        action=ACKNOWLEDGED,
+        department=other_department,
+        target_type="app_installation",
+        target_uuid=installation.pk,
+        metadata={"migration_id": str(migration_id)},
+    )
+    assert acknowledgement_counts(migration_id) == (1, 0)
+    assert check_in(ack).status_code == 200
+    assert check_in(ack).status_code == 200
+    assert acknowledgement_counts(migration_id) == (0, 1)
+    assert (
+        acknowledgement_events(migration_id)
+        .filter(department=installation.tablet.department)
+        .count()
+        == 1
+    )
+    assert acknowledgement_counts(uuid.uuid4()) == (1, 0)
+    AppInstallation.objects.filter(pk=installation.pk).update(status=AppInstallation.Status.REVOKED)
+    assert check_in(ack).status_code == 403
+    assert acknowledgement_counts(migration_id) == (0, 0)
+
+
+def test_registration_qr_uses_new_canonical_origin(transition, monkeypatch):
+    from apps.tablets import views
+
+    record, _ = transition
+    make = views.qrcode.make
+    payloads = []
+
+    def capture(payload):
+        payloads.append(json.loads(payload))
+        return make(payload)
+
+    monkeypatch.setattr(views.qrcode, "make", capture)
+    assert views._qr_data_uri("disposable-test-token")
+    assert payloads[0]["origin"] == record["new_origin"]
 
 
 def test_bodyless_check_in_renews_without_storage(api_context):

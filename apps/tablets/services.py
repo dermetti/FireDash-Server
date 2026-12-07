@@ -29,6 +29,7 @@ from apps.publications.hpke import (
     parse_p256_public_key,
     public_key_fingerprint,
 )
+from apps.tablets.domain_transition import acknowledge
 from apps.tablets.models import (
     AdoptionInvitation,
     AdoptionRequest,
@@ -773,6 +774,7 @@ def check_in(
     app_build: int | None = None,
     build_supplied: bool = False,
     minimum_app_version=None,
+    domain_transition_ack: UUID | None = None,
 ) -> AppInstallation:
     lock_department_sources(
         AppInstallation.objects.values_list("tablet__department_id", flat=True).get(
@@ -811,6 +813,10 @@ def check_in(
             and parse_app_version(installation.app_version) < minimum_app_version
         ):
             installation.compatibility_blocked = True
+        elif domain_transition_ack is not None:
+            if installation.status != AppInstallation.Status.ACTIVE:
+                raise PermissionDenied("Installation is not active.")
+            acknowledge(installation, domain_transition_ack)
         return installation
     if (
         installation.status == AppInstallation.Status.ACTIVE
@@ -847,6 +853,8 @@ def check_in(
     if telemetry_updated:
         fields.extend(("app_version", "app_build", "app_version_seen_at"))
     installation.save(update_fields=fields)
+    if domain_transition_ack is not None:
+        acknowledge(installation, domain_transition_ack)
     return installation
 
 

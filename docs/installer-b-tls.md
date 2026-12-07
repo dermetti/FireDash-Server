@@ -6,9 +6,9 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # Installer B.1: provider-independent certificate lifecycle
 
-This is an operations change. It adds no database migrations, application
-privileges, key selectors or publication/Report Transfer cryptographic changes.
-Local mock results do not establish real ACME or systemd acceptance.
+The TLS lifecycle preserves database schemas, application privileges, key
+selectors and publication and Report Transfer cryptographic keys. ACME and
+systemd acceptance require checks on the target Debian environment.
 
 ## Modes and ownership
 
@@ -298,3 +298,66 @@ Record unattended timer execution, an actual staging renewal, failure/retry,
 installer concurrency, unchanged application state, key/credential preservation
 and native service sandbox behavior. Only a separately authorized deployment
 may validate the existing Proxmox installation; none is part of local development.
+## Migrate a managed HTTP-01 hostname
+
+Install the FireDash Server release that includes `firedash-migrate-domain`
+before starting. Use this procedure on the same Debian server and database,
+with the FireDash-managed Let's Encrypt HTTP-01 `firedash` lineage. Manual TLS
+and DNS-01 installations use their existing certificate management procedures.
+Plan a short application restart during activation and finalization.
+
+1. Verify and retain a current application/database backup and a private
+   backup of the selected ACME lineage, renewal/account state, and managed TLS
+   configuration. If configured, use the encrypted [TLS backup procedure](tls-recovery.md).
+   Protect recovery material as carefully as private keys and application credentials.
+2. Keep the old DNS and HTTPS origin in service. Create the new public A and,
+   if applicable, AAAA records pointing directly to this server. Remove stale
+   IPv6 records. Allow public inbound TCP 80 for HTTP-01 and TCP 443 for HTTPS
+   on all advertised addresses. Wait for DNS propagation and check that CAA
+   permits Let's Encrypt. The CLI probes each address from the server. ACME
+   issuance also validates public reachability.
+3. Begin and inspect the transition.
+
+   ```bash
+   sudo firedash-migrate-domain begin --base-url https://firedash.department.example.de
+   sudo firedash-migrate-domain status
+   ```
+
+   The new origin becomes canonical for new QR codes and absolute links. The
+   previous origin continues to serve requests directly. Both origins use the
+   same managed certificate and existing installation credentials.
+4. Roll out a compatible FireDash App release. Each relevant active
+   installation must commit the new trusted origin and explicitly acknowledge
+   the migration there. Preserve the old domain until all intended tablets
+   have migrated. The announcement expires after ten minutes and successful
+   tablet requests can get a fresh announcement. Dual-domain service continues
+   until an administrator finalizes. Finalization checks installations whose
+   persisted status is ACTIVE. Use existing tablet lifecycle controls for
+   installations that are no longer operationally required.
+5. After status reports that finalization is permitted, run
+   `sudo firedash-migrate-domain finalize` and type `finalize` when prompted.
+   For an explicitly confirmed noninteractive invocation, use
+   `sudo firedash-migrate-domain finalize --confirm`. Verify with `status`.
+   Keep a fresh private TLS backup after finalization. Existing report portal
+   links issued at the old origin may need regeneration.
+
+The installer and ordinary updates reject active or interrupted transitions.
+Finish the transition before updating. Managed renewal continues with both
+names during a healthy transition and with the new name after finalization.
+
+A failed begin before publication restores the old configuration and
+certificate. A failed finalization restores both origins and the dual-name
+lineage. If interrupted or if recovery reports a failure, retain both DNS
+records and the private journal under `/etc/fire-backend/tls/`. Run
+`sudo firedash-migrate-domain recover` under the same installer lock, then
+check `status`. Once publication is committed, recovery keeps the dual-domain
+configuration because tablets may already have switched. If recovery still
+fails, inspect protected service and ACME logs and reconcile from the private
+TLS backup before retrying. Leave automatic renewal suspended by the journal
+until recovery succeeds.
+
+The migration trusts HTTPS authentication of the previously trusted origin.
+An attacker who controls that origin and can serve valid HTTPS can issue
+fraudulent instructions. The server requires a compatible App update to enforce
+origin trust. The existing App's unrestricted server URL behavior remains a
+security issue until that update ships.

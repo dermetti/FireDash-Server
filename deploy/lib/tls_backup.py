@@ -521,6 +521,7 @@ def restore_check(values, destination):
         "FIREDASH_TLS_KEY_PATH",
         "FIREDASH_TLS_ADOPT_DNS01",
         "FIREDASH_TLS_LINEAGE",
+        *config.MIGRATION_KEYS,
         *dns_auth.KEYS,
     ):
         tls.require(
@@ -606,10 +607,10 @@ def restore_check(values, destination):
             params.get("webroot_path", "").rstrip(",").strip() == str(tls.WEBROOT),
             "restored webroot differs from reviewed host",
         )
-    tls.validate(
+    tls.validate_pair(
+        values,
         restored_path(destination, record["cert"]),
         restored_path(destination, record["key"]),
-        record["hostname"],
     )
     tls.require(
         record["provenance"] == provenance(values),
@@ -658,6 +659,11 @@ def main():
     config.validate_install(values)
     tls.hostname(values["FIREDASH_BASE_URL"])
     with operation_lock(inherited):
+        if args in (["preflight"], ["initial"], ["backup"], ["verify"]):
+            tls.require_migration_reconciled()
+        if not candidate and args != ["preflight"]:
+            values = config.read(installation)
+            config.validate_install(values)
         if args == ["preflight"]:
             preflight(values)
         elif candidate:

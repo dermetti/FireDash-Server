@@ -80,6 +80,14 @@ def issue(submitted, mail, *, request_id=None, recipient_id=None):
     return response, url
 
 
+def test_report_link_uses_new_canonical_origin(submitted, mail, settings):
+    settings.ALLOWED_HOSTS = ["testserver", "department.example.test"]
+    settings.FIREDASH_PUBLIC_ORIGIN = "https://department.example.test"
+    response, url = issue(submitted, mail)
+    assert response.status_code == 201
+    assert url.startswith("https://department.example.test/reports/access/")
+
+
 def browser_login(url, *, csrf=False):
     client = Client(enforce_csrf_checks=csrf)
     path = url.removeprefix("https://firedash.test")

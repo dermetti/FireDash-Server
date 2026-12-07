@@ -199,6 +199,18 @@ def test_interrupted_configuration_promotion_recovers(tmp_path, legacy, install)
     assert c.prepare(runtime, recovered, {}) == runtime
 
 
+def test_installer_refuses_an_established_hostname_change(tmp_path, legacy, install, monkeypatch):
+    write(tmp_path / "install.conf", install)
+    write(tmp_path / "fire-backend.env", legacy)
+    monkeypatch.setattr(c, "validate_files", lambda directory: None)
+    monkeypatch.setattr(sys, "argv", ["configuration.py", "prepare"])
+    monkeypatch.setenv("FIREDASH_ETC", tmp_path.as_posix())
+    monkeypatch.setenv("FIREDASH_BASE_URL", "https://new.test")
+    with pytest.raises(c.ConfigurationError, match="require firedash-migrate-domain"):
+        c.main()
+    assert c.read(tmp_path / "install.conf") == install
+
+
 @pytest.mark.parametrize(
     "mode,uid,gid,kind",
     [
@@ -460,14 +472,19 @@ def installer_harness(tmp_path, legacy, install):
         "install -d -m 0755 -o root -g root /usr/local/lib/fire-backend",
         ":",
     ).replace("/usr/local/lib/fire-backend/", helper_target.as_posix() + "/")
+    orchestrator = orchestrator.replace(
+        "/usr/local/bin/firedash-migrate-domain", str(helper_target / "firedash-migrate-domain")
+    )
     for filename in (
         "tls.py",
         "dns_auth.py",
         "tls_backup.py",
+        "domain_migration.py",
         "configuration.py",
         "legacy-schema-1.json",
     ):
         shutil.copyfile(ROOT / "deploy/lib" / filename, lib / filename)
+    shutil.copyfile(ROOT / "deploy/firedash-migrate-domain", deploy / "firedash-migrate-domain")
     (deploy / "install-local.sh").write_text(orchestrator, newline="\n")
     legal = checkout / "legal"
     legal.mkdir()

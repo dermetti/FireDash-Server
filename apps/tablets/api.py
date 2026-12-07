@@ -54,6 +54,7 @@ from apps.publications.models import (
 )
 from apps.tablets.activity import record_tablet_api_activity
 from apps.tablets.configuration import tablet_configuration
+from apps.tablets.domain_transition import DomainTransition, published_transition
 from apps.tablets.models import AppInstallation
 from apps.tablets.services import (
     TabletError,
@@ -182,14 +183,37 @@ class AdoptionCompleteResponseSerializer(serializers.Serializer[dict[str, object
     server_time = serializers.DateTimeField()
 
 
+class DomainTransitionSerializer(serializers.Serializer[dict[str, object]]):
+    migration_id = serializers.UUIDField()
+    previous_origin = serializers.URLField()
+    new_origin = serializers.URLField()
+    valid_until = serializers.DateTimeField()
+
+
 class CheckInResponseSerializer(serializers.Serializer[dict[str, object]]):
     status = serializers.CharField()
     server_time = serializers.DateTimeField()
     authorization_valid_until = serializers.DateTimeField()
+    domain_transition = DomainTransitionSerializer(required=False)
 
 
 class CheckInRequestSerializer(serializers.Serializer[dict[str, object]]):
-    """Optional empty JSON object; legacy extra fields are ignored, never stored."""
+    """Optional acknowledgement. Unknown legacy fields remain ignored."""
+
+    domain_transition_ack = serializers.UUIDField(required=False)
+
+
+def _check_in_response(installation: AppInstallation, transition: DomainTransition | None):
+    now = timezone.now()
+    payload: dict[str, object] = {
+        "status": "active",
+        "server_time": now,
+        "authorization_valid_until": installation.authorization_valid_until,
+    }
+    if transition and installation.status == AppInstallation.Status.ACTIVE:
+        payload["domain_transition"] = transition.announcement(now)
+        return Response(payload, headers={"Cache-Control": "no-store"})
+    return Response(payload)
 
 
 class StatusResponseSerializer(serializers.Serializer[dict[str, object]]):
@@ -419,10 +443,10 @@ _MANIFEST_CONDITIONAL_GET_PARAMETERS = [
 
 @extend_schema(
     description=(
-        "Accepts an empty JSON object or no request body. Tablet storage telemetry "
-        "is disabled. App version and build headers remain supported."
+        "Accepts an optional domain transition acknowledgement on the new HTTPS origin. "
+        "Tablet storage telemetry is disabled. App version and build headers remain supported."
     ),
-    request={"application/json": {"type": "object", "properties": {}}},
+    request=CheckInRequestSerializer,
     responses={
         200: CheckInResponseSerializer,
         (400, "application/problem+json"): ProblemResponseSerializer,
@@ -438,6 +462,16 @@ class CheckInView(InstallationAPIView):
     def post(self, request):
         serializer = CheckInRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        transition = published_transition(request)
+        ack = serializer.validated_data.get("domain_transition_ack")
+        if ack is not None and (
+            transition is None
+            or ack != transition.migration_id
+            or f"https://{request.get_host()}" != transition.new_origin
+        ):
+            raise serializers.ValidationError(
+                {"domain_transition_ack": "Expected the active migration ID on the new origin."}
+            )
         try:
             app_version, app_build, build_supplied = _telemetry_from_headers(request)
             minimum = _minimum_or_none()
@@ -448,6 +482,7 @@ class CheckInView(InstallationAPIView):
                 app_build=app_build,
                 build_supplied=build_supplied,
                 minimum_app_version=minimum,
+                domain_transition_ack=ack,
             )
         except (TabletError, PermissionDenied) as error:
             raise _problem_from_service(error) from error
@@ -455,13 +490,7 @@ class CheckInView(InstallationAPIView):
             update_required = ClientUpdateRequired()
             update_required.minimum_app_version = str(minimum)
             raise update_required
-        return Response(
-            {
-                "status": "active",
-                "server_time": timezone.now(),
-                "authorization_valid_until": installation.authorization_valid_until,
-            }
-        )
+        return _check_in_response(installation, transition)
 
 
 @extend_schema(
@@ -501,13 +530,7 @@ class RefreshView(InstallationAPIView):
             update_required = ClientUpdateRequired()
             update_required.minimum_app_version = str(minimum)
             raise update_required
-        return Response(
-            {
-                "status": "active",
-                "server_time": timezone.now(),
-                "authorization_valid_until": installation.authorization_valid_until,
-            }
-        )
+        return _check_in_response(installation, published_transition(request))
 
 
 @extend_schema(

@@ -8,6 +8,7 @@ No configuration is executed. Diagnostics contain names only, never values.
 The frozen baseline is deployment history, not application defaults.
 """
 
+import ipaddress
 import json
 import os
 import re
@@ -16,6 +17,7 @@ import sys
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import UUID
 
 BASELINE = json.loads(Path(__file__).with_name("legacy-schema-1.json").read_text())
 SELECTORS = {
@@ -72,7 +74,12 @@ INSTALL_KEYS = {
     "FIREDASH_TLS_DNS_AUTHENTICATOR",
     "FIREDASH_TLS_DNS_PLUGIN_APPROVED",
     "FIREDASH_TLS_DNS_PROPAGATION_SECONDS",
+    "FIREDASH_MIGRATION_ID",
+    "FIREDASH_PREVIOUS_ORIGIN",
 }
+MIGRATION_KEYS = {"FIREDASH_MIGRATION_ID", "FIREDASH_PREVIOUS_ORIGIN"}
+MIGRATION_JOURNAL = "domain-migration-recovery"
+MIGRATION_ANNOUNCEMENT = "domain-transition.json"
 KEY = re.compile(r"[A-Z][A-Z0-9_]*")
 VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 # Persistent files provisioned by secrets.sh or loaded by backup/restore units.
@@ -119,6 +126,42 @@ def parse(text):
 
 def read(path):
     return parse(path.read_text(encoding="ascii")) if path.exists() else {}
+
+
+def normalize_origin(origin):
+    if not origin.isascii() or any(c.isspace() or ord(c) < 33 for c in origin):
+        fail("HTTPS origin", "expected a public DNS hostname")
+    try:
+        url = urlsplit(origin)
+    except ValueError:
+        fail("HTTPS origin", "expected a public DNS hostname")
+    host = url.hostname or ""
+    if (
+        url.scheme != "https"
+        or url.netloc.lower() != host
+        or url.path not in ("", "/")
+        or "?" in origin
+        or "#" in origin
+        or len(host) > 253
+        or "." not in host
+        or host.split(".")[-1].isdigit()
+        or not all(
+            re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+            for label in host.split(".")
+        )
+    ):
+        fail("HTTPS origin", "expected a public DNS hostname")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return "https://" + host
+    fail("HTTPS origin", "IP addresses are forbidden")
+
+
+def origins(values):
+    return tuple(
+        values[key] for key in ("FIREDASH_BASE_URL", "FIREDASH_PREVIOUS_ORIGIN") if key in values
+    )
 
 
 def validate_overrides(values):
@@ -317,6 +360,23 @@ def validate_install(values):
         r"[0-9a-f]{40}", values["FIREDASH_LAST_SUCCESSFUL_SHA"]
     ):
         fail("FIREDASH_LAST_SUCCESSFUL_SHA", "invalid release history")
+    if MIGRATION_KEYS & values.keys():
+        if (
+            MIGRATION_KEYS - values.keys()
+            or values.get("FIREDASH_TLS_MODE") != "letsencrypt-http01"
+            or values.get("FIREDASH_TLS_LINEAGE", "firedash") != "firedash"
+        ):
+            fail("domain migration", "requires complete managed HTTP-01 transition state")
+        try:
+            if str(UUID(values["FIREDASH_MIGRATION_ID"])) != values["FIREDASH_MIGRATION_ID"]:
+                raise ValueError
+        except ValueError:
+            fail("domain migration", "invalid migration ID")
+        canonical, previous = origins(values)
+        if canonical == previous or any(
+            normalize_origin(origin) != origin for origin in origins(values)
+        ):
+            fail("domain migration", "requires two distinct normalized HTTPS origins")
 
 
 def prepare(old, install, overrides, *, host=None, proxy=None, password="", secret=""):
@@ -334,11 +394,15 @@ def prepare(old, install, overrides, *, host=None, proxy=None, password="", secr
     if proxy is None:
         proxy = old_proxy
     variables = {
-        "$host": previous_host or host,
-        "https://$host": "https://" + (previous_host or host),
         "$outbound_mail_https_proxy": old_proxy,
         "$ingest_upload_bytes": "268435456",
         "$pdf_package_documents": "250",
+    }
+    configured = origins(install) or ("https://" + host,)
+    origin_settings = {
+        "DJANGO_ALLOWED_HOSTS": ",".join(urlsplit(origin).netloc for origin in configured),
+        "DJANGO_CSRF_TRUSTED_ORIGINS": ",".join(configured),
+        "FIREDASH_PUBLIC_ORIGIN": configured[0],
     }
     legacy = "MAX_PDF_INPUT_BYTES" in old
     expected_keys = set(BASELINE) if legacy else MANAGED
@@ -362,19 +426,23 @@ def prepare(old, install, overrides, *, host=None, proxy=None, password="", secr
                 )
         elif key not in BASELINE or (not legacy and key not in MANAGED):
             fail(key, "unknown runtime setting; review before retrying")
-        elif value != variables.get(BASELINE[key], BASELINE[key]):
+        elif value != origin_settings.get(key, variables.get(BASELINE[key], BASELINE[key])):
             fail(key, "differs from installer baseline; review customization before retrying")
     result = {k: v for k, v in BASELINE.items() if k in MANAGED}
     result.update(
         {
             "POSTGRES_PASSWORD": password or old.get("POSTGRES_PASSWORD", ""),
             "DJANGO_SECRET_KEY": secret or old.get("DJANGO_SECRET_KEY", ""),
-            "DJANGO_ALLOWED_HOSTS": host,
-            "DJANGO_CSRF_TRUSTED_ORIGINS": "https://" + host,
-            "FIREDASH_PUBLIC_ORIGIN": "https://" + host,
+            **origin_settings,
             "OUTBOUND_MAIL_HTTPS_PROXY": proxy,
         }
     )
+    if previous_host and host != previous_host:
+        result.update(
+            DJANGO_ALLOWED_HOSTS=host,
+            DJANGO_CSRF_TRUSTED_ORIGINS="https://" + host,
+            FIREDASH_PUBLIC_ORIGIN="https://" + host,
+        )
     for key in SELECTORS:
         result[key] = old.get(key, "1")
     result.update(overrides)
@@ -411,16 +479,23 @@ def main():
     validate_files(directory)
     old = read(directory / "fire-backend.env")
     overrides = read(directory / "overrides.env")
+    command = sys.argv[1]
+    if command != "check-files" and (
+        os.path.lexists(directory / "tls" / MIGRATION_JOURNAL)
+        or os.path.lexists(directory / MIGRATION_ANNOUNCEMENT)
+    ):
+        fail("domain migration", "resolve and finalize with firedash-migrate-domain first")
     # Parse both files even when only one is used for interrupted-run recovery.
     for name in ("install.conf", "install.conf.pending"):
         validate_install(read(directory / name))
     validate_overrides(overrides)
     install_path, install = choose_install(directory, old, overrides)
-    command = sys.argv[1]
+    if command != "check-files" and MIGRATION_KEYS & install.keys():
+        fail("domain migration", "resolve and finalize with firedash-migrate-domain first")
     if command == "install-source":
         print(install_path.as_posix())
         return
-    if command == "check-files":
+    if command in {"check-files", "check-installer"}:
         if old:
             prepare(old, install, overrides)
         return
@@ -452,6 +527,12 @@ def main():
     if candidate_install:
         candidate_install["FIREDASH_INSTALL_SCHEMA_VERSION"] = "2"
         validate_install(candidate_install)
+    if install and (
+        candidate_install.get("FIREDASH_BASE_URL") != install["FIREDASH_BASE_URL"]
+        or os.environ.get("FIREDASH_HOST", install["FIREDASH_BASE_URL"][8:])
+        not in ("", install["FIREDASH_BASE_URL"][8:])
+    ):
+        fail("FIREDASH_BASE_URL", "established hostname changes require firedash-migrate-domain")
     proxy = os.environ.get("FIREDASH_OUTBOUND_MAIL_HTTPS_PROXY")
     if proxy:
         url = urlsplit(proxy)

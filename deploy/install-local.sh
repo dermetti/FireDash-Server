@@ -169,7 +169,7 @@ fi
 # Validate protected configuration before reading it or changing installation state.
 FIREDASH_PHASE=configuration
 command -v python3 >/dev/null || die "python3 is required for configuration validation"
-python3 "$SELF_DIR/lib/configuration.py" check-files
+python3 "$SELF_DIR/lib/configuration.py" check-installer
 CONFIG_SOURCE=$(python3 "$SELF_DIR/lib/configuration.py" install-source)
 
 # --- load persisted non-secret configuration ---
@@ -356,12 +356,11 @@ if [[ $FIREDASH_TLS_MODE == letsencrypt-http01 ]]; then
         run_step env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nginx certbot openssl curl iproute2
     fi
 fi
-if [[ $FIREDASH_TLS_MODE != manual ]]; then
-    install -d -m 0755 -o root -g root /usr/local/lib/fire-backend
-    for helper in tls.py dns_auth.py tls_backup.py configuration.py legacy-schema-1.json; do
-        install_file_atomic "$SELF_DIR/lib/$helper" "/usr/local/lib/fire-backend/$helper" 0644 root:root
-    done
-fi
+install -d -m 0755 -o root -g root /usr/local/lib/fire-backend
+for helper in tls.py dns_auth.py tls_backup.py domain_migration.py configuration.py legacy-schema-1.json; do
+    install_file_atomic "$SELF_DIR/lib/$helper" "/usr/local/lib/fire-backend/$helper" 0644 root:root
+done
+install_file_atomic "$SELF_DIR/firedash-migrate-domain" /usr/local/bin/firedash-migrate-domain 0755 root:root
 run_step python3 "$SELF_DIR/lib/tls.py" prepare
 previous_sha=$(env_value "$CONFIG_SOURCE" FIREDASH_LAST_SUCCESSFUL_SHA 2>/dev/null || true)
 if [[ $previous_sha == "$FIREDASH_RESOLVED_SHA" ]]; then

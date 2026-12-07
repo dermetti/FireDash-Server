@@ -58,7 +58,7 @@ def require(condition, message):
         raise TLSError(message)
 
 
-def run(args, *, input=None):
+def run(args, *, input=None, pass_fds=()):
     # Child diagnostics can contain URLs, account information or key paths.
     # Certbot retains its own root-only diagnostic logs; never relay raw output.
     with subprocess.Popen(  # nosec B603
@@ -67,6 +67,7 @@ def run(args, *, input=None):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=os.name == "posix",
+        pass_fds=pass_fds,
         # Do not let ambient DNS credentials, Python/loader overrides or shell
         # startup settings become a second privileged plugin configuration path.
         env={
@@ -143,6 +144,15 @@ def hostname(origin):
     raise TLSError("TLS requires a DNS hostname, not an IP address")
 
 
+def certificate_dates(cert):
+    dates = run(["openssl", "x509", "-in", str(cert), "-noout", "-dates"]).decode("ascii")
+    dates = dict(line.split("=", 1) for line in dates.splitlines())
+    return tuple(
+        datetime.strptime(dates[k], "%b %d %H:%M:%S %Y %Z").replace(tzinfo=UTC)
+        for k in ("notBefore", "notAfter")
+    )
+
+
 def validate(cert, key, host, warning_days=30):
     cert, key = str(cert), str(key)
     public = run(["openssl", "x509", "-in", cert, "-pubkey", "-noout"])
@@ -154,12 +164,7 @@ def validate(cert, key, host, warning_days=30):
     result = run(["openssl", "x509", "-in", cert, "-noout", "-checkhost", host])
     # Some OpenSSL releases return zero even for a failed -checkhost test.
     require(b"does match certificate" in result, "TLS certificate hostname mismatch")
-    dates = run(["openssl", "x509", "-in", cert, "-noout", "-dates"]).decode("ascii")
-    dates = dict(line.split("=", 1) for line in dates.splitlines())
-    start, end = (
-        datetime.strptime(dates[k], "%b %d %H:%M:%S %Y %Z").replace(tzinfo=UTC)
-        for k in ("notBefore", "notAfter")
-    )
+    start, end = certificate_dates(cert)
     now = datetime.now(UTC)
     require(
         start <= now < end,
@@ -184,6 +189,43 @@ def settings():
 
 def mode(values):
     return values.get("FIREDASH_TLS_MODE", "manual")
+
+
+def hostnames(values):
+    return tuple(map(hostname, config.origins(values)))
+
+
+def require_http01_names(values, cert):
+    if mode(values) != "letsencrypt-http01":
+        return
+    header, _, names = (
+        run(["openssl", "x509", "-in", str(cert), "-noout", "-ext", "subjectAltName"])
+        .decode("ascii")
+        .strip()
+        .partition("\n")
+    )
+    expected = [f"DNS:{host}" for host in hostnames(values)]
+    require(
+        header.startswith("X509v3 Subject Alternative Name:")
+        and sorted(name.strip() for name in names.split(",")) == sorted(expected),
+        "managed HTTP-01 certificate SANs differ from the configured hostname set",
+    )
+
+
+def validate_pair(values, cert=None, key=None):
+    cert = cert or values["FIREDASH_TLS_CERT_PATH"]
+    key = key or values["FIREDASH_TLS_KEY_PATH"]
+    require_http01_names(values, cert)
+    return validate(
+        cert, key, hostnames(values)[0], int(values.get("FIREDASH_TLS_WARNING_DAYS", "30"))
+    )
+
+
+def require_migration_reconciled():
+    require(
+        not os.path.lexists(ETC / "tls" / config.MIGRATION_JOURNAL),
+        "domain migration recovery pending; run firedash-migrate-domain recover",
+    )
 
 
 def paths() -> tuple[Path, Path]:
@@ -550,10 +592,12 @@ def sync_directory(path):
             os.close(fd)
 
 
-def atomic(path, data, permissions, *, exclusive=False):
+def atomic(path, data, permissions, *, exclusive=False, group=None):
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=".tls-")
     try:
         with os.fdopen(fd, "wb") as file:
+            if group is not None:
+                os.fchown(file.fileno(), 0, group)
             os.chmod(name, permissions)
             file.write(data)
             file.flush()
@@ -569,9 +613,8 @@ def atomic(path, data, permissions, *, exclusive=False):
 
 
 def deploy(values, *, reload=True):
-    host = hostname(values["FIREDASH_BASE_URL"])
     source = lineage(values)
-    validate(source / "fullchain.pem", source / "privkey.pem", host)
+    validate_pair(values, source / "fullchain.pem", source / "privkey.pem")
     target = ETC / "tls"
     target.mkdir(mode=0o700, exist_ok=True)
     cert = (source / "fullchain.pem").read_bytes()
@@ -581,7 +624,7 @@ def deploy(values, *, reload=True):
     generation.mkdir(mode=0o700, exist_ok=True)
     atomic(generation / "fullchain.pem", cert, 0o644)
     atomic(generation / "privkey.pem", key, 0o600)
-    validate(generation / "fullchain.pem", generation / "privkey.pem", host)
+    validate_pair(values, generation / "fullchain.pem", generation / "privkey.pem")
     current = target / "current"
     previous = os.readlink(current) if current.is_symlink() else None
     require(
@@ -591,6 +634,7 @@ def deploy(values, *, reload=True):
     pending.unlink(missing_ok=True)
     pending.symlink_to(identity)
     os.replace(pending, current)
+    sync_directory(target)
     try:
         if reload:
             run(["nginx", "-t"])
@@ -629,17 +673,7 @@ def deploy_dns(values, *, recovering=False):
     atomic(ETC / "tls/dns-deployed", certificate_identity(values).encode(), 0o600)
 
 
-def dns_snapshot(values):
-    """Retain only the original Certbot symlink targets, never rewrite renewal INI.
-
-    Certbot retains historical archive files. Restore links after an unsuccessful
-    renewal/deploy so an invalid candidate cannot become the next Nginx start.
-    """
-    journal = ETC / "tls/dns-recovery.json"
-    require(
-        not journal.exists() and not journal.is_symlink(),
-        "unresolved DNS recovery journal; run recovery before renewing",
-    )
+def lineage_snapshot(values):
     links = {}
     source = lineage(values)
     archive = (acme_root(values) / "archive" / cert_name(values)).resolve()
@@ -659,6 +693,17 @@ def dns_snapshot(values):
     }
     # Validate the entire snapshot before it can authorize any later writes.
     dns_recovery_record(values, record)
+    return record
+
+
+def dns_snapshot(values):
+    """Retain the original Certbot symlink targets without rewriting renewal INI."""
+    journal = ETC / "tls/dns-recovery.json"
+    require(
+        not journal.exists() and not journal.is_symlink(),
+        "unresolved DNS recovery journal; run recovery before renewing",
+    )
+    record = lineage_snapshot(values)
     atomic(journal, json.dumps(record).encode(), 0o600, exclusive=True)
     return journal
 
@@ -741,11 +786,14 @@ def read_dns_journal(values, journal):
     return record, dns_recovery_record(values, record)
 
 
-def restore_dns(values, journal):
-    record, links = read_dns_journal(values, journal)
+def restore_live_links(values, links, *, interrupted_issuance=False):
     source = lineage(values)
     for name, target in links.items():
-        require((source / name).is_symlink(), "DNS recovery requires live symlinks; retain journal")
+        live = source / name
+        require(
+            live.is_symlink() or interrupted_issuance and not os.path.lexists(live),
+            "recovery requires standard live symlinks; retain journal",
+        )
         pending = source / (".firedash-" + name)
         require(
             not pending.exists()
@@ -754,9 +802,6 @@ def restore_dns(values, journal):
             and os.readlink(pending) == target,
             "unsafe DNS recovery temporary path; retain journal",
         )
-    if record["state"] != "rollback":
-        record["state"] = "rollback"
-        atomic(journal, json.dumps(record).encode(), 0o600)
     for name, target in links.items():
         pending = source / (".firedash-" + name)
         pending.unlink(missing_ok=True)
@@ -767,10 +812,18 @@ def restore_dns(values, journal):
         all(
             (source / name).is_symlink() and os.readlink(source / name) == target
             for name, target in links.items()
-        )
-        and certificate_identity(values) == record["identity"],
+        ),
         "DNS recovery incomplete; retain journal",
     )
+
+
+def restore_dns(values, journal):
+    record, links = read_dns_journal(values, journal)
+    if record["state"] != "rollback":
+        record["state"] = "rollback"
+        atomic(journal, json.dumps(record).encode(), 0o600)
+    restore_live_links(values, links)
+    require(certificate_identity(values) == record["identity"], "DNS recovery identity mismatch")
     # A reload may have succeeded before an interruption. Always restore Nginx
     # too; a marker alone cannot establish which generation workers loaded.
     deploy_dns(values, recovering=True)
@@ -820,6 +873,7 @@ def complete_dns(values, journal):
 
 
 def renew(values, *, use_hook=True):
+    require_migration_reconciled()
     check_lineage(values)
     if mode(values) == "letsencrypt-dns01":
         dns_auth.check_plugin(
@@ -828,14 +882,11 @@ def renew(values, *, use_hook=True):
     check_schedules(values)
     if adopted(values):
         recover_dns(values)
+    if mode(values) == "letsencrypt-http01":
+        require_http01_names(values, lineage(values) / "fullchain.pem")
     if Path(values["FIREDASH_TLS_CERT_PATH"]).exists():
         try:
-            validate(
-                values["FIREDASH_TLS_CERT_PATH"],
-                values["FIREDASH_TLS_KEY_PATH"],
-                hostname(values["FIREDASH_BASE_URL"]),
-                int(values.get("FIREDASH_TLS_WARNING_DAYS", "30")),
-            )
+            validate_pair(values)
         except TLSError as error:
             if "expired or not yet valid" not in str(error):
                 raise
@@ -857,12 +908,7 @@ def renew(values, *, use_hook=True):
                 deploy_dns(values)
             else:
                 deploy(values)
-        validate(
-            values["FIREDASH_TLS_CERT_PATH"],
-            values["FIREDASH_TLS_KEY_PATH"],
-            hostname(values["FIREDASH_BASE_URL"]),
-            int(values.get("FIREDASH_TLS_WARNING_DAYS", "30")),
-        )
+        validate_pair(values)
     except BaseException:
         if journal:
             recover_dns(values)
@@ -873,6 +919,7 @@ def renew(values, *, use_hook=True):
 
 def dry_run(values):
     """Certbot's staging validation, without deploy hooks or application changes."""
+    require_migration_reconciled()
     check_lineage(values)
     if adopted(values):
         recover_dns(values)
@@ -881,6 +928,7 @@ def dry_run(values):
             values, certbot_args(values), run, require, protect=protected_acme_file
         )
     check_schedules(values)
+    require_http01_names(values, lineage(values) / "fullchain.pem")
     run(certbot_args(values) + ["renew", "--cert-name", cert_name(values), "--dry-run"])
 
 
@@ -1076,13 +1124,8 @@ def verify_owned_file(path, expected):
 
 
 def verify(values):
-    host = hostname(values["FIREDASH_BASE_URL"])
-    validate(
-        values["FIREDASH_TLS_CERT_PATH"],
-        values["FIREDASH_TLS_KEY_PATH"],
-        host,
-        int(values.get("FIREDASH_TLS_WARNING_DAYS", "30")),
-    )
+    require_migration_reconciled()
+    validate_pair(values)
     text = SITE.read_text()
     for directive, key in (
         ("ssl_certificate", "FIREDASH_TLS_CERT_PATH"),
@@ -1092,12 +1135,24 @@ def verify(values):
             re.findall(r"^\s*" + directive + r"\s+([^;]+);", text, re.M) == [values[key]],
             "Nginx certificate paths differ from persisted configuration",
         )
+    if mode(values) == "letsencrypt-http01":
+        names = re.findall(r"^\s*server_name\s+([^;]+);", text, re.M)
+        expected = set(hostnames(values))
+        require(
+            len(names) == 2
+            and all(
+                len(item.split()) == len(expected) and set(item.split()) == expected
+                for item in names
+            ),
+            "Nginx hostname set differs from persisted configuration",
+        )
     run(["nginx", "-t"])
     if mode(values) == "manual":
         print("firedash: TLS renewal is externally managed; automatic renewal is not verified")
         return
     certbot_args(values)
     check_lineage(values)
+    require_http01_names(values, lineage(values) / "fullchain.pem")
     check_schedules(values)
     if mode(values) == "letsencrypt-dns01":
         dns_auth.check_plugin(
@@ -1112,71 +1167,106 @@ def verify(values):
         "tls.py",
         "dns_auth.py",
         "tls_backup.py",
+        "domain_migration.py",
         "configuration.py",
         "legacy-schema-1.json",
     ):
         path = HELPER.parent / filename
         verify_owned_file(path, Path(__file__).with_name(filename).read_bytes())
+    verify_renewal_units(Path(__file__).parent.parent / "systemd")
+    print("firedash: managed TLS authenticator and renewal timer verified")
+
+
+def verify_renewal_units(unit_source):
     for unit in ("fire-tls-renew.service", TIMER):
-        expected = Path(__file__).parent.parent / "systemd" / unit
+        expected = unit_source / unit
         verify_owned_file(UNITS / unit, expected.read_bytes())
         effective = run(["systemctl", "cat", unit]).decode()
         require(".d/" not in effective, "TLS renewal unit has unreviewed overrides")
     run(["systemctl", "is-enabled", "--quiet", TIMER])
     run(["systemctl", "is-active", "--quiet", TIMER])
-    print("firedash: managed TLS authenticator and renewal timer verified")
 
 
 @contextlib.contextmanager
 def renewal_lock():
     import fcntl
 
-    with LOCK.open("w") as file:
+    with LOCK.open("a") as file:
         fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+        yield file
+
+
+def nginx_text(values, *, http_hosts=None, template=None):
+    hosts = hostnames(values)
+    http_hosts = http_hosts or hosts
+    template = template or Path(__file__).parent.parent / "nginx/fire-backend.conf"
+
+    def server_names(names, *, bind_sni=False):
+        directives = "server_name " + " ".join(names) + ";"
+        if mode(values) == "letsencrypt-http01":
+            pattern = "|".join(name.replace(".", "[.]") for name in names)
+            directives += f'\n    if ($host !~ "^(?:{pattern})$") {{ return 421; }}'
+        if bind_sni:
+            directives += "\n    if ($ssl_server_name != $host) { return 421; }"
+        return directives
+
+    before, between, after = template.read_text().split("server_name __SERVER_NAME__;")
+    text = (
+        (
+            before
+            + server_names(http_hosts)
+            + between
+            + server_names(hosts, bind_sni=len(hosts) > 1)
+            + after
+        )
+        .replace("__TLS_CERT_PATH__", values["FIREDASH_TLS_CERT_PATH"])
+        .replace("__TLS_KEY_PATH__", values["FIREDASH_TLS_KEY_PATH"])
+    )
+    overrides = config.read(ETC / "overrides.env")
+    config.validate_overrides(overrides)
+    upload_bytes = int(overrides.get("MAX_INGEST_UPLOAD_BYTES", 268435456))
+    outer_mib = max(300, (upload_bytes * 300 + 268435456 - 1) // 268435456)
+    return text.replace("client_max_body_size 300m;", f"client_max_body_size {outer_mib}m;")
+
+
+def activate_nginx(values, *, template=None):
+    validate_pair(values)
+    nginx_apply(nginx_text(values, template=template))
+    if mode(values) != "manual":
+        loaded_identity = hashlib.sha256(
+            Path(values["FIREDASH_TLS_CERT_PATH"]).read_bytes()
+            + Path(values["FIREDASH_TLS_KEY_PATH"]).read_bytes()
+        ).hexdigest()
+        marker = ETC / ("tls/dns-deployed" if adopted(values) else "tls/deployed")
+        atomic(marker, loaded_identity.encode(), 0o600)
 
 
 def main():
     require(os.geteuid() == 0, "TLS lifecycle requires root")
     command = sys.argv[1]
     if command == "prepare":
+        require_migration_reconciled()
         # Caller validates protected configuration before passing literal CLI values.
         values = {k: os.environ[k] for k in config.INSTALL_KEYS if k in os.environ}
         config.validate_install(values)
+        require(
+            not config.MIGRATION_KEYS & values.keys(),
+            "installer cannot prepare a domain transition",
+        )
         prepare(values)
     else:
         values = settings()
         if command == "verify":
             verify(values)
         elif command == "nginx":
-            host = hostname(values["FIREDASH_BASE_URL"])
-            validate(values["FIREDASH_TLS_CERT_PATH"], values["FIREDASH_TLS_KEY_PATH"], host)
-            template = Path(__file__).parent.parent / "nginx/fire-backend.conf"
-            text = (
-                template.read_text()
-                .replace("__SERVER_NAME__", host)
-                .replace("__TLS_CERT_PATH__", values["FIREDASH_TLS_CERT_PATH"])
-                .replace("__TLS_KEY_PATH__", values["FIREDASH_TLS_KEY_PATH"])
-            )
-            overrides = config.read(ETC / "overrides.env")
-            config.validate_overrides(overrides)
-            # Keep the established default ceiling and multipart headroom when
-            # the supported aggregate upload override exceeds its default.
-            upload_bytes = int(overrides.get("MAX_INGEST_UPLOAD_BYTES", 268435456))
-            outer_mib = max(300, (upload_bytes * 300 + 268435456 - 1) // 268435456)
-            text = text.replace("client_max_body_size 300m;", f"client_max_body_size {outer_mib}m;")
-            nginx_apply(text)
-            if mode(values) != "manual":
-                loaded_identity = hashlib.sha256(
-                    Path(values["FIREDASH_TLS_CERT_PATH"]).read_bytes()
-                    + Path(values["FIREDASH_TLS_KEY_PATH"]).read_bytes()
-                ).hexdigest()
-                marker = ETC / ("tls/dns-deployed" if adopted(values) else "tls/deployed")
-                atomic(marker, loaded_identity.encode(), 0o600)
+            require_migration_reconciled()
+            activate_nginx(values)
         else:
             require(mode(values) != "manual", "renewal is restricted to FireDash managed mode")
             if command in {"renew", "dry-run", "recover"}:
                 with renewal_lock():
+                    require_migration_reconciled()
+                    values = settings()
                     if command == "recover":
                         require(adopted(values), "recovery applies to adopted DNS lineages")
                         recover_dns(values)
@@ -1185,6 +1275,7 @@ def main():
                     else:
                         renew(values)
             elif command == "hook":
+                require_migration_reconciled()
                 require(
                     os.environ.get("RENEWED_LINEAGE") == str(lineage(values)),
                     "unexpected ACME deploy-hook lineage",

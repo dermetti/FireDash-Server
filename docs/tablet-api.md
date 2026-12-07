@@ -363,7 +363,8 @@ revocation, and tablet removal also block recovery.
 
 Department lease policy is server-owned: default seven days, minimum three.
 
-`POST /api/v1/tablet/check-in` accepts no request body or an empty JSON object:
+`POST /api/v1/tablet/check-in` accepts no request body or a JSON object with an
+optional `domain_transition_ack` field. An ordinary check-in can send an empty object.
 
 ```json
 {}
@@ -374,7 +375,8 @@ properties are required. Legacy storage properties and other extra object
 properties are ignored and never stored or evaluated. Malformed JSON and non-object
 JSON remain invalid; nonempty non-JSON bodies are unsupported. Existing Bearer
 authorization and optional app version/build headers remain unchanged. A bodyless
-request needs no Content-Type. `POST /api/v1/tablet/refresh` is unchanged and independent.
+request needs no Content-Type. `POST /api/v1/tablet/refresh` remains a separate,
+bodyless request.
 
 Tablet storage telemetry is currently disabled. The iPad app manages device
 storage locally, checks available space before downloading and activating updates,
@@ -428,6 +430,61 @@ One iOS **Refresh tablet** action is this orchestration, not a combined API:
 
 At app start/foreground, use normal check-in, configuration, then conditional
 manifest retrieval. Do not make automatic check-in an explicit lease top-up.
+
+## Managed domain transition
+
+Successful authenticated `POST /api/v1/tablet/check-in` and
+`POST /api/v1/tablet/refresh` responses can include this optional field during
+a server-managed hostname change. The existing response fields are unchanged.
+
+```json
+{
+  "domain_transition": {
+    "migration_id": "aa351ac9-5e72-4366-a006-dcb5a89d68b1",
+    "previous_origin": "https://demo.example.de",
+    "new_origin": "https://firedash.department.example.de",
+    "valid_until": "2026-12-07T10:10:00Z"
+  }
+}
+```
+
+The migration ID and normalized HTTPS origins are stable for the transition.
+The server issues a fresh UTC expiry ten minutes from each successful response.
+Responses with the field have `Cache-Control: no-store`. Expiry only limits the
+announcement's use. Both domains continue to serve until explicit finalization.
+
+After committing the new origin, send
+`{"domain_transition_ack":"aa351ac9-5e72-4366-a006-dcb5a89d68b1"}` in a
+check-in to the new origin. The server records acknowledgement after successful
+authentication, lifecycle and compatibility checks. Repeating the same
+acknowledgement is idempotent. A mismatched ID, absent transition, or
+acknowledgement sent to the previous origin yields HTTP 400. A regular check-in
+on the new hostname leaves the installation pending. Refresh stays bodyless.
+
+### Requirements for the future App
+
+- Persist the trusted HTTPS origin alongside installation credentials.
+  Initialize it safely for existing installations, and enforce origin changes
+  in the networking and configuration layers. Registration QR codes must
+  respect the same restriction after registration.
+- Accept authorization to migrate only from a successful authenticated
+  response at the currently trusted HTTPS origin. Validate the migration ID,
+  both origins, and expiry. Send the existing installation credential to the
+  candidate only after this authorization, using a narrowly scoped validation
+  request. The candidate must return a matching, unexpired announcement.
+  A candidate's response confirms the transition and grants no independent
+  authority to change trust.
+- Until promotion, prevent candidate responses from causing local deletion,
+  revocation processing, configuration replacement, or ordinary
+  synchronization. Serialize the transition with other network operations so
+  they cannot mix old and new origin state.
+- Commit the new trusted origin atomically, then acknowledge at the new origin.
+  Retry unsuccessful transitions with the existing trusted origin, and retry
+  acknowledgement after a successful local commit. Preserve the installation
+  UUID, credentials, encryption keys, vault, PIN, and downloaded data.
+
+The current App still permits unrestricted server URL changes. A compatible App
+release is required to enforce this trust contract.
 
 ## Configuration and signing keys
 
