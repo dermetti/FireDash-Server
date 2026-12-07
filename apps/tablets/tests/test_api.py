@@ -8,6 +8,7 @@ import hmac
 import json
 import uuid
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 import yaml
@@ -37,7 +38,9 @@ from apps.publications.hpke import HPKE_CIPHERSUITE, serialize_p256_public_key
 from apps.publications.manifests import (
     ManifestError,
     canonical_manifest_payload,
+    manifest_publications,
     manifest_response_etag,
+    manifest_state_hash,
     request_dataset_key_grant,
     request_manifest,
 )
@@ -220,6 +223,85 @@ def report_transfer_keyring(tmp_path, settings):
     path.write_text(json.dumps({"keys": {"test-1": pem}}), encoding="utf-8")
     settings.REPORT_TRANSFER_KEYRING_PATH = path
     settings.REPORT_TRANSFER_ACTIVE_KEY = "test-1"
+    public_pem = (
+        key.public_key()
+        .public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+        .decode("ascii")
+    )
+    public_path = tmp_path / "report-transfer-public-key"
+    public_path.write_text(
+        json.dumps({"kid": "test-1", "public_key_pem": public_pem}), encoding="ascii"
+    )
+    settings.REPORT_TRANSFER_PUBLIC_KEY_PATH = public_path
+
+
+@pytest.mark.parametrize("retry_obsolete", [False, True])
+def test_manifest_with_separated_report_credentials(
+    api_context, tmp_path, monkeypatch, settings, report_transfer_keyring, retry_obsolete
+):
+    client, installation, credential, _ = api_context
+    signing_path = tmp_path / "manifest-signing-key"
+    signing_path.write_bytes(b"s" * 32)
+    private_path = settings.REPORT_TRANSFER_KEYRING_PATH
+    unmounted = tmp_path / "unmounted"
+    read_bytes = Path.read_bytes
+
+    def worker_read_bytes(path):
+        assert path not in (private_path, unmounted), "Worker attempted to read the private keyring"
+        return read_bytes(path)
+
+    headers = _authorization(credential)
+    config = client.get("/api/v1/tablet/configuration", **headers).json()
+    assert config["report_transfer"]["enabled"]
+    response = client.get("/api/v1/tablet/manifest", **headers)
+    assert response.status_code == 202
+    queued = SignedManifest.objects.get(pk=response.json()["manifest_request_id"])
+    assert queued.status == SignedManifest.Status.PENDING
+    if retry_obsolete:
+        # Reproduce the worker's disabled configuration before public provisioning.
+        with override_settings(
+            REPORT_TRANSFER_KEYRING_PATH=tmp_path / "unmounted",
+            REPORT_TRANSFER_PUBLIC_KEY_PATH=tmp_path / "unmounted-public",
+        ):
+            obsolete = process_next_signed_manifest()
+        assert obsolete is not None and obsolete.pk == queued.pk
+        assert obsolete.status == SignedManifest.Status.OBSOLETE
+        assert obsolete.error_message == "Manifest authorization or publication state changed."
+        response = client.get("/api/v1/tablet/manifest", **headers)
+        assert response.status_code == 202
+        assert response.json()["manifest_request_id"] == str(queued.pk)
+        queued.refresh_from_db()
+        assert queued.status == SignedManifest.Status.PENDING
+
+    with (
+        monkeypatch.context() as worker,
+        override_settings(
+            REPORT_TRANSFER_KEYRING_PATH=unmounted,
+            PUBLICATION_SIGNING_KEY_CREDENTIAL_PATH=signing_path,
+        ),
+    ):
+        worker.setattr(Path, "read_bytes", worker_read_bytes)
+        scoped_installation, vehicle, publications = manifest_publications(
+            installation=installation
+        )
+        worker_hash = manifest_state_hash(
+            installation=scoped_installation,
+            vehicle=vehicle,
+            publications=publications,
+            generation=queued.generation,
+        )
+        assert worker_hash == queued.state_hash
+        built = process_next_signed_manifest()
+    assert built is not None and built.pk == queued.pk
+    assert built.status == SignedManifest.Status.READY
+    response = client.get("/api/v1/tablet/manifest", **headers)
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["configuration"] == config
+    signature = base64.b64decode(payload.pop("signature"))
+    Ed25519PrivateKey.from_private_bytes(b"s" * 32).public_key().verify(
+        signature, canonical_manifest_payload(payload)
+    )
 
 
 @pytest.mark.parametrize("scope", ["assigned", "unassigned", "inactive"])

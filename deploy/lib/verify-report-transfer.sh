@@ -29,13 +29,18 @@ report_unit_configuration() {
 
 verify_report_transfer() {
     local credential="$SECRET_DIR/report-transfer-keyring.json" version pid unit value nginx_block
+    local public_key="$SECRET_DIR/report-transfer-public-key.json" fingerprint="" web_digest="" delivery_digest=""
     version=$(report_transfer_active_key) || { fail "invalid Report Transfer active version"; return; }
-    if [[ ! -L $credential && -f $credential ]] \
+    if [[ ! -L $SECRET_DIR && -d $SECRET_DIR ]] \
+        && [[ $(stat -c '%U:%G:%a' "$SECRET_DIR") == root:root:700 ]] \
+        && [[ ! -L $credential && -f $credential ]] \
         && [[ $(stat -c '%U:%G:%a' "$credential") == root:root:600 ]] \
-        && validate_report_transfer_keyring "$RELEASE" "$credential" "$version"; then
-        ok "Report Transfer RSA keyring and active public key valid"
+        && fingerprint=$(validate_report_transfer_public_key "$RELEASE" "$credential" "$version" "$public_key") \
+        && [[ $fingerprint =~ ^[a-f0-9]{64}$ ]]; then
+        ok "protected Report Transfer public credential matches the active private key and version"
     else
-        fail "Report Transfer keyring missing, invalid or not root:root 0600; restore retained credentials"
+        fail "Report Transfer credential pair missing, invalid, mismatched or unprotected"
+        fingerprint=""
     fi
 
     report_unit_configuration fire-backend.service web \
@@ -81,10 +86,17 @@ verify_report_transfer() {
     report_unit_configuration fire-report-expiry.timer timer \
         && ok "report expiry five-minute schedule" \
         || fail "report expiry schedule unexpected or daemon reload pending"
-    for unit in fire-publication-build.service fire-publication-delivery.service fire-publication-maintenance.service fire-import-staging-maintenance.service fire-temporary-assignment-expiry.service fire-stale-installation.service; do
+    for unit in fire-publication-build.service fire-publication-maintenance.service fire-import-staging-maintenance.service fire-temporary-assignment-expiry.service fire-stale-installation.service; do
         report_unit_configuration "$unit" worker \
             || fail "cannot confirm $unit excludes report RSA keyring (check unit configuration/daemon reload)"
     done
+    for unit in fire-publication-delivery.service fire-publication-worker.service; do
+        report_unit_configuration "$unit" delivery \
+            || fail "$unit public Report Transfer credential or private credential/spool isolation is invalid"
+    done
+    [[ $(report_unit_property User fire-publication-delivery.service) == fire_publication \
+        && $(report_unit_property Group fire-publication-delivery.service) == fire_publication ]] \
+        && ok "delivery Report Transfer identity" || fail "delivery must run as fire_publication"
 
     nginx_block=$(awk '
         $1 == "location" && $2 == "^~" && $3 == "/reports/access/" { copying=1; next }
@@ -98,12 +110,27 @@ verify_report_transfer() {
     [[ $value == "https://$HOST" ]] && normalize_base_url "$value" >/dev/null \
         && ok "report links use canonical HTTPS origin" || fail "Report Transfer public HTTPS origin unexpected"
 
-    pid=$(report_unit_property MainPID fire-backend.service) || pid=0
-    if [[ $pid =~ ^[1-9][0-9]*$ ]] \
-        && PYTHONPATH="$RELEASE" "$RELEASE/venv/bin/python" \
-            "$RELEASE/deploy/scripts/report-transfer-credential.py" probe "$pid" "$RELEASE" "$version" "https://$HOST"; then
-        ok "running web namespace loads report keyring and advertises enabled JWE/JPEG configuration"
-    else
-        fail "running web Report Transfer configuration unavailable; inspect credential mount, active version and service sandbox"
+    if [[ -n $fingerprint ]]; then
+        pid=$(report_unit_property MainPID fire-backend.service) || pid=0
+        if [[ $pid =~ ^[1-9][0-9]*$ ]] \
+            && web_digest=$(PYTHONPATH="$RELEASE" "$RELEASE/venv/bin/python" \
+                "$RELEASE/deploy/scripts/report-transfer-credential.py" probe "$pid" "$RELEASE" "$version" "https://$HOST" web "$fingerprint"); then
+            ok "running web namespace loads matching Report Transfer credentials and enables JWE/JPEG"
+        else
+            fail "running web Report Transfer configuration unavailable; inspect credential mounts, active version and service sandbox"
+        fi
+        pid=$(report_unit_property MainPID fire-publication-delivery.service) || pid=0
+        if [[ $pid =~ ^[1-9][0-9]*$ ]] \
+            && delivery_digest=$(PYTHONPATH="$RELEASE" "$RELEASE/venv/bin/python" \
+                "$RELEASE/deploy/scripts/report-transfer-credential.py" probe "$pid" "$RELEASE" "$version" "https://$HOST" delivery "$fingerprint"); then
+            ok "running delivery namespace loads the public Report Transfer credential and is denied private keyring and spool access"
+        else
+            fail "running delivery Report Transfer configuration or credential isolation invalid"
+        fi
+        if [[ -n $web_digest && -n $delivery_digest ]]; then
+            [[ $web_digest == "$delivery_digest" ]] \
+                && ok "running web and delivery Report Transfer configurations match" \
+                || fail "running web and delivery Report Transfer configurations differ"
+        fi
     fi
 }

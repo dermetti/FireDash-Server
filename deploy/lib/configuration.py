@@ -92,6 +92,7 @@ CREDENTIAL_FILES = {
     "publication-signing-public-key-ring.json",
     "application-secret-kek-ring.json",
     "report-transfer-keyring.json",
+    "report-transfer-public-key.json",
     "backup-pgpass",
     "restic-password",
 }

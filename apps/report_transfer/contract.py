@@ -120,9 +120,37 @@ def private_keys():
         raise TransferError("report_keys_unavailable", 503) from None
 
 
+def public_key_pem(key: rsa.RSAPublicKey) -> str:
+    return key.public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode("ascii")
+
+
+@sensitive_variables()
+def active_public_key_pem() -> str:
+    """Load the protected public credential shared by web and manifest workers."""
+    try:
+        document = parse_json(Path(settings.REPORT_TRANSFER_PUBLIC_KEY_PATH).read_bytes())
+        require(isinstance(document, dict) and set(document) == {"kid", "public_key_pem"})
+        kid, pem = document["kid"], document["public_key_pem"]
+        require(
+            isinstance(kid, str)
+            and bool(re.fullmatch(r"[A-Za-z0-9._-]{1,64}", kid))
+            and kid == settings.REPORT_TRANSFER_ACTIVE_KEY
+            and isinstance(pem, str)
+        )
+        key = serialization.load_pem_public_key(pem.encode("ascii"))
+        require(isinstance(key, rsa.RSAPublicKey) and key.key_size >= 3072)
+        # Require canonical SPKI, including the absence of any trailing PEM material.
+        require(pem == public_key_pem(key))
+        return pem
+    except (OSError, ValueError, TypeError, UnsupportedAlgorithm, TransferError):
+        raise TransferError("report_keys_unavailable", 503) from None
+
+
 def configuration():
     try:
-        key = private_keys()[settings.REPORT_TRANSFER_ACTIVE_KEY].public_key()
+        pem = active_public_key_pem()
     except TransferError:
         return {"version": 1, "enabled": False}
     return {
@@ -131,9 +159,7 @@ def configuration():
         "kid": settings.REPORT_TRANSFER_ACTIVE_KEY,
         "alg": "RSA-OAEP-256",
         "enc": "A256GCM",
-        "public_key_pem": key.public_bytes(
-            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-        ).decode("ascii"),
+        "public_key_pem": pem,
         "max_request_bytes": settings.REPORT_TRANSFER_MAX_REQUEST_BYTES,
         "max_json_bytes": settings.REPORT_TRANSFER_MAX_JSON_BYTES,
         "max_jpeg_bytes": settings.REPORT_TRANSFER_MAX_JPEG_BYTES,
@@ -193,7 +219,11 @@ def inspect_envelope(envelope):
 
 @sensitive_variables()
 def decrypt_and_validate(envelope, header):
-    key = private_keys().get(header["kid"])
+    keys = private_keys()
+    active_key = keys[settings.REPORT_TRANSFER_ACTIVE_KEY]
+    if active_public_key_pem() != public_key_pem(active_key.public_key()):
+        raise TransferError("report_keys_unavailable", 503)
+    key = keys.get(header["kid"])
     if key is None:
         raise TransferError("unknown_report_key", 400)
     wrapped, iv, ciphertext, tag = (

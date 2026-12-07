@@ -18,6 +18,7 @@ EnvironmentFile=/etc/fire-backend/fire-backend.env
 LoadCredential=publication-signing-public-key-ring:/etc/fire-backend/credentials/publication-signing-public-key-ring.json
 LoadCredential=application-secret-kek-ring:/etc/fire-backend/credentials/application-secret-kek-ring.json
 LoadCredential=report-transfer-keyring:/etc/fire-backend/credentials/report-transfer-keyring.json
+LoadCredential=report-transfer-public-key:/etc/fire-backend/credentials/report-transfer-public-key.json
 ExecStart=/srv/firedash/current/venv/bin/gunicorn --config deploy/gunicorn/gunicorn.conf.py config.wsgi:application
 Restart=on-failure
 RestartSec=5s

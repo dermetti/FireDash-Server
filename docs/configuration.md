@@ -319,6 +319,7 @@ format/lifecycle; these settings do not enable direct PDF-mail.
 | Setting | Application default | Allowed bound / handling |
 | --- | --- | --- |
 | `REPORT_TRANSFER_KEYRING_PATH` | `$CREDENTIALS_DIRECTORY/report-transfer-keyring` when credentials are available | Explicit development/test override; outside systemd resolves to `/run/credentials/report-transfer-keyring`, with no embedded key fallback |
+| `REPORT_TRANSFER_PUBLIC_KEY_PATH` | `$CREDENTIALS_DIRECTORY/report-transfer-public-key` when credentials are available | Explicit development/test override; outside systemd resolves to `/run/credentials/report-transfer-public-key`, with no fallback to the private keyring |
 | `REPORT_TRANSFER_ACTIVE_KEY` | `1` | Must exist in dedicated keyring; identifier matches `[A-Za-z0-9._-]{1,64}` |
 | `REPORT_TRANSFER_ROOT` | `/var/spool/firedash-reports` | Private spool; cannot overlap publication, media, import staging or accepted-source storage |
 | `REPORT_TRANSFER_MAX_REQUEST_BYTES` | 96 MiB (100663296) | Integer 1 to 128 MiB; whole encoded request plus separate canonical envelope check |
@@ -336,7 +337,7 @@ The installer explicitly persists `REPORT_TRANSFER_ACTIVE_KEY` and canonical
 version and every existing valid key; it does not persist each size/rate/retention
 default as a separate installer choice. Those values come from application
 defaults unless explicitly configured. Standard convergence rejects custom spool
-paths/direct keyring overrides until reconciled; see
+paths and direct credential path overrides until reconciled. See
 [deployment](deployment.md#automatic-report-transfer-infrastructure-phase-36).
 
 The durable root-owned `0600` credential is
@@ -349,8 +350,13 @@ and application-secret encryption. Add new immutable versions for rotation;
 retain historical private keys while any live report requires decryption. Exact
 validated replay needs the stored digest, but exports need the private key.
 
-Missing/malformed credentials advertise only `{"version":1,"enabled":false}`.
-The standard deployment verifier treats disabled/insecure configuration as failure.
+The installer derives `report-transfer-public-key.json` in the same protected
+credential directory. It contains `kid` and `public_key_pem` for the active RSA
+key. Web and manifest workers use the public credential to advertise the same
+configuration. A missing, malformed or wrong-version public credential advertises
+only `{"version":1,"enabled":false}`. Server-side decryption requires the public
+key to match the active private key, and the deployment verifier checks the pair
+and compares the configuration from both running services.
 `FIREDASH_PUBLIC_ORIGIN` must be a valid HTTPS origin for link issuance; mail
 provider/domain verification remains required. Portal sessions require database
 Django sessions; link validity (60 minutes), inactivity (30 minutes), download

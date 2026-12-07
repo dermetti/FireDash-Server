@@ -109,8 +109,17 @@ validate_report_transfer_keyring() {
         "$release/deploy/scripts/report-transfer-credential.py" validate "$credential" "$version"
 }
 
+validate_report_transfer_public_key() {
+    local release=$1 credential=$2 version=$3 public_key=$4
+    [[ ! -L $public_key && -f $public_key ]] \
+        && [[ $(stat -c '%U:%G:%a' "$public_key") == root:root:600 ]] \
+        && PYTHONPATH="$release${PYTHONPATH:+:$PYTHONPATH}" "$release/venv/bin/python" \
+            "$release/deploy/scripts/report-transfer-credential.py" validate-public "$credential" "$version" "$public_key"
+}
+
 ensure_report_transfer_keyring() {
     local release=$1 credential="$SECRET_DIR/report-transfer-keyring.json" version staging
+    local public_key="$SECRET_DIR/report-transfer-public-key.json"
     [[ ! -L $SECRET_DIR && -d $SECRET_DIR ]] \
         && [[ $(stat -c '%U:%G:%a' "$SECRET_DIR") == root:root:700 ]] \
         || die "Report Transfer credentials directory must be a real root:root 0700 directory"
@@ -121,6 +130,8 @@ ensure_report_transfer_keyring() {
             && validate_report_transfer_keyring "$release" "$credential" "$version" \
             || die "invalid Report Transfer keyring or permissions at $credential; restore/repair without replacing any retained key versions"
     else
+        [[ ! -e $public_key && ! -L $public_key ]] \
+            || die "Report Transfer keyring missing with a retained public credential; restore the private keyring"
         report_transfer_initial_enablement_safe \
             || die "Report Transfer keyring missing and safe initial enablement cannot be proved; restore $credential from protected credential backup before retrying"
         staging=$(mktemp "$SECRET_DIR/.report-transfer.XXXXXX") || return 1
@@ -136,7 +147,19 @@ ensure_report_transfer_keyring() {
         validate_report_transfer_keyring "$release" "$credential" "$version" \
             || die "installed Report Transfer keyring is invalid; restore credential"
     fi
-    write_string_atomic '1' "$FIREDASH_ETC/report-transfer-initialized" 0600 root:root
+    write_string_atomic '1' "$FIREDASH_ETC/report-transfer-initialized" 0600 root:root || return 1
+    if [[ ! -e $public_key && ! -L $public_key ]]; then
+        staging=$(mktemp "$SECRET_DIR/.report-transfer-public.XXXXXX") || return 1
+        if ! PYTHONPATH="$release${PYTHONPATH:+:$PYTHONPATH}" "$release/venv/bin/python" \
+            "$release/deploy/scripts/report-transfer-credential.py" derive-public "$credential" "$version" "$staging" \
+            || ! install_file_atomic "$staging" "$public_key" 0600 root:root; then
+            rm -f "$staging"
+            die "could not publish the Report Transfer public credential"
+        fi
+        rm -f "$staging"
+    fi
+    validate_report_transfer_public_key "$release" "$credential" "$version" "$public_key" >/dev/null \
+        || die "invalid or mismatched Report Transfer public credential; restore the matching protected credential"
 }
 
 # The following three helpers intentionally use the same Python implementation
@@ -389,19 +412,28 @@ validate_premaintenance_secrets() {
     version=$(report_transfer_active_key)
     validate_report_transfer_keyring "$release" "$SECRET_DIR/report-transfer-keyring.json" "$version" >/dev/null 2>&1 \
         || die "Report Transfer keyring: restore or repair protected credential before retrying"
+    local public_key="$SECRET_DIR/report-transfer-public-key.json"
+    if [[ -e $public_key || -L $public_key ]]; then
+        validate_report_transfer_public_key "$release" "$SECRET_DIR/report-transfer-keyring.json" \
+            "$version" "$public_key" >/dev/null 2>&1 \
+            || die "Report Transfer public credential: restore the matching protected credential before retrying"
+    fi
 }
 
 # Main entry. Requires FIREDASH_STATE, FIREDASH_RELEASE, FIREDASH_HOST from the caller.
 secrets_ensure() {
     local state=${FIREDASH_STATE:-PRISTINE} release=${FIREDASH_RELEASE:?} host=${FIREDASH_HOST:?} proxy_url
     if [[ -f $ENV_FILE ]]; then
-        local configured_root configured_path
+        local configured_root configured_path configured_public_path
         configured_root=$(env_value "$ENV_FILE" REPORT_TRANSFER_ROOT)
         configured_path=$(env_value "$ENV_FILE" REPORT_TRANSFER_KEYRING_PATH)
+        configured_public_path=$(env_value "$ENV_FILE" REPORT_TRANSFER_PUBLIC_KEY_PATH)
         [[ -z $configured_root || $configured_root == /var/spool/firedash-reports ]] \
             || die "custom REPORT_TRANSFER_ROOT requires explicit spool migration review; installer will not move or abandon ciphertext"
         [[ -z $configured_path ]] \
             || die "remove direct REPORT_TRANSFER_KEYRING_PATH override only after restoring the canonical credential; installer requires systemd LoadCredential"
+        [[ -z $configured_public_path ]] \
+            || die "remove direct REPORT_TRANSFER_PUBLIC_KEY_PATH override; installer requires systemd LoadCredential"
     fi
     proxy_url=$(effective_outbound_mail_https_proxy)
     validate_outbound_mail_https_proxy "$release" "$proxy_url" \

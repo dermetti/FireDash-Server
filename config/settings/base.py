@@ -329,6 +329,9 @@ APPLICATION_SECRET_KEK_VERSION = get_env("APPLICATION_SECRET_KEK_VERSION", defau
 REPORT_TRANSFER_KEYRING_PATH = credential_path(
     override_name="REPORT_TRANSFER_KEYRING_PATH", credential_name="report-transfer-keyring"
 )
+REPORT_TRANSFER_PUBLIC_KEY_PATH = credential_path(
+    override_name="REPORT_TRANSFER_PUBLIC_KEY_PATH", credential_name="report-transfer-public-key"
+)
 REPORT_TRANSFER_ACTIVE_KEY = get_env("REPORT_TRANSFER_ACTIVE_KEY", default="1")
 REPORT_TRANSFER_ROOT = Path(get_env("REPORT_TRANSFER_ROOT", default="/var/spool/firedash-reports"))
 REPORT_TRANSFER_SPOOL_MAX_BYTES = get_typed_env(

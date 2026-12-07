@@ -50,6 +50,7 @@ class CredentialMetadataTests(unittest.TestCase):
         self.nodes = (
             self.credentials,
             self.credentials / "publication-signing-key",
+            self.credentials / "report-transfer-public-key.json",
             self.staging,
             self.version,
             self.version / "private",

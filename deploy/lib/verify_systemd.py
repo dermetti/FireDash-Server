@@ -94,6 +94,7 @@ def verify():
         "fire-backend.service": "fire_backend",
         "fire-publication-build.service": "fire_publication",
         "fire-publication-delivery.service": "fire_publication",
+        "fire-publication-worker.service": "fire_publication",
         "fire-publication-maintenance.service": "fire_publication",
         "fire-import-staging-maintenance.service": "fire_backend",
         worker: "fire_pdf_sanitizer",
@@ -103,10 +104,13 @@ def verify():
         "publication-signing-public-key-ring",
         "/etc/fire-backend/credentials/publication-signing-public-key-ring.json",
     )
-    private = [
+    report_public = (
+        "report-transfer-public-key",
+        "/etc/fire-backend/credentials/report-transfer-public-key.json",
+    )
+    publication_private = [
         ("publication-kek", "/etc/fire-backend/credentials/publication-kek"),
         ("publication-signing-key", "/etc/fire-backend/credentials/publication-signing-key"),
-        public,
     ]
     for unit, identity in identities.items():
         expect(unit, "LoadState", "loaded")
@@ -118,6 +122,7 @@ def verify():
         if unit == "fire-backend.service":
             expected = [
                 public,
+                report_public,
                 (
                     "application-secret-kek-ring",
                     "/etc/fire-backend/credentials/application-secret-kek-ring.json",
@@ -127,8 +132,12 @@ def verify():
                     "/etc/fire-backend/credentials/report-transfer-keyring.json",
                 ),
             ]
-        elif unit in ("fire-publication-build.service", "fire-publication-delivery.service"):
-            expected = private
+        elif unit == "fire-publication-build.service":
+            expected = [*publication_private, public]
+        elif unit == "fire-publication-delivery.service":
+            expected = [*publication_private, public, report_public]
+        elif unit == "fire-publication-worker.service":
+            expected = [*publication_private, report_public]
         credentials(unit, expected, no_environment=unit in (worker, broker))
     for unit in (worker, broker):
         expect(unit, "PrivateNetwork", "yes")

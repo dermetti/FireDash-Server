@@ -17,7 +17,16 @@ mkdir -p "$FIREDASH_ETC/credentials" "$RELEASE/venv/bin" "$RELEASE/deploy/script
 cp "$ROOT/deploy/scripts/report-transfer-credential.py" "$RELEASE/deploy/scripts/"
 cat > "$RELEASE/venv/bin/python" <<'EOF'
 #!/usr/bin/env bash
-if [[ ${2:-} == probe ]]; then [[ -z $FAIL_PROBE ]]; exit; fi
+if [[ ${2:-} == probe ]]; then
+    [[ -z $FAIL_PROBE ]] || exit 1
+    [[ $3:$7 == 123:web || $3:$7 == 456:delivery ]] || exit 1
+    if [[ $BAD == differing-runtime && $7 == delivery ]]; then
+        printf '%064d\n' 2
+    else
+        printf '%064d\n' 1
+    fi
+    exit
+fi
 exec "$FIREDASH_TEST_PYTHON" "$@"
 EOF
 chmod +x "$RELEASE/venv/bin/python"
@@ -68,6 +77,7 @@ expect_failure() {
     if ("$@") > "$TMP/error" 2>&1; then echo "FAIL: accepted $*" >&2; exit 1; fi
 }
 credential="$SECRET_DIR/report-transfer-keyring.json"
+public_key="$SECRET_DIR/report-transfer-public-key.json"
 ensure_report_spool
 [[ $(report_transfer_active_key) == 1 ]]
 printf 'REPORT_TRANSFER_ACTIVE_KEY=release-2\n' > "$ENV_FILE"
@@ -90,8 +100,18 @@ doc["keys"]["1"] = doc["keys"]["release-2"]
 p.write_text(json.dumps(doc))
 PY
 cp "$credential" "$TMP/multi"
+# An established installation has private keys and the initialization marker,
+# but an older release has never published the derived credential.
+cp "$public_key" "$TMP/original-public"
+rm "$public_key"
 ensure_report_transfer_keyring "$RELEASE"
 cmp "$credential" "$TMP/multi"
+cmp "$public_key" "$TMP/original-public"
+validate_report_transfer_public_key "$RELEASE" "$credential" release-2 "$public_key" > /dev/null
+printf '{}' > "$public_key"
+expect_failure ensure_report_transfer_keyring "$RELEASE"
+cmp "$credential" "$TMP/multi"
+cp "$TMP/original-public" "$public_key"
 
 for bad in json pem weak wrong-type duplicate missing-active; do
     "$RELEASE/venv/bin/python" - "$credential" "$bad" <<'PY'
@@ -123,6 +143,8 @@ BAD=""
 rm "$credential"
 expect_failure ensure_report_transfer_keyring "$RELEASE" # initialized marker
 rm "$FIREDASH_ETC/report-transfer-initialized"
+expect_failure ensure_report_transfer_keyring "$RELEASE" # retained public credential
+rm "$public_key"
 for DB in records unknown; do expect_failure ensure_report_transfer_keyring "$RELEASE"; done
 DB=absent
 printf ciphertext > "$REPORT_SPOOL/payload.jwe"
@@ -206,12 +228,16 @@ from pathlib import Path
 root = Path(sys.argv[1])
 inspect = runpy.run_path(sys.argv[2])["inspect_unit"]
 web = (root / "deploy/systemd/fire-backend.service").read_text()
+delivery = (root / "deploy/systemd/fire-publication-delivery.service").read_text()
+legacy = (root / "deploy/systemd/fire-publication-worker.service").read_text()
 expiry = (root / "deploy/systemd/fire-report-expiry.service").read_text()
 timer = (root / "deploy/systemd/fire-report-expiry.timer").read_text()
 canonical = "report-transfer-keyring:/etc/fire-backend/credentials/report-transfer-keyring.json"
-for mode, unit in (("web", web), ("expiry", expiry), ("timer", timer)):
+public = "report-transfer-public-key:/etc/fire-backend/credentials/report-transfer-public-key.json"
+for mode, unit in (("web", web), ("delivery", delivery), ("delivery", legacy),
+                   ("expiry", expiry), ("timer", timer)):
     inspect(mode, unit)
-inspect("web", web + '\n[Service]\nLoadCredential=\nLoadCredential="' + canonical + '"\n')
+inspect("web", web + '\n[Service]\nLoadCredential=\nLoadCredential="' + canonical + '"\nLoadCredential=' + public + '\n')
 inspect("web", web + "\n[Service]\nReadWritePaths=\nReadWritePaths=/var/lib/fire-backend " + chr(92) + "\n /var/spool/firedash-reports\n")
 inspect("expiry", expiry.replace("manage.py expire_report_submissions", '"manage.py" "expire_report_submissions"'))
 inspect("timer", timer.replace("5min", "300s") + "\n[Timer]\nPersistent=yes\n")
@@ -221,6 +247,10 @@ invalid = [
     ("web", web + "\n[Service]\nLoadCredential=" + canonical + "\n"),
     ("web", web + "\n[Service]\nLoadCredential=report-transfer-keyring:/wrong\n"),
     ("web", web + "\n[Service]\nLoadCredentialEncrypted=report-transfer-keyring:/wrong\n"),
+    ("delivery", delivery.replace("LoadCredential=" + public, "")),
+    ("delivery", delivery.replace(public, "report-transfer-public-key:/wrong")),
+    ("delivery", delivery + "\n[Service]\nLoadCredential=" + canonical),
+    ("delivery", delivery + "\n[Service]\nReadWritePaths=/var/spool/firedash-reports\n"),
     ("worker", "[Service]\nLoadCredential=" + canonical),
     ("worker", "[Service]\nImportCredential=report-*"),
     ("worker", "[Service]\nSetCredential=report-transfer-keyring:private-test-value"),
@@ -250,6 +280,7 @@ systemctl_model() {
             [[ -f $source ]] || return 1
             case "$BAD:$unit" in
                 LoadCredential:fire-backend.service) sed '/^LoadCredential=report-transfer-keyring:/d' "$source" ;;
+                missing-public-unit:fire-publication-delivery.service) sed '/^LoadCredential=report-transfer-public-key:/d' "$source" ;;
                 ReadWritePaths:fire-backend.service) sed '/^ReadWritePaths=/d' "$source" ;;
                 *) cat "$source" ;;
             esac
@@ -280,7 +311,7 @@ systemctl_model() {
                 LoadCredentialEncrypted) [[ $BAD != encrypted-conflict ]] || echo report-transfer-keyring ;;
                 ReadWritePaths) [[ $unit == fire-backend.service ]] && echo '/var/lib/fire-backend /var/spool/firedash-reports' || echo /var/spool/firedash-reports ;;
                 LoadState) echo loaded ;;
-                User|Group) echo fire_backend ;;
+                User|Group) [[ $unit == fire-publication-delivery.service ]] && echo fire_publication || echo fire_backend ;;
                 WorkingDirectory) echo /srv/firedash/current ;;
                 ProtectSystem) echo strict ;;
                 NoNewPrivileges|Persistent) echo yes ;;
@@ -289,7 +320,13 @@ systemctl_model() {
                 EnvironmentFiles) echo '/etc/fire-backend/fire-backend.env (ignore_errors=no)' ;;
                 TimersMonotonic) echo '{ OnBootUSec=5min ; } { OnUnitActiveUSec=5min ; }' ;;
                 Unit) echo fire-report-expiry.service ;;
-                MainPID) echo 123 ;;
+                MainPID)
+                    if [[ $unit == fire-publication-delivery.service ]]; then
+                        [[ $BAD == delivery-stopped ]] && echo 0 || echo 456
+                    else
+                        echo 123
+                    fi
+                    ;;
                 *) return 1 ;;
             esac ;;
         *) return 1 ;;
@@ -323,7 +360,7 @@ for REPRESENTATION in plain opaque empty prefixed; do
     [[ $FAIL == 0 ]] || { echo "FAIL: rejected supported $REPRESENTATION properties"; exit 1; }
 done
 REPRESENTATION=plain
-for BAD in LoadCredential encrypted-conflict wrong-credential credential-reset cat-missing pending-reload worker-import ReadWritePaths LoadState disabled inactive User Group WorkingDirectory ProtectSystem NoNewPrivileges ExecStart Environment EnvironmentFiles TimersMonotonic Unit Persistent MainPID permissions access public-access worker-leak; do
+for BAD in LoadCredential missing-public-unit differing-runtime delivery-stopped encrypted-conflict wrong-credential credential-reset cat-missing pending-reload worker-import ReadWritePaths LoadState disabled inactive User Group WorkingDirectory ProtectSystem NoNewPrivileges ExecStart Environment EnvironmentFiles TimersMonotonic Unit Persistent MainPID permissions access public-access worker-leak; do
     FAIL=0
     verify_report_transfer
     [[ $FAIL -gt 0 ]] || { echo "FAIL: verifier ignored $BAD"; exit 1; }
@@ -339,6 +376,16 @@ FAIL=0
 verify_report_transfer
 [[ $FAIL -gt 0 ]]
 mv "$TMP/verify-key" "$credential"
+mv "$public_key" "$TMP/verify-public"
+FAIL=0
+verify_report_transfer
+[[ $FAIL -gt 0 ]]
+# This is a valid RSA public credential of the same version for a different key.
+cp "$TMP/original-public" "$public_key"
+FAIL=0
+verify_report_transfer
+[[ $FAIL -gt 0 ]]
+mv "$TMP/verify-public" "$public_key"
 mv "$REPORT_SPOOL" "$TMP/verify-spool"
 FAIL=0
 verify_report_transfer

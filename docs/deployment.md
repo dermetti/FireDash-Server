@@ -488,6 +488,13 @@ because its dedicated infrastructure was absentâ€”is now a deployment failu
 - Gunicorn receives the keyring only through systemd `LoadCredential` and
   `CREDENTIALS_DIRECTORY`. It retains `/var/lib/fire-backend` write access and adds
   `/var/spool/firedash-reports`; publication private keys remain excluded.
+- The installer atomically derives the root-owned `0600`
+  `/etc/fire-backend/credentials/report-transfer-public-key.json` from the validated
+  active key, including on an ordinary update of an existing installation. Web
+  and publication services that sign manifests receive this public credential
+  through systemd. The private keyring and spool stay inaccessible to publication
+  workers. Existing public credentials must match the configured private key and
+  version before activation.
 - `/var/spool/firedash-reports` is `fire_backend:fire_backend 0700`. Bootstrap
   validates an existing directory before tmpfiles can converge it. Symlinks,
   unexpected types, noncanonical parent paths, wrong ownership or permissions
@@ -514,22 +521,24 @@ be safely rerun; an installed valid keyring is always reused.
 The exact old documented web drop-in is removed when installing canonical units.
 Mixed/conflicting report overrides are preserved and stop the installer with the
 filename for review; unrelated administrator overrides are retained. Custom
-`REPORT_TRANSFER_ROOT` or direct `REPORT_TRANSFER_KEYRING_PATH` environment values
-also require explicit migration review rather than silently abandoning data.
+`REPORT_TRANSFER_ROOT` or direct Report Transfer credential path overrides
+require review before installing the canonical configuration.
 
 The verifier checks effective systemd properties, private storage/access, timer
 installation/enablement/schedule, credential separation, HTTPS origin and Nginx
-bearer-route logging suppression. It also enters the running Gunicorn master's
-mount namespace, drops to `fire_backend`, and validates the actual process
-environment, credential and enabled version-1 RSA-OAEP-256/A256GCM/JPEG configuration.
+bearer-route logging suppression. It enters the running Gunicorn and publication
+delivery mount namespaces under their respective service identities. It checks
+that both advertise the same version-1 RSA-OAEP-256/A256GCM configuration, that
+the public key matches the active private key, that JPEG is available to web,
+and that delivery has no access to the private keyring or spool.
 It does not use a tablet token, create a report or send mail. Failure to inspect
 the namespace (including missing Linux capabilities) is a verification failure,
 not permission to fall back to an insecure credential path.
 
 ### Backup and restore boundary
 
-The existing protected credential backup includes the dedicated keyring because
-it backs up `/etc/fire-backend/credentials`. Back up that durable secret and test
+The existing protected backup covers the keyring and derived public credential
+through `/etc/fire-backend/credentials`. Back up the durable keyring and test
 its restoration together with the matching database. Never replace a lost keyring
 with freshly generated keys to make a retained report readable.
 
@@ -548,7 +557,9 @@ On the host, these commands disclose metadata rather than private key contents:
 
 ```bash
 sudo stat -c '%U:%G:%a %n' /etc/fire-backend/credentials/report-transfer-keyring.json /var/spool/firedash-reports
+sudo stat -c '%U:%G:%a %n' /etc/fire-backend/credentials/report-transfer-public-key.json
 sudo systemctl show fire-backend.service -p User -p Group -p LoadCredential -p ReadWritePaths -p MainPID
+sudo systemctl show fire-publication-delivery.service -p User -p Group -p LoadCredential -p ReadWritePaths -p MainPID
 sudo systemctl show fire-report-expiry.service -p User -p Group -p ExecStart -p EnvironmentFiles -p ReadWritePaths -p LoadCredential
 sudo systemctl show fire-report-expiry.timer -p Unit -p TimersMonotonic -p Persistent -p ActiveState -p UnitFileState
 sudo systemctl list-timers fire-report-expiry.timer --all

@@ -33,7 +33,7 @@ from apps.outbound_mail.models import DepartmentRecipientPolicy
 from apps.publications.manifests import canonical_manifest_payload
 from apps.publications.worker_grants import process_next_signed_manifest
 from apps.report_transfer import storage
-from apps.report_transfer.contract import canonical, configuration
+from apps.report_transfer.contract import canonical, configuration, public_key_pem
 from apps.report_transfer.models import ReportSubmission
 from apps.report_transfer.services import cleanup
 from apps.report_transfer.tests.fixtures import request_context  # noqa: F401
@@ -49,6 +49,13 @@ def b64(raw):
 @pytest.fixture(scope="session")
 def report_key():
     return rsa.generate_private_key(public_exponent=65537, key_size=3072)
+
+
+def write_public_credential(path, version, key):
+    path.write_text(
+        json.dumps({"kid": version, "public_key_pem": public_key_pem(key.public_key())}),
+        encoding="ascii",
+    )
 
 
 @pytest.fixture
@@ -72,6 +79,8 @@ def context(request_context, tmp_path, settings, report_key):  # noqa: F811
     keyring.write_text(json.dumps({"keys": {"test-1": pem}}))
     settings.REPORT_TRANSFER_KEYRING_PATH = keyring
     settings.REPORT_TRANSFER_ACTIVE_KEY = "test-1"
+    settings.REPORT_TRANSFER_PUBLIC_KEY_PATH = tmp_path / "public-key.json"
+    write_public_credential(settings.REPORT_TRANSFER_PUBLIC_KEY_PATH, "test-1", report_key)
     settings.REPORT_TRANSFER_ROOT = tmp_path / "spool"
     client = Client(HTTP_AUTHORIZATION=f"Bearer {credential}")
     header = {
@@ -151,7 +160,9 @@ def encrypt(report_key, header, payload):
     protected = b64(json.dumps(header, separators=(",", ":")).encode())
     cek, iv = os.urandom(32), os.urandom(12)
     ciphertext = AESGCM(cek).encrypt(iv, json.dumps(payload).encode(), protected.encode("ascii"))
-    wrapped = report_key.public_key().encrypt(
+    if isinstance(report_key, rsa.RSAPrivateKey):
+        report_key = report_key.public_key()
+    wrapped = report_key.encrypt(
         cek, padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
     )
     return {
@@ -543,7 +554,7 @@ def test_cleanup_retry_orphans_and_expired_replay(context, report_key, monkeypat
     assert post(client, envelope).json()["state"] == "EXPIRED"
 
 
-def test_configuration_key_rotation_and_unavailability(context, report_key, settings, tmp_path):
+def test_configuration_and_encryption_with_advertised_key(context, report_key, settings, tmp_path):
     _, _, client, header = context
     response = client.get("/api/v1/tablet/configuration")
     config = response.json()["report_transfer"]
@@ -555,9 +566,31 @@ def test_configuration_key_rotation_and_unavailability(context, report_key, sett
         .public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
         .decode()
     )
+    advertised_key = serialization.load_pem_public_key(config["public_key_pem"].encode("ascii"))
+    assert post(client, encrypt(advertised_key, header, package(header))).status_code == 201
+    header["submission_id"], header["report_id"] = str(uuid4()), str(uuid4())
     settings.REPORT_TRANSFER_KEYRING_PATH = tmp_path / "missing"
-    assert configuration() == {"version": 1, "enabled": False}
+    assert configuration() == config
     assert post(client, encrypt(report_key, header, package(header))).status_code == 503
+
+
+@pytest.mark.parametrize("fault", ["missing", "malformed", "wrong-version", "wrong-key"])
+def test_invalid_public_credential_fails_closed(context, report_key, settings, fault):
+    _, _, client, header = context
+    public_path = settings.REPORT_TRANSFER_PUBLIC_KEY_PATH
+    if fault == "missing":
+        public_path.unlink()
+    elif fault == "malformed":
+        public_path.write_text("{", encoding="ascii")
+    elif fault == "wrong-version":
+        write_public_credential(public_path, "wrong-version", report_key)
+    else:
+        other_key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+        write_public_credential(public_path, "test-1", other_key)
+    if fault != "wrong-key":
+        assert configuration() == {"version": 1, "enabled": False}
+    assert post(client, encrypt(report_key, header, package(header))).status_code == 503
+    assert not ReportSubmission.objects.exists()
 
 
 def test_key_rotation_updates_signed_configuration_and_retires_old_key(
@@ -590,6 +623,7 @@ def test_key_rotation_updates_signed_configuration_and_retires_old_key(
     ).decode()
     settings.REPORT_TRANSFER_KEYRING_PATH.write_text(json.dumps(ring))
     settings.REPORT_TRANSFER_ACTIVE_KEY = "test-2"
+    write_public_credential(settings.REPORT_TRANSFER_PUBLIC_KEY_PATH, "test-2", second_key)
     settings.REPORT_TRANSFER_MAX_JSON_BYTES = 12345
     after = manifest()
     assert before["ETag"] != after["ETag"]
