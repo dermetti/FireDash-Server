@@ -137,10 +137,12 @@ def active_public_key_pem() -> str:
             isinstance(kid, str)
             and bool(re.fullmatch(r"[A-Za-z0-9._-]{1,64}", kid))
             and kid == settings.REPORT_TRANSFER_ACTIVE_KEY
-            and isinstance(pem, str)
         )
+        if not isinstance(pem, str):
+            raise TransferError()
         key = serialization.load_pem_public_key(pem.encode("ascii"))
-        require(isinstance(key, rsa.RSAPublicKey) and key.key_size >= 3072)
+        if not isinstance(key, rsa.RSAPublicKey) or key.key_size < 3072:
+            raise TransferError()
         # Require canonical SPKI, including the absence of any trailing PEM material.
         require(pem == public_key_pem(key))
         return pem
