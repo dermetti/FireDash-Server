@@ -10,6 +10,8 @@ import shutil
 import zipfile
 
 import pytest
+from django.urls import reverse
+from pytest_django.asserts import assertContains, assertNotContains, assertRedirects
 
 from apps.accounts.models import User
 from apps.authorization.models import DepartmentMembership
@@ -108,7 +110,7 @@ def _fire_preview(actor, department, manifest, files):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_mixed_package_partial_acceptance(partial_fixture):
+def test_mixed_package_partial_acceptance(client, partial_fixture):
     actor, department, validation_rules, _ = partial_fixture
     validation_rules[b"ENCRYPTED"] = PdfValidationError(
         "Encrypted PDFs are not accepted.", code="encrypted_pdf"
@@ -137,10 +139,38 @@ def test_mixed_package_partial_acceptance(partial_fixture):
     codes = sorted(f["code"] for f in batch.validation_summary["document_failures"])
     assert codes == ["encrypted_pdf", "malformed_pdf"]
 
-    apply_preview(actor=actor, batch_id=batch.id)
+    client.force_login(actor)
+    preview_url = reverse("ingestion-preview", args=(department.id, batch.id))
+    imports_url = reverse("ingestion-import-fire-plans", args=(department.id,))
+    preview = client.get(preview_url)
+    assertContains(preview, "Accepted new documents")
+    assertContains(preview, "Rejected PDF documents")
+    for text in ("b.pdf", "Encrypted PDFs are not accepted.", "c.pdf", "PDF is malformed"):
+        assertContains(preview, text)
+    assertNotContains(preview, "encrypted_pdf")
+    assertNotContains(preview, "sanitized_staging_key")
+
+    assertRedirects(client.post(preview_url), imports_url)
+    history = client.get(imports_url)
+    assertContains(history, preview_url)
+    assertContains(history, "2 rejected documents")
+    applied = client.get(preview_url)
+    assertContains(applied, "Applied")
+    assertContains(applied, "Accepted")
+    for text in ("b.pdf", "Encrypted PDFs are not accepted.", "c.pdf", "PDF is malformed"):
+        assertContains(applied, text)
+    assertNotContains(applied, "Cancel review")
     assert FirePlan.objects.filter(department=department).count() == 1
     assert FirePlan.objects.get(department=department).external_identifier == "A"
     assert not FirePlan.objects.filter(external_identifier__in=("B", "C")).exists()
+
+    outsider = User.objects.create_user("other@example.test", "Other", "safe-password")
+    other = Department.objects.create(name="Other", short_code="OTH", created_by=outsider)
+    DepartmentMembership.objects.create(user=outsider, department=other, created_by=outsider)
+    client.force_login(outsider)
+    assertNotContains(client.get(preview_url), "Encrypted PDFs", status_code=403)
+    other_preview_url = reverse("ingestion-preview", args=(other.id, batch.id))
+    assertNotContains(client.get(other_preview_url), "Encrypted PDFs", status_code=404)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -204,7 +234,7 @@ def test_sanitizer_content_rejection_is_skipped(partial_fixture, caplog):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_sanitizer_infrastructure_failure_is_fatal(partial_fixture):
+def test_sanitizer_infrastructure_failure_is_fatal(client, partial_fixture):
     actor, department, _, sanitizer_rules = partial_fixture
     sanitizer_rules[b"TRIGGER"] = PdfSanitizerError("PDF sanitizer broker socket is unavailable.")
     manifest = fire_manifest("A,a.pdf,Plan A,Main 1,,,,,upsert\nB,b.pdf,Plan B,Main 2,,,,,upsert\n")
@@ -213,6 +243,11 @@ def test_sanitizer_infrastructure_failure_is_fatal(partial_fixture):
     batch = _fire_preview(actor, department, manifest, files)
     assert batch.status == ImportBatch.Status.INVALID
     assert not FirePlan.objects.filter(department=department).exists()
+    client.force_login(actor)
+    response = client.get(reverse("ingestion-preview", args=(department.id, batch.id)))
+    assertContains(response, "PDF package was rejected by the PDF safety pipeline.")
+    assertNotContains(response, "broker socket")
+    assertNotContains(response, "Rejected PDF documents")
 
 
 @pytest.mark.django_db(transaction=True)
@@ -254,7 +289,7 @@ def test_valid_deactivate_plus_failed_upsert(partial_fixture):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_identical_rerun_convergence_and_deterministic_failures(partial_fixture):
+def test_identical_rerun_convergence_and_deterministic_failures(client, partial_fixture):
     actor, department, validation_rules, _ = partial_fixture
     validation_rules[b"ENCRYPTED"] = PdfValidationError(
         "Encrypted PDFs are not accepted.", code="encrypted_pdf"
@@ -271,7 +306,17 @@ def test_identical_rerun_convergence_and_deterministic_failures(partial_fixture)
     assert second.unchanged_count == 1
     assert second.validation_summary["document_failures"] == first_failures
 
+    client.force_login(actor)
+    preview_url = reverse("ingestion-preview", args=(department.id, second.id))
+    preview = client.get(preview_url)
+    assertContains(preview, "<strong>Accepted new documents</strong> 0")
+    assertContains(preview, "<strong>Rejected</strong> 1")
+    assertContains(preview, "<strong>Unchanged</strong> 1")
     apply_preview(actor=actor, batch_id=second.id)
+    applied = client.get(preview_url)
+    assertContains(applied, "<strong>Accepted</strong> 0")
+    assertContains(applied, "<strong>Rejected</strong> 1")
+    assertContains(applied, "<strong>Unchanged</strong> 1")
     assert FirePlan.objects.filter(department=department).count() == 1
     scope = DatasetScopeState.objects.get(
         department=department, dataset_type_code="department_fire_plans"
@@ -280,7 +325,7 @@ def test_identical_rerun_convergence_and_deterministic_failures(partial_fixture)
 
 
 @pytest.mark.django_db(transaction=True)
-def test_unicode_rejected_filename_is_recorded(partial_fixture):
+def test_unicode_rejected_filename_is_recorded(client, partial_fixture):
     actor, department, validation_rules, _ = partial_fixture
     validation_rules[b"ENCRYPTED"] = PdfValidationError(
         "Encrypted PDFs are not accepted.", code="encrypted_pdf"
@@ -291,9 +336,11 @@ def test_unicode_rejected_filename_is_recorded(partial_fixture):
     batch = _fire_preview(actor, department, manifest, files)
     assert batch.status == ImportBatch.Status.INVALID
     assert batch.validation_errors
-    # The rejected filename survives in the validation errors path only as INVALID;
-    # the deterministic failure list is used for mixed previews. Here the whole
-    # package is invalid (single doc), so assert the record is not created.
+    client.force_login(actor)
+    response = client.get(reverse("ingestion-preview", args=(department.id, batch.id)))
+    assertContains(response, "<li>No documents in this package were accepted.</li>", html=True)
+    assertContains(response, "FEUPL R\u00fcbenkamp 220.pdf")
+    assertContains(response, "Encrypted PDFs are not accepted.")
     assert not FirePlan.objects.filter(department=department).exists()
 
 

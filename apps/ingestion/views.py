@@ -414,7 +414,7 @@ def imports(request: HttpRequest, department_id) -> HttpResponse:
             "mode": ImportBatch.Mode.UPSERT,
             "help": (
                 "CSV rows are staged for sequential duplicate reconciliation. Scope accepts "
-                "department, Station Short Code, or full Station name."
+                "'department' or the Short Code or full name of an active Station."
             ),
             "template": "ingestion/phonebook_import.html",
         },
@@ -488,6 +488,7 @@ def preview(request: HttpRequest, department_id, batch_id) -> HttpResponse:
             applied = apply_preview(actor=request.user, batch_id=batch.id)
         except ImportError as error:
             messages.error(request, str(error))
+            batch.refresh_from_db()
         else:
             rejected = len(applied.validation_summary.get("document_failures", []))
             if rejected:
@@ -499,20 +500,32 @@ def preview(request: HttpRequest, department_id, batch_id) -> HttpResponse:
             else:
                 messages.success(request, "Import applied; publication is scheduled separately.")
             return redirect(_imports_url(department=department, domain=batch.domain))
-    review = (
-        phonebook_review_context(batch)
-        if batch.domain == ImportBatch.Domain.PHONEBOOK
-        else _review_context(request, batch)
-    )
-    context: dict[str, Any] = {"department": department, "batch": batch, "review": review}
-    if review is not None:
-        context.update(_review_region_context(batch, review=review))
+    context: dict[str, Any] = {"batch": batch}
+    if batch.status == ImportBatch.Status.PREVIEW_READY:
+        review = (
+            phonebook_review_context(batch)
+            if batch.domain == ImportBatch.Domain.PHONEBOOK
+            else _review_context(request, batch)
+        )
+        if review is not None:
+            context.update(_review_region_context(batch, review=review))
+    return _render_preview_page(request, department, **context)
+
+
+def _render_preview_page(
+    request: HttpRequest, department: Department, *, batch: ImportBatch, **context
+) -> HttpResponse:
     return render(
         request,
         "ingestion/phonebook_preview.html"
         if batch.domain == ImportBatch.Domain.PHONEBOOK
         else "ingestion/preview.html",
-        context,
+        {
+            "department": department,
+            "batch": batch,
+            "import_url": _imports_url(department=department, domain=batch.domain),
+            **context,
+        },
     )
 
 
@@ -660,11 +673,7 @@ def _review_decide(request, department_id, batch_id, key, decision) -> HttpRespo
                         "ingestion/partials/_review_region.html",
                         {"department": department, **context},
                     )
-                return render(
-                    request,
-                    "ingestion/preview.html",
-                    {"department": department, **context},
-                )
+                return _render_preview_page(request, department, **context)
         with transaction.atomic():
             if coordinate_form is not None:
                 batch = set_review_coordinates(
@@ -736,7 +745,7 @@ def review_station_resolution(request: HttpRequest, department_id, batch_id, key
                 "ingestion/partials/_review_region.html",
                 {"department": department, **context},
             )
-        return render(request, "ingestion/preview.html", {"department": department, **context})
+        return _render_preview_page(request, department, **context)
     try:
         set_station_vehicle_resolution(
             actor=request.user,
@@ -778,7 +787,7 @@ def review_personnel_home_station_resolution(
                 "ingestion/partials/_review_region.html",
                 {"department": department, **context},
             )
-        return render(request, "ingestion/preview.html", {"department": department, **context})
+        return _render_preview_page(request, department, **context)
     try:
         set_personnel_home_station_resolution(
             actor=request.user,
@@ -816,7 +825,7 @@ def review_coordinates(
                 "ingestion/partials/_review_region.html",
                 {"department": department, **context},
             )
-        return render(request, "ingestion/preview.html", {"department": department, **context})
+        return _render_preview_page(request, department, **context)
     try:
         set_review_coordinates(
             actor=request.user,

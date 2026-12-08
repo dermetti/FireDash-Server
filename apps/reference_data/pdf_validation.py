@@ -3,7 +3,13 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 import hashlib
+from collections.abc import Iterator, Set
+from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pikepdf
 
 
 class PdfValidationError(ValueError):
@@ -53,6 +59,22 @@ def validate_pdf(
         max_input_bytes = settings.MAX_PDF_INPUT_BYTES
         max_output_bytes = settings.MAX_PDF_OUTPUT_BYTES
         max_pages = settings.MAX_PDF_PAGES
+    _validate_pdf_file(
+        path,
+        original_filename=original_filename,
+        max_input_bytes=max_input_bytes,
+        max_output_bytes=max_output_bytes,
+    )
+    return _inspect_pdf(path, strict=strict, max_pages=max_pages)
+
+
+def _validate_pdf_file(
+    path: Path,
+    *,
+    original_filename: str | None,
+    max_input_bytes: int,
+    max_output_bytes: int,
+) -> None:
     if original_filename is not None and not original_filename.casefold().endswith(".pdf"):
         raise PdfValidationError("Only PDF uploads are accepted.", code="unsupported_extension")
     if path.stat().st_size > max_input_bytes and original_filename is not None:
@@ -70,7 +92,6 @@ def validate_pdf(
             "Upload does not have a PDF signature.", code="invalid_pdf_signature"
         )
     _validate_mime(path)
-    return _inspect_pdf(path, strict=strict, max_pages=max_pages)
 
 
 def _validate_mime(path: Path) -> None:
@@ -107,7 +128,10 @@ def _has_syntax_problems(document: object) -> bool:
     return bool(problems)
 
 
-def _inspect_pdf(path: Path, *, strict: bool = False, max_pages: int) -> tuple[int, int, str]:
+@contextmanager
+def _validated_document(
+    path: Path, *, strict: bool, max_pages: int
+) -> Iterator[tuple["pikepdf.Pdf", int]]:
     import pikepdf
 
     try:
@@ -121,11 +145,7 @@ def _inspect_pdf(path: Path, *, strict: bool = False, max_pages: int) -> tuple[i
                 )
             if page_count > max_pages:
                 raise PdfValidationError("PDF page limit exceeded.", code="page_limit_exceeded")
-            if _contains_prohibited_content(document.Root):
-                raise PdfValidationError(
-                    "PDF contains prohibited active or external content.",
-                    code="prohibited_pdf_content",
-                )
+            yield document, page_count
     except pikepdf.PasswordError:
         raise PdfValidationError("Encrypted PDFs are not accepted.", code="encrypted_pdf") from None
     except PdfValidationError:
@@ -134,11 +154,28 @@ def _inspect_pdf(path: Path, *, strict: bool = False, max_pages: int) -> tuple[i
         raise PdfValidationError(
             "PDF is malformed or cannot be parsed.", code="malformed_pdf"
         ) from error
+
+
+def _inspect_pdf(path: Path, *, strict: bool = False, max_pages: int) -> tuple[int, int, str]:
+    with _validated_document(path, strict=strict, max_pages=max_pages) as (document, page_count):
+        _validate_content(document.Root)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     return path.stat().st_size, page_count, digest
 
 
-def _contains_prohibited_content(value: object, seen: set[tuple[int, int]] | None = None) -> bool:
+def _validate_content(value: object, *, prohibited_names: Set[str] = PROHIBITED_NAMES) -> None:
+    if _contains_prohibited_content(value, prohibited_names=prohibited_names):
+        raise PdfValidationError(
+            "PDF contains prohibited active or external content.", code="prohibited_pdf_content"
+        )
+
+
+def _contains_prohibited_content(
+    value: object,
+    seen: set[tuple[int, int]] | None = None,
+    *,
+    prohibited_names: Set[str] = PROHIBITED_NAMES,
+) -> bool:
     if seen is None:
         seen = set()
     objgen = getattr(value, "objgen", None)
@@ -149,13 +186,17 @@ def _contains_prohibited_content(value: object, seen: set[tuple[int, int]] | Non
     import pikepdf
 
     if isinstance(value, pikepdf.Name):
-        return str(value) in PROHIBITED_NAMES
+        return str(value) in prohibited_names
     if isinstance(value, pikepdf.Dictionary | pikepdf.Stream):
         return any(
-            str(key) in PROHIBITED_NAMES or _contains_prohibited_content(item, seen)
+            str(key) in prohibited_names
+            or _contains_prohibited_content(item, seen, prohibited_names=prohibited_names)
             for key, item in value.items()
         )
     if isinstance(value, pikepdf.Array):
-        return any(_contains_prohibited_content(value[index], seen) for index in range(len(value)))
+        return any(
+            _contains_prohibited_content(value[index], seen, prohibited_names=prohibited_names)
+            for index in range(len(value))
+        )
     # PDF strings are ordinary document text, never PDF names.
     return False

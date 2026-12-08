@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from django.contrib.staticfiles import finders
 from django.urls import reverse
+from pytest_django.asserts import assertContains, assertNotContains
 
 from apps.accounts.models import User
 from apps.authorization.models import DepartmentMembership
@@ -184,7 +185,7 @@ def test_review_update_create_skip_claim_and_stale_protection(scope):
 
 
 @pytest.mark.django_db
-def test_phonebook_headers_and_scope_errors_are_rejected(scope):
+def test_phonebook_headers_and_scope_errors_are_rejected(client, scope):
     actor, department, _, _ = scope
     missing = preview(
         actor,
@@ -217,6 +218,15 @@ def test_phonebook_headers_and_scope_errors_are_rejected(scope):
         ],
     )
     assert bad_scope.status == ImportBatch.Status.INVALID
+    client.force_login(actor)
+    response = client.get(reverse("ingestion-preview", args=(department.id, bad_scope.id)))
+    assertContains(
+        response,
+        "<li>Row 2: Unknown Phonebook scope. Use &#x27;department&#x27; or enter the "
+        "Short Code or full name of an active Station in this Department.</li>",
+        html=True,
+    )
+    assertNotContains(response, "invalid_import")
 
 
 @pytest.mark.django_db

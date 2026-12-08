@@ -1,20 +1,26 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "base.html" %}
 {% block title %}Import review{% endblock %}
+{% block feedback %}{% endblock %}
 {% block content %}
-<h1>Import review</h1><p class="text-body-secondary">{{ batch.original_filename }} · staged changes only</p>
-<section class="mb-4"><h2 class="h5">Proposed canonical changes</h2><p>{{ batch.add_count }} add · {{ batch.update_count }} update · {{ batch.deactivate_count }} deactivate · {{ batch.unchanged_count }} unchanged</p></section>
-{% if batch.validation_errors %}<section class="alert alert-danger"><h2 class="h5">Validation requires attention</h2>{{ batch.validation_errors }}</section>{% endif %}
-{% if review %}{% include "ingestion/partials/_review_region.html" %}{% endif %}
-<section>
-  <h2 class="h5">Apply</h2>
-  {% if batch.status == "PREVIEW_READY" and review and review.summary.pending > 0 %}
-    <div class="alert alert-warning">Resolve each review item before applying this import.</div>
-  {% elif batch.status == "PREVIEW_READY" %}
-    {% include "ingestion/partials/_apply_import_form.html" %}
-  {% endif %}
-  <form method="post" action="{% url 'ingestion-cancel' department.id batch.id %}" class="mt-2">
-    {% csrf_token %}
-    <button type="submit" class="btn btn-outline-secondary">Cancel review</button>
-  </form>
-</section>
+<h1>Import review</h1>
+<p class="text-body-secondary">{{ batch.original_filename }} &middot; {{ batch.get_status_display }}</p>
+{% include "components/_alerts.html" %}
+{% include "ingestion/partials/_validation_errors.html" %}
+{% if batch.validation_summary.total_document_count %}
+  {% include "ingestion/partials/_document_results.html" %}
+{% elif batch.status == "PREVIEW_READY" or batch.status == "APPLIED" %}
+  {% include "ingestion/partials/_change_counts.html" %}
+{% endif %}
+{% if batch.status == "PREVIEW_READY" %}
+  {% if review %}{% include "ingestion/partials/_review_region.html" %}{% endif %}
+  <section>
+    <h2 class="h5">Apply</h2>
+    {% if review and review.summary.pending > 0 %}
+      <div class="alert alert-warning">Resolve each review item before applying this import.</div>
+    {% else %}
+      {% include "ingestion/partials/_apply_import_form.html" %}
+    {% endif %}
+  </section>
+{% endif %}
+{% include "ingestion/partials/_review_navigation.html" %}
 {% endblock %}

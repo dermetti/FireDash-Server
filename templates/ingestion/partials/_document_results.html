@@ -1,0 +1,32 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% with summary=batch.validation_summary %}
+  <section class="mb-4" aria-labelledby="document-results-heading">
+    <h2 id="document-results-heading" class="h5">Document results</h2>
+    <ul class="list-inline">
+      {% if batch.status == "APPLIED" %}
+        <li class="list-inline-item"><strong>Accepted</strong> {{ batch.add_count|add:batch.update_count }}</li>
+      {% else %}
+        <li class="list-inline-item"><strong>Accepted new documents</strong> {{ batch.add_count }}</li>
+        {% if batch.update_count %}
+          <li class="list-inline-item"><strong>Proposed updates</strong> {{ batch.update_count }}</li>
+        {% endif %}
+      {% endif %}
+      <li class="list-inline-item"><strong>Rejected</strong> {{ summary.rejected_document_count }}</li>
+      <li class="list-inline-item"><strong>Unchanged</strong> {{ batch.unchanged_count }}</li>
+      {% if batch.deactivate_count %}
+        <li class="list-inline-item"><strong>{% if batch.status == "APPLIED" %}Deactivated{% else %}Proposed deactivations{% endif %}</strong> {{ batch.deactivate_count }}</li>
+      {% endif %}
+      {% if summary.skipped_update_count %}
+        <li class="list-inline-item"><strong>Skipped updates</strong> {{ summary.skipped_update_count }}</li>
+      {% endif %}
+    </ul>
+    {% if summary.document_failures %}
+      <h3 class="h6">Rejected PDF documents</h3>
+      <ul class="mb-0">
+        {% for failure in summary.document_failures %}
+          <li><strong class="text-break">{{ failure.filename }}</strong> &mdash; {{ failure.message }}</li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+  </section>
+{% endwith %}

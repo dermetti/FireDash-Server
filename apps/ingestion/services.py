@@ -719,9 +719,13 @@ def _phonebook_intent(*, rows, department):
             matches, historical_collision = _station_matches(
                 department=department, short_code=scope, name=scope
             )
-            if len(matches) != 1:
-                reason = "ambiguous" if matches else "unknown"
-                raise ImportError(f"Row {index + 2}: {reason} Phonebook scope.")
+            if not matches:
+                raise ImportError(
+                    f"Row {index + 2}: Unknown Phonebook scope. Use 'department' or enter the "
+                    "Short Code or full name of an active Station in this Department."
+                )
+            if len(matches) > 1:
+                raise ImportError(f"Row {index + 2}: ambiguous Phonebook scope.")
             station = matches[0]
         row["phone_number"] = normalize_phone_number(str(row["phone_number"]))
         row["station_id"] = str(station.id) if station else None
@@ -1026,6 +1030,7 @@ def create_preview(
     )
     document_failures: list[dict[str, str]] = []
     total_documents = 0
+    document_summary: dict[str, Any] = {}
     try:
         if domain == ImportBatch.Domain.HYDRANTS:
             if import_mode != ImportBatch.Mode.MERGE:
@@ -1072,6 +1077,12 @@ def create_preview(
             intent, document_failures, total_documents = _sanitize_pdf_preview(
                 batch=batch, payload=payload, department=department, domain=domain
             )
+            document_summary = {
+                "document_failures": document_failures,
+                "total_document_count": total_documents,
+                "ready_document_count": len(intent),
+                "rejected_document_count": len(document_failures),
+            }
             if document_failures and not intent:
                 raise ImportError("No documents in this package were accepted.")
             baseline = _document_baseline(department=department, domain=domain)
@@ -1083,7 +1094,7 @@ def create_preview(
     except (ImportValidationError, ImportError) as error:
         batch.status = ImportBatch.Status.INVALID
         batch.validation_errors = [{"code": "invalid_import", "message": str(error)}]
-        batch.validation_summary = {"error_count": 1}
+        batch.validation_summary = {"error_count": 1, **document_summary}
         batch.upload_sha256 = hashlib.sha256(payload).hexdigest()
         batch.save()
         record_event(
@@ -1113,7 +1124,7 @@ def create_preview(
     batch.status = ImportBatch.Status.PREVIEW_READY
     batch.previewed_at = timezone.now()
     batch.add_count, batch.update_count, batch.deactivate_count, batch.unchanged_count = counts
-    batch.validation_summary = {"error_count": 0, "row_count": len(intent)}
+    batch.validation_summary = {"error_count": 0, "row_count": len(intent), **document_summary}
     if domain == ImportBatch.Domain.HYDRANTS:
         batch.validation_summary["updates"] = hydrant_updates
     elif domain in {
@@ -1143,11 +1154,6 @@ def create_preview(
         batch.validation_summary["coordinate_conflicts"] = _coordinate_conflicts(
             department=department, intent=intent
         )
-    if domain in {ImportBatch.Domain.FIRE_PLANS, ImportBatch.Domain.KLGV_PLANS}:
-        batch.validation_summary["document_failures"] = document_failures
-        batch.validation_summary["total_document_count"] = total_documents
-        batch.validation_summary["ready_document_count"] = len(intent)
-        batch.validation_summary["rejected_document_count"] = len(document_failures)
     batch.save()
     record_event(
         action="ingestion.preview_created",

@@ -1,11 +1,12 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "base.html" %}
 {% block title %}Phonebook import review{% endblock %}
+{% block feedback %}{% endblock %}
 {% block content %}
 <h1>Phonebook import review</h1>
-<p class="text-body-secondary">{{ batch.original_filename }} &middot; staged changes only</p>
-{% if batch.validation_errors %}
-  <section class="alert alert-danger"><h2 class="h5">Validation requires attention</h2>{{ batch.validation_errors }}</section>
-{% elif review.current %}
+<p class="text-body-secondary">{{ batch.original_filename }} &middot; {{ batch.get_status_display }}</p>
+{% include "components/_alerts.html" %}
+{% include "ingestion/partials/_validation_errors.html" %}
+{% if batch.status == "PREVIEW_READY" and review.current %}
   <section class="card"><div class="card-body">
     <h2 class="h5">{% if review.current.candidate %}Review possible duplicate{% else %}Confirm Station{% endif %}</h2>
     <p class="text-body-secondary"><strong>{{ review.progress.current }} / {{ review.progress.total }}</strong> incoming rows requiring review</p>
@@ -28,11 +29,13 @@
       <button class="btn btn-outline-secondary" name="action" value="skip">Skip imported row</button>
     </form>
   </div></section>
-{% else %}
+{% elif batch.status == "PREVIEW_READY" %}
   <section class="card"><div class="card-body">
     <p>Create new: {{ review.summary.create }}</p><p>Update existing: {{ review.summary.update }}</p><p>Skip: {{ review.summary.skip }}</p><p>Errors: {{ review.summary.errors }}</p>
-    {% if review.summary.pending or review.summary.errors %}<div class="alert alert-warning">Resolve all decisions and errors before applying.</div>{% elif batch.status == "PREVIEW_READY" %}{% include "ingestion/partials/_apply_import_form.html" %}{% endif %}
+    {% if review.summary.pending or review.summary.errors %}<div class="alert alert-warning">Resolve all decisions and errors before applying.</div>{% else %}{% include "ingestion/partials/_apply_import_form.html" %}{% endif %}
   </div></section>
+{% elif batch.status == "APPLIED" %}
+  {% include "ingestion/partials/_change_counts.html" %}
 {% endif %}
-<form method="post" action="{% url 'ingestion-cancel' department.id batch.id %}" class="mt-2">{% csrf_token %}<button type="submit" class="btn btn-outline-secondary">Cancel review</button></form>
+{% include "ingestion/partials/_review_navigation.html" %}
 {% endblock %}

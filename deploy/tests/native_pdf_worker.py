@@ -39,6 +39,33 @@ def main() -> None:
             Next=pikepdf.Array([pikepdf.Dictionary(S=pikepdf.Name("/Launch"))])
         )
         document.save(active)
+    linked, chained = io.BytesIO(), io.BytesIO()
+    drawing = b"0.15 0.3 0.6 rg 30 55 110 75 re f\n"
+    with pikepdf.new() as document:
+        page = document.add_blank_page(page_size=(360, 540))
+        page.obj["/CropBox"] = pikepdf.Array([10, 20, 350, 520])
+        page.obj["/Rotate"] = 90
+        page.obj["/Contents"] = document.make_stream(drawing)
+        uri = document.make_indirect(
+            pikepdf.Dictionary(S=pikepdf.Name.URI, URI="https://example.test/plan")
+        )
+        page.obj["/Annots"] = pikepdf.Array(
+            [
+                document.make_indirect(
+                    pikepdf.Dictionary(
+                        Subtype=pikepdf.Name.Link, Rect=pikepdf.Array([12, 24, 132, 48]), A=uri
+                    )
+                ),
+                pikepdf.Dictionary(
+                    Subtype=pikepdf.Name.Link,
+                    Rect=pikepdf.Array([12, 60, 132, 84]),
+                    Dest=pikepdf.Array([page.obj, pikepdf.Name.Fit]),
+                ),
+            ]
+        )
+        document.save(linked)
+        uri["/Next"] = pikepdf.Array([pikepdf.Dictionary(S=pikepdf.Name.JavaScript)])
+        document.save(chained)
     content = benign.getvalue()
     start = content.index(b"startxref\n") + len(b"startxref\n")
     end = content.index(b"\n", start)
@@ -54,6 +81,8 @@ def main() -> None:
             ("malformed", b"%PDF-1.7\ninvalid structure\n%%EOF\n", "malformed_pdf"),
             ("encrypted", encrypted.getvalue(), "encrypted_pdf"),
             ("prohibited-action", active.getvalue(), "prohibited_pdf_content"),
+            ("ordinary-uri-link", linked.getvalue(), None),
+            ("chained-uri-link", chained.getvalue(), "prohibited_pdf_content"),
             ("recoverable-xref", recoverable, "malformed_pdf" if strict else None),
         ):
             output.unlink(missing_ok=True)
@@ -85,6 +114,16 @@ def main() -> None:
                 assert result == f"OK {size} {pages} {digest}\n".encode("ascii")
                 assert digest == hashlib.sha256(output.read_bytes()).hexdigest()
                 assert output.read_bytes() != data, "qpdf must actually normalize the input"
+                if label == "ordinary-uri-link":
+                    assert source.read_bytes() == data
+                    with pikepdf.open(output) as sanitized:
+                        page_object = sanitized.pages[0].obj
+                        assert page_object.MediaBox == pikepdf.Array([0, 0, 360, 540])
+                        assert page_object.CropBox == pikepdf.Array([10, 20, 350, 520])
+                        assert page_object.Rotate == 90
+                        assert page_object.Contents.read_bytes() == drawing
+                        assert "/A" not in page_object.Annots[0]
+                        assert page_object.Annots[1].Dest[0].objgen == page_object.objgen
                 # Fixed qpdf executable and synthetic output.
                 subprocess.run(  # nosec B603
                     ["/usr/bin/qpdf", "--check", str(output)], check=True, timeout=15

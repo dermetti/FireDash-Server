@@ -15,21 +15,132 @@ import os
 import subprocess  # nosec B404
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+
+import pikepdf
 
 # Python -I excludes the script directory. This directory and both installed
 # files are root-owned and not writable by either application or sanitizer.
 if __package__:
-    from .pdf_validation import PdfValidationError, validate_pdf
+    from .pdf_validation import (
+        PROHIBITED_NAMES,
+        PdfValidationError,
+        _contains_prohibited_content,
+        _validate_content,
+        _validate_pdf_file,
+        _validated_document,
+        validate_pdf,
+    )
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from pdf_validation import (  # type: ignore[import-not-found,no-redef]
+        PROHIBITED_NAMES,
         PdfValidationError,
+        _contains_prohibited_content,
+        _validate_content,
+        _validate_pdf_file,
+        _validated_document,
         validate_pdf,
     )
 
 INPUT = Path("/run/fire-pdf-sanitizer/input.pdf")
 OUTPUT = Path("/run/fire-pdf-sanitizer/output/sanitized.pdf")
 QPDF = "/usr/bin/qpdf"
+
+
+def _is_ordinary_uri_link(annotation: pikepdf.Object) -> bool:
+    if (
+        not isinstance(annotation, pikepdf.Dictionary)
+        or annotation.get("/Subtype") != pikepdf.Name.Link
+        or annotation.get("/Type", pikepdf.Name.Annot) != pikepdf.Name.Annot
+        or "/Dest" in annotation
+        or "/AA" in annotation
+    ):
+        return False
+    action = annotation.get("/A")
+    if (
+        not isinstance(action, pikepdf.Dictionary)
+        or action.get("/S") != pikepdf.Name.URI
+        # A chain or unknown entry makes the action ineligible for removal.
+        or set(action.keys()) - {"/S", "/URI", "/Type", "/IsMap"}
+        or action.get("/Type", pikepdf.Name.Action) != pikepdf.Name.Action
+        or ("/IsMap" in action and action["/IsMap"] is not False)
+    ):
+        return False
+    uri = action.get("/URI")
+    if not isinstance(uri, pikepdf.String):
+        return False
+    try:
+        target = bytes(uri).decode("ascii")
+        # urlsplit is purely syntactic. Never resolve a host or fetch a target.
+        if not target.isprintable() or " " in target or "\\" in target:
+            return False
+        parsed = urlsplit(target)
+        port = parsed.port
+        return (
+            parsed.scheme in {"http", "https"}
+            and bool(parsed.hostname)
+            and "@" not in parsed.netloc
+            and (port is None or port > 0)
+        )
+    except ValueError:
+        return False
+
+
+def _strip_uri_links(document: pikepdf.Pdf) -> None:
+    for page in document.pages:
+        annotations = page.obj.get("/Annots")
+        if not isinstance(annotations, pikepdf.Array):
+            continue
+        retained = [annotations[index] for index in range(len(annotations))]
+        changed = False
+        for index, annotation in enumerate(retained):
+            if not _is_ordinary_uri_link(annotation):
+                continue
+            # Replace only the page's annotation reference. An action, annotation,
+            # or annotation array shared elsewhere still faces the full name policy.
+            clean = pikepdf.Dictionary(
+                {key: value for key, value in annotation.items() if key != "/A"}
+            )
+            retained[index] = document.make_indirect(clean) if annotation.is_indirect else clean
+            changed = True
+        if changed:
+            page.obj["/Annots"] = pikepdf.Array(retained)
+
+
+def _prepare_input(
+    source: Path,
+    rewritten: Path,
+    *,
+    strict: bool,
+    max_input_bytes: int,
+    max_output_bytes: int,
+    max_pages: int,
+) -> Path:
+    _validate_pdf_file(
+        source,
+        original_filename="input.pdf",
+        max_input_bytes=max_input_bytes,
+        max_output_bytes=max_output_bytes,
+    )
+    with _validated_document(source, strict=strict, max_pages=max_pages) as (document, _):
+        if not _contains_prohibited_content(document.Root):
+            return source
+        # Inspect the complete original graph, including nested and chained actions,
+        # before editing it. Only URI names are eligible for removal.
+        _validate_content(document.Root, prohibited_names=PROHIBITED_NAMES - {"/URI"})
+        _strip_uri_links(document)
+        _validate_content(document.Root)
+        try:
+            document.save(rewritten, fix_metadata_version=False)
+        except pikepdf.PdfError:
+            raise RuntimeError("PDF sanitizer could not write the intermediate file.") from None
+    if rewritten.stat().st_size > max_output_bytes:
+        raise PdfValidationError(
+            "Sanitized PDF exceeds the configured size limit.", code="output_too_large"
+        )
+    return rewritten
 
 
 def process(source: Path, output: Path) -> str:
@@ -49,24 +160,25 @@ def process(source: Path, output: Path) -> str:
     ):
         raise ValueError("Invalid worker policy.")
     try:
-        validate_pdf(source, original_filename="input.pdf", **policy)
-        # Exit 2 is ambiguous; never translate process failure into content rejection.
-        subprocess.run(  # nosec B603
-            [
-                QPDF,
-                "--deterministic-id",
-                "--object-streams=disable",
-                "--warning-exit-0",
-                str(source),
-                str(output),
-            ],
-            check=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=45,
-        )
-        size, pages, digest = validate_pdf(output, **policy)
+        with TemporaryDirectory(dir=output.parent) as temporary:
+            prepared = _prepare_input(source, Path(temporary) / "links-removed.pdf", **policy)
+            # Exit 2 is ambiguous; never translate process failure into content rejection.
+            subprocess.run(  # nosec B603
+                [
+                    QPDF,
+                    "--deterministic-id",
+                    "--object-streams=disable",
+                    "--warning-exit-0",
+                    str(prepared),
+                    str(output),
+                ],
+                check=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=45,
+            )
+        size, pages, digest = validate_pdf(output, **(policy | {"strict": True}))
     except PdfValidationError as error:
         return f"ERR content {error.code}"
     return f"OK {size} {pages} {digest}"
@@ -82,4 +194,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        sys.exit("PDF sanitizer failed.")
