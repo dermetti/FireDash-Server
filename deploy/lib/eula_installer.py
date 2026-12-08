@@ -34,7 +34,14 @@ from deploy.lib.eula_acceptance import (
     select_presentation_language,
     validate_identity,
 )
-from deploy.lib.eula_evidence import EvidenceStore, SoftwareRelease, _utc, _uuid
+from deploy.lib.eula_evidence import (
+    EvidenceStore,
+    MissingAcceptanceReference,
+    SoftwareRelease,
+    StoredAcceptance,
+    _utc,
+    _uuid,
+)
 from deploy.lib.eula_modes import (
     LegalMode,
     LegalModeRequest,
@@ -233,40 +240,106 @@ def _acknowledge_licensing(
     return DocumentAcknowledgment(identity, timestamp)
 
 
-def _selection(terminal: Terminal, language: str) -> LegalMode:
+def _show_recovery(
+    terminal: Terminal,
+    language: str,
+    *,
+    fresh: bool,
+    safety: DocumentAcknowledgment | None,
+    licensing: DocumentAcknowledgment | None,
+    retained_evidence: bool,
+) -> None:
+    german = language == "de"
+    if fresh:
+        terminal.show(
+            "Die Einrichtung der Infrastruktur wurde noch nicht vollständig abgeschlossen."
+            if german
+            else "Infrastructure setup is still incomplete."
+        )
+    if safety:
+        terminal.show(
+            "Die Kenntnisnahme der aktuellen Sicherheitshinweise ist bereits gespeichert."
+            if german
+            else "Your acknowledgment of the current safety notices is already saved."
+        )
+    if licensing:
+        terminal.show(
+            "Die Kenntnisnahme der aktuellen Lizenzinformationen ist bereits gespeichert."
+            if german
+            else "Your acknowledgment of the current licensing information is already saved."
+        )
+    if retained_evidence:
+        terminal.show(
+            "Ein gespeicherter Zustimmungsnachweis kann vorhanden sein. Zur Wiederverwendung "
+            "muss der Nachweis für die tatsächliche Betreiberorganisation und die aktuelle "
+            "Vereinbarung geprüft werden. Bei erfolgreicher Prüfung ist keine erneute "
+            "Vertragsannahme erforderlich."
+            if german
+            else "A saved acceptance record may be available. To reuse it, the installer "
+            "must verify that it applies to the actual operating organization and the current "
+            "agreement. If verification succeeds, no renewed contractual acceptance is required."
+        )
+
+
+def _selection(
+    terminal: Terminal, language: str, *, retained_evidence: bool
+) -> tuple[LegalMode, bool]:
     german = language == "de"
     terminal.show(
         section_heading("Ergänzende Vereinbarung" if german else "Supplementary agreement")
     )
     terminal.show(PROMPTS[language])
-    choices = (
-        (
-            "1",
-            "Ergänzende Vereinbarung prüfen (empfohlen)"
-            if german
-            else "Review supplementary agreement (recommended)",
-        ),
+    review = (
+        "1",
+        "Ergänzende Vereinbarung prüfen (empfohlen)"
+        if german
+        else "Review supplementary agreement (recommended)",
+    )
+    choices: tuple[tuple[str, str], ...] = (review,)
+    if retained_evidence:
+        choices = (
+            (
+                "1",
+                "Bestehende Zustimmung prüfen und Installation fortsetzen"
+                if german
+                else "Verify existing acceptance and continue installation",
+            ),
+            ("3", "Vereinbarung erneut prüfen" if german else "Review the agreement again"),
+        )
+    choices += (
         (
             "2",
             "Ohne ergänzende Vereinbarung fortfahren"
             if german
             else "Continue without the supplementary agreement",
         ),
-        _cancel(language),
+        ("0", "Installation abbrechen" if german else "Cancel installation"),
     )
     choice = menu_choice(terminal, language, choices)
     if choice == "0":
         raise EULAError("Installation abgebrochen" if german else "Installation cancelled")
-    return LegalMode.INTERACTIVE if choice == "1" else LegalMode.AGPL_ONLY
+    return (LegalMode.AGPL_ONLY if choice == "2" else LegalMode.INTERACTIVE, choice == "3")
 
 
-def _operating_model(terminal: Terminal, language: str, state: str) -> OperatingModel | None:
+def _operating_model(
+    terminal: Terminal, language: str, state: str, *, resuming: bool
+) -> OperatingModel | None:
     german = language == "de"
     terminal.show(
         section_heading(
             "Betriebsmodell der Infrastruktur" if german else "Infrastructure operating model"
         )
     )
+    if resuming:
+        terminal.show(
+            "Die Einrichtung der Infrastruktur ist noch nicht abgeschlossen. Eine frühere Wahl "
+            "des Betriebsmodells ist noch nicht in der Infrastruktur hinterlegt. Bitte geben Sie "
+            "das Betriebsmodell an. Diese Auswahl stellt keine erneute Vertragsannahme dar."
+            if german
+            else "Infrastructure setup is still incomplete. Any earlier choice of operating model "
+            "has yet to be saved in the infrastructure settings. Please select the operating "
+            "model. This choice does not accept the agreement again."
+        )
     terminal.show(
         "Für welche Organisationen stellen Sie diese FireDash-Installation bereit?"
         if german
@@ -296,6 +369,32 @@ def _operating_model(terminal: Terminal, language: str, state: str) -> Operating
     return {"1": OperatingModel.SELF_HOSTED, "2": OperatingModel.HOSTED}.get(choice)
 
 
+def _check_review(store: EvidenceStore, legal_dir: Path, language: str) -> StoredAcceptance | None:
+    _ensure_minisign()
+    try:
+        return store.check_current_for_review(legal_dir)
+    except MissingAcceptanceReference:
+        raise EULAError(
+            "Ein Zustimmungsnachweis ist gespeichert, aber der Installer kann ihn für die "
+            "normale Prüfung nicht zuordnen. Verwenden Sie die zuvor angezeigte Nachweis-ID "
+            "zur gezielten Wiederherstellung."
+            if language == "de"
+            else "Saved acceptance evidence exists, but the installer cannot identify a record "
+            "for normal verification. Use the previously displayed record ID for targeted recovery."
+        ) from None
+    except (OSError, EULAError):
+        raise EULAError(
+            "Der bisherige Zustimmungsnachweis konnte nicht geprüft werden. "
+            "Klären Sie den Nachweis, beispielsweise mit der damals angezeigten "
+            "Nachweis-ID, oder wählen Sie in einem separaten Lauf den Weg ohne ergänzende "
+            "Vereinbarung."
+            if language == "de"
+            else "The current acceptance record could not be verified. "
+            "Resolve the evidence, using the previously displayed record ID if available, "
+            "or choose to continue without the supplementary agreement in a separate run."
+        ) from None
+
+
 def _reuse(
     terminal: Terminal,
     language: str,
@@ -306,28 +405,37 @@ def _reuse(
 ) -> AcceptanceRecord | None:
     german = language == "de"
     terminal.show(
-        section_heading("Bestehende Annahme prüfen" if german else "Check existing acceptance")
+        section_heading("Bestehende Zustimmung prüfen" if german else "Verify existing acceptance")
+    )
+    terminal.show(
+        "Damit Ihre bisherige Zustimmung weiterverwendet werden kann, muss sie zur tatsächlichen "
+        "Betreiberorganisation dieser Installation gehören."
+        if german
+        else "To reuse your previous acceptance, it must belong to the organization that "
+        "actually operates this installation."
     )
     organization_prompt = (
-        "Zur Wiederverwendung oder Reparatur den exakten Namen der tatsächlichen "
-        "Betreiberorganisation eingeben. Enter öffnet die erneute Vertragsprüfung."
+        "Geben Sie den exakten rechtlichen Namen der tatsächlichen Betreiberorganisation ein. "
+        "Mit Enter ohne Namen wählen Sie stattdessen die erneute Prüfung der Vereinbarung."
         if german
-        else "To reuse or repair acceptance, enter the exact legal name of the actual "
-        "Operating Organization. Press Enter to review the agreement again."
+        else "Enter the exact legal name of the actual operating organization. "
+        "Press Enter without a name to choose to review the agreement again."
     )
     while True:
         try:
             candidate = terminal.ask(organization_prompt)
-            if not candidate.strip():
-                return None
-            organization = validate_identity(candidate)
-            break
+            organization = validate_identity(candidate) if candidate.strip() else None
         except EULAError:
             terminal.show(invalid_selection(language))
+        else:
+            break
+    if organization is None:
+        _check_review(store, legal_dir, language)
+        return None
     terminal.show(
-        "Betreibt diese Organisation FireDash hier weiterhin tatsächlich?"
+        "Bestätigen Sie, dass die angegebene Organisation diese FireDash-Installation betreibt."
         if german
-        else "Does this organization still actually operate FireDash here?"
+        else "Confirm that the organization you entered operates this FireDash installation."
     )
     affirmative = "JA" if german else "YES"
     if (
@@ -352,11 +460,19 @@ def _reuse(
         else:
             if earlier.acceptance.organization_legal_name != organization:
                 retire_previous(None)
-    reference_prompt = (
-        "Annahme-UUID für gezielte Wiederherstellung eingeben. Enter prüft den aktuellen Verweis."
+    terminal.show(
+        "Normalerweise prüft der Installer den zuletzt zugeordneten Zustimmungsnachweis. "
+        "Für eine gezielte Wiederherstellung können Sie die Nachweis-ID (UUID) eingeben, "
+        "falls sie Ihnen nach einem früheren Fehler angezeigt wurde."
         if german
-        else "Enter an acceptance UUID for explicit recovery, "
-        "or press Enter to check the current reference."
+        else "The installer normally verifies the acceptance record already on file. "
+        "If a previous error displayed a record ID (UUID), you can enter it to recover "
+        "that specific record."
+    )
+    reference_prompt = (
+        "Enter für die normale Prüfung oder Nachweis-ID zur gezielten Wiederherstellung eingeben."
+        if german
+        else "Press Enter for normal verification, or enter a record ID for targeted recovery."
     )
     while True:
         try:
@@ -369,34 +485,63 @@ def _reuse(
     if acceptance_id:
         # Explicit selection avoids searching other organizations' evidence or
         # collecting new consent while an earlier publication is unresolved.
-        store.repair_current(
-            legal_dir, organization, acceptance_id, before_reference_update=retire_previous
-        )
+        try:
+            store.repair_current(
+                legal_dir, organization, acceptance_id, before_reference_update=retire_previous
+            )
+            repaired = store.read_historical(acceptance_id)
+        except (OSError, EULAError):
+            terminal.show(
+                "Der ausgewählte Nachweis konnte für diese Organisation und Vereinbarung nicht "
+                "bestätigt oder wiederhergestellt werden. Prüfen Sie die Nachweis-ID und "
+                "die gespeicherten Angaben."
+                if german
+                else "The selected record could not be verified or recovered for this organization "
+                "and agreement. Check the record ID and the saved evidence."
+            )
+            raise
         terminal.show(
-            "Annahmenachweis abgeglichen." if german else "Acceptance evidence reconciled."
+            "Zustimmungsnachweis wiederhergestellt." if german else "Acceptance record recovered."
         )
-        return store.read_historical(acceptance_id).acceptance
+        return repaired.acceptance
     try:
         stored = store.find_applicable(legal_dir, organization)
     except (OSError, EULAError):
         raise EULAError(
-            "Current supplementary acceptance could not be validated. "
-            "Check the evidence or select the path without the supplementary EULA "
-            "in a separate installer run"
+            "Der aktuelle Zustimmungsnachweis konnte nicht geprüft werden. Prüfen Sie den "
+            "Nachweis oder wählen Sie in einem separaten Lauf den Weg ohne ergänzende Vereinbarung."
+            if german
+            else "The current acceptance record could not be verified. Check the record or choose "
+            "to continue without the supplementary agreement in a separate installer run."
         ) from None
     if stored is not None:
         retire_previous(stored.acceptance_id)
-        terminal.show(
-            "Anwendbare Annahme geprüft." if german else "Applicable acceptance evidence verified."
-        )
         return stored.acceptance
+    current = _check_review(store, legal_dir, language)
+    if current is None:
+        terminal.show(
+            "Es wurde kein gespeicherter Zustimmungsnachweis gefunden."
+            if german
+            else "No saved acceptance record was found."
+        )
+    elif current.acceptance.organization_legal_name != organization:
+        terminal.show(
+            "Die gespeicherte Zustimmung gehört zu einer anderen Betreiberorganisation."
+            if german
+            else "The saved acceptance belongs to a different operating organization."
+        )
+    else:
+        terminal.show(
+            "Die gespeicherte Zustimmung gilt nicht für die aktuelle Vereinbarung."
+            if german
+            else "The saved acceptance does not apply to the current agreement."
+        )
     terminal.show(
-        "Für diese Betreiberorganisation und diese Vertragsfassung wurde keine anwendbare "
-        "Annahme bestätigt. Für diese Fassung ist eine ausdrückliche "
-        "manuelle Zustimmung erforderlich."
+        "Wenn Sie mit der ergänzenden Vereinbarung fortfahren möchten, müssen Sie diese prüfen "
+        "und ihr ausdrücklich zustimmen."
         if german
-        else "No applicable acceptance was established for this operator and agreement. "
-        "Explicit manual acceptance is required for this agreement."
+        else "If you want to continue under the supplementary agreement, you must review it and "
+        "give explicit consent."
     )
     return None
 
@@ -706,6 +851,24 @@ def preflight(
                     decision=LegalModeDecision("agpl_only", agreement, _utc(datetime.now(UTC))),
                 )
         language = select_presentation_language(terminal)
+        retained_evidence = prior_acceptance is not None or os.path.lexists(etc / "eula")
+        resuming = fresh and (
+            state == "BOOTSTRAP_INCOMPLETE"
+            or safety is not None
+            or licensing is not None
+            or retained_evidence
+        )
+        if resuming or retained_evidence:
+            _show_recovery(
+                terminal,
+                language,
+                fresh=fresh,
+                safety=safety,
+                licensing=licensing,
+                retained_evidence=retained_evidence,
+            )
+        elif fresh:
+            terminal.show("Erstinstallation." if language == "de" else "First installation.")
         if safety is None:
             safety = _acknowledge_safety(etc, terminal, language, notices, identity)
         if licensing is None:
@@ -728,22 +891,25 @@ def preflight(
             and evaluate_projection(previous, legal_dir).state == InfrastructureState.NEW_REVISION
         ):
             terminal.show(
-                "Eine neue Fassung der ergänzenden Vereinbarung ist verfügbar."
+                "Eine neue Fassung der ergänzenden Vereinbarung ist verfügbar. "
+                "Für diese Fassung ist eine neue ausdrückliche Zustimmung erforderlich, "
+                "wenn Sie mit der ergänzenden Vereinbarung fortfahren möchten."
                 if language == "de"
-                else "A new supplementary agreement revision is available."
+                else "A new version of the supplementary agreement is available. If you want to "
+                "continue under the supplementary agreement, you must accept this version "
+                "explicitly."
             )
-        mode = (
-            _selection(terminal, language)
-            if request.mode is LegalMode.UNSPECIFIED
-            else request.mode
-        )
+        mode: LegalMode = request.mode
+        review_again = False
+        if mode is LegalMode.UNSPECIFIED:
+            mode, review_again = _selection(terminal, language, retained_evidence=retained_evidence)
         if status_read_failed:
             if mode is LegalMode.INTERACTIVE or fresh:
                 raise EULAError("Could not inspect the protected infrastructure legal status")
             return None
         model = previous.operating_model
         if model is None and request.mode is not LegalMode.AGPL_ONLY:
-            model = _operating_model(terminal, language, state)
+            model = _operating_model(terminal, language, state, resuming=resuming)
             if state == "ESTABLISHED":
                 terminal.show(
                     "Die eigene Abteilung kann unter Departments zugeordnet werden."
@@ -772,11 +938,24 @@ def preflight(
 
         if mode is LegalMode.INTERACTIVE:
             store = EvidenceStore(etc)
-            if os.path.lexists(etc / "eula"):
-                verified = _reuse(
-                    terminal, language, store, legal_dir, previous_id, retire_previous
+            if retained_evidence:
+                if review_again:
+                    _check_review(store, legal_dir, language)
+                else:
+                    verified = _reuse(
+                        terminal, language, store, legal_dir, previous_id, retire_previous
+                    )
+            if verified is not None:
+                terminal.show(
+                    "Bestehende Zustimmung erfolgreich geprüft. Ihre bisherige Zustimmung wird "
+                    "unverändert weiterverwendet. Eine erneute Vertragsannahme ist nicht "
+                    "erforderlich. Die technische Installation wird fortgesetzt."
+                    if language == "de"
+                    else "Existing acceptance successfully verified. Your previous acceptance "
+                    "will be reused unchanged. No renewed contractual acceptance is required. "
+                    "Technical installation will continue."
                 )
-            if verified is None:
+            else:
                 outcome = _manual_outcome(terminal, language, legal_dir)
                 if outcome.status == "accepted" and outcome.acceptance is not None:
                     # Retire the old scope before the new evidence can commit.
@@ -824,10 +1003,55 @@ def _publish_staged(staged: Path, etc: Path, legal_dir: Path) -> None:
         print("firedash warning: could not publish infrastructure legal status", file=sys.stderr)
 
 
+def _explain_retry(staged: Path, etc: Path) -> None:
+    """Report only records that can still be read from protected storage."""
+    try:
+        with staged.open("rb") as stream:
+            projection = decode_projection(stream.read(STATUS_LIMIT + 1))
+    except (OSError, EULAError):
+        return
+    for ack, reader, label_de, label_en in (
+        (projection.safety, installer_acknowledgment, "Sicherheitshinweise", "safety notices"),
+        (
+            projection.licensing,
+            installer_licensing_acknowledgment,
+            "Lizenzinformationen",
+            "licensing information",
+        ),
+    ):
+        if ack is None:
+            continue
+        with suppress(OSError, EULAError):
+            if reader(etc, ack.identity) == ack.acknowledged_at:
+                print(
+                    f"firedash: Die Kenntnisnahme ({label_de}) bleibt für den nächsten Versuch "
+                    f"gespeichert. / Your acknowledgment of the {label_en} is still saved "
+                    "for the next attempt.",
+                    file=sys.stderr,
+                )
+    acceptance = projection.acceptance
+    if acceptance is not None:
+        with suppress(OSError, EULAError):
+            record = EvidenceStore(etc).read_historical(acceptance.acceptance_id).acceptance
+            if (
+                record.agreement_set_sha256 == acceptance.agreement_set_sha256
+                and _utc(record.accepted_at) == acceptance.accepted_at
+            ):
+                print(
+                    "firedash: Der Zustimmungsnachweis bleibt zur Prüfung beim nächsten "
+                    "Versuch gespeichert. / The supplementary acceptance record is still "
+                    "saved and can be verified on the next attempt.",
+                    file=sys.stderr,
+                )
+
+
 def main(args: list[str]) -> int:
     legal_dir = Path(__file__).resolve().parents[2] / "legal"
     if args[0] == "publish-status":
         _publish_staged(Path(args[1]), Path(args[2]), legal_dir)
+        return 0
+    if args[0] == "explain-retry":
+        _explain_retry(Path(args[1]), Path(args[2]))
         return 0
     state, etc, sha, explicit, ref, staged, *legal_args = args
     try:

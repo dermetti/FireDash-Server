@@ -26,10 +26,12 @@ from apps.portal.tests.test_legal_ui import provider_release as _provider_releas
 from deploy.tests.test_eula_evidence import etc_base as _etc_base
 from deploy.tests.test_eula_evidence import store as _store
 from deploy.tests.test_eula_installer import projection_directory as _projection_directory
+from deploy.tests.test_eula_installer import status_directory as _status_directory
 
 etc_base = _etc_base
 store = _store
 projection_directory = _projection_directory
+status_directory = _status_directory
 browser = _browser
 case = _case
 provider_release = _provider_release

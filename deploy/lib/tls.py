@@ -23,6 +23,7 @@ import stat
 import subprocess  # nosec B404
 import sys
 import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -47,10 +48,20 @@ LOCK = Path("/run/lock/firedash-install.lock")
 CERTBOT = "/usr/bin/certbot"
 SERVER = "https://acme-v02.api.letsencrypt.org/directory"
 TIMER = "fire-tls-renew.timer"
+HTTP01_PROBE_BODY = b"firedash-acme-probe"
+HTTP01_READINESS_TIMEOUT = 10.0
+HTTP01_ATTEMPT_TIMEOUT = 2.0
+HTTP01_RETRY_INTERVAL = 0.25
 
 
 class TLSError(ValueError):
     pass
+
+
+class TLSCommandError(TLSError):
+    def __init__(self, message, returncode):
+        super().__init__(message)
+        self.returncode = returncode
 
 
 def require(condition, message):
@@ -58,7 +69,7 @@ def require(condition, message):
         raise TLSError(message)
 
 
-def run(args, *, input=None, pass_fds=()):
+def run(args, *, input=None, pass_fds=(), timeout=None):
     # Child diagnostics can contain URLs, account information or key paths.
     # Certbot retains its own root-only diagnostic logs; never relay raw output.
     with subprocess.Popen(  # nosec B603
@@ -80,14 +91,15 @@ def run(args, *, input=None, pass_fds=()):
         else None,
     ) as process:
         try:
-            output, diagnostic = process.communicate(
-                input=input, timeout=2400 if "certbot" in Path(args[0]).name else 300
-            )
+            if timeout is None:
+                timeout = 2400 if "certbot" in Path(args[0]).name else 300
+            output, diagnostic = process.communicate(input=input, timeout=timeout)
         except BaseException:
             # A timed-out Certbot must not leave a deploy-hook child running
             # after the installer releases its lock. Kill the entire new session.
             if os.name == "posix":
-                os.killpg(process.pid, signal.SIGKILL)
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
             else:
                 process.kill()
             process.wait()
@@ -116,7 +128,8 @@ def run(args, *, input=None, pass_fds=()):
             )
         else:
             category = "ACME issuance/renewal failed; inspect protected ACME logs and retry safely"
-    require(process.returncode == 0, category)
+    if process.returncode:
+        raise TLSCommandError(category, process.returncode)
     return output
 
 
@@ -550,7 +563,10 @@ def nginx_apply(text):
         atomic(SITE, text.encode(), 0o644)
         if created_link:
             ENABLED.symlink_to(SITE)
-        run(["nginx", "-t"])
+        try:
+            run(["nginx", "-t"])
+        except (TLSCommandError, OSError, subprocess.SubprocessError):
+            raise TLSError("Nginx configuration check failed; run nginx -t for details") from None
         active = (
             subprocess.run(  # nosec B603
                 ["/usr/bin/systemctl", "is-active", "--quiet", "nginx"],
@@ -560,10 +576,14 @@ def nginx_apply(text):
             == 0
         )  # noqa: S603,S607
         activation_attempted = True
-        if active:
-            run(["systemctl", "reload", "nginx"])
-        else:
-            run(["systemctl", "enable", "--now", "nginx"])
+        try:
+            if active:
+                run(["systemctl", "reload", "nginx"])
+            else:
+                run(["systemctl", "enable", "--now", "nginx"])
+        except (TLSCommandError, OSError, subprocess.SubprocessError):
+            action = "reload" if active else "startup"
+            raise TLSError(f"Nginx {action} failed; inspect the Nginx service journal") from None
     except BaseException:
         if previous is None:
             SITE.unlink(missing_ok=True)
@@ -1019,6 +1039,117 @@ def prepare_dns(values):
     validate(*paths(), host, int(values.get("FIREDASH_TLS_WARNING_DAYS", "30")))
 
 
+def _http01_attempt(host, address, probe_name, timeout):
+    """Return a retryable failure category, or None after an exact HTTP 200."""
+    address_text = f"[{address}]" if address.version == 6 else str(address)
+    phase = f"HTTP-01 local challenge probe on {address}"
+    try:
+        output = run(
+            [
+                "curl",
+                "--disable",
+                "--noproxy",
+                "*",
+                "--silent",
+                "--max-time",
+                f"{timeout:.3f}",
+                "--max-filesize",
+                "65536",
+                "--write-out",
+                "\n%{http_code}",
+                "--resolve",
+                f"{host}:80:{address_text}",
+                f"http://{host}/.well-known/acme-challenge/{probe_name}",
+            ],
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return "request timed out"
+    except TLSCommandError as error:
+        if error.returncode == 28:
+            return "request timed out"
+        if error.returncode in (7, 52, 55, 56):
+            return "connection failed or closed"
+        if error.returncode == 63:
+            raise TLSError(
+                f"{phase} returned an oversized response; check the Nginx site"
+            ) from None
+        raise TLSError(f"{phase} could not run (curl exit {error.returncode})") from None
+    except (FileNotFoundError, PermissionError):
+        raise TLSError(
+            f"{phase} could not start curl; check installation and permissions"
+        ) from None
+
+    body, separator, code = output.rpartition(b"\n")
+    require(separator and re.fullmatch(rb"[1-5][0-9]{2}", code), f"{phase} returned no HTTP status")
+    status = int(code)
+    if status in (404, 503):
+        # Older workers can still handle the request immediately after a reload.
+        return f"HTTP {status}"
+    require(
+        status == 200,
+        f"{phase} failed (HTTP {status}); "
+        "check the Nginx challenge location and webroot permissions",
+    )
+    require(
+        body == HTTP01_PROBE_BODY,
+        f"{phase} returned unexpected content (HTTP 200); check the Nginx challenge location",
+    )
+    return None
+
+
+def _wait_http01(host, addresses, probe_name):
+    deadline = time.monotonic() + HTTP01_READINESS_TIMEOUT
+    pending = dict.fromkeys(sorted(addresses, key=lambda ip: (ip.version, int(ip))), "not checked")
+    while pending:
+        for address in tuple(pending):
+            remaining = deadline - time.monotonic()
+            if remaining < 0.001:
+                break
+            failure = _http01_attempt(
+                host, address, probe_name, min(remaining, HTTP01_ATTEMPT_TIMEOUT)
+            )
+            if failure is None and time.monotonic() <= deadline:
+                del pending[address]
+            else:
+                pending[address] = failure or "request exceeded the readiness deadline"
+        if not pending:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining < 0.001:
+            failures = ", ".join(f"{address}: {failure}" for address, failure in pending.items())
+            raise TLSError(
+                f"HTTP-01 local challenge readiness timed out ({failures}); "
+                "check the Nginx challenge location, webroot permissions and port 80"
+            )
+        time.sleep(min(remaining, HTTP01_RETRY_INTERVAL))
+
+
+def _probe_http01(host, addresses):
+    challenge = WEBROOT / ".well-known/acme-challenge"
+    with contextlib.ExitStack() as cleanup:
+        try:
+            challenge.mkdir(parents=True, exist_ok=True)
+            probe = cleanup.enter_context(
+                tempfile.NamedTemporaryFile(
+                    prefix=f"firedash-{os.urandom(16).hex()}-", dir=challenge
+                )
+            )
+            probe.write(HTTP01_PROBE_BODY)
+            probe.flush()
+            os.fchmod(probe.fileno(), 0o644)
+        except OSError:
+            raise TLSError(
+                "HTTP-01 probe setup failed; check the ACME webroot permissions"
+            ) from None
+        nginx_apply(challenge_config(host))
+        print(
+            "firedash: Public TCP 80 must reach this server for HTTP-01; "
+            "local probes cannot prove Internet reachability"
+        )
+        _wait_http01(host, addresses, Path(probe.name).name)
+
+
 def prepare(values):
     nginx_ownership_preflight()
     host = hostname(values["FIREDASH_BASE_URL"])
@@ -1056,58 +1187,27 @@ def prepare(values):
             "external-to-managed conversion requires a separately reviewed plan",
         )
         addresses = dns_addresses(host)
-        nginx_apply(challenge_config(host))
-        challenge = WEBROOT / ".well-known/acme-challenge"
-        challenge.mkdir(parents=True, exist_ok=True)
-        probe = challenge / ("firedash-" + os.urandom(16).hex())
-        probe.write_text("firedash-acme-probe")
-        try:
-            print(
-                "firedash: Public TCP 80 must reach this server for HTTP-01; "
-                "local probes cannot prove Internet reachability"
-            )
-            for address in addresses:
-                address_text = f"[{address}]" if address.version == 6 else str(address)
-                body = run(
-                    [
-                        "curl",
-                        "--noproxy",
-                        "*",
-                        "--fail",
-                        "--silent",
-                        "--max-time",
-                        "15",
-                        "--resolve",
-                        f"{host}:80:{address_text}",
-                        f"http://{host}/.well-known/acme-challenge/{probe.name}",
-                    ]
-                )
-                require(
-                    body == b"firedash-acme-probe",
-                    "HTTP-01 challenge unreachable; check port 80, firewall, DNS and IPv6",
-                )
-            run(
-                certbot_args(values)
-                + [
-                    "certonly",
-                    "--webroot",
-                    "-w",
-                    str(WEBROOT),
-                    "--cert-name",
-                    "firedash",
-                    "-d",
-                    host,
-                    "--email",
-                    values["FIREDASH_ACME_EMAIL"],
-                    "--agree-tos",
-                    "--server",
-                    SERVER,
-                ]
-            )
-            check_lineage(values)
-            deploy(values, reload=False)
-        finally:
-            probe.unlink(missing_ok=True)
+        _probe_http01(host, addresses)
+        run(
+            certbot_args(values)
+            + [
+                "certonly",
+                "--webroot",
+                "-w",
+                str(WEBROOT),
+                "--cert-name",
+                "firedash",
+                "-d",
+                host,
+                "--email",
+                values["FIREDASH_ACME_EMAIL"],
+                "--agree-tos",
+                "--server",
+                SERVER,
+            ]
+        )
+        check_lineage(values)
+        deploy(values, reload=False)
     validate(*paths(), host, warning)
 
 

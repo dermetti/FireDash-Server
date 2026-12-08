@@ -426,9 +426,11 @@ def test_manual_persistence_and_reconciliation_by_original_uuid(
         assert private not in output.out + output.err
 
 
+@pytest.mark.parametrize("language", ["en", "de"])
 def test_reuse_and_explicit_uuid_repair_offline_across_software_commits(
-    legal, store, etc_base, monkeypatch
+    legal, store, etc_base, monkeypatch, language
 ):
+    confirm = "JA" if language == "de" else "YES"
     monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
     terminal(monkeypatch, manual_lines("en"))
     legal(INTERACTIVE)
@@ -437,13 +439,23 @@ def test_reuse_and_explicit_uuid_repair_offline_across_software_commits(
     monkeypatch.setattr(installer, "verify_document_set", unexpected)
     monkeypatch.setattr(installer, "run_interactive_acceptance", unexpected)
     another_release = eula_evidence.SoftwareRelease("5" * 40)
-    output = terminal(monkeypatch, ["en", ORGANIZATION, "YES", ""])
+    output = terminal(monkeypatch, [language, ORGANIZATION, confirm, ""])
     legal(INTERACTIVE, state="ESTABLISHED", software=another_release)
-    assert "Applicable acceptance evidence verified" in output.getvalue()
+    assert (
+        "Bestehende Zustimmung erfolgreich geprüft"
+        if language == "de"
+        else "Existing acceptance successfully verified"
+    ) in output.getvalue()
     reference.unlink()
-    output = terminal(monkeypatch, ["en", ORGANIZATION, "YES", acceptance_id])
+    output = terminal(monkeypatch, [language, ORGANIZATION, confirm, "invalid-id", acceptance_id])
     legal(INTERACTIVE)
-    assert "Acceptance evidence reconciled" in output.getvalue()
+    assert (
+        "Zustimmungsnachweis wiederhergestellt"
+        if language == "de"
+        else "Acceptance record recovered"
+    ) in output.getvalue()
+    assert eula_acceptance.invalid_selection(language) in output.getvalue()
+    assert json.loads(reference.read_bytes())["acceptance_id"] == acceptance_id
     assert store.read_historical(acceptance_id).software == SOFTWARE
     assert list((etc_base / "eula" / "acceptances").iterdir())[0].name == acceptance_id
 
@@ -465,7 +477,12 @@ def test_mismatch_requires_fresh_manual_acceptance(
     opts[1] = organization
     tty = terminal(monkeypatch, ["en", organization, "YES", "", *opts])
     legal(INTERACTIVE, state="ESTABLISHED")
-    assert "Explicit manual acceptance is required" in tty.getvalue()
+    assert (
+        "The saved acceptance belongs to a different operating organization"
+        if change == "organization"
+        else "The saved acceptance does not apply to the current agreement"
+    ) in tty.getvalue()
+    assert "you must review it and give explicit consent" in tty.getvalue()
     records = list((etc_base / "eula" / "acceptances").iterdir())
     assert len(records) == 2
     current = json.loads((etc_base / "eula" / "current-acceptance.json").read_bytes())
@@ -505,6 +522,160 @@ def projection_directory(status_directory, monkeypatch):
     uid, gid = os.getuid(), os.getgid()
     monkeypatch.setattr(eula_status, "_owner", lambda: (uid, gid))
     return status_directory
+
+
+@pytest.mark.parametrize("language", ["en", "de"])
+@pytest.mark.parametrize("state", ["PRISTINE", "BOOTSTRAP_INCOMPLETE"])
+def test_incomplete_install_explains_reuse_without_requesting_consent(
+    fresh_legal, status_directory, monkeypatch, store, language, state
+):
+    german = language == "de"
+    acknowledgment = "BESTÄTIGEN" if german else "ACKNOWLEDGE"
+    confirm_operator = "JA" if german else "YES"
+    monkeypatch.setattr(
+        installer, "read_projection", lambda: eula_status.read_projection(status_directory)
+    )
+    monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
+    initial = terminal(
+        monkeypatch, [language, acknowledgment, acknowledgment, "1", *manual_lines(language)[1:]]
+    )
+    first = fresh_legal([])
+    assert ("Erstinstallation." if german else "First installation.") in initial.getvalue()
+    acceptance_id = first.acceptance.acceptance_id
+    before = store.read_historical(acceptance_id)
+
+    monkeypatch.setattr(installer, "_manual_outcome", unexpected)
+    tty = terminal(monkeypatch, [language, "1", "1", ORGANIZATION, confirm_operator, ""])
+    resumed = fresh_legal([], state=state)
+    assert resumed.safety == first.safety
+    assert resumed.licensing == first.licensing
+    assert resumed.acceptance.acceptance_id == acceptance_id
+    assert resumed.acceptance.accepted_at == first.acceptance.accepted_at
+    assert store.read_historical(acceptance_id) == before
+    assert not status_directory.exists()
+    messages = (
+        (
+            "Die Einrichtung der Infrastruktur wurde noch nicht vollständig abgeschlossen",
+            "Kenntnisnahme der aktuellen Sicherheitshinweise ist bereits gespeichert",
+            "Kenntnisnahme der aktuellen Lizenzinformationen ist bereits gespeichert",
+            "Bei erfolgreicher Prüfung ist keine erneute Vertragsannahme erforderlich",
+            "Bestehende Zustimmung prüfen und Installation fortsetzen",
+            "Vereinbarung erneut prüfen",
+            "Ohne ergänzende Vereinbarung fortfahren",
+            "Installation abbrechen",
+            "Diese Auswahl stellt keine erneute Vertragsannahme dar",
+            "exakten rechtlichen Namen der tatsächlichen Betreiberorganisation",
+            "Bestätigen Sie, dass die angegebene Organisation",
+            "falls sie Ihnen nach einem früheren Fehler angezeigt wurde",
+            "Enter für die normale Prüfung",
+            "Bestehende Zustimmung erfolgreich geprüft",
+            "Die technische Installation wird fortgesetzt",
+        )
+        if german
+        else (
+            "Infrastructure setup is still incomplete",
+            "acknowledgment of the current safety notices is already saved",
+            "acknowledgment of the current licensing information is already saved",
+            "If verification succeeds, no renewed contractual acceptance is required",
+            "Verify existing acceptance and continue installation",
+            "Review the agreement again",
+            "Continue without the supplementary agreement",
+            "Cancel installation",
+            "This choice does not accept the agreement again",
+            "exact legal name of the actual operating organization",
+            "Confirm that the organization you entered operates",
+            "If a previous error displayed a record ID (UUID)",
+            "Press Enter for normal verification",
+            "Existing acceptance successfully verified",
+            "Technical installation will continue",
+        )
+    )
+    transcript = tty.getvalue()
+    positions = [transcript.index(message) for message in messages]
+    assert positions == sorted(positions)
+    assert "Synthetic safety notice en" not in transcript
+
+    terminal(monkeypatch, [language, "1", "1", ORGANIZATION, "0"])
+    with pytest.raises(eula.EULAError, match="wurde nicht bestätigt|was not confirmed"):
+        fresh_legal([], state=state)
+
+    terminal(monkeypatch, [language, "2", "1"])
+    agpl = fresh_legal([], state="BOOTSTRAP_INCOMPLETE")
+    assert agpl.decision.mode == "agpl_only" and agpl.acceptance is None
+    assert store.read_historical(acceptance_id) == before
+
+
+@pytest.mark.parametrize("problem", ["missing-reference", "invalid-reference"])
+@pytest.mark.parametrize("choice", ["1", "3"])
+def test_recovery_does_not_replace_unresolved_reference(
+    fresh_legal, preflight_state, etc_base, store, monkeypatch, problem, choice
+):
+    monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
+    terminal(monkeypatch, ["en", "ACKNOWLEDGE", "ACKNOWLEDGE", *manual_lines("en")[1:]])
+    first = fresh_legal(INTERACTIVE)
+    preflight_state[1][0] = eula_status.InfrastructureProjection(None)
+    before = store.read_historical(first.acceptance.acceptance_id)
+    reference = etc_base / "eula/current-acceptance.json"
+    if problem == "missing-reference":
+        reference.unlink()
+    else:
+        reference.write_bytes(b"synthetic invalid reference")
+    monkeypatch.setattr(installer, "_manual_outcome", unexpected)
+    verify = [ORGANIZATION, "YES", ""] if choice == "1" else []
+    terminal(monkeypatch, ["en", choice, "1", *verify])
+    message = (
+        "cannot identify a record for normal verification"
+        if problem == "missing-reference"
+        else "The current acceptance record could not be verified"
+    )
+    with pytest.raises(eula.EULAError, match=message):
+        fresh_legal([], state="BOOTSTRAP_INCOMPLETE")
+    assert store.read_historical(first.acceptance.acceptance_id) == before
+    if problem == "missing-reference":
+        assert not reference.exists()
+    else:
+        assert reference.read_bytes() == b"synthetic invalid reference"
+
+
+def test_recovery_can_choose_new_review_and_decline(
+    fresh_legal, preflight_state, monkeypatch, store
+):
+    monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
+    terminal(monkeypatch, ["en", "ACKNOWLEDGE", "ACKNOWLEDGE", *manual_lines("en")[1:]])
+    first = fresh_legal(INTERACTIVE)
+    preflight_state[1][0] = eula_status.InfrastructureProjection(None)
+    before = store.read_historical(first.acceptance.acceptance_id)
+    tty = terminal(monkeypatch, ["en", "3", "1", "4", "2"])
+    result = fresh_legal([], state="BOOTSTRAP_INCOMPLETE")
+    assert result.decision.mode == "agpl_only" and result.acceptance is None
+    assert "Supplementary agreement declined" in tty.getvalue()
+    assert "Enter the exact legal name of the actual operating organization" not in tty.getvalue()
+    assert store.read_historical(first.acceptance.acceptance_id) == before
+
+
+def test_failure_notice_reports_only_still_saved_records(
+    fresh_legal, tmp_path, etc_base, monkeypatch, capsys
+):
+    monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
+    terminal(monkeypatch, ["en", "ACKNOWLEDGE", "ACKNOWLEDGE", *manual_lines("en")[1:]])
+    first = fresh_legal(INTERACTIVE)
+    staged = tmp_path / "status"
+    staged.write_bytes(first.encode())
+    installer.main(["explain-retry", str(staged), str(etc_base)])
+    output = capsys.readouterr()
+    assert "safety notices is still saved" in output.err
+    assert "licensing information is still saved" in output.err
+    assert "supplementary acceptance record is still saved" in output.err
+    assert first.acceptance.acceptance_id not in output.err
+    (licensing,) = (etc_base / "licensing").iterdir()
+    licensing.unlink()
+    bundle = etc_base / "eula" / "acceptances" / first.acceptance.acceptance_id
+    (bundle / "acceptance.json").unlink()
+    installer.main(["explain-retry", str(staged), str(etc_base)])
+    output = capsys.readouterr()
+    assert "safety notices is still saved" in output.err
+    assert "licensing information is still saved" not in output.err
+    assert "supplementary acceptance record is still saved" not in output.err
 
 
 def missing_service_group(*args):
@@ -924,6 +1095,9 @@ def test_ordinary_maintenance_preserves_applicable_scope(
     terminal(monkeypatch, manual_lines("en"))
     previous = legal(INTERACTIVE)
     installer.publish_projection(previous)
+    tty = terminal(monkeypatch, [])
+    assert legal([], state="ESTABLISHED") is None
+    assert not tty.getvalue()
     terminal(monkeypatch, ["en", ORGANIZATION, "YES", ""])
     reused = legal(INTERACTIVE, state="ESTABLISHED")
     assert reused.acceptance.acceptance_id == previous.acceptance.acceptance_id

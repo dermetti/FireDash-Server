@@ -303,6 +303,10 @@ def _audit(
     )
 
 
+class MissingAcceptanceReference(EULAError):
+    """Published evidence exists without a reference for ordinary verification."""
+
+
 class EvidenceStore:
     """Protected local store. The caller passes a trusted FIREDASH_ETC base explicitly."""
 
@@ -460,32 +464,55 @@ class EvidenceStore:
         return acceptance_id, digest
 
     @classmethod
-    def _applicable(
-        cls, files: _Files, legal_dir: Path, organization: str, acceptance_id: str | None
-    ) -> StoredAcceptance | None:
-        reference = None
-        if acceptance_id is None:
-            try:
-                reference = cls._read_reference(files)
-            except (OSError, EULAError):
-                with suppress(OSError, EULAError):
-                    _audit(files, "invalid_evidence", None)
-                raise EULAError("Invalid current acceptance reference") from None
-            if reference is None:
-                return None
-            acceptance_id = reference[0]
+    def _referenced(cls, files: _Files) -> StoredAcceptance | None:
+        try:
+            reference = cls._read_reference(files)
+        except (OSError, EULAError):
+            with suppress(OSError, EULAError):
+                _audit(files, "invalid_evidence", None)
+            raise EULAError("Invalid current acceptance reference") from None
+        if reference is None:
+            return None
+        acceptance_id, digest = reference
         stored = cls._load(files, acceptance_id)
-        if reference is not None and reference[1] != stored.agreement_set_sha256:
+        if digest != stored.agreement_set_sha256:
             with suppress(OSError, EULAError):
                 _audit(files, "invalid_evidence", acceptance_id)
             raise EULAError("Current acceptance reference digest mismatch")
-        if stored.acceptance.organization_legal_name != organization:
+        return stored
+
+    @classmethod
+    def _applicable(
+        cls, files: _Files, legal_dir: Path, organization: str, acceptance_id: str | None
+    ) -> StoredAcceptance | None:
+        stored = (
+            cls._referenced(files) if acceptance_id is None else cls._load(files, acceptance_id)
+        )
+        if stored is None or stored.acceptance.organization_legal_name != organization:
             return None
         key = _trusted_key(stored, legal_dir)
         if key is None:
             return None
         cls._verify(files, stored, key)
         return stored
+
+    def check_current_for_review(self, legal_dir: Path) -> StoredAcceptance | None:
+        """Check for unresolved evidence before starting a new acceptance review."""
+        with _Files.open(self._etc) as files:
+            if files is None:
+                return None
+            stored = self._referenced(files)
+            if stored is None:
+                with os.scandir(files.acceptances) as entries:
+                    if any(not entry.name.startswith(".staging-") for entry in entries):
+                        raise MissingAcceptanceReference(
+                            "Saved acceptance has no current reference"
+                        )
+                return None
+            key = _trusted_key(stored, legal_dir)
+            if key is not None:
+                self._verify(files, stored, key)
+            return stored
 
     def find_applicable(
         self, legal_dir: Path, organization: str, *, acceptance_id: str | None = None

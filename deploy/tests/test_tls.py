@@ -701,7 +701,7 @@ def test_first_install_bootstrap_retry_and_activation(
         if args[0] == "curl":
             if failure == "port":
                 raise tls.TLSError("challenge unreachable")
-            return b"firedash-acme-probe"
+            return b"firedash-acme-probe\n200"
         if args[0] == tls.CERTBOT:
             assert "certonly" in args and "--webroot" in args
             if failure in {"acme", "interrupt"}:
@@ -748,6 +748,108 @@ def test_first_install_bootstrap_retry_and_activation(
     tls.nginx_apply(final)
     assert "listen 443 ssl" in tls.SITE.read_text()
     assert "location / {\n        return 301" in tls.SITE.read_text()
+
+
+@LINUX
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        (None, None),
+        ("not-ready", r"readiness timed out.*HTTP 404"),
+        ("timeout", r"readiness timed out.*request timed out"),
+        ("denied", r"local challenge probe.*HTTP 403"),
+        ("wrong-body", r"unexpected content \(HTTP 200\)"),
+        ("reload", r"Nginx reload failed"),
+    ],
+)
+def test_http01_waits_for_reload_readiness_on_each_address(tree, monkeypatch, failure, message):
+    ipv4 = ipaddress.ip_address("8.8.8.8")
+    ipv6 = ipaddress.ip_address("2001:4860:4860::8888")
+    challenge = tls.WEBROOT / ".well-known/acme-challenge"
+    now = 0.0
+    requests = []
+    issued = []
+    reloaded = False
+
+    def sleep(seconds):
+        nonlocal now
+        assert 0 < seconds <= tls.HTTP01_RETRY_INTERVAL
+        now += seconds
+
+    monkeypatch.setattr(tls, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    monkeypatch.setattr(tls, "HTTP01_READINESS_TIMEOUT", 1.0)
+    monkeypatch.setattr(tls, "HTTP01_ATTEMPT_TIMEOUT", 0.5)
+    monkeypatch.setattr(tls, "dns_addresses", lambda host: {ipv4, ipv6})
+    monkeypatch.setattr(tls.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(
+        tls,
+        "secure_directory",
+        lambda path, permissions: path.mkdir(parents=True, mode=permissions, exist_ok=True),
+    )
+    for action in ("check_lineage", "deploy", "validate"):
+        monkeypatch.setattr(tls, action, lambda *a, **k: None)
+
+    def command(args, **kwargs):
+        nonlocal now, reloaded
+        if args == ["nginx", "-t"]:
+            return b""
+        if args == ["systemctl", "reload", "nginx"]:
+            if not reloaded:
+                # The probe is already in place when systemd signals Nginx.
+                (probe,) = challenge.iterdir()
+                assert probe.read_bytes() == tls.HTTP01_PROBE_BODY
+            reloaded = True
+            if failure == "reload":
+                raise tls.TLSCommandError("synthetic private output", 1)
+            return b""
+        if args[0] == tls.CERTBOT:
+            assert not list(challenge.iterdir())
+            issued.append(args)
+            return b""
+        assert args[0] == "curl" and reloaded
+        assert 0 < kwargs["timeout"] <= min(0.5, 1.0 - now)
+        (probe,) = challenge.iterdir()
+        assert args[-1].endswith(f"/.well-known/acme-challenge/{probe.name}")
+        address = args[args.index("--resolve") + 1]
+        requests.append(address)
+        if address.endswith(str(ipv4)):
+            if now == 0:
+                raise tls.TLSCommandError("synthetic connection failure", 7)
+            return probe.read_bytes() + b"\n200"
+        assert address == f"firedash.example.org:80:[{ipv6}]"
+        if failure == "timeout":
+            now += kwargs["timeout"]
+            raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+        if failure == "denied":
+            return b"private response\n403"
+        if failure == "wrong-body":
+            return b"private response\n200"
+        if failure == "not-ready" or now == 0:
+            return b"old Nginx worker\n404"
+        return probe.read_bytes() + b"\n200"
+
+    monkeypatch.setattr(tls, "run", command)
+    if message:
+        with pytest.raises(tls.TLSError, match=message) as error:
+            tls.prepare(tree)
+        assert "private" not in str(error.value)
+        assert issued == []
+        if failure == "not-ready":
+            assert now == 1.0
+            assert requests.count(f"firedash.example.org:80:[{ipv6}]") == 4
+        elif failure == "timeout":
+            assert now == 1.0
+            assert requests.count(f"firedash.example.org:80:[{ipv6}]") == 2
+        else:
+            assert now == 0
+    else:
+        tls.prepare(tree)
+        assert len(issued) == 1
+        assert (
+            requests == [f"firedash.example.org:80:{ipv4}", f"firedash.example.org:80:[{ipv6}]"] * 2
+        )
+        assert now == tls.HTTP01_RETRY_INTERVAL
+    assert not list(challenge.iterdir())
 
 
 @LINUX

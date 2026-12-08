@@ -24,6 +24,7 @@ source "$SELF_DIR/lib/admin.sh"
 
 FIREDASH_PHASE=startup
 FIREDASH_MAINTENANCE=0
+LEGAL_STATUS_STAGE=
 
 on_error() {
     local rc=$?
@@ -32,6 +33,9 @@ on_error() {
         exit "$rc"
     fi
     log_err "installer failed during phase '$FIREDASH_PHASE' (exit $rc)"
+    if [[ -n $LEGAL_STATUS_STAGE && -f $LEGAL_STATUS_STAGE/status ]]; then
+        legal_python explain-retry "$LEGAL_STATUS_STAGE/status" "$FIREDASH_ETC" || true
+    fi
     if [[ $FIREDASH_MAINTENANCE == 1 ]]; then
         log_err "maintenance/quiesce had begun: application services may be stopped."
         log_err "Do not manually restart the old release if migrations may have run."
@@ -156,7 +160,6 @@ legal_preflight() {
         "$FIREDASH_REF_EXPLICIT" "$FIREDASH_REQUESTED_REF" "${LEGAL_STATUS_STAGE:+$LEGAL_STATUS_STAGE/status}" \
         "${LEGAL_ARGS[@]}"
 }
-LEGAL_STATUS_STAGE=
 if [[ $LEGAL_PREVIEW == 1 ]]; then
     legal_preflight preview
     exit 0
