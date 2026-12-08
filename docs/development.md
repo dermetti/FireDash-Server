@@ -6,7 +6,7 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # Development
 
-## CI isolation and runtime packages
+## CI reliability and isolation
 
 The two `server-test-shards` jobs have independent runners, workspaces and
 PostgreSQL 17/PostGIS containers. `tools.ci_shard` assigns every collected node ID
@@ -14,18 +14,48 @@ to exactly one of two stable SHA-256 partitions; tests (including slow workloads
 are not removed. Neither shard runs concurrent pytest processes in its workspace:
 the fixed `.test-tmp` cleanup hooks and database fixtures remain unchanged.
 `server-tests` retains the required release-gate name and fails unless both shards
-succeed. Superseded runs on the same ref are cancelled. Use collection-only checks
-to verify disjointness and coverage when changing the shard selection.
+succeed. Both shards may finish independently after a failure, and superseded
+runs on the same ref are cancelled. Static and security checks, deployment and
+migration drift checks, and ACME verification remain mandatory. Dependency audit
+remains advisory.
 
-CI's GeoDjango jobs use `gdal-bin --no-install-recommends` and its runtime
-dependencies, rather than development headers. Locked Python binary wheels are
-unchanged. `python -m tools.check_gis_runtime` checks GEOS loading, EPSG/PROJ data,
-forward/reverse coordinate transformations and the GDAL GeoJSON driver before
-tests. Native Debian production dependencies and privileged deployment checks are
-unchanged. APT still uses normal authenticated repositories and fresh indexes;
-no package cache or custom image is introduced. Count-based sharding is expected
-to reduce wall time, but actual runtime balance and package savings need the next
-Linux run; a four-minute routine run is an objective, not a measured guarantee.
+| Job or step | Timeout |
+|---|---:|
+| `static-checks` | 15 minutes |
+| `server-test-shards` | 20 minutes per shard |
+| `deployment-security` | 30 minutes |
+| `server-tests` | 5 minutes |
+| `dependency-audit` and `acme-environment` | 15 minutes each |
+| Runner APT and Python dependency installation | 5 minutes per step |
+| Shard PostgreSQL/PostGIS pytest execution | 10 minutes per step |
+| Shard result summary | 1 minute per step |
+
+Job budgets cover setup, execution and reporting, so a job can time out before
+an individual step reaches its limit. A timeout cannot satisfy a mandatory gate.
+The routine CI runtime objective is four minutes. Actual runtime depends on
+runner setup, package acquisition and test duration.
+
+APT uses existing authenticated repositories and fresh indexes. Runner and
+disposable Debian container installs use 15-second HTTP and HTTPS connection
+and data timeouts and up to two acquisition retries. Index refreshes fail on
+any remaining error and package installation errors fail the step. The
+deployment-security runner refreshes its indexes once, and its Debian
+container refreshes its own indexes. Python installs retain locked binary
+wheels, hash verification and dependency checks.
+
+CI's GeoDjango jobs install `gdal-bin --no-install-recommends`. The two shards
+also install qpdf and run `qpdf --version` before pytest so the native PDF
+pipeline test can run. `python -m tools.check_gis_runtime` verifies GEOS loading,
+EPSG/PROJ data, coordinate transformations and the GDAL GeoJSON driver.
+The native identity-switch test uses its existing non-interactive sudo check
+on the hosted Linux runner. The separate Debian 13 PDF worker and privileged
+deployment checks remain required.
+
+Each shard writes a GitHub Actions step summary with its status, aggregate test
+counts, selection counts and pytest duration when complete results are available.
+If the reporting step can run after an interruption, it marks the results
+incomplete. The pytest exit status, detailed logs and slow-test timings remain
+available in the job.
 
 ## Local environment
 

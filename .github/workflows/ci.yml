@@ -18,6 +18,7 @@ concurrency:
 jobs:
   static-checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     env:
       DJANGO_SETTINGS_MODULE: config.settings.test
@@ -47,12 +48,15 @@ jobs:
             requirements/dev.txt
 
       - name: Install GeoDjango runtime libraries
+        timeout-minutes: 5
         # Django checks and schema generation import GIS models and load GDAL/GEOS.
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gdal-bin
+          apt_options=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2)
+          sudo apt-get "${apt_options[@]}" --error-on=any update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends gdal-bin
 
       - name: Install dependencies
+        timeout-minutes: 5
         run: |
           python -m pip install --upgrade pip
           python -m pip install --require-hashes --only-binary=:all: -r requirements/production.lock
@@ -87,6 +91,7 @@ jobs:
   # Keep the existing required status name; any failed/cancelled shard fails it.
   server-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     needs: server-test-shards
     if: ${{ always() }}
     steps:
@@ -97,6 +102,7 @@ jobs:
 
   server-test-shards:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -151,12 +157,15 @@ jobs:
             requirements/production-constraints.txt
             requirements/dev.txt
 
-      - name: Install GeoDjango system dependencies
+      - name: Install GeoDjango and native PDF dependencies
+        timeout-minutes: 5
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gdal-bin
+          apt_options=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2)
+          sudo apt-get "${apt_options[@]}" --error-on=any update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends gdal-bin qpdf
 
       - name: Install dependencies
+        timeout-minutes: 5
         run: |
           python -m pip install --upgrade pip
           python -m pip install --require-hashes --only-binary=:all: -r requirements/production.lock
@@ -166,6 +175,9 @@ jobs:
 
       - name: Verify minimal GIS runtime and coordinate data
         run: python -m tools.check_gis_runtime
+
+      - name: Verify native qpdf executable
+        run: qpdf --version
 
       - name: Supply and verify the FireDash PostgreSQL locale
         run: |
@@ -212,15 +224,49 @@ jobs:
           sudo usermod --append --groups fire_nginx "$(id -un)"
 
       - name: Run PostgreSQL/PostGIS test suite
+        id: pytest
+        timeout-minutes: 10
+        shell: bash
         env:
           FIREDASH_TEST_PG_DUMP_CONTAINER: ${{ job.services.postgres.id }}
         # Release gate: all retained server/functional tests, including slow workloads.
         # Appearance/browser-DOM assertions are outside the Python test policy.
         # Activate the new group in this process; pytest still runs as the runner.
-        run: sg fire_nginx -c 'python -m pytest --ds=config.settings.test -p no:cacheprovider -p tools.ci_shard --ci-shard=${{ matrix.shard }} -ra --durations=25'
+        run: |
+          pytest_log="$RUNNER_TEMP/pytest-shard.log"
+          (umask 077; : > "$pytest_log")
+          set +e
+          sg fire_nginx -c 'python -m pytest --ds=config.settings.test -p no:cacheprovider -p tools.ci_shard --ci-shard=${{ matrix.shard }} -ra --durations=25 --color=no' 2>&1 |
+            tee "$pytest_log"
+          pipeline_status=("${PIPESTATUS[@]}")
+          set -e
+
+          capture_status=${pipeline_status[1]}
+          if (( capture_status == 0 )); then
+            printf 'exit-code=%s\n' "${pipeline_status[0]}" >> "$GITHUB_OUTPUT" || capture_status=$?
+          fi
+          if (( pipeline_status[0] != 0 )); then
+            exit "${pipeline_status[0]}"
+          fi
+          exit "$capture_status"
+
+      - name: Summarize PostgreSQL/PostGIS test results
+        if: ${{ always() }}
+        timeout-minutes: 1
+        env:
+          SHARD: ${{ matrix.shard }}
+          PYTEST_EXIT_CODE: ${{ steps.pytest.outputs.exit-code }}
+          PYTEST_OUTCOME: ${{ steps.pytest.outcome }}
+        run: |
+          if [[ -f .github/scripts/summarize-pytest.py ]]; then
+            python3 .github/scripts/summarize-pytest.py >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '### Server test shard %s\n\n- Status: Incomplete\n' "$SHARD" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   deployment-security:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     services:
       postgres:
@@ -266,11 +312,21 @@ jobs:
             requirements/dev.txt
 
       - name: Install GeoDjango system dependencies
+        timeout-minutes: 5
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gdal-bin
+          apt_options=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2)
+          sudo apt-get "${apt_options[@]}" --error-on=any update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends gdal-bin
+
+      - name: Install native deployment test binaries
+        timeout-minutes: 5
+        # Reuse the runner indexes just refreshed for GeoDjango.
+        run: |
+          sudo apt-get -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2 \
+            install -y nginx restic curl minisign
 
       - name: Install dependencies
+        timeout-minutes: 5
         run: |
           python -m pip install --upgrade pip
           python -m pip install --require-hashes --only-binary=:all: -r requirements/production.lock
@@ -286,8 +342,9 @@ jobs:
           # Only filtered public source: allow unprivileged container users to read it.
           chmod -R a+rX "$source_snapshot"
           docker run --rm --platform linux/amd64 -v "$source_snapshot:/source:ro" debian:13-slim bash -ceu '
-            apt-get update
-            apt-get install -y python3-venv ca-certificates libmagic1 python3-pikepdf python3-magic qpdf util-linux
+            apt_options=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2)
+            apt-get "${apt_options[@]}" --error-on=any update
+            apt-get "${apt_options[@]}" install -y python3-venv ca-certificates libmagic1 python3-pikepdf python3-magic qpdf util-linux
             dpkg-query -W python3-pikepdf python3-magic qpdf
             install -d -o root -g root -m 0755 /usr/local/lib/fire-backend/pdf
             install -o root -g root -m 0644 /source/apps/reference_data/pdf_worker.py /source/apps/reference_data/pdf_validation.py /usr/local/lib/fire-backend/pdf/
@@ -391,9 +448,6 @@ jobs:
           python -m py_compile deploy/scripts/fire-pdf-sanitizer-broker
           python -m py_compile deploy/scripts/report-transfer-credential.py
 
-      - name: Install native deployment test binaries
-        run: sudo apt-get update && sudo apt-get install -y nginx restic curl minisign
-
       - name: Run deployment helper tests
         run: |
           bash deploy/tests/test_application_secret_keyring.sh
@@ -459,6 +513,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install pinned audit tool
+        timeout-minutes: 5
         run: python -m pip install "$(grep '^pip-audit==' requirements/dev.txt)"
       - name: Report dependency advisories
         run: python tools/dependency_audit.py
@@ -490,8 +545,9 @@ jobs:
           # Only filtered public source: allow unprivileged container users to read it.
           chmod -R a+rX "$source_snapshot"
           docker run --rm -v "$source_snapshot:/source:ro" debian:13-slim bash -ceu '
-            apt-get update
-            apt-get install -y python3-venv ca-certificates util-linux
+            apt_options=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2)
+            apt-get "${apt_options[@]}" --error-on=any update
+            apt-get "${apt_options[@]}" install -y python3-venv ca-certificates util-linux
             python3 -m venv /tmp/download
             /tmp/download/bin/python -m pip download --only-binary=:all: --require-hashes \
               -r /source/deploy/acme/requirements.lock -d /tmp/wheels
