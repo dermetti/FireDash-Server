@@ -8,13 +8,14 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from contextlib import contextmanager
 from copy import deepcopy
 from uuid import uuid4
 
 import sqlparse
 from django.db import connections
-from psycopg import sql
+from psycopg import errors, sql
 
 
 def schema_dump_available():
@@ -95,8 +96,15 @@ def disposable_database():
         disposable.close()
         connections["default"] = original
         assert name.startswith("test_baseline_") and len(name) == 46
-        with original.cursor() as cursor:
-            cursor.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+        for attempt in range(5):
+            try:
+                with original.cursor() as cursor:
+                    cursor.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
+                break
+            except errors.ObjectInUse:
+                if attempt == 4:
+                    raise
+                time.sleep(1)
 
 
 def catalog(connection):
