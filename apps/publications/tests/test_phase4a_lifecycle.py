@@ -15,7 +15,7 @@ from django.db import close_old_connections, connection, transaction
 from apps.accounts.models import User
 from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership
-from apps.organizations.models import Department
+from apps.organizations.models import Department, Station
 from apps.publications import services
 from apps.publications.models import DatasetPublication, DatasetScopeState, PublicationJob
 from apps.publications.services import (
@@ -65,6 +65,8 @@ def _successful(*, department, scope, version, status):
     publication = DatasetPublication.objects.create(
         id=publication_id,
         department=department,
+        station=scope.station,
+        scope_type=scope.scope_type,
         dataset_type_code=scope.dataset_type_code,
         scope_state=scope,
         version_number=version,
@@ -173,6 +175,39 @@ def test_rollback_and_active_delete_require_scope_stability(lifecycle_scope):
     assert deleted.artifact_path
     assert deleted.artifact_status == DatasetPublication.ArtifactStatus.READY
     assert scope.current_published_publication_id == old.id
+
+
+@pytest.mark.django_db
+def test_station_json_history_from_before_reactivation_cannot_be_restored(lifecycle_scope):
+    from apps.organizations.services import activate_station, deactivate_station
+    from apps.publications.restore import scopes_with_eligible_predecessor
+
+    admin, _, department, _, _ = lifecycle_scope
+    station = Station.objects.create(department=department, name="Station", short_code="STAT")
+    scope = DatasetScopeState.objects.create(
+        department=department,
+        station=station,
+        scope_type="STATION",
+        dataset_type_code="station_phonebook",
+    )
+    older = _successful(department=department, scope=scope, version=1, status="SUPERSEDED")
+    withdrawn = _successful(department=department, scope=scope, version=2, status="PUBLISHED")
+    scope.current_published_publication = withdrawn
+    scope.save(update_fields=("current_published_publication",))
+    deactivate_station(actor=admin, station=station)
+    activate_station(actor=admin, station=station)
+
+    current = _successful(department=department, scope=scope, version=3, status="PUBLISHED")
+    scope.current_published_publication = current
+    scope.save(update_fields=("current_published_publication",))
+    assert scopes_with_eligible_predecessor([scope.id]) == set()
+    for candidate in (older, withdrawn):
+        with pytest.raises(PublicationError, match="withdrawn"):
+            rollback_publication(actor=admin, publication=candidate)
+    with pytest.raises(PublicationError, match="no safe predecessor"):
+        delete_publication(actor=admin, publication=current)
+    scope.refresh_from_db()
+    assert scope.current_published_publication_id == current.id
 
 
 @pytest.mark.django_db(transaction=True)

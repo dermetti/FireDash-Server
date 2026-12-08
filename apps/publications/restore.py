@@ -7,9 +7,10 @@
 from uuid import UUID
 
 from django.core.exceptions import ObjectDoesNotExist
-from django.db.models import Exists, F, OuterRef, Prefetch, Q, Window
+from django.db.models import Exists, F, OuterRef, Prefetch, Q, QuerySet, Window
 from django.db.models.functions import RowNumber
 
+from apps.audit.models import AuditEvent
 from apps.publications.builders import PublicationBuildError
 from apps.publications.models import (
     DatasetPublication,
@@ -38,10 +39,40 @@ RESTORE_PRESENTATION_FIELDS = (
 DOCUMENT_CANDIDATE_BATCH_SIZE = 8
 
 
+def _station_activations_since(*, station_id, created_at) -> QuerySet[AuditEvent]:
+    # Reactivation withdraws all earlier generations. A rollback can update
+    # published_at, so compare against the original attempt's creation time.
+    return AuditEvent.objects.filter(
+        station_id=station_id,
+        action="organization.station_activated",
+        timestamp__gte=created_at,
+    )
+
+
+def station_generation_withdrawn_expression():
+    return Exists(
+        _station_activations_since(
+            station_id=OuterRef("station_id"), created_at=OuterRef("created_at")
+        )
+    )
+
+
+def station_generation_was_withdrawn(publication: DatasetPublication) -> bool:
+    if publication.station_id is None:
+        return False
+    annotated = getattr(publication, "withdrawn_for_station_lifecycle", None)
+    if annotated is not None:
+        return bool(annotated)
+    return _station_activations_since(
+        station_id=publication.station_id, created_at=publication.created_at
+    ).exists()
+
+
 def restore_candidates(queryset):
     """Load document-only presentation candidates, never an entire mixed history."""
     return (
-        queryset.only(
+        queryset.annotate(withdrawn_for_station_lifecycle=station_generation_withdrawn_expression())
+        .only(
             *RESTORE_PRESENTATION_FIELDS,
             "source_snapshot",
             "document_generation_manifest__payload",
@@ -120,6 +151,7 @@ def scopes_with_eligible_predecessor(scope_ids):
     )
     base = DatasetPublication.objects.filter(
         matching_scope,
+        ~station_generation_withdrawn_expression(),
         scope_state_id__in=[s.id for s in scopes],
         status="SUPERSEDED",
         artifact_status="READY",
@@ -195,6 +227,11 @@ def publication_restore_metadata_blocked_reason(publication, *, scope, historica
         or (historical and publication.status != DatasetPublication.Status.SUPERSEDED)
     ):
         return "Only a superseded publication in this scope can be restored."
+    if (
+        publication.status == DatasetPublication.Status.SUPERSEDED
+        and station_generation_was_withdrawn(publication)
+    ):
+        return "This publication was withdrawn when the Station lifecycle changed."
     definition = get_dataset_definition(publication.dataset_type_code)
     document = definition.artifact_format == "document-manifest-v2"
     if publication.schema_version not in definition.supported_schema_versions or (
@@ -318,9 +355,11 @@ def iter_predecessor_assessments(*, scope):
         if cursor is not None:
             queryset = queryset.filter(version_number__lt=cursor)
         batch = list(
-            queryset.only(*RESTORE_PRESENTATION_FIELDS).order_by("-version_number")[
-                :DOCUMENT_CANDIDATE_BATCH_SIZE
-            ]
+            queryset.annotate(
+                withdrawn_for_station_lifecycle=station_generation_withdrawn_expression()
+            )
+            .only(*RESTORE_PRESENTATION_FIELDS)
+            .order_by("-version_number")[:DOCUMENT_CANDIDATE_BATCH_SIZE]
         )
         if not batch:
             return
@@ -336,6 +375,7 @@ def iter_predecessor_assessments(*, scope):
                     document_generation_manifest__isnull=False,
                     document_generation_key__isnull=False,
                 )
+                .annotate(withdrawn_for_station_lifecycle=station_generation_withdrawn_expression())
                 .only(
                     *RESTORE_PRESENTATION_FIELDS,
                     "source_snapshot",

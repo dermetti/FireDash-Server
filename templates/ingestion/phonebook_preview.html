@@ -7,15 +7,24 @@
   <section class="alert alert-danger"><h2 class="h5">Validation requires attention</h2>{{ batch.validation_errors }}</section>
 {% elif review.current %}
   <section class="card"><div class="card-body">
-    <h2 class="h5">Review possible duplicate</h2>
-    <p class="text-body-secondary"><strong>{{ review.progress.current }} / {{ review.progress.total }}</strong> incoming rows requiring duplicate review</p>
+    <h2 class="h5">{% if review.current.candidate %}Review possible duplicate{% else %}Confirm Station{% endif %}</h2>
+    <p class="text-body-secondary"><strong>{{ review.progress.current }} / {{ review.progress.total }}</strong> incoming rows requiring review</p>
     <p><strong>Incoming:</strong> {{ review.current.first_name }} {{ review.current.last_name }} {{ review.current.organization_unit }} &middot; {{ review.current.function|default:"—" }} &middot; {{ review.current.phone_number }} &middot; {{ review.current.scope_label }}</p>
+    {% if review.current.historical_collision %}
+      <p class="alert alert-warning">The reference also matches a retired Station. Confirm the active Station shown for this entry or skip the row.</p>
+    {% endif %}
+    {% if review.current.candidate %}
     <p><strong>Candidate:</strong> {{ review.current.candidate.name }} &middot; {{ review.current.candidate.function|default:"—" }} &middot; {{ review.current.candidate.phone_number }} &middot; {{ review.current.candidate.scope }}</p>
     <p>Matching: {{ review.current.candidate.reasons|join:", " }}{% if review.current.candidate.conflicts %}; differs: {{ review.current.candidate.conflicts|join:", " }}{% endif %}</p>
+    {% endif %}
     <form method="post" action="{% url 'ingestion-review-phonebook' department.id batch.id review.current.row_index %}">{% csrf_token %}
+      {% if review.current.candidate %}
       <button class="btn btn-primary" name="action" value="update">Update this entry</button>
       {% if review.current.has_next %}<button class="btn btn-outline-secondary" name="action" value="next">Next candidate / not this one</button>{% endif %}
       <button class="btn btn-outline-primary" name="action" value="create">Create as new distinct entry</button>
+      {% else %}
+      <button class="btn btn-primary" name="action" value="create">Confirm Station and create entry</button>
+      {% endif %}
       <button class="btn btn-outline-secondary" name="action" value="skip">Skip imported row</button>
     </form>
   </div></section>

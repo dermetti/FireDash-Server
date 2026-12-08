@@ -148,10 +148,17 @@ class FirePlanCoordinateReviewForm(forms.Form):
         return cleaned
 
 
+class ImportStationChoiceField(forms.ModelChoiceField):  # type: ignore[type-arg]
+    def label_from_instance(self, obj: Station) -> str:
+        address = " ".join(part for part in (obj.street, obj.house_number, obj.city) if part)
+        name_and_code = f"{obj.name} ({obj.short_code})"
+        return f"{name_and_code} · {address}" if address else name_and_code
+
+
 class StationVehicleResolutionForm(forms.Form):
     """Stage an import-only Station resolution without creating canonical data."""
 
-    station_id = forms.ModelChoiceField(
+    station_id = ImportStationChoiceField(
         queryset=Station.objects.none(),
         required=False,
         label="Resolve to existing Station",
@@ -194,14 +201,22 @@ class StationVehicleResolutionForm(forms.Form):
         widget=forms.TextInput(attrs={"class": "form-control"}),
     )
 
-    def __init__(self, *args: Any, department, resolution_kind: str, initial=None, **kwargs: Any):
+    def __init__(
+        self,
+        *args: Any,
+        department,
+        resolution_kind: str,
+        candidate_ids=(),
+        initial=None,
+        **kwargs: Any,
+    ):
         super().__init__(*args, initial=initial, **kwargs)  # type: ignore[misc]  # data/files forwarding
         self.resolution_kind = resolution_kind
         cast(
             "forms.ModelChoiceField[Station]", self.fields["station_id"]
-        ).queryset = Station.objects.filter(department=department, active=True).order_by(
-            "name", "short_code", "id"
-        )
+        ).queryset = Station.objects.filter(
+            department=department, active=True, retired_at__isnull=True, pk__in=candidate_ids
+        ).order_by("name", "short_code", "id")
         if resolution_kind == "ambiguous":
             self.fields["station_id"].required = True
 

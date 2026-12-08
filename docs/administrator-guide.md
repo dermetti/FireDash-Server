@@ -230,6 +230,10 @@ operation ambiguous. Deleting a successful historical version makes it
 **Obsolete** rather than removing its permanent attempt identity. Artifact
 cleanup is scheduled only after the transaction commits.
 
+After Station reactivation, publish a new generation for operational delivery.
+Publications from before reactivation are ineligible for rollback or as
+replacement versions when deleting the current publication.
+
 Maintenance always protects the current publication. With the default
 `PUBLICATION_RETENTION_RESTORE_AWARE_ENABLED=False`, it also protects the two
 newest superseded publications with READY artifact metadata, which need not be

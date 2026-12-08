@@ -66,6 +66,36 @@ def preview(actor, department, rows, headers=None):
 
 
 @pytest.mark.django_db
+def test_phonebook_historical_scope_collision_requires_confirmation(scope):
+    from apps.organizations.services import retire_station
+
+    actor, department, active, _ = scope
+    retired = Station.objects.create(
+        department=department, name=active.name, short_code=active.short_code
+    )
+    retire_station(actor=actor, station=retired)
+    batch = preview(
+        actor,
+        department,
+        [
+            {
+                "organization_unit": "Control",
+                "phone_number": "040 428512300",
+                "scope": active.short_code,
+            }
+        ],
+    )
+    review = phonebook_review_context(batch)
+    assert review["current"]["historical_collision"]
+    assert review["current"]["station_id"] == str(active.id)
+    with pytest.raises(ImportError, match="Resolve each Phonebook review item"):
+        apply_preview(actor=actor, batch_id=batch.id)
+    set_phonebook_reconciliation(actor=actor, batch_id=batch.id, row_index=0, action="create")
+    apply_preview(actor=actor, batch_id=batch.id)
+    assert PhonebookEntry.objects.get(department=department).station == active
+
+
+@pytest.mark.django_db
 def test_csv_scope_resolution_header_order_and_create(scope):
     actor, department, station, _ = scope
     batch = preview(

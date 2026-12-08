@@ -5,11 +5,13 @@
 """Current-authority Administrator Accounts list regressions."""
 
 from datetime import timedelta
+from time import time
 
 import pytest
 from django.contrib.auth import authenticate
 from django.urls import reverse
 from django.utils import timezone
+from pytest_django.asserts import assertContains, assertNotContains
 
 from apps.accounts.models import AccountSetupToken, User
 from apps.accounts.services import consume_setup_token, create_setup_token_for_user
@@ -17,6 +19,10 @@ from apps.authorization.models import DepartmentMembership, StationAdminAssignme
 from apps.authorization.scopes import active_department_ids, active_station_ids
 from apps.authorization.services import provision_department_admin, provision_station_admin
 from apps.organizations.models import Department, Station
+
+ONLY_ACTIVE_ADMIN_EXPLANATION = (
+    "The only active Department Administrator cannot be suspended, revoked or permanently removed."
+)
 
 
 @pytest.fixture
@@ -153,6 +159,74 @@ def test_administrator_detail_retains_historical_station_authority(
         "SUSPENDED",
         "REVOKED",
     ]
+
+
+@pytest.mark.django_db
+def test_only_effective_administrator_has_protection_in_list_and_detail(
+    client, administrator_list_scope
+):
+    admin, _, _, department, _ = administrator_list_scope
+    raw_token = provision_department_admin(
+        actor=admin, department=department, email="pending@example.test", display_name="Pending"
+    )
+    pending = User.objects.get(email="pending@example.test")
+    list_url = reverse("portal-department-manage", args=(department.id,))
+    protected_url = reverse("portal-administrator-detail", args=(department.id, admin.id))
+    pending_url = reverse("portal-administrator-detail", args=(department.id, pending.id))
+    client.force_login(admin)
+
+    responses = (
+        client.get(list_url, {"q": admin.email}),
+        client.get(list_url, {"q": admin.email}, HTTP_HX_REQUEST="true"),
+        client.get(protected_url),
+    )
+    for response in responses:
+        assertContains(response, "Only active admin", count=1)
+        assertContains(response, ONLY_ACTIVE_ADMIN_EXPLANATION, count=1)
+        for action in ("suspend", "revoke", "permanent-remove"):
+            assertNotContains(response, f'name="action" value="{action}"')
+
+    pending_list = client.get(list_url, {"q": pending.email})
+    pending_detail = client.get(pending_url)
+    consume_setup_token(raw_token=raw_token, password="new-password")
+    eligible_list = client.get(list_url, {"q": admin.email})
+    eligible_detail = client.get(protected_url)
+    for response in (pending_list, pending_detail, eligible_list, eligible_detail):
+        assertNotContains(response, ONLY_ACTIVE_ADMIN_EXPLANATION)
+        assertContains(response, 'name="action" value="suspend"')
+        assertContains(response, 'name="action" value="revoke"')
+    for response in (pending_detail, eligible_detail):
+        assertContains(response, 'name="action" value="permanent-remove"')
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("action", ["suspend", "revoke", "permanent-remove"])
+def test_direct_lifecycle_posts_cannot_remove_the_only_effective_administrator(
+    client, administrator_list_scope, action
+):
+    admin, _, _, department, _ = administrator_list_scope
+    membership = DepartmentMembership.objects.get(user=admin, department=department)
+    url = reverse("portal-administrator-detail", args=(department.id, admin.id))
+    data = {"action": action, "membership_id": membership.id, "confirmation": "REMOVE"}
+    client.force_login(admin)
+
+    redirect = client.post(url, data)
+    assert redirect.status_code == 302
+    assert redirect["Location"].startswith(reverse("accounts-reauthenticate"))
+    session = client.session
+    session["recent_reauthentication_at"] = time()
+    session.save()
+
+    response = client.post(url, data)
+    assertContains(
+        response, "An operational department must retain one effective Department Administrator."
+    )
+    assertNotContains(response, f'name="action" value="{action}"')
+    membership.refresh_from_db()
+    admin.refresh_from_db()
+    assert membership.status == DepartmentMembership.Status.ACTIVE
+    assert admin.is_active
+    assert admin.email == "fhh@example.test"
 
 
 @pytest.mark.django_db

@@ -149,6 +149,32 @@ def test_ambiguous_home_station_requires_same_department_review_choice(
     )
 
 
+@pytest.mark.django_db
+def test_historical_home_station_collision_requires_explicit_active_choice(
+    personnel_import_context,
+):
+    from apps.ingestion.services import set_personnel_home_station_resolution
+    from apps.organizations.services import retire_station
+
+    actor, department, _ = personnel_import_context
+    retired = Station.objects.create(department=department, short_code="F1", name="Mitte")
+    retire_station(actor=actor, station=retired)
+    data = personnel_csv("P-1,Ada,Lovelace,Mitte,false")
+    assert preview(actor, department, data).status == ImportBatch.Status.INVALID
+    active = Station.objects.create(department=department, short_code="F2", name="Mitte")
+
+    batch = preview(actor, department, data)
+    item = batch.validation_summary["review_items"][0]
+    assert item["historical_collision"] and item["candidate_ids"] == [str(active.id)]
+    with pytest.raises(ImportError, match="Resolve each Home Station"):
+        apply_preview(actor=actor, batch_id=batch.id)
+    set_personnel_home_station_resolution(
+        actor=actor, batch_id=batch.id, key=item["key"], station=active
+    )
+    apply_preview(actor=actor, batch_id=batch.id)
+    assert PersonnelStationAssignment.objects.get(person__personnel_number="P-1").station == active
+
+
 @pytest.mark.django_db(transaction=True)
 def test_existing_person_blank_home_station_retains_assignment_and_noop_does_not_dirty(
     personnel_import_context,

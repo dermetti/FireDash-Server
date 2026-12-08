@@ -600,6 +600,7 @@ def _review_region_context(
                 coordinate_data,
                 department=batch.department,
                 resolution_kind=kind,
+                candidate_ids=current.get("candidate_ids", []),
                 initial=initial,
             )
     if batch.domain == ImportBatch.Domain.PERSONNEL and isinstance(current, dict):
@@ -608,6 +609,7 @@ def _review_region_context(
                 coordinate_data,
                 department=batch.department,
                 resolution_kind="ambiguous",
+                candidate_ids=current.get("candidate_ids", []),
             )
     return {
         "batch": batch,

@@ -15,7 +15,9 @@ from apps.ingestion.parsers import ImportValidationError, parse_station_vehicles
 from apps.ingestion.services import (
     ImportError,
     apply_preview,
+    cancel_preview,
     create_preview,
+    set_review_decision,
     set_station_vehicle_resolution,
 )
 from apps.organizations.models import Department, Station, Vehicle
@@ -294,7 +296,9 @@ def test_station_vehicle_import_page_has_csv_template_recent_batches_and_back_li
 
 
 @pytest.mark.django_db
-def test_pending_import_blocks_retirement_and_retired_identity_conflicts(station_vehicle_context):
+def test_pending_import_blocks_retirement_and_retired_only_match_is_rejected(
+    station_vehicle_context,
+):
     from apps.assignments.services import AssignmentError
     from apps.organizations.services import retire_station
 
@@ -306,12 +310,8 @@ def test_pending_import_blocks_retirement_and_retired_identity_conflicts(station
     with pytest.raises(AssignmentError):
         retire_station(actor=actor, station=station)
 
-    from apps.ingestion.services import cancel_preview
-
     cancel_preview(actor=actor, batch_id=batch.pk)
     retire_station(actor=actor, station=station)
-    # Even an active candidate with the same code must not hide a historical collision.
-    Station.objects.create(department=department, name="Station 26", short_code="F25")
     new_batch = preview(actor, department, payload)
     assert new_batch.status == ImportBatch.Status.INVALID
     assert "permanently retired Station" in new_batch.validation_errors[0]["message"]
@@ -320,3 +320,112 @@ def test_pending_import_blocks_retirement_and_retired_identity_conflicts(station
     station.refresh_from_db()
     assert station.retired_at is not None and not station.active
     assert not Vehicle.objects.filter(department=department).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("active_code", "other_active_matches_code"), [("F25", False), ("F26", False), ("F26", True)]
+)
+def test_station_row_historical_collision_resolves_to_existing_active_station(
+    client, station_vehicle_context, active_code, other_active_matches_code
+):
+    from apps.organizations.services import retire_station
+
+    actor, department, _ = station_vehicle_context
+    retired = Station.objects.create(department=department, name="Station 25", short_code="F25")
+    retire_station(actor=actor, station=retired)
+    active = Station.objects.create(
+        department=department, name=retired.name, short_code=active_code
+    )
+    candidate_ids = {str(active.id)}
+    if other_active_matches_code:
+        other = Station.objects.create(department=department, name="Station 27", short_code="F25")
+        candidate_ids.add(str(other.id))
+    batch = preview(
+        actor,
+        department,
+        csv_rows("station,F25,Station 25,Incoming street,,,,,,", "vehicle,F25,,,,,,HLF 1,F 1,A1"),
+    )
+    assert batch.status == ImportBatch.Status.PREVIEW_READY
+    item = batch.validation_summary["review_items"][0]
+    assert item["historical_collision"]
+    assert set(item["candidate_ids"]) == candidate_ids
+    with pytest.raises(ImportError, match="Resolve each Station relationship"):
+        apply_preview(actor=actor, batch_id=batch.id)
+    with pytest.raises(ImportError, match="Resolve the Station"):
+        set_review_decision(actor=actor, batch_id=batch.id, key=item["key"], decision="approved")
+
+    client.force_login(actor)
+    url = reverse(
+        "ingestion-review-station-resolution", args=(department.id, batch.id, item["key"])
+    )
+    response = client.post(url, {"station_id": retired.pk}, HTTP_HX_REQUEST="true")
+    assert response.status_code == 200
+    batch.refresh_from_db()
+    assert item["key"] not in batch.validation_summary["review_decisions"]
+    response = client.post(url, {"station_id": active.pk}, HTTP_HX_REQUEST="true")
+    assert response.status_code == 200
+    apply_preview(actor=actor, batch_id=batch.id)
+
+    assert Vehicle.objects.get(department=department).station_id == active.id
+    assert Station.objects.filter(department=department).count() == 1 + len(candidate_ids)
+    active.refresh_from_db()
+    retired.refresh_from_db()
+    assert active.active and active.street == "" and active.short_code == active_code
+    assert retired.retired_at is not None and not retired.active and retired.street == ""
+
+
+@pytest.mark.django_db
+def test_vehicle_only_historical_collision_rechecks_active_target_at_apply(station_vehicle_context):
+    from django.utils import timezone
+
+    from apps.organizations.services import retire_station
+
+    actor, department, _ = station_vehicle_context
+    retired = Station.objects.create(department=department, name="Station 25", short_code="F25")
+    retire_station(actor=actor, station=retired)
+    active = Station.objects.create(department=department, name=retired.name, short_code="F26")
+    batch = preview(actor, department, csv_rows("vehicle,,Station 25,,,,,HLF 1,,"))
+    item = batch.validation_summary["review_items"][0]
+    assert item["historical_collision"] and item["candidate_ids"] == [str(active.id)]
+    set_station_vehicle_resolution(
+        actor=actor,
+        batch_id=batch.id,
+        key=item["key"],
+        resolution_kind="ambiguous",
+        values={"station_id": active},
+    )
+    # Simulate a stale preview whose target changed outside the normal lifecycle workflow.
+    Station.objects.filter(pk=active.pk).update(active=False, retired_at=timezone.now())
+    with pytest.raises(ImportError, match="re-preview"):
+        apply_preview(actor=actor, batch_id=batch.id)
+    assert not Vehicle.objects.filter(department=department).exists()
+
+
+@pytest.mark.django_db
+def test_skipping_historical_station_collision_skips_only_its_dependent_vehicle(
+    station_vehicle_context,
+):
+    from apps.organizations.services import retire_station
+
+    actor, department, _ = station_vehicle_context
+    retired = Station.objects.create(department=department, name="Station 25", short_code="F25")
+    retire_station(actor=actor, station=retired)
+    Station.objects.create(department=department, name=retired.name, short_code=retired.short_code)
+    other = Station.objects.create(department=department, name="Station 26", short_code="F26")
+    batch = preview(
+        actor,
+        department,
+        csv_rows(
+            "station,F25,Station 25,,,,,,,",
+            "vehicle,F25,,,,,,Skipped engine,,",
+            "vehicle,F26,,,,,,Accepted engine,,",
+        ),
+    )
+    item = batch.validation_summary["review_items"][0]
+    set_review_decision(actor=actor, batch_id=batch.id, key=item["key"], decision="skipped")
+    apply_preview(actor=actor, batch_id=batch.id)
+    assert (
+        Vehicle.objects.get(department=department, station=other).display_name == "Accepted engine"
+    )
+    assert Vehicle.objects.filter(department=department).count() == 1

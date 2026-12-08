@@ -17,6 +17,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from apps.organizations.models import Station
+from apps.portal.operational_safety import ACKNOWLEDGED
 from apps.publications.models import DatasetPublication, DatasetScopeState
 from apps.publications.restore import scopes_with_eligible_predecessor
 from apps.publications.state import scope_operational_states_for_scopes
@@ -123,7 +124,7 @@ def test_browser_query_scaling(publication_ui_context, scope_count, client):
     # shared minimal legal decision lookup, without loading evidence payloads.
     # Safety and navigation share the role lookup. Resolving membership and its
     # department together pays for one actor/scope/notice evidence lookup.
-    assert sum('FROM "audit_event"' in q["sql"] for q in queries) == 1
+    assert sum('FROM "audit_event"' in q["sql"] and ACKNOWLEDGED in q["sql"] for q in queries) == 1
     assert stats["queries"] == 26 + 2
     print(f"browser request scopes={scope_count}: {stats}")
 
@@ -169,7 +170,7 @@ def test_history_payload_scaling(publication_ui_context, history_count, page_num
     assert response.status_code == 200
     assert stats["snapshots"] == 0
     assert response.context["history_page"].number == page.number
-    assert sum('FROM "audit_event"' in q["sql"] for q in queries) == 1
+    assert sum('FROM "audit_event"' in q["sql"] and ACKNOWLEDGED in q["sql"] for q in queries) == 1
     assert stats["queries"] == 25 + 2  # Same shared legal decision lookup as the list.
     print(f"history request={history_count} page={page_number}: {stats}")
 

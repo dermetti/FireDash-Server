@@ -5,7 +5,7 @@
         <h2 class="h5">Review {{ review.index|add:"1" }} of {{ review.summary.total }}</h2>
         {% if personnel_resolution_form %}
           <p class="text-body-secondary mb-3"><strong>{{ review.current.display_name }}</strong> ({{ review.current.personnel_number }}) has an ambiguous Home Station reference: <strong>{{ review.current.reference }}</strong>.</p>
-          <p class="alert alert-warning">Multiple matching active Stations were found. Select the intended Department Station; this remains staged until final Apply.</p>
+          <p class="alert alert-warning">{% if review.current.historical_collision %}The reference also matches a retired Station.{% else %}Multiple matching active Stations were found.{% endif %} Select the intended active Department Station. This remains staged until final Apply.</p>
           <div class="d-flex gap-2 mb-3">
             <button type="submit" form="personnel-resolution-{{ review.current.key }}" class="btn btn-success">Resolve and accept</button>
             <form method="post" action="{% url 'ingestion-review-skip' department.id batch.id review.current.key %}" hx-post="{% url 'ingestion-review-skip' department.id batch.id review.current.key %}" hx-target="#import-review-region" hx-swap="outerHTML">
@@ -23,9 +23,15 @@
             {% csrf_token %}<button type="submit" class="btn btn-outline-secondary">Skip changes</button>
           </form>
         {% elif station_resolution_form %}
-          <p class="text-body-secondary mb-3">Vehicle <strong>{{ review.current.vehicle_name }}</strong> references {{ review.current.reference_kind|lower }} <strong>{{ review.current.reference }}</strong>.</p>
+          {% if review.current.station_name %}
+            <p class="text-body-secondary mb-3">Station <strong>{{ review.current.station_name }}</strong> ({{ review.current.station_short_code }}). Skipping this row also skips any vehicles that reference it.</p>
+          {% else %}
+            <p class="text-body-secondary mb-3">Vehicle <strong>{{ review.current.vehicle_name }}</strong> references {{ review.current.reference_kind|lower }} <strong>{{ review.current.reference }}</strong>.</p>
+          {% endif %}
           {% if review.current.kind == "missing" %}
             <p class="alert alert-warning">Missing Station. Confirm the details to stage a new Station for final Apply.</p>
+          {% elif review.current.historical_collision %}
+            <p class="alert alert-warning">The reference also matches a retired Station. Select the intended active Department Station.</p>
           {% else %}
             <p class="alert alert-warning">Multiple matching Stations were found. Select the intended Department Station.</p>
           {% endif %}

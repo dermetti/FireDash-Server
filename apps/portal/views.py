@@ -6,6 +6,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
+from uuid import UUID
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
@@ -37,8 +38,8 @@ from apps.authorization.scopes import (
     StationAdminContextError,
     active_department_ids,
     active_station_ids,
-    effective_department_admin_memberships,
     is_system_admin,
+    sole_effective_department_admin_membership_id,
     visible_departments,
 )
 from apps.authorization.services import (
@@ -150,7 +151,7 @@ class AdministratorListRow:
 
 
 def _current_administrator_rows(
-    *, users, department_admin_actions_allowed: bool
+    *, users, protected_membership_id: UUID | None
 ) -> list[AdministratorListRow]:
     """Build one sparse list row per User from current authority only.
 
@@ -176,9 +177,7 @@ def _current_administrator_rows(
                     ),
                     membership=membership,
                     station_assignment=None,
-                    can_lifecycle_actions=(
-                        department_admin_actions_allowed or not administrator.is_active
-                    ),
+                    can_lifecycle_actions=membership.pk != protected_membership_id,
                 )
             )
             continue
@@ -1267,7 +1266,6 @@ def department_manage(request: HttpRequest, department_id) -> HttpResponse:
         else:
             raise PermissionDenied("Unsupported administrator action.")
         return redirect("portal-department-manage", department_id=department.id)
-    effective_memberships = effective_department_admin_memberships(department)
     current_station_assignments = StationAdminAssignment.objects.filter(
         station__department=department
     )
@@ -1352,7 +1350,7 @@ def department_manage(request: HttpRequest, department_id) -> HttpResponse:
         "department": department,
         "administrators": _current_administrator_rows(
             users=page.object_list,
-            department_admin_actions_allowed=effective_memberships.count() > 1,
+            protected_membership_id=sole_effective_department_admin_membership_id(department),
         ),
         "page": page,
         "total_count": paginator.count,
@@ -1483,6 +1481,7 @@ def administrator_detail(request: HttpRequest, department_id, user_id) -> HttpRe
             return redirect(request.path)
         except ValueError as error:
             messages.error(request, str(error))
+    protected_membership_id = sole_effective_department_admin_membership_id(department)
     return render(
         request,
         "portal/administrator_detail.html",
@@ -1490,6 +1489,10 @@ def administrator_detail(request: HttpRequest, department_id, user_id) -> HttpRe
             "department": department,
             "administrator": administrator,
             "memberships": memberships,
+            "protected_membership_id": protected_membership_id,
+            "is_only_active_admin": any(
+                membership.pk == protected_membership_id for membership in memberships
+            ),
             "assignments": assignments,
             "removal_form": removal_form,
         },

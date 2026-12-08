@@ -2,6 +2,8 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
+from uuid import UUID
+
 from django.db.models import Exists, Q, QuerySet
 
 from apps.authorization.models import DepartmentMembership, StationAdminAssignment, SystemRole
@@ -26,6 +28,12 @@ def effective_department_admin_memberships(department: Department | None = None)
         department__status=Department.Status.ACTIVE,
     )
     return memberships.filter(department=department) if department is not None else memberships
+
+
+def sole_effective_department_admin_membership_id(department: Department) -> UUID | None:
+    """Identify the protected membership for read-only lifecycle presentation."""
+    ids = list(effective_department_admin_memberships(department).values_list("pk", flat=True)[:2])
+    return ids[0] if len(ids) == 1 else None
 
 
 def orphaned_departments():

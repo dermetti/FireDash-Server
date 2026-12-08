@@ -42,7 +42,10 @@ from apps.publications.registry import (
     get_dataset_definition,
     validate_dataset_scope,
 )
-from apps.publications.restore import publication_restore_blocked_reason
+from apps.publications.restore import (
+    publication_restore_blocked_reason,
+    station_generation_withdrawn_expression,
+)
 from apps.publications.wake import wake_publication_build_worker
 
 
@@ -330,6 +333,7 @@ def _eligible_predecessor(
     candidates = (
         DatasetPublication.objects.select_for_update()
         .filter(
+            ~station_generation_withdrawn_expression(),
             scope_state=scope,
             status=DatasetPublication.Status.SUPERSEDED,
             version_number__lt=before_version,

@@ -689,6 +689,12 @@ def test_station_withdrawal_denies_old_document_generations_after_reactivation(
     )
     from apps.publications.document_v2 import request_generation_key_grant
     from apps.publications.manifests import ManifestError
+    from apps.publications.restore import scopes_with_eligible_predecessor
+    from apps.publications.services import (
+        PublicationError,
+        delete_publication,
+        rollback_publication,
+    )
 
     admin, station_admin, _, department, _, station, _ = scope
     library = services.get_library(station_admin, station_id=station.pk)
@@ -730,8 +736,29 @@ def test_station_withdrawal_denies_old_document_generations_after_reactivation(
     fresh = process_next_job()
     assert fresh is not None and fresh.status == PublicationJob.Status.SUCCEEDED
     assert fresh.build_publication_id != generation.pk
+    assert fresh.build_publication is not None
     with pytest.raises(ManifestError):
         request_generation_key_grant(publication=generation, installation=installation)
+    assert scopes_with_eligible_predecessor([fresh.scope_state_id]) == set()
+    with pytest.raises(PublicationError, match="withdrawn"):
+        rollback_publication(actor=admin, publication=generation)
+    with pytest.raises(PublicationError, match="no safe predecessor"):
+        delete_publication(actor=admin, publication=fresh.build_publication)
+    fresh.scope_state.refresh_from_db()
+    assert fresh.scope_state.current_published_publication_id == fresh.build_publication_id
+
+    request_rebuild(
+        actor=admin, department=department, station=station, dataset_type_code="station_files"
+    )
+    latest = process_next_job()
+    assert latest is not None and latest.status == PublicationJob.Status.SUCCEEDED
+    assert latest.build_publication is not None
+    assert scopes_with_eligible_predecessor([fresh.scope_state_id]) == {fresh.scope_state_id}
+    delete_publication(actor=admin, publication=latest.build_publication)
+    fresh.scope_state.refresh_from_db()
+    assert fresh.scope_state.current_published_publication_id == fresh.build_publication_id
+    generation.refresh_from_db()
+    assert generation.status == "SUPERSEDED"
 
     retire_vehicle(actor=admin, vehicle=replacement)
     retire_station(actor=admin, station=station)

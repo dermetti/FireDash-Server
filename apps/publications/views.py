@@ -36,6 +36,7 @@ from apps.publications.restore import (
     publication_restore_metadata_blocked_reason,
     restore_candidates,
     scopes_with_eligible_predecessor,
+    station_generation_withdrawn_expression,
 )
 from apps.publications.services import (
     PublicationError,
@@ -392,6 +393,7 @@ def _scope_history_context(
 ) -> dict[str, Any]:
     publications = (
         DatasetPublication.objects.filter(scope_state=scope)
+        .annotate(withdrawn_for_station_lifecycle=station_generation_withdrawn_expression())
         .only(*RESTORE_PRESENTATION_FIELDS)
         .order_by("-version_number")
     )

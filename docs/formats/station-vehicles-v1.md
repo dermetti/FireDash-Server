@@ -20,7 +20,13 @@ Use **Import Stations and Vehicles** to stage a Department-scoped CSV for review
 | `vehicle_name` | leave blank | required |
 | `vehicle_call_sign`, `vehicle_asset_identifier` | leave blank | optional |
 
-Vehicle Station references resolve in the importing Department by Short Code first, or by full Station name when no Short Code is supplied. Multiple matches require an explicit review choice. A missing Station is staged for reviewer confirmation and is only created with the dependent Vehicle during final Apply. A Station row in the same CSV can satisfy a later Vehicle reference.
+Vehicle Station references resolve in the importing Department by Short Code first, then by exact full Station name if there is no active Short Code match. Multiple matches require an explicit review choice. A missing Station is staged for reviewer confirmation and is only created with the dependent Vehicle during final Apply. A Station row in the same CSV can satisfy a later Vehicle reference.
+
+When a reference matches a retired Station and an active Station, explicitly
+select the active Station during review. A reference with only retired matches
+invalidates the preview. If you skip a Station row in review, the import also
+skips the Vehicle rows that reference it. Apply checks the selected Station is
+still active before creating any dependent Vehicles.
 
 Final Apply is atomic for the accepted batch: an unresolved reference, invalid
 review decision, stale preview, or apply failure leaves canonical Stations and
