@@ -11,6 +11,7 @@ from uuid import UUID
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
+from django.db.models import Q
 from django.http import HttpResponse
 from django.utils import timezone
 from drf_spectacular.extensions import OpenApiAuthenticationExtension
@@ -42,6 +43,7 @@ from apps.publications.document_v2 import (
 )
 from apps.publications.manifests import (
     ManifestError,
+    _authorization_context,
     authorized_publications,
     control_plane_context,
     manifest_response_etag,
@@ -51,6 +53,7 @@ from apps.publications.manifests import (
 from apps.publications.models import (
     DocumentGenerationKeyGrant,
     DocumentGenerationManifest,
+    PublicationDocumentArtifactReference,
 )
 from apps.tablets.activity import record_tablet_api_activity
 from apps.tablets.configuration import tablet_configuration
@@ -741,6 +744,13 @@ class DownloadView(InstallationAPIView):
         return response
 
 
+def _document_publication_scope(installation: AppInstallation) -> Q:
+    installation, vehicle = _authorization_context(installation=installation, now=timezone.now())
+    return Q(publication__department_id=installation.tablet.department_id) & (
+        Q(publication__station__isnull=True) | Q(publication__station_id=vehicle.station_id)
+    )
+
+
 @extend_schema(
     description=(
         "Complete signed schema-v2 document snapshot for an authorized current generation "
@@ -786,8 +796,9 @@ class DocumentGenerationManifestView(InstallationAPIView):
 
     def get(self, request, publication_id: UUID):
         try:
+            scope = _document_publication_scope(self.installation)
             manifest = DocumentGenerationManifest.objects.select_related("publication").get(
-                publication_id=publication_id
+                scope, publication_id=publication_id
             )
             _authorized_generation(publication=manifest.publication, installation=self.installation)
             grant = request_generation_key_grant(
@@ -851,12 +862,11 @@ class DocumentArtifactDownloadView(InstallationAPIView):
     renderer_classes = [renderers.JSONRenderer, OctetStreamRenderer]
 
     def get(self, request, publication_id: UUID, artifact_id: UUID):
-        from apps.publications.models import PublicationDocumentArtifactReference
-
         try:
+            scope = _document_publication_scope(self.installation)
             reference = PublicationDocumentArtifactReference.objects.select_related(
                 "publication", "document_artifact"
-            ).get(publication_id=publication_id, document_artifact_id=artifact_id)
+            ).get(scope, publication_id=publication_id, document_artifact_id=artifact_id)
             _authorized_generation(
                 publication=reference.publication, installation=self.installation
             )

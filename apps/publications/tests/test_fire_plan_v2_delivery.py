@@ -635,19 +635,62 @@ def test_authorization_loss_during_hpke_does_not_finish_ready(v2_delivery_contex
 
 
 @pytest.mark.django_db(transaction=True)
-def test_generic_endpoints_enforce_app_version(v2_delivery_context):
+@pytest.mark.parametrize("failure", ["revoked", "expired", "incompatible", "invalid_credential"])
+def test_document_installation_errors_are_independent_of_object_existence(
+    v2_delivery_context, failure, client
+):
     from apps.authorization.models import ApiVersionCompatibilityPolicy
 
-    user, department, scope, _, _, _, credential = v2_delivery_context
+    user, department, scope, accepted, installation, _, credential = v2_delivery_context
+    _plan(user, department, accepted, "A", b"PDF A")
     publication = _publish_generic(department, scope)
-    ApiVersionCompatibilityPolicy.objects.update_or_create(
-        api_major=1, defaults={"minimum_app_version": "9.0.0", "updated_by": user}
-    )
-    response = Client().get(
-        f"/api/v1/tablet/document-generations/{publication.id}/manifest",
-        HTTP_AUTHORIZATION=f"Bearer {credential}",
-    )
-    assert response.status_code == 426
+    artifact = publication.document_artifact_references.get().document_artifact
+    if failure == "revoked":
+        installation.status = AppInstallation.Status.REVOKED
+        installation.save(update_fields=("status",))
+    elif failure == "expired":
+        installation.authorization_valid_until = timezone.now() - timedelta(seconds=1)
+        installation.save(update_fields=("authorization_valid_until",))
+    elif failure == "incompatible":
+        ApiVersionCompatibilityPolicy.objects.update_or_create(
+            api_major=1, defaults={"minimum_app_version": "9.0.0", "updated_by": user}
+        )
+    else:
+        credential = "invalid"
+
+    expected_status, expected_code = {
+        "revoked": (403, "invalid_request"),
+        "expired": (403, "invalid_request"),
+        "incompatible": (426, "client_update_required"),
+        "invalid_credential": (401, "invalid_credential"),
+    }[failure]
+    known = f"/api/v1/tablet/document-generations/{publication.id}"
+    unknown = f"/api/v1/tablet/document-generations/{uuid.uuid4()}"
+    for path in (
+        f"{known}/manifest",
+        f"{unknown}/manifest",
+        f"{known}/artifacts/{artifact.id}/download",
+        f"{unknown}/artifacts/{artifact.id}/download",
+        f"{known}/artifacts/{uuid.uuid4()}/download",
+    ):
+        response = client.get(
+            path,
+            HTTP_AUTHORIZATION=f"Bearer {credential}",
+            HTTP_IF_NONE_MATCH=f'"{artifact.ciphertext_sha256}"',
+        )
+        assert response.status_code == expected_status
+        assert response["Content-Type"] == "application/problem+json"
+        assert "X-Accel-Redirect" not in response
+        assert "ETag" not in response
+        problem = response.json()
+        assert problem["code"] == expected_code
+        if failure in ("revoked", "expired"):
+            assert (
+                problem["detail"]
+                == "Installation is not authorized for control-plane synchronization."
+            )
+        if failure == "incompatible":
+            assert problem["minimum_app_version"] == "9.0.0"
     assert not DocumentGenerationKeyGrant.objects.exists()
 
 

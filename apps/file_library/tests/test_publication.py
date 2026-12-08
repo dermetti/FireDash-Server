@@ -46,6 +46,7 @@ from apps.publications.manifests import canonical_manifest_payload, manifest_pub
 from apps.publications.models import (
     DatasetScopeState,
     DocumentArtifact,
+    DocumentGenerationKeyGrant,
     DocumentGenerationManifest,
     PublicationJob,
 )
@@ -310,6 +311,22 @@ def installation_for(scope, settings):
     return install, private, credential, vehicle
 
 
+def assert_document_not_found(client, path, unknown_path, **headers):
+    problems = []
+    for candidate in (path, unknown_path):
+        response = client.get(candidate, **headers)
+        assert response.status_code == 404
+        assert response["Content-Type"] == "application/problem+json"
+        assert response["Cache-Control"] == "no-store, private"
+        assert "X-Accel-Redirect" not in response
+        assert "ETag" not in response
+        problem = response.json()
+        assert problem["code"] == "not_found"
+        problem.pop("request_id")
+        problems.append(problem)
+    assert problems[0] == problems[1]
+
+
 @pytest.mark.django_db(transaction=True)
 def test_station_manifest_crypto_and_reassignment(scope, pdf_pipeline, crypto, settings, client):
     install, private, credential, vehicle = installation_for(scope, settings)
@@ -363,8 +380,23 @@ def test_station_manifest_crypto_and_reassignment(scope, pdf_pipeline, crypto, s
     assert client.get(url, **auth).status_code == 200  # retained history
     vehicle.station = scope[6]
     vehicle.save(update_fields=("station",))
-    assert client.get(url, **auth).status_code == 403
-    assert client.get(document["download_path"], **auth).status_code == 403
+    unknown_generation = str(uuid.uuid4())
+    assert_document_not_found(
+        client, url, url.replace(str(generation.id), unknown_generation), **auth
+    )
+    download = document["download_path"]
+    assert_document_not_found(
+        client,
+        download,
+        download.replace(str(generation.id), unknown_generation),
+        HTTP_IF_NONE_MATCH=f'"{artifact.ciphertext_sha256}"',
+        **auth,
+    )
+    assert list(
+        DocumentGenerationKeyGrant.objects.filter(app_installation=install).values_list(
+            "publication_id", "status"
+        )
+    ) == [(generation.id, DocumentGenerationKeyGrant.Status.READY)]
     install.authorization_valid_until = timezone.now() - timedelta(seconds=1)
     install.save(update_fields=("authorization_valid_until",))
     assert client.get(url, **auth).status_code in {401, 403}
@@ -448,14 +480,37 @@ def test_both_file_scopes_deliver_signed_individual_pdfs_and_authoritative_empty
     payload = DocumentGenerationManifest.objects.get(publication=empty).payload
     assert payload["documents"] == payload["folders"] == []
     assert client.get(url, **auth).status_code == 200
+    assert client.get(envelope["download_path"], **auth).status_code == 200
+    empty_url = url.replace(str(generation.id), str(empty.id))
+    assert client.get(empty_url, **auth).status_code == 202
+    assert process_next_generation_key_grant().status == "READY"
+    mismatched_path = envelope["download_path"].replace(str(generation.id), str(empty.id))
+    assert_document_not_found(
+        client,
+        mismatched_path,
+        mismatched_path.replace(str(artifact.id), str(uuid.uuid4())),
+        HTTP_IF_NONE_MATCH=download["ETag"],
+        **auth,
+    )
+    assert DocumentGenerationKeyGrant.objects.filter(app_installation=installation).count() == 2
 
     outside_station = Station.objects.create(department=scope[4], name="Outside", short_code="OUT")
     outside_scope = list(scope)
     outside_scope[0], outside_scope[3], outside_scope[5] = scope[2], scope[4], outside_station
-    _outside, _key, outside_credential, _vehicle = installation_for(outside_scope, settings)
+    outside, _key, outside_credential, _vehicle = installation_for(outside_scope, settings)
     outsider = {"HTTP_AUTHORIZATION": f"Bearer {outside_credential}"}
-    assert client.get(url, **outsider).status_code == 403
-    assert client.get(envelope["download_path"], **outsider).status_code == 403
+    unknown_generation = str(uuid.uuid4())
+    assert_document_not_found(
+        client, url, url.replace(str(generation.id), unknown_generation), **outsider
+    )
+    assert_document_not_found(
+        client,
+        envelope["download_path"],
+        envelope["download_path"].replace(str(generation.id), unknown_generation),
+        HTTP_IF_NONE_MATCH=download["ETag"],
+        **outsider,
+    )
+    assert not DocumentGenerationKeyGrant.objects.filter(app_installation=outside).exists()
 
 
 def test_database_generation_guards(scope, pdf_pipeline, crypto):

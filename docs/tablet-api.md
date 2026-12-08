@@ -966,6 +966,12 @@ All requests require the authenticated installation's bearer credential:
 | GET | `/api/v1/tablet/document-generations/{publication_id}/manifest` | Complete signed generation and installation-specific generation-key grant |
 | GET | `/api/v1/tablet/document-generations/{publication_id}/artifacts/{artifact_id}/download` | Referenced immutable ciphertext |
 
+Both endpoints check installation authorization before looking up the requested
+UUIDs. Revoked installations and expired authorization leases receive HTTP 403
+regardless of object existence. For an authorized installation, a missing or
+out-of-scope generation or artifact returns a generic HTTP 404 problem response.
+An artifact UUID paired with the wrong generation UUID also returns HTTP 404.
+
 The signed generation payload is exactly `format:"document-generation-v2"`,
 `dataset_type`, `publication_id`, `version`, `schema_version:2`, and the complete
 `documents` array. File Library adds `source_revision`, `library` and `folders`

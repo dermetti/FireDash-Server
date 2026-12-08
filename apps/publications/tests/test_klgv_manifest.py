@@ -628,7 +628,7 @@ def test_klgv_v2_delivery_is_discoverable_and_client_decryptable(klgv_delivery_c
         tablet=outsider_tablet, vehicle=outsider_vehicle, valid_from=timezone.now(), created_by=user
     )
     assert (
-        client.get(download, HTTP_AUTHORIZATION=f"Bearer {outsider_credential}").status_code == 403
+        client.get(download, HTTP_AUTHORIZATION=f"Bearer {outsider_credential}").status_code == 404
     )
 
 
