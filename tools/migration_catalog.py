@@ -14,7 +14,7 @@ from copy import deepcopy
 from uuid import uuid4
 
 import sqlparse
-from django.db import connections
+from django.db import DatabaseError, connections
 from psycopg import errors, sql
 
 
@@ -81,30 +81,50 @@ def disposable_database():
     original = connections["default"]
     config = deepcopy(original.settings_dict)
     name = "test_baseline_" + uuid4().hex
+    template = config["TEST"]["TEMPLATE"]
+    if not re.fullmatch(r"test_baseline_[0-9a-f]{32}", name) or name in (
+        original.settings_dict["NAME"],
+        template,
+    ):
+        raise ValueError("Unsafe disposable migration database name")
+
     config.update(NAME=name, CONN_MAX_AGE=0)
-    with original.cursor() as cursor:
-        cursor.execute(
-            sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(
-                sql.Identifier(name), sql.Identifier(config["TEST"]["TEMPLATE"])
-            )
-        )
-    disposable = original.__class__(config, alias="default")
-    connections["default"] = disposable
+    created = False
     try:
-        yield disposable
-    finally:
-        disposable.close()
-        connections["default"] = original
-        assert name.startswith("test_baseline_") and len(name) == 46
-        for attempt in range(5):
+        with original.cursor() as cursor:
+            cursor.execute(
+                sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(
+                    sql.Identifier(name), sql.Identifier(template)
+                )
+            )
+            created = True
+
+        try:
+            disposable = original.__class__(config, alias="default")
             try:
-                with original.cursor() as cursor:
-                    cursor.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
-                break
-            except errors.ObjectInUse:
-                if attempt == 4:
-                    raise
-                time.sleep(1)
+                connections["default"] = disposable
+                yield disposable
+            finally:
+                disposable.close()
+        finally:
+            connections["default"] = original
+    finally:
+        if created:
+            for attempt in range(1, 6):
+                try:
+                    with original.cursor() as cursor:
+                        cursor.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
+                    break
+                except (DatabaseError, errors.Error) as exc:
+                    pg_error = exc.__cause__ if isinstance(exc, DatabaseError) else exc
+                    sqlstate = getattr(pg_error, "sqlstate", None)
+                    if sqlstate != errors.ObjectInUse.sqlstate or attempt == 5:
+                        exc.add_note(
+                            f"DROP DATABASE {name} failed on attempt {attempt}/5 "
+                            f"({type(exc).__name__}, SQLSTATE {sqlstate or 'unavailable'})"
+                        )
+                        raise
+                    time.sleep(1)
 
 
 def catalog(connection):
