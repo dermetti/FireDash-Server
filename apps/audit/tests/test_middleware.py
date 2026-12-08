@@ -49,8 +49,10 @@ def test_protected_unix_socket_validates_single_nginx_address(address, expected)
 
 
 @pytest.mark.parametrize("boundary", ["missing", "wrong_path", "tcp", "disabled", "closed"])
-@override_settings(TRUSTED_PROXY_UNIX_SOCKET="/run/fire-backend/gunicorn.sock")
 def test_empty_remote_address_does_not_trust_spoofed_headers(boundary, settings):
+    settings.TRUSTED_PROXY_UNIX_SOCKET = (
+        "" if boundary == "disabled" else "/run/fire-backend/gunicorn.sock"
+    )
     request = RequestFactory().get(
         "/",
         REMOTE_ADDR="",
@@ -63,8 +65,6 @@ def test_empty_remote_address_does_not_trust_spoofed_headers(boundary, settings)
         connection.getsockname.return_value = "/tmp/other.sock"
     elif boundary == "tcp":
         connection.family = socket.AF_INET
-    elif boundary == "disabled":
-        settings.TRUSTED_PROXY_UNIX_SOCKET = ""
     elif boundary == "closed":
         connection.getsockname.side_effect = OSError
     if boundary != "missing":
