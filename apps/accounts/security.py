@@ -4,14 +4,19 @@
 
 """Credential-safe diagnostics, including middleware and exception-report failures."""
 
+from django.utils.html import format_html
 from django.views.debug import ExceptionReporter, SafeExceptionReporterFilter
 
 from apps.report_transfer.security import (
     credentials,
+    diagnostic_request,
     monitoring_diagnostics,
     monitoring_request,
     redact,
     request_credentials,
+    sensitive_diagnostic_request,
+    sensitive_path,
+    sensitive_request_summary,
 )
 
 
@@ -20,19 +25,25 @@ class SetupSecurityMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        marker = request_credentials.set(credentials(request))
-        monitoring_marker = monitoring_diagnostics.set(monitoring_request(request))
-        if request_credentials.get() or monitoring_diagnostics.get():
-            request.sensitive_post_parameters = "__ALL__"
+        sensitive = request if sensitive_path(request.path_info) else None
+        monitoring = monitoring_request(request)
+        marker = request_credentials.set(credentials(request) if sensitive is None else ())
+        monitoring_marker = monitoring_diagnostics.set(monitoring)
+        sensitive_marker = sensitive_diagnostic_request.set(sensitive)
         try:
+            if request_credentials.get() or monitoring_diagnostics.get():
+                request.sensitive_post_parameters = "__ALL__"
             return self.get_response(request)
         finally:
+            sensitive_diagnostic_request.reset(sensitive_marker)
             monitoring_diagnostics.reset(monitoring_marker)
             request_credentials.reset(marker)
 
 
 class CredentialExceptionFilter(SafeExceptionReporterFilter):
     def get_traceback_frame_variables(self, request, tb_frame):
+        if diagnostic_request(request) is not None:
+            return []
         # Legal templates can contain private documents and acceptance identity.
         # Redact lower rendering frames too, including GET evidence pages where the
         # sensitive-POST decorator alone cannot protect template/context locals.
@@ -55,6 +66,15 @@ class CredentialExceptionFilter(SafeExceptionReporterFilter):
 
 
 class CredentialExceptionReporter(ExceptionReporter):
+    def _sensitive_report(self):
+        request = diagnostic_request(self.request)
+        if request is None:
+            return None
+        summary = sensitive_request_summary(
+            request, exception=self.exc_type.__name__ if self.exc_type else None
+        )
+        return f"Sensitive request failed. Diagnostic details have been suppressed.\n{summary}"
+
     def _safe_report(self, render):
         if (
             self.request is not None and monitoring_request(self.request)
@@ -69,7 +89,13 @@ class CredentialExceptionReporter(ExceptionReporter):
             request_credentials.reset(marker)
 
     def get_traceback_text(self):
+        summary = self._sensitive_report()
+        if summary is not None:
+            return summary
         return self._safe_report(super().get_traceback_text)
 
     def get_traceback_html(self):
+        summary = self._sensitive_report()
+        if summary is not None:
+            return format_html("<pre>{}</pre>", summary)
         return self._safe_report(super().get_traceback_html)

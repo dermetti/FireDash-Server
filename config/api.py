@@ -10,6 +10,8 @@ import logging
 from rest_framework import exceptions
 from rest_framework.views import exception_handler as drf_exception_handler
 
+from apps.report_transfer.security import sensitive_diagnostic_request
+
 logger = logging.getLogger(__name__)
 
 
@@ -43,6 +45,12 @@ def _validation_error_codes(exc: exceptions.ValidationError) -> dict[str, list[s
 
 def _log_api_validation_failure(*, exc, request, status_code: int) -> None:
     """Log only safe diagnostic metadata for API validation/parser failures."""
+    if sensitive_diagnostic_request.get() is not None:
+        code = "parse_error" if isinstance(exc, exceptions.ParseError) else "validation_error"
+        logger.warning(
+            "API validation failed", extra={"status_code": status_code, "diagnostic_code": code}
+        )
+        return
     request_id = str(getattr(request, "request_id", "") or "")
     method = str(getattr(request, "method", "") or "")
     path = str(getattr(request, "path", "") or "")

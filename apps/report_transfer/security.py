@@ -10,6 +10,7 @@ import traceback
 from contextvars import ContextVar
 from copy import copy
 from urllib.parse import unquote
+from uuid import UUID
 
 from django.conf import settings
 from django.core.checks import Error, register
@@ -25,6 +26,14 @@ MONITORING_TOKEN = re.compile(r"fdm_[A-Za-z0-9_-]+")
 MONITORING_DIGEST = re.compile(r"\b[0-9a-f]{64}\b")
 request_credentials: ContextVar[tuple[str, ...]] = ContextVar("request_credentials", default=())
 monitoring_diagnostics: ContextVar[bool] = ContextVar("monitoring_diagnostics", default=False)
+sensitive_diagnostic_request: ContextVar[HttpRequest | None] = ContextVar(
+    "sensitive_diagnostic_request", default=None
+)
+SENSITIVE_PATHS = ("/api/v1/tablet", "/api/v1/adoption", "/reports")
+HTTP_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"})
+VALIDATION_CODES = frozenset({"parse_error", "validation_error"})
+LOG_RECORD_FIELDS = frozenset(vars(logging.makeLogRecord({}))) | {"status_code"}
+SANITIZED_RECORD = object()
 
 
 def _decoded_diagnostic(value: str) -> str:
@@ -42,6 +51,87 @@ def monitoring_request(request):
     return request.path_info.startswith(APPLICATION_PATH) or getattr(
         request, "sensitive_monitoring_action", False
     )
+
+
+def sensitive_path(path: str) -> str:
+    return next(
+        (prefix for prefix in SENSITIVE_PATHS if path == prefix or path.startswith(prefix + "/")),
+        "",
+    )
+
+
+def diagnostic_request(request: HttpRequest | None = None) -> HttpRequest | None:
+    if request is not None and sensitive_path(request.path_info):
+        return request
+    return sensitive_diagnostic_request.get()
+
+
+class _DiagnosticRequest(HttpRequest):
+    """Request metadata safe to hand to Django's administrator email handler."""
+
+    def __init__(self, path: str, summary: str) -> None:
+        super().__init__()
+        self.path = self.path_info = path
+        self.summary = summary
+
+
+def sensitive_request_summary(
+    request: HttpRequest, *, status: int | None = None, exception: str | None = None
+) -> str:
+    if isinstance(request, _DiagnosticRequest):
+        return request.summary
+    fields = [f"method={request.method if request.method in HTTP_METHODS else 'unknown'}"]
+    match = request.resolver_match
+    endpoint = (
+        match.url_name
+        if match is not None and match.url_name
+        else sensitive_path(request.path_info)
+    )
+    fields.append(f"endpoint={endpoint}")
+    request_id = getattr(request, "request_id", None)
+    if isinstance(request_id, UUID):
+        fields.append(f"request_id={request_id}")
+    if status is not None:
+        fields.append(f"status={status}")
+    if exception:
+        fields.append(f"exception={exception}")
+    return " ".join(fields)
+
+
+def _server_diagnostic_request(record: logging.LogRecord) -> HttpRequest | None:
+    # Django's development server emits its request line after middleware returns.
+    if record.name != "django.server" or not isinstance(record.args, tuple) or not record.args:
+        return None
+    request_line = record.args[0]
+    parts = request_line.split(None, 2) if isinstance(request_line, str) else []
+    if len(parts) < 2:
+        return None
+    target_path = unquote(parts[1].partition("?")[0]).partition("?")[0]
+    path = sensitive_path("/" + target_path.lstrip("/"))
+    if not path:
+        return None
+    request = HttpRequest()
+    request.method = parts[0]
+    request.path = request.path_info = path
+    return request
+
+
+def _filter_sensitive_record(record: logging.LogRecord, request: HttpRequest) -> None:
+    status = getattr(record, "status_code", None)
+    status = status if type(status) is int and 100 <= status <= 599 else None
+    exception = record.exc_info[0].__name__ if record.exc_info and record.exc_info[0] else None
+    code = getattr(record, "diagnostic_code", None)
+    summary = sensitive_request_summary(request, status=status, exception=exception)
+    if isinstance(code, str) and code in VALIDATION_CODES:
+        summary += f" code={code}"
+    for key in vars(record).keys() - LOG_RECORD_FIELDS:
+        delattr(record, key)
+    record.msg = f"Sensitive request diagnostic: {summary}"
+    record.args = ()
+    record.exc_info = record.exc_text = record.stack_info = None
+    record.request = _DiagnosticRequest(sensitive_path(request.path_info), summary)
+    record.status_code = status
+    record._sensitive_diagnostic = SANITIZED_RECORD
 
 
 def credentials(request):
@@ -100,10 +190,16 @@ def redact(value):
 
 class TokenLogFilter(logging.Filter):
     def filter(self, record):
+        if getattr(record, "_sensitive_diagnostic", None) is SANITIZED_RECORD:
+            return True
         request = getattr(record, "request", None)
         # django.server attaches a socket here, not an HttpRequest.
         if not isinstance(request, HttpRequest):
             request = None
+        sensitive_request = diagnostic_request(request) or _server_diagnostic_request(record)
+        if sensitive_request is not None:
+            _filter_sensitive_record(record, sensitive_request)
+            return True
         marker = request_credentials.set(credentials(request)) if request else None
         monitoring = (
             monitoring_request(request) if request is not None else monitoring_diagnostics.get()
