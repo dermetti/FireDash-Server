@@ -662,7 +662,7 @@ def test_document_installation_errors_are_independent_of_object_existence(
         "revoked": (403, "invalid_request"),
         "expired": (403, "invalid_request"),
         "incompatible": (426, "client_update_required"),
-        "invalid_credential": (401, "invalid_credential"),
+        "invalid_credential": (403, "invalid_credential"),
     }[failure]
     known = f"/api/v1/tablet/document-generations/{publication.id}"
     unknown = f"/api/v1/tablet/document-generations/{uuid.uuid4()}"
