@@ -163,7 +163,7 @@ def test_structured_logs_and_exception_reports(setup_credential):
             record.details = {"uri": [request.get_full_path(), token]}
             assert log_filter.filter(record)
             assert token not in logging.Formatter().format(record)
-            assert token not in str(record.__dict__["details"])
+            assert "details" not in record.__dict__
             assert token not in record.__dict__["request"].get_full_path()
             assert token not in str(record.__dict__["request"].META)
             assert token not in str(record.__dict__["request"].resolver_match)

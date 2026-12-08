@@ -8,19 +8,12 @@ import logging
 import uuid
 from types import SimpleNamespace
 
-from apps.ingestion.services import _log_sanitizer_failure, _sanitize_log_filename
+from apps.ingestion.services import _log_sanitizer_failure
 from apps.reference_data.pdf_sandbox import PdfSanitizerError
 
 
 def _log_messages(caplog):
     return [m for m in caplog.messages if "PDF sanitizer rejected member" in m]
-
-
-def test_sanitize_log_filename_is_safe_and_truncated():
-    assert _sanitize_log_filename("plan.pdf") == "plan.pdf"
-    assert _sanitize_log_filename("bad\nname.pdf") == "bad?name.pdf"
-    assert _sanitize_log_filename("tab\tname.pdf") == "tab?name.pdf"
-    assert len(_sanitize_log_filename("x" * 500)) == 200
 
 
 def test_sanitizer_failure_logs_metadata_but_not_payload(caplog):
@@ -30,7 +23,6 @@ def test_sanitizer_failure_logs_metadata_but_not_payload(caplog):
         _log_sanitizer_failure(
             batch=SimpleNamespace(id=batch_id),
             domain="fire_plans",
-            filename="plan.pdf",
             source_sha256="a" * 64,
             job_uuid="job-1",
             stage="sanitize",
@@ -43,7 +35,7 @@ def test_sanitizer_failure_logs_metadata_but_not_payload(caplog):
     message = messages[0]
     assert f"batch_id={batch_id}" in message
     assert "domain=fire_plans" in message
-    assert "filename='plan.pdf'" in message
+    assert "filename=" not in message
     assert f"source_sha256={'a' * 64}" in message
     assert "sanitizer_job=job-1" in message
     assert "stage=sanitize" in message
@@ -60,7 +52,6 @@ def test_sanitizer_failure_never_logs_sensitive_payload(caplog):
         _log_sanitizer_failure(
             batch=SimpleNamespace(id=str(uuid.uuid4())),
             domain="fire_plans",
-            filename="plan.pdf",
             source_sha256="b" * 64,
             job_uuid="",
             stage="quarantine_write",

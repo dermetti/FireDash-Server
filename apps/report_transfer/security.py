@@ -29,7 +29,27 @@ monitoring_diagnostics: ContextVar[bool] = ContextVar("monitoring_diagnostics", 
 sensitive_diagnostic_request: ContextVar[HttpRequest | None] = ContextVar(
     "sensitive_diagnostic_request", default=None
 )
-SENSITIVE_PATHS = ("/api/v1/tablet", "/api/v1/adoption", "/reports")
+SENSITIVE_PATHS = ("/api/v1/tablet", "/api/v1/adoption", "/reports", "/accounts/setup")
+# Match before URL resolution so failures in middleware and request-line logs are
+# covered too. Fallback endpoint labels contain no captured path components.
+SENSITIVE_WEB_PATHS = tuple(
+    (re.compile(pattern), endpoint)
+    for pattern, endpoint in (
+        (r"/accounts/login/?", "accounts-login"),
+        (r"/accounts/mfa/enroll/?", "accounts-mfa-enroll"),
+        (r"/accounts/mfa/verify/?", "accounts-mfa-verify"),
+        (r"/accounts/reauthenticate/?", "accounts-reauthenticate"),
+        (r"/system/departments/[^/]+/?", "portal-system-department"),
+        (r"/stations/[^/]+/?", "portal-station-manage"),
+        (r"/departments/[^/]+/administrators/provision/?", "portal-administrator-provision"),
+        (
+            r"/departments/[^/]+/stations/[^/]+/administrators/provision/?",
+            "portal-station-administrator-provision",
+        ),
+        (r"/departments/[^/]+/tablets/[^/]+/adopt/?", "tablet-adopt"),
+        (r"/departments/[^/]+/tablets/[^/]+/replace/?", "tablet-replace"),
+    )
+)
 HTTP_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"})
 VALIDATION_CODES = frozenset({"parse_error", "validation_error"})
 LOG_RECORD_FIELDS = frozenset(vars(logging.makeLogRecord({}))) | {"status_code"}
@@ -54,14 +74,18 @@ def monitoring_request(request):
 
 
 def sensitive_path(path: str) -> str:
+    for prefix in SENSITIVE_PATHS:
+        if path == prefix or path.startswith(prefix + "/"):
+            return prefix
     return next(
-        (prefix for prefix in SENSITIVE_PATHS if path == prefix or path.startswith(prefix + "/")),
-        "",
+        (endpoint for pattern, endpoint in SENSITIVE_WEB_PATHS if pattern.fullmatch(path)), ""
     )
 
 
 def diagnostic_request(request: HttpRequest | None = None) -> HttpRequest | None:
-    if request is not None and sensitive_path(request.path_info):
+    if isinstance(request, _DiagnosticRequest) or (
+        request is not None and sensitive_path(request.path_info)
+    ):
         return request
     return sensitive_diagnostic_request.get()
 
@@ -106,9 +130,9 @@ def _server_diagnostic_request(record: logging.LogRecord) -> HttpRequest | None:
     parts = request_line.split(None, 2) if isinstance(request_line, str) else []
     if len(parts) < 2:
         return None
-    target_path = unquote(parts[1].partition("?")[0]).partition("?")[0]
-    path = sensitive_path("/" + target_path.lstrip("/"))
-    if not path:
+    target_path = _decoded_diagnostic(parts[1].partition("?")[0]).partition("?")[0]
+    path = "/" + target_path.lstrip("/")
+    if not sensitive_path(path):
         return None
     request = HttpRequest()
     request.method = parts[0]

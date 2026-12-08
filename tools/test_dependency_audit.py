@@ -4,6 +4,7 @@
 
 import json
 import subprocess
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -28,7 +29,9 @@ def test_completed_audit_counts_advisories(tmp_path, vulnerable):
             }
         )
     )
-    summary = dependency_audit.summarize(report, int(vulnerable))
+    result = dependency_audit.summarize(report, int(vulnerable))
+    assert result.count == int(vulnerable)
+    summary = result.text
     assert f"{int(vulnerable)} advisory entries" in summary
     assert ("TEST-1" in summary) == vulnerable
 
@@ -47,13 +50,30 @@ def test_incomplete_audit_never_reports_zero(tmp_path, data, code):
     report = tmp_path / "result.json"
     if data is not None:
         report.write_text(json.dumps(data))
-    summary = dependency_audit.summarize(report, code)
+    result = dependency_audit.summarize(report, code)
+    assert result.count is None
+    summary = result.text
     assert "INCOMPLETE" in summary
     assert "0 advisory" not in summary
 
 
-def test_all_scans_run_after_timeout_without_exposing_diagnostics(tmp_path, monkeypatch):
+@pytest.fixture
+def reporting_workspace(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    for label in dependency_audit.LOCKED_SCANS:
+        path = Path(dependency_audit.SCANS[label])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"example==1 --hash=sha256:{'a' * 64}\n")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(
+        dependency_audit.urllib.request, "urlopen", _release_response("example", {"1": [False]})
+    )
+    return Path("dependency-audit")
+
+
+def test_all_scans_run_after_timeout_without_exposing_diagnostics(
+    tmp_path, monkeypatch, reporting_workspace, capsys
+):
     summary = tmp_path / "job-summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     run = Mock(side_effect=subprocess.TimeoutExpired("audit", 240, stderr="secret"))
@@ -70,11 +90,12 @@ def test_all_scans_run_after_timeout_without_exposing_diagnostics(tmp_path, monk
     assert "--disable-pip" not in run.call_args_list[1].args[0]
     assert "--disable-pip" in run.call_args_list[2].args[0]
     assert "secret" not in summary.read_text()
-    assert Path("dependency-audit/summary.md").exists()
+    assert (reporting_workspace / "summary.md").exists()
+    assert summary.read_text().count("Available stable releases") == 1
+    assert capsys.readouterr().out.count("::warning::") == 3
 
 
-def test_separate_complete_and_incomplete_artifacts(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+def test_separate_complete_and_incomplete_artifacts(reporting_workspace, monkeypatch, capsys):
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
 
     def audit(args, **kwargs):
@@ -96,7 +117,7 @@ def test_separate_complete_and_incomplete_artifacts(tmp_path, monkeypatch):
 
     monkeypatch.setattr(dependency_audit.subprocess, "run", audit)
     dependency_audit.main()
-    destination = Path("dependency-audit")
+    destination = reporting_workspace
     assert (destination / "production.json").is_file()
     assert (destination / "acme.json").is_file()
     assert not (destination / "dev.json").exists()
@@ -105,3 +126,181 @@ def test_separate_complete_and_incomplete_artifacts(tmp_path, monkeypatch):
     assert "0 advisory entries" in summary
     assert "1 advisory entries" in summary
     assert "TEST-ACME" in summary
+
+    assert (destination / "updates.json").is_file()
+    assert (destination / "updates.md").is_file()
+    output = capsys.readouterr().out
+    assert "::warning::dev dependency advisory scan is incomplete" in output
+    assert "::warning::acme dependency advisory scan reported 1 advisory entries" in output
+    assert "::warning::production" not in output
+
+
+def test_actual_generated_locks_use_supported_pin_formats():
+    root = Path(__file__).resolve().parents[1]
+    production = dependency_audit.lock_manifest(root / dependency_audit.SCANS["production"])
+    acme = dependency_audit.lock_manifest(root / dependency_audit.SCANS["acme"])
+    assert "psycopg" in production and "psycopg-binary" in production
+    assert "certbot-dns-multi" in acme
+    assert len(production) > len(acme) > 0
+
+
+@pytest.mark.parametrize(
+    "pins",
+    [
+        "name>=1 --hash=sha256:" + "a" * 64,
+        "name==1",
+        "name==1 " + chr(92),
+        f"foo-bar==1 --hash=sha256:{'a' * 64}\nfoo_bar==1 --hash=sha256:{'a' * 64}",
+    ],
+)
+def test_rejects_invalid_lock_manifests(tmp_path, pins):
+    lock = tmp_path / "lock"
+    lock.write_text(pins)
+    with pytest.raises(ValueError):
+        dependency_audit.lock_manifest(lock)
+
+
+@pytest.mark.parametrize(
+    "scanned,complete",
+    [
+        ([("Other_Package", "1.0"), ("Example", "2.0")], True),
+        ([("example", "2.0")], False),
+        ([("example", "2.0"), ("other-package", "1.0"), ("extra", "3")], False),
+        ([("example", "2.1"), ("other-package", "1.0")], False),
+        ([("example", "2.0"), ("foreign", "1.0")], False),
+        ([("example", "2.0"), ("other-package", "1.0"), ("other_package", "1.0")], False),
+    ],
+)
+def test_complete_lock_result_matches_all_pins(tmp_path, scanned, complete):
+    report = tmp_path / "audit.json"
+    report.write_text(
+        json.dumps(
+            {
+                "dependencies": [
+                    {"name": name, "version": version, "vulns": []} for name, version in scanned
+                ]
+            }
+        )
+    )
+    result = dependency_audit.summarize(report, 0, {"example": "2.0", "other-package": "1.0"})
+    if complete:
+        assert result.count == 0
+        assert "2 resolved packages scanned" in result.text
+    else:
+        assert result.count is None
+        assert "INCOMPLETE" in result.text
+        assert "0 advisory" not in result.text
+
+
+def test_lock_mismatch_removes_report_and_emits_warning(reporting_workspace, monkeypatch, capsys):
+    def audit(args, **kwargs):
+        name = "wrong-package" if "requirements/production.lock" in args else "example"
+        Path(args[-1]).write_text(
+            json.dumps({"dependencies": [{"name": name, "version": "1", "vulns": []}]})
+        )
+        return Mock(returncode=0)
+
+    monkeypatch.setattr(dependency_audit.subprocess, "run", audit)
+    dependency_audit.main()
+    assert not (reporting_workspace / "production.json").exists()
+    assert (reporting_workspace / "acme.json").exists()
+    summary = (reporting_workspace / "summary.md").read_text()
+    assert "scanned package names or versions differ from the lock" in summary
+    assert "wrong-package" not in summary
+    assert "::warning::production dependency advisory scan is incomplete" in capsys.readouterr().out
+
+
+def _release_response(name, releases):
+    raw = json.dumps(
+        {
+            "info": {"name": name},
+            "releases": {
+                version: [{"yanked": flag} for flag in flags] for version, flags in releases.items()
+            },
+        }
+    ).encode()
+    return Mock(side_effect=lambda *args, **kwargs: BytesIO(raw))
+
+
+def test_stable_release_uses_pep440_and_file_yank_status(monkeypatch, tmp_path):
+    request = _release_response(
+        "Example",
+        {
+            "1.9": [False],
+            "1.10": [False],
+            "1.10.post1": [True, False],
+            "2.0rc1": [False],
+            "2.0.dev1": [False],
+            "3.0": [],
+            "1!1.0": [True, True],
+        },
+    )
+    monkeypatch.setattr(dependency_audit.urllib.request, "urlopen", request)
+    report = dependency_audit.report_updates(
+        tmp_path, {"production": {"example": "1.9"}, "acme": {"example": "1.10.post1"}}
+    )
+    assert "| example | 1.9 | 1.10.post1 | update available |" in report
+    assert "| example | 1.10.post1 | 1.10.post1 | no newer stable release |" in report
+    request.assert_called_once_with("https://pypi.org/pypi/example/json", timeout=5)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"private malformed response",
+        b'{"info":{"name":"example"},"releases":[]}',
+        b'{"info":{"name":"other"},"releases":{"2":[{"yanked":false}]}}',
+        b'{"info":{"name":"example"},"releases":{"2":[{"yanked":"false"}]}}',
+        b'{"info":{"name":"example"},"releases":{"2":[{}]}}',
+        b'{"info":{"name":"example"},"releases":{"2":[{"yanked":true}]}}',
+    ],
+)
+def test_malformed_or_unavailable_metadata_is_incomplete(monkeypatch, tmp_path, capsys, raw):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(
+        dependency_audit.urllib.request, "urlopen", Mock(side_effect=lambda *a, **k: BytesIO(raw))
+    )
+    summary = dependency_audit.report_updates(
+        tmp_path, {"production": {"example": "1"}, "acme": {"example": "1"}}
+    )
+    assert "INCOMPLETE" in summary
+    assert "| example | 1 | unavailable | unavailable |" in summary
+    assert "private malformed response" not in summary
+    assert "no newer stable release" not in summary
+    assert capsys.readouterr().out.count("::warning::") == 2
+
+
+def test_timeout_marks_affected_projects_unavailable_and_continues(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    timeout = Mock(
+        side_effect=[
+            TimeoutError("private timeout detail"),
+            _release_response("second", {"3": [False]})(),
+        ]
+    )
+    monkeypatch.setattr(dependency_audit.urllib.request, "urlopen", timeout)
+    summary = dependency_audit.report_updates(
+        tmp_path, {"production": {"example": "1", "second": "2"}, "acme": {"example": "1"}}
+    )
+    assert timeout.call_count == 2
+    assert "| second | 2 | 3 | update available |" in summary
+    assert summary.count("INCOMPLETE") == 2
+    assert "private timeout detail" not in summary + capsys.readouterr().out
+    result = json.loads((tmp_path / "updates.json").read_text())
+    assert result["production"]["status"] == "incomplete"
+    assert result["production"]["packages"][0]["latest_stable"] is None
+
+
+def test_update_time_budget_marks_remaining_packages_unavailable(monkeypatch, tmp_path):
+    clock = Mock(side_effect=[0, 0, dependency_audit.UPDATE_BUDGET])
+    monkeypatch.setattr(dependency_audit, "monotonic", clock)
+    request = _release_response("example", {"2": [False]})
+    monkeypatch.setattr(dependency_audit.urllib.request, "urlopen", request)
+    summary = dependency_audit.report_updates(
+        tmp_path, {"production": {"example": "1", "second": "2"}, "acme": {"example": "1"}}
+    )
+    request.assert_called_once()
+    assert "| second | 2 | unavailable | unavailable |" in summary
+    result = json.loads((tmp_path / "updates.json").read_text())
+    assert result["production"]["status"] == "incomplete"
+    assert result["acme"]["status"] == "complete"

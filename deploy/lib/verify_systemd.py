@@ -143,6 +143,10 @@ def verify():
         expect(unit, "PrivateNetwork", "yes")
         expect(unit, "Environment", "")
     for name, value in {
+        "ProtectSystem": "strict",
+        "ProtectHome": "yes",
+        "PrivateDevices": "yes",
+        "RestrictAddressFamilies": "AF_UNIX",
         "MemoryMax": "536870912",
         "TasksMax": "32",
         "CPUQuotaPerSecUSec": "1s",

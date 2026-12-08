@@ -1,0 +1,46 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+name: Dependency monitoring
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-monitoring:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install pinned audit tool
+        timeout-minutes: 5
+        run: python -m pip install "$(grep '^pip-audit==' requirements/dev.txt)"
+      - name: Report dependency advisories and available releases
+        run: python tools/dependency_audit.py
+      - name: Report audit infrastructure failure
+        if: failure()
+        run: |
+          message='Dependency reporting did not complete successfully. Review the job and available artifacts.'
+          echo "::warning::$message"
+          echo "$message" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish dependency reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: dependency-monitoring
+          path: |
+            dependency-audit/
+            !dependency-audit/**/.secrets/**
+            !dependency-audit/**/provider-signing.key
+          if-no-files-found: warn

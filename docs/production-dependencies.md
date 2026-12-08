@@ -64,9 +64,22 @@ production libraries in a disposable Debian 13 amd64 container. Mandatory CI
 application and production-schema jobs first install the same hash-verified lock,
 then install development tools constrained to its exact versions and run
 `pip check`. Their native PostgreSQL, PDF and Nginx security tests remain intact.
-The advisory job audits the exact enumerated production lock, development
-resolution and separate ACME lock. Review actual artifacts, including INCOMPLETE
-results, before release approval.
+The advisory job in CI and the independent weekly and manually dispatched
+dependency-monitoring workflow use the same PyPI advisory reporter. It checks
+the scanned production and ACME package names and versions against their
+enumerated locks and scans the development resolution separately. Review the
+summaries, warning annotations and artifacts, including INCOMPLETE results,
+before release approval. Incomplete scans have unknown advisory totals.
+
+The separate update report compares the production and ACME pins with stable
+releases that have at least one unyanked distribution on PyPI. These are
+informational version comparisons. They do not establish security fixes,
+compatibility or availability of a FireDash production wheel.
+
+The S.4.1 review observed empty PyPI and OSV package-query results for packages
+with independently verified upstream advisories. Continue manual review of
+upstream security announcements and native libraries embedded in wheels even
+when the package advisory report is complete with zero entries.
 
 The installer creates the virtual environment at its final SHA-addressed path,
 uses hash verification/binary-only installation and checks dependencies before

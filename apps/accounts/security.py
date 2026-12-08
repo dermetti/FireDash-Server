@@ -31,7 +31,7 @@ class SetupSecurityMiddleware:
         monitoring_marker = monitoring_diagnostics.set(monitoring)
         sensitive_marker = sensitive_diagnostic_request.set(sensitive)
         try:
-            if request_credentials.get() or monitoring_diagnostics.get():
+            if sensitive is not None or request_credentials.get() or monitoring:
                 request.sensitive_post_parameters = "__ALL__"
             return self.get_response(request)
         finally:

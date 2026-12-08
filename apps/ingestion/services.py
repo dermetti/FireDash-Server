@@ -240,19 +240,10 @@ def apply_dangerous_goods_preview(*, actor, batch_id) -> ImportBatch:
     return batch
 
 
-def _sanitize_log_filename(filename: str) -> str:
-    """Return a log-safe, truncated ZIP member filename (no control characters)."""
-    safe = "".join(
-        ch if (ch.isprintable() and ch not in "\r\n\t") else "?" for ch in (filename or "")
-    )
-    return safe[:200]
-
-
 def _log_sanitizer_failure(
     *,
     batch,
     domain: str,
-    filename: str,
     source_sha256: str,
     job_uuid: str,
     stage: str,
@@ -261,11 +252,10 @@ def _log_sanitizer_failure(
 ) -> None:
     """Log only safe diagnostic metadata for a rejected PDF sanitizer stage."""
     logger.warning(
-        "PDF sanitizer rejected member batch_id=%s domain=%s filename=%r source_sha256=%s "
+        "PDF sanitizer rejected member batch_id=%s domain=%s source_sha256=%s "
         "sanitizer_job=%s stage=%s exception=%s code=%s input_bytes=%d",
         str(batch.id),
         domain,
-        _sanitize_log_filename(filename),
         source_sha256,
         job_uuid,
         stage,
@@ -2411,7 +2401,6 @@ def _sanitize_pdf_preview(
                 _log_sanitizer_failure(
                     batch=batch,
                     domain=domain,
-                    filename=entry.filename,
                     source_sha256=source_sha256,
                     job_uuid=(quarantine.parent.name if quarantine is not None else ""),
                     stage=stage,
@@ -2424,7 +2413,6 @@ def _sanitize_pdf_preview(
                 _log_sanitizer_failure(
                     batch=batch,
                     domain=domain,
-                    filename=entry.filename,
                     source_sha256=source_sha256,
                     job_uuid=(quarantine.parent.name if quarantine is not None else ""),
                     stage=stage,
@@ -2437,7 +2425,6 @@ def _sanitize_pdf_preview(
                 _log_sanitizer_failure(
                     batch=batch,
                     domain=domain,
-                    filename=entry.filename,
                     source_sha256=source_sha256,
                     job_uuid=(quarantine.parent.name if quarantine is not None else ""),
                     stage=stage,

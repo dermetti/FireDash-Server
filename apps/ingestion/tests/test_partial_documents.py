@@ -182,16 +182,22 @@ def test_all_invalid_package_is_not_confirmable(partial_fixture):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_sanitizer_content_rejection_is_skipped(partial_fixture):
+def test_sanitizer_content_rejection_is_skipped(partial_fixture, caplog):
     actor, department, _, sanitizer_rules = partial_fixture
     sanitizer_rules[b"BADPDF"] = PdfSanitizerContentError("PDF sanitizer rejected the document.")
-    manifest = fire_manifest("A,a.pdf,Plan A,Main 1,,,,,upsert\nB,b.pdf,Plan B,Main 2,,,,,upsert\n")
-    files = {"a.pdf": b"%PDF-1.4\nVALID", "b.pdf": b"%PDF-1.4\nBADPDF"}
+    private_filename = "synthetic-private-plan.pdf"
+    manifest = fire_manifest(
+        f"A,a.pdf,Plan A,Main 1,,,,,upsert\nB,{private_filename},Plan B,Main 2,,,,,upsert\n"
+    )
+    files = {"a.pdf": b"%PDF-1.4\nVALID", private_filename: b"%PDF-1.4\nBADPDF"}
 
     batch = _fire_preview(actor, department, manifest, files)
     assert batch.status == ImportBatch.Status.PREVIEW_READY
     assert batch.validation_summary["rejected_document_count"] == 1
     assert batch.validation_summary["document_failures"][0]["code"] == "sanitizer_content_rejected"
+    assert batch.validation_summary["document_failures"][0]["filename"] == private_filename
+    assert "PDF sanitizer rejected member" in caplog.text
+    assert private_filename not in caplog.text
 
     apply_preview(actor=actor, batch_id=batch.id)
     assert FirePlan.objects.filter(department=department).count() == 1
