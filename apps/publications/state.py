@@ -14,7 +14,7 @@ from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
-from django.db.models import BooleanField, Case, Value, When
+from django.db.models import BooleanField, Case, Q, Value, When
 from django.utils import timezone
 
 from apps.publications.models import DatasetPublication, DatasetScopeState, PublicationJob
@@ -129,7 +129,11 @@ def publication_scope_queryset(department, *, include_station: bool = True):
     ]
     if include_station:
         fields.extend(("station__id", "station__name", "station__short_code"))
-    queryset = DatasetScopeState.objects.filter(department=department).only(*fields)
+    queryset = (
+        DatasetScopeState.objects.filter(department=department)
+        .filter(Q(station__isnull=True) | Q(station__active=True))
+        .only(*fields)
+    )
     if include_station:
         queryset = queryset.select_related("station")
         return queryset.order_by("dataset_type_code", "station__name", "id")

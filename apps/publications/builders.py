@@ -193,6 +193,7 @@ def _build_personnel(*, department, station, source_revision: int) -> dict[str, 
     # This mirrors the current personnel visibility predicate for active assignments.
     visible_people = PersonnelStationAssignment.objects.filter(
         station=station,
+        station__active=True,
         person__department=department,
         person__active=True,
         ended_at__isnull=True,
@@ -380,6 +381,7 @@ def _personnel_source_payload(*, department, station) -> dict[str, Any]:
     assignments = (
         PersonnelStationAssignment.objects.filter(
             station=station,
+            station__active=True,
             person__department=department,
             person__active=True,
             ended_at__isnull=True,
@@ -463,7 +465,7 @@ def _phonebook_source_payload(*, department, station) -> dict[str, Any]:
         raise PublicationBuildError("Phonebook source requires a station in the department.")
     entries = PhonebookEntry.objects.filter(department=department)
     entries = (
-        entries.filter(station=station)
+        entries.filter(station=station, station__active=True)
         if station is not None
         else entries.filter(station__isnull=True)
     )

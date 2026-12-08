@@ -6,6 +6,7 @@
 
 from dataclasses import dataclass
 
+from django.db.models import Q
 from django.urls import reverse
 from django.utils import timezone
 
@@ -48,6 +49,7 @@ def _publication_attention(department: Department) -> list[AttentionItem]:
     """Return one actionable item per scope from the narrow publication read model."""
     scopes = (
         DatasetScopeState.objects.filter(department=department)
+        .filter(Q(station__isnull=True) | Q(station__active=True))
         .exclude(dataset_type_code="station_files")
         .select_related("station")
         .only(
@@ -177,6 +179,7 @@ def operational_summary(*, department: Department | None = None, station: Statio
         ).count()
         publication_scopes = (
             DatasetScopeState.objects.filter(department=department)
+            .filter(Q(station__isnull=True) | Q(station__active=True))
             .exclude(dataset_type_code="station_files")
             .count()
         )

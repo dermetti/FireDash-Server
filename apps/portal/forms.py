@@ -128,11 +128,20 @@ class StationForm(forms.Form):
     city = forms.CharField(
         max_length=255, required=False, widget=forms.TextInput(attrs={"class": "form-control"})
     )
-    active = forms.BooleanField(
-        required=False,
-        initial=True,
-        widget=forms.CheckboxInput(attrs={"class": "form-check-input"}),
+
+
+class StationRetirementForm(forms.Form):
+    confirm = forms.CharField(
+        label="Type RETIRE to confirm",
+        max_length=32,
+        strip=False,
+        widget=forms.TextInput(attrs={"class": "form-control", "autocomplete": "off"}),
     )
+
+    def clean_confirm(self) -> str:
+        if self.cleaned_data["confirm"] != "RETIRE":
+            raise forms.ValidationError("Type RETIRE exactly to confirm permanent retirement.")
+        return "RETIRE"
 
 
 class VehicleForm(forms.Form):
@@ -164,12 +173,12 @@ class StationListFilterForm(forms.Form):
     active = forms.ChoiceField(
         required=False,
         choices=(
-            ("", "Current stations"),
-            ("active", "Active"),
-            ("inactive", "Inactive"),
-            ("all", "All statuses"),
+            ("active", "Active stations"),
+            ("inactive", "Inactive stations"),
+            ("retired", "Retired stations"),
+            ("all", "All stations"),
         ),
-        initial="",
+        initial="active",
         label="Status",
         widget=forms.Select(attrs={"class": "form-select"}),
     )

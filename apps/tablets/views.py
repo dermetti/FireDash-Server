@@ -211,7 +211,10 @@ def _list_context(department: Department, request: HttpRequest) -> dict[str, obj
     matched_count = queryset.count()
     paginator = Paginator(queryset, _TABLET_PAGE_SIZE)
     page = paginator.get_page(request.GET.get("page"))
-    station_options = [(str(s.id), s.name) for s in department.stations.order_by("name")]
+    station_options = [
+        (str(station.id), station.name)
+        for station in department.stations.filter(retired_at__isnull=True).order_by("name", "id")
+    ]
     vehicle_options = [
         (str(v.id), v.display_name) for v in department.vehicles.order_by("display_name")
     ]

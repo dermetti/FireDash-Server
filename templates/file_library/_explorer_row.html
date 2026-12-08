@@ -11,10 +11,10 @@
 {% include "file_library/_row_action.html" with operation="rename" label="Rename" %}
 {% include "file_library/_row_action.html" with operation="move" label="Move" %}
 {% if not item.entry.is_folder %}{% include "file_library/_row_action.html" with operation="replace" label="Replace PDF" %}{% endif %}
-{% endif %}<li><hr class="dropdown-divider"></li>{% include "file_library/_row_action.html" with operation="delete" label="Delete" %}
+{% endif %}{% if can_delete_files %}<li><hr class="dropdown-divider"></li>{% include "file_library/_row_action.html" with operation="delete" label="Delete" %}{% endif %}
 </ul></div>
 <noscript><div class="d-flex flex-wrap gap-2 mt-2" aria-label="File actions without JavaScript">
 {% if not item.entry.is_folder %}<a target="_blank" rel="noopener" href="{% url 'file-library-document' library.id item.entry.id %}">Preview</a> <a href="{% url 'file-library-document' library.id item.entry.id %}?download=1">Download</a>{% endif %}
 {% if can_manage_files %}<a href="{% url 'file-library-explorer-action' library.id 'rename' %}?entry={{ item.entry.id }}&amp;folder={{ current_folder.id|default:'' }}">Rename</a> <a href="{% url 'file-library-explorer-action' library.id 'move' %}?entry={{ item.entry.id }}&amp;folder={{ current_folder.id|default:'' }}">Move</a>{% if not item.entry.is_folder %} <a href="{% url 'file-library-explorer-action' library.id 'replace' %}?entry={{ item.entry.id }}&amp;folder={{ current_folder.id|default:'' }}">Replace PDF</a>{% endif %}{% endif %}
-<a class="text-danger" href="{% url 'file-library-explorer-action' library.id 'delete' %}?entry={{ item.entry.id }}&amp;folder={{ current_folder.id|default:'' }}">Delete</a>
+{% if can_delete_files %}<a class="text-danger" href="{% url 'file-library-explorer-action' library.id 'delete' %}?entry={{ item.entry.id }}&amp;folder={{ current_folder.id|default:'' }}">Delete</a>{% endif %}
 </div></noscript></td></tr>

@@ -68,7 +68,48 @@ existing channels. See [the approved notices](../legal/README.md).
 
 ## Stations, vehicles, and personnel
 
-Create stations and vehicles in the owning department. Create personnel with
+New Stations are active and appear in the default **Stations** list. Use the
+Status filter to find inactive or retired records. Station details have
+separate **Edit Data** and **Station lifecycle** sections. Department
+Administrators confirm lifecycle changes after recent reauthentication.
+
+- **Active** stations can receive operational assignments, vehicles and
+  publications. Choose **Deactivate Station** to take one out of service or
+  **Retire Station** to close it permanently.
+- **Inactive** stations are out of operational service and can be reactivated
+  or retired. Existing inactive stations remain inactive after the upgrade.
+  Activation requires resolving retained live or scheduled assignments and any
+  active or suspended Station Administrator authority. Reassign or grant new
+  authority explicitly when needed. Previously revoked permission, ended
+  assignments and withdrawn publications do not return on activation.
+- **Retired** stations are permanent, read-only historical records. Station
+  deletion has been removed. Retire a duplicate or mistaken station to keep its
+  audit and related history.
+
+Before deactivation or retirement, resolve the dependencies shown in the
+confirmation dialog. Retire remaining active vehicles explicitly. Resolve
+current and scheduled personnel and Tablet assignments through the appropriate
+assignment or transfer workflow. Confirm or cancel unfinished imports and
+resolve queued or running builds in Publications. Deactivation also requires
+resolving active and suspended Station Administrator assignments. Retirement
+revokes remaining Station Administrator assignments and applicable temporary
+file access without removing accounts or unrelated authority.
+
+Retirement keeps historical vehicles, completed assignments, documents,
+phonebook entries, publications, report submissions and audit records. Tablets
+and app installations stay in their Department. Authorized Department
+Administrators can open retained Station documents and publication history from
+the retired Station detail page. Opening historical documents requires recent
+reauthentication. Existing report recipients keep access
+subject to the original expiry, revocation and authorization rules.
+
+Station publications are withdrawn from online delivery when a Station leaves
+operation. After activation, deliberately publish or restore applicable Station
+data before it can be delivered again. Offline Tablets may still hold data
+downloaded earlier. They reconcile when they reconnect, and their existing
+signed authorization and expiry still apply while they are offline.
+
+Create personnel with
 a single current HOME assignment. Transfers end the existing HOME assignment
 and create the replacement; temporary assignments have an inclusive start and
 exclusive end and remain historical after they expire. Keep commander
@@ -108,7 +149,9 @@ authoritative-snapshot import mode is offered.
 
 Personnel accepts a manual person or UTF-8 CSV batch. It is add/update
 only: absence never offboards a person or ends an assignment. A new manual or
-batch person requires an explicit home station.
+batch person requires an explicit active home station. If a Station identifier
+also matches a retired Station, correct the source and create a new preview.
+Imports cannot reactivate a retired Station or update its historical identity.
 
 Fire Plans and KLGV support either one PDF plus its metadata form or one ZIP
 with a manifest and the declared PDFs. A Fire Plan ZIP uses
@@ -317,7 +360,7 @@ expired, replaced, revoked, or inactive installations.
 
 ## Vehicle retirement and unassigned Tablet recovery
 
-Retiring a Vehicle ends each open Tablet assignment with the recorded
+Retiring a Vehicle ends each current or scheduled Tablet assignment with the recorded
 `vehicle retired` reason. The Tablet is not unprovisioned or replaced: its
 physical asset and installation history remain intact, while distribution
 grants for the former assignment are revoked. The Tablet becomes explicitly

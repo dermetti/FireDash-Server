@@ -165,6 +165,11 @@ class InfrastructureDepartmentAssociation(models.Model):
 
 
 class Station(models.Model):
+    class LifecycleState(models.TextChoices):
+        ACTIVE = "ACTIVE", "Active"
+        INACTIVE = "INACTIVE", "Inactive"
+        RETIRED = "RETIRED", "Retired"
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="stations")
     name = models.CharField(max_length=255)
@@ -174,8 +179,23 @@ class Station(models.Model):
     postal_code = models.CharField(max_length=32, blank=True)
     city = models.CharField(max_length=255, blank=True)
     active = models.BooleanField(default=True)
+    retired_at = models.DateTimeField(null=True, blank=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(retired_at__isnull=True) | models.Q(active=False),
+                name="station_retired_requires_inactive",
+            )
+        ]
+
+    @property
+    def lifecycle_state(self) -> LifecycleState:
+        if self.retired_at is not None:
+            return self.LifecycleState.RETIRED
+        return self.LifecycleState.ACTIVE if self.active else self.LifecycleState.INACTIVE
 
     def __str__(self) -> str:
         return self.name

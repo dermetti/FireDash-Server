@@ -280,3 +280,23 @@ def test_department_admin_can_grant_and_revoke_station_scope(client, station_adm
     assignment.refresh_from_db()
     assert assignment.status == StationAdminAssignment.Status.REVOKED
     assert assignment.revoked_by == department_admin
+
+
+@pytest.mark.django_db
+def test_station_administrator_cannot_create_or_change_station_lifecycle(
+    client, station_admin_scope
+):
+    actor, department, station, other_station, *_ = station_admin_scope
+    client.force_login(actor)
+    assert (
+        client.post(
+            reverse("portal-stations", args=[department.pk]), {"name": "Denied", "short_code": "NO"}
+        ).status_code
+        == 403
+    )
+    for target, denied in [(station, 403), (other_station, 404)]:
+        url = reverse("portal-station-retire", args=[target.pk])
+        assert client.get(url).status_code == denied
+        assert client.post(url, {"confirm": "RETIRE"}).status_code == denied
+    station.refresh_from_db()
+    assert station.active

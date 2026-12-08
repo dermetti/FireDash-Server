@@ -18,6 +18,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_http_methods
 
+from apps.accounts.reauth import require_recent_reauthentication
 from apps.file_library import services
 from apps.file_library.explorer import Sort, read_explorer
 from apps.file_library.forms import ExplorerActionForm, TemporaryStationAccessForm
@@ -54,6 +55,8 @@ def explorer(request, library_id):
         )
     except (Library.DoesNotExist, services.LibraryError, InvalidPage, ValueError) as error:
         raise Http404("The requested folder or page is unavailable.") from error
+    if model.access_mode == services.ACCESS_HISTORICAL:
+        require_recent_reauthentication(request, return_url=request.get_full_path())
     query = request.GET.copy()
     query.pop("page", None)
     previous = query.copy()
@@ -74,6 +77,7 @@ def explorer(request, library_id):
         "sort": model.sort,
         "direction": direction,
         "can_manage_files": model.access_mode == services.ACCESS_NORMAL,
+        "can_delete_files": model.access_mode != services.ACCESS_HISTORICAL,
         "previous_querystring": previous.urlencode(),
         "next_querystring": following.urlencode(),
     }
@@ -103,6 +107,8 @@ def action(request, library_id, action):
     if action not in ACTION_LABELS:
         raise Http404
     library, access = readable_library(request.user, library_id)
+    if access == services.ACCESS_HISTORICAL:
+        raise PermissionDenied
     if action != "delete":
         services.require_library(request.user, library)
     data = request.POST if request.method == "POST" else request.GET

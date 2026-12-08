@@ -2,10 +2,11 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
-from typing import Any
+from dataclasses import dataclass
+from uuid import UUID
 
 from django.db import transaction
-from django.db.models.deletion import ProtectedError
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.assignments.models import PersonnelStationAssignment, TabletVehicleAssignment
@@ -13,7 +14,7 @@ from apps.assignments.services import AssignmentError
 from apps.audit.services import record_event
 from apps.authorization.services import require_department_admin
 from apps.file_library.locking import lock_department_sources
-from apps.organizations.models import Station, Vehicle
+from apps.organizations.models import Department, Station, Vehicle
 from apps.personnel.models import Person
 from apps.publications.manifests import revoke_dataset_key_grants
 from apps.tablets.models import AppInstallation, Tablet
@@ -32,6 +33,8 @@ def create_station(
     city: str = "",
     active: bool = True,
 ) -> Station:
+    lock_department_sources(department.pk)
+    department = Department.objects.get(pk=department.pk)
     require_department_admin(actor, department)
     station = Station.objects.create(
         department=department,
@@ -68,48 +71,23 @@ def update_station(
     house_number: str = "",
     postal_code: str = "",
     city: str = "",
-    active: bool,
 ) -> Station:
-    lock_department_sources(
-        Station.objects.values_list("department_id", flat=True).get(pk=station.pk)
-    )
-    station = Station.objects.select_for_update().select_related("department").get(pk=station.pk)
-    require_department_admin(actor, station.department)
-    normalized: dict[str, Any] = {
+    station = _locked_station(actor=actor, station=station)
+    if station.retired_at is not None:
+        raise AssignmentError("Retired stations cannot be edited.")
+    normalized = {
         "name": name.strip(),
         "short_code": short_code.strip(),
         "street": street.strip(),
         "house_number": house_number.strip(),
         "postal_code": postal_code.strip(),
         "city": city.strip(),
-        "active": active,
     }
     if all(getattr(station, field) == value for field, value in normalized.items()):
         return station
-    if not active and station.active:
-        deactivate_station(station=station)
-    else:
-        station.name, station.short_code, station.active = (
-            normalized["name"],
-            normalized["short_code"],
-            active,
-        )
-        station.street = normalized["street"]
-        station.house_number = normalized["house_number"]
-        station.postal_code = normalized["postal_code"]
-        station.city = normalized["city"]
-        station.save(
-            update_fields=(
-                "name",
-                "short_code",
-                "street",
-                "house_number",
-                "postal_code",
-                "city",
-                "active",
-                "updated_at",
-            )
-        )
+    for field, value in normalized.items():
+        setattr(station, field, value)
+    station.save(update_fields=(*normalized, "updated_at"))
     record_event(
         action="organization.station_updated",
         actor_user=actor,
@@ -135,7 +113,10 @@ def create_vehicle(
     asset_identifier: str = "",
     active: bool = True,
 ) -> Vehicle:
+    lock_department_sources(department.pk)
+    department = Department.objects.get(pk=department.pk)
     require_department_admin(actor, department)
+    station = Station.objects.get(pk=station.pk)
     if station.department_id != department.id or not station.active:
         raise AssignmentError("Vehicle station must be active and in the selected department.")
     vehicle = Vehicle.objects.create(
@@ -173,8 +154,16 @@ def update_vehicle(
     lock_department_sources(
         Vehicle.objects.values_list("department_id", flat=True).get(pk=vehicle.pk)
     )
-    vehicle = Vehicle.objects.select_for_update().select_related("department").get(pk=vehicle.pk)
+    vehicle = (
+        Vehicle.objects.select_for_update()
+        .select_related("department", "station")
+        .get(pk=vehicle.pk)
+    )
     require_department_admin(actor, vehicle.department)
+    if vehicle.station.retired_at is not None or (
+        active and not vehicle.active and not vehicle.station.active
+    ):
+        raise AssignmentError("This vehicle cannot be changed while its station is unavailable.")
     if (
         vehicle.display_name == display_name.strip()
         and vehicle.call_sign == call_sign.strip()
@@ -225,49 +214,47 @@ def retire_vehicle(*, actor, vehicle: Vehicle) -> Vehicle:
         .get(pk=vehicle.pk)
     )
     require_department_admin(actor, vehicle.department)
+    if vehicle.station.retired_at is not None:
+        raise AssignmentError("Vehicles at retired stations are historical records.")
     if not vehicle.active:
         raise AssignmentError("Vehicle is already retired.")
     now = timezone.now()
     tablet_ids = list(
-        TabletVehicleAssignment.objects.filter(
-            vehicle=vehicle, valid_until__isnull=True, ended_at__isnull=True
-        )
+        _unresolved(TabletVehicleAssignment.objects.filter(vehicle=vehicle), now)
         .order_by("tablet_id")
         .values_list("tablet_id", flat=True)
+        .distinct()
     )
     for tablet_id in tablet_ids:
         tablet = Tablet.objects.select_for_update().get(pk=tablet_id)
-        assignment = (
-            TabletVehicleAssignment.objects.select_for_update()
-            .filter(
-                tablet=tablet,
-                vehicle=vehicle,
-                valid_until__isnull=True,
-                ended_at__isnull=True,
-            )
-            .first()
+        assignments = _unresolved(
+            TabletVehicleAssignment.objects.select_for_update().filter(
+                tablet=tablet, vehicle=vehicle
+            ),
+            now,
         )
-        if assignment is None:
-            continue
-        assignment.valid_until = now
-        assignment.ended_at = now
-        assignment.ended_by = actor
-        assignment.end_reason = TabletVehicleAssignment.EndReason.VEHICLE_RETIRED
-        assignment.save(update_fields=("valid_until", "ended_at", "ended_by", "end_reason"))
+        for assignment in assignments:
+            if assignment.valid_from < now:
+                assignment.valid_until = now
+            assignment.ended_at = now
+            assignment.ended_by = actor
+            assignment.end_reason = TabletVehicleAssignment.EndReason.VEHICLE_RETIRED
+            assignment.save(update_fields=("valid_until", "ended_at", "ended_by", "end_reason"))
         for installation in AppInstallation.objects.select_for_update().filter(
             tablet=tablet,
             status__in=(AppInstallation.Status.ACTIVE, AppInstallation.Status.STALE),
         ):
             revoke_dataset_key_grants(installation=installation)
-        record_event(
-            action="tablet.vehicle_assignment_ended_vehicle_retired",
-            actor_user=actor,
-            department=vehicle.department,
-            station=vehicle.station,
-            target_type="tablet_vehicle_assignment",
-            target_uuid=assignment.id,
-            metadata={"tablet_id": str(tablet.id), "vehicle_id": str(vehicle.id)},
-        )
+        for assignment in assignments:
+            record_event(
+                action="tablet.vehicle_assignment_ended_vehicle_retired",
+                actor_user=actor,
+                department=vehicle.department,
+                station=vehicle.station,
+                target_type="tablet_vehicle_assignment",
+                target_uuid=assignment.id,
+                metadata={"tablet_id": str(tablet.id), "vehicle_id": str(vehicle.id)},
+            )
     vehicle.active = False
     vehicle.save(update_fields=("active", "updated_at"))
     record_event(
@@ -284,50 +271,210 @@ def retire_vehicle(*, actor, vehicle: Vehicle) -> Vehicle:
     return vehicle
 
 
-@transaction.atomic
-def delete_station(*, actor, station: Station) -> None:
-    """Permanently remove an erroneous empty station; never delete dependents."""
-    station = Station.objects.select_for_update().select_related("department").get(pk=station.pk)
+def _locked_station(*, actor, station: Station) -> Station:
+    department_id = Station.objects.values_list("department_id", flat=True).get(pk=station.pk)
+    lock_department_sources(department_id)
+    # Authorization services take the Department before Station or account rows.
+    department = Department.objects.select_for_update(no_key=True).get(pk=department_id)
+    require_department_admin(actor, department)
+    return Station.objects.select_for_update(no_key=True).get(pk=station.pk, department=department)
+
+
+def _unresolved(queryset, now):
+    return queryset.filter(ended_at__isnull=True).filter(
+        Q(valid_until__isnull=True) | Q(valid_until__gt=now)
+    )
+
+
+@dataclass(frozen=True)
+class StationDependency:
+    label: str
+    count: int
+    destination: str = ""
+    target_id: UUID | None = None
+
+
+@dataclass(frozen=True)
+class StationAssessment:
+    transition_error: str = ""
+    blockers: tuple[StationDependency, ...] = ()
+    retained_resources: tuple[StationDependency, ...] = ()
+    revoke_access: bool = False
+
+    @property
+    def allowed(self) -> bool:
+        return not self.transition_error and not self.blockers
+
+
+def _station_admin_assignments(station):
+    from apps.authorization.models import StationAdminAssignment
+
+    return StationAdminAssignment.objects.filter(
+        station=station,
+        status__in=(StationAdminAssignment.Status.ACTIVE, StationAdminAssignment.Status.SUSPENDED),
+    )
+
+
+def assess_station_lifecycle(*, actor, station: Station, action: str) -> StationAssessment:
+    from apps.file_library.models import Entry, TemporaryStationAccess
+    from apps.ingestion.models import ImportBatch
+    from apps.publications.models import DatasetPublication, PublicationJob
+    from apps.reference_data.models import PhonebookEntry
+    from apps.report_transfer.models import ReportSubmission
+
     require_department_admin(actor, station.department)
-    station_id = station.id
-    station_name = station.name
-    station_short_code = station.short_code
-    department = station.department
-    try:
-        station.delete()
-    except ProtectedError as error:
-        raise AssignmentError(
-            "Station cannot be deleted while protected resources or history exist."
-        ) from error
-    record_event(
-        action="organization.station_deleted",
-        actor_user=actor,
-        department=department,
-        target_type="station",
-        target_uuid=station_id,
-        metadata={"name": station_name, "short_code": station_short_code},
-    )
-    from apps.file_library.services import revoke_temporary_access
+    if station.retired_at is not None:
+        return StationAssessment("This station is permanently retired.")
+    if action not in {"activate", "deactivate", "retire"}:
+        return StationAssessment("Unknown station lifecycle action.")
+    if (action == "activate" and station.active) or (action == "deactivate" and not station.active):
+        return StationAssessment(
+            "This station is already active."
+            if station.active
+            else "This station is already inactive."
+        )
 
-    revoke_temporary_access(actor=actor, reason="department_mutation")
+    now = timezone.now()
+    personnel = PersonnelStationAssignment.objects.filter(station=station)
+    tablets = TabletVehicleAssignment.objects.filter(vehicle__station=station)
+    jobs = PublicationJob.objects.filter(
+        department=station.department,
+        station=station,
+        status__in=(PublicationJob.Status.PENDING, PublicationJob.Status.RUNNING),
+    )
+    administrators = _station_admin_assignments(station).count()
+    station_id = str(station.pk)
+    imports = ImportBatch.objects.filter(
+        department=station.department,
+        status__in=(ImportBatch.Status.UPLOADED, ImportBatch.Status.PREVIEW_READY),
+    ).filter(
+        Q(station=station)
+        | Q(normalized_intent__rows__contains=[{"station_id": station_id}])
+        | Q(
+            normalized_intent__rows__contains=[
+                {"home_station_resolution": {"station_id": station_id}}
+            ]
+        )
+        | Q(normalized_intent__rows__contains=[{"station_resolution": {"station_id": station_id}}])
+        | Q(normalized_intent__rows__contains=[{"candidates": [{"station_id": station_id}]}])
+        | Q(validation_summary__review_items__contains=[{"candidate_ids": [station_id]}])
+    )
+    unresolved_personnel = _unresolved(personnel, now).count()
+    unresolved_tablets = _unresolved(tablets, now).count()
+    blockers = (
+        StationDependency(
+            "Active vehicles", station.vehicles.filter(active=True).count(), "vehicles"
+        ),
+        StationDependency(
+            "Current or scheduled personnel assignments",
+            unresolved_personnel,
+            "personnel",
+        ),
+        StationDependency("Current or scheduled tablet assignments", unresolved_tablets, "tablets"),
+        StationDependency(
+            "Unfinished imports",
+            imports.count(),
+            "imports",
+            imports.order_by("created_at", "pk").values_list("pk", flat=True).first(),
+        ),
+        StationDependency(
+            "Queued or running publication builds",
+            jobs.count(),
+            "publications",
+            jobs.order_by("created_at", "pk").values_list("scope_state_id", flat=True).first(),
+        ),
+        StationDependency(
+            "Active or suspended Station Administrator assignments",
+            administrators if action != "retire" else 0,
+            "administrators",
+        ),
+    )
+    retained: tuple[StationDependency, ...] = ()
+    if action == "retire":
+        retained = (
+            StationDependency("Retired vehicles", station.vehicles.filter(active=False).count()),
+            StationDependency(
+                "Completed personnel and tablet assignments",
+                personnel.count() + tablets.count() - unresolved_personnel - unresolved_tablets,
+            ),
+            StationDependency(
+                "Library documents",
+                Entry.objects.filter(library__station=station, is_folder=False).count(),
+            ),
+            StationDependency(
+                "Phonebook entries", PhonebookEntry.objects.filter(station=station).count()
+            ),
+            StationDependency(
+                "Publication records", DatasetPublication.objects.filter(station=station).count()
+            ),
+            StationDependency(
+                "Report submissions", ReportSubmission.objects.filter(station=station).count()
+            ),
+        )
+    return StationAssessment(
+        blockers=tuple(dependency for dependency in blockers if dependency.count),
+        retained_resources=tuple(resource for resource in retained if resource.count),
+        revoke_access=bool(
+            (action == "retire" and administrators)
+            or TemporaryStationAccess.objects.filter(
+                station=station, revoked_at__isnull=True
+            ).exists()
+        ),
+    )
 
 
 @transaction.atomic
-def deactivate_station(*, station: Station) -> None:
-    lock_department_sources(
-        Station.objects.values_list("department_id", flat=True).get(pk=station.pk)
-    )
-    station = Station.objects.select_for_update().get(pk=station.pk)
-    if Vehicle.objects.filter(station=station, active=True).exists():
-        raise AssignmentError("Deactivate or move active vehicles before deactivating a station.")
-    if PersonnelStationAssignment.objects.filter(
-        station=station, valid_until__isnull=True, ended_at__isnull=True
-    ).exists():
+def _transition_station(*, actor, station: Station, action: str) -> Station:
+    from apps.authorization.services import revoke_station_admin
+    from apps.file_library.services import revoke_station_temporary_accesses
+    from apps.publications.services import withdraw_station_publications
+
+    station = _locked_station(actor=actor, station=station)
+    assessment = assess_station_lifecycle(actor=actor, station=station, action=action)
+    if assessment.transition_error:
+        raise AssignmentError(assessment.transition_error)
+    if assessment.blockers:
         raise AssignmentError(
-            "End or transfer current personnel assignments before deactivating a station."
+            "Resolve the listed dependencies before changing this station’s status."
         )
-    station.active = False
-    station.save(update_fields=("active", "updated_at"))
+    previous = station.lifecycle_state
+
+    if action == "retire":
+        for assignment in _station_admin_assignments(station).order_by("user_id", "pk"):
+            revoke_station_admin(actor=actor, assignment=assignment, revoke_actor_access=False)
+    revoke_station_temporary_accesses(actor=actor, station=station)
+    # Withdraw even for a legacy inactive station, which could retain a current publication.
+    withdraw_station_publications(actor=actor, station=station)
+    station.active = action == "activate"
+    if action == "retire":
+        station.retired_at = timezone.now()
+    station.save(update_fields=("active", "retired_at", "updated_at"))
+    record_event(
+        action={
+            "activate": "organization.station_activated",
+            "deactivate": "organization.station_deactivated",
+            "retire": "organization.station_retired",
+        }[action],
+        actor_user=actor,
+        department=station.department,
+        station=station,
+        target_type="station",
+        target_uuid=station.id,
+        metadata={"previous_state": previous.value, "new_state": station.lifecycle_state.value},
+    )
+    return station
+
+
+def activate_station(*, actor, station: Station) -> Station:
+    return _transition_station(actor=actor, station=station, action="activate")
+
+
+def deactivate_station(*, actor, station: Station) -> Station:
+    return _transition_station(actor=actor, station=station, action="deactivate")
+
+
+def retire_station(*, actor, station: Station) -> Station:
+    return _transition_station(actor=actor, station=station, action="retire")
 
 
 @transaction.atomic

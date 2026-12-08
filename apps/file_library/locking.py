@@ -19,11 +19,12 @@ def lock_library_department(library):
     lock_department_sources(department_for(library).id)
 
 
-def lock_department_sources(department_id):
+def lock_department_sources(department_id, *, shared: bool = False):
     """Acquire inside atomic(), before scope/library or lifecycle row locks.
 
     Keep the historical advisory key so existing source writers serialize with
-    upgraded workers during deployment. There are no post-commit callbacks.
+    upgraded workers during deployment. Shared readers can run concurrently
+    while excluding changes to operational scope.
     """
     key = int.from_bytes(
         hashlib.sha256(f"library-capacity:{department_id}".encode()).digest()[:8],
@@ -31,7 +32,10 @@ def lock_department_sources(department_id):
         signed=True,
     )
     with connection.cursor() as cursor:
-        cursor.execute("SELECT pg_advisory_xact_lock(%s)", [key])
+        if shared:
+            cursor.execute("SELECT pg_advisory_xact_lock_shared(%s)", [key])
+        else:
+            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [key])
 
 
 def lock_file_scope(*, department, dataset_type_code):

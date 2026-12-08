@@ -817,7 +817,9 @@ def revoke_department_admin(*, actor, membership: DepartmentMembership) -> None:
 
 
 @transaction.atomic
-def revoke_station_admin(*, actor, assignment: StationAdminAssignment) -> None:
+def revoke_station_admin(
+    *, actor, assignment: StationAdminAssignment, revoke_actor_access: bool = True
+) -> None:
     department = _locked_department(assignment.station.department_id)
     _locked_user(assignment.user)
     assignment = (
@@ -845,7 +847,8 @@ def revoke_station_admin(*, actor, assignment: StationAdminAssignment) -> None:
     )
     from apps.file_library.services import revoke_temporary_access
 
-    revoke_temporary_access(actor=actor, reason="department_mutation")
+    if revoke_actor_access:
+        revoke_temporary_access(actor=actor, reason="department_mutation")
 
 
 @transaction.atomic

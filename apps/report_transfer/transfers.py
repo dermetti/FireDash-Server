@@ -17,6 +17,7 @@ from django.views.decorators.debug import sensitive_variables
 
 from apps.audit.models import AuditEvent
 from apps.audit.services import record_event
+from apps.file_library.locking import lock_department_sources
 from apps.outbound_mail.addresses import recipient_to_mail_address
 from apps.outbound_mail.recipients import ReportRecipientError, resolve_report_recipient
 from apps.outbound_mail.resolution import resolve_department_mail_provider
@@ -103,6 +104,7 @@ def request_transfer(*, installation, data):
     fingerprint = hashlib.sha256(canonical({"recipient_personnel_id": str(person_id)})).hexdigest()
     installation, _ = authorize(installation)
     with transaction.atomic():
+        lock_department_sources(installation.tablet.department_id, shared=True)
         # submit() uses this same lock: acceptance is wholly before or after
         # this immutable snapshot, including concurrent submissions.
         lock_installation(installation.pk)

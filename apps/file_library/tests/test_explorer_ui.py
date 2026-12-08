@@ -472,3 +472,38 @@ def test_actions_reject_missing_or_invalid_entries(client, scope, role, action):
     assert library.source_revision == revision
     assert AuditEvent.objects.count() == events
     assert not library.entries.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_retired_station_documents_allow_scoped_historical_read_only(client, scope, pdf_pipeline):
+    from apps.organizations.services import retire_station
+    from apps.publications.models import PublicationJob
+    from apps.publications.services import delete_staged_publication
+
+    admin, station_admin, outsider, _, _, station, _ = scope
+    library = services.get_library(station_admin, station_id=station.pk)
+    document = services.upload_pdf(actor=station_admin, library_id=library.pk, upload=pdf())
+    job = PublicationJob.objects.get(station=station, status=PublicationJob.Status.PENDING)
+    assert job.build_publication is not None
+    delete_staged_publication(actor=admin, publication=job.build_publication)
+    retire_station(actor=admin, station=station)
+
+    client.force_login(admin)
+    assert reverse("accounts-reauthenticate") in client.get(url(library)).url
+    reauth(client)
+    listing = client.get(url(library))
+    assert listing.context["access_mode"] == services.ACCESS_HISTORICAL
+    assert [entry.id for entry in listing.context["page"]] == [document.pk]
+    assert (
+        client.post(url(library, "delete"), {"entry": document.pk, "confirm": "yes"}).status_code
+        == 403
+    )
+    assert client.post(url(library, "new-folder"), {"name": "No"}).status_code == 403
+    download = reverse("file-library-document", args=[library.pk, document.pk])
+    response = client.get(download)
+    assert response.status_code == 200 and b"%PDF" in b"".join(response.streaming_content)
+    response.close()
+    for unauthorized in (outsider, station_admin):
+        client.force_login(unauthorized)
+        assert client.get(download).status_code == 404
+        assert client.get(url(library)).status_code == 403

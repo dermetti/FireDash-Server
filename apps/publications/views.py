@@ -370,6 +370,11 @@ def _scope_row_context(scope: DatasetScopeState) -> dict[str, Any]:
         rows[0]["actions"]["build_now"] = bool(
             rows[0]["actions"]["build_now"] and state and state["can_build"]
         )
+    if scope.station and not scope.station.active:
+        rows[0]["actions"].update(
+            rebuild=False, stage_update=False, build_now=False, rollback=False
+        )
+        rows[0]["rebuild_unavailable_reason"] = "Only active stations can publish operational data."
     return context
 
 
@@ -423,6 +428,7 @@ def _scope_history_context(
         if document_ids
         else {}
     )
+    operational = scope.station is None or scope.station.active
     for publication in page.object_list:
         reason = publication_restore_metadata_blocked_reason(
             publication, scope=scope, historical=False
@@ -435,17 +441,23 @@ def _scope_history_context(
                 if publication.id in details
                 else "Incomplete document generation"
             )
-        publication.delivery_available = not reason and publication.status != "OBSOLETE"
+        publication.delivery_available = (
+            operational and not reason and publication.status != "OBSOLETE"
+        )
         publication.rollback_blocked_reason = (
             reason if publication.status == DatasetPublication.Status.SUPERSEDED else ""
         )
         publication.can_rollback = (
-            publication.status == DatasetPublication.Status.SUPERSEDED
+            operational
+            and publication.status == DatasetPublication.Status.SUPERSEDED
             and not reason
             and not has_live_attempt
         )
         publication.can_delete = publication.status == DatasetPublication.Status.SUPERSEDED or (
-            publication.id == current_id and has_eligible_predecessor and not has_live_attempt
+            operational
+            and publication.id == current_id
+            and has_eligible_predecessor
+            and not has_live_attempt
         )
         publication.can_delete_active = publication.id == current_id and publication.can_delete
         publication.can_delete_historical = (
@@ -571,6 +583,16 @@ def publication_scope_status(request: HttpRequest, scope_id) -> HttpResponse:
 @require_http_methods(["GET"])
 def publication_scope_detail(request: HttpRequest, scope_id) -> HttpResponse:
     scope = _scope_or_404(request, scope_id)
+    if scope.station and scope.station.retired_at is not None:
+        history = scope.publications.only("version_number", "status", "published_at", "created_at")
+        history_page = Paginator(history.order_by("-version_number"), HISTORY_PAGE_SIZE).get_page(
+            request.GET.get("page")
+        )
+        return render(
+            request,
+            "publications/station_history.html",
+            {"scope": scope, "scope_title": _scope_title(scope), "history_page": history_page},
+        )
     context = _scope_row_context(scope)
     context.update(
         _scope_history_context(

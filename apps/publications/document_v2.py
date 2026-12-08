@@ -313,6 +313,9 @@ def build_document_v2_manifest(*, publication):
 
 @transaction.atomic
 def request_generation_key_grant(*, publication, installation):
+    from apps.file_library.locking import lock_department_sources
+
+    lock_department_sources(installation.tablet.department_id)
     _authorized_generation(publication=publication, installation=installation)
     grant, _ = DocumentGenerationKeyGrant.objects.select_for_update().get_or_create(
         publication=publication, app_installation=installation

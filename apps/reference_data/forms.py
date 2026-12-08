@@ -267,7 +267,7 @@ class PhonebookEntryForm(_PhonebookEntryModelForm):
         super().__init__(*args, **kwargs)
         cast(
             "forms.ModelChoiceField[Station]", self.fields["station"]
-        ).queryset = department.stations.order_by("short_code", "name")
+        ).queryset = department.stations.filter(active=True).order_by("short_code", "name")
         self.fields["station"].required = False
         _bootstrap_fields(self)
 

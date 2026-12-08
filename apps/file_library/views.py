@@ -77,6 +77,10 @@ def library_view(request, library_id):
             )
             return redirect("file-library", library_id=department_library.id)
         raise Http404("No Library matches the given query.") from error
+    if access == services.ACCESS_HISTORICAL:
+        if request.method != "GET":
+            raise PermissionDenied
+        return redirect("file-library-explorer", library_id=library.id)
     current = None
     try:
         current = services.parent_entry(library, identifier(request.GET.get("folder")))
@@ -192,7 +196,9 @@ def library_view(request, library_id):
 @login_required
 @require_http_methods(["GET"])
 def document(request, library_id, entry_id):
-    library, _ = readable_library(request.user, library_id)
+    library, access = readable_library(request.user, library_id)
+    if access == services.ACCESS_HISTORICAL:
+        require_recent_reauthentication(request, return_url=request.get_full_path())
     entry = get_object_or_404(
         Entry.objects.select_related("content"), library=library, pk=entry_id, is_folder=False
     )
@@ -220,7 +226,9 @@ def document(request, library_id, entry_id):
 @login_required
 @require_http_methods(["POST"])
 def activate_station_access(request, station_id):
-    station = get_object_or_404(Station.objects.select_related("department"), pk=station_id)
+    station = get_object_or_404(
+        Station.objects.select_related("department"), pk=station_id, active=True
+    )
     department_library = services.get_library(request.user, department_id=station.department_id)
     if request.POST.get("confirm") != "yes":
         return HttpResponseBadRequest("Confirm temporary station access explicitly.")

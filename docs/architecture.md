@@ -90,6 +90,17 @@ and do not replace the HOME assignment.
 
 ## Publications
 
+Station lifecycle keeps the existing operational `active` field for tablet
+compatibility and records permanent retirement in `retired_at`. Only active
+Stations enter operational authorization and delivery. Department-scoped
+mutations that can change assignments, source data, imports or publication
+state serialize with Station transitions through the existing Department source
+lock. Transitions recheck current and future dependencies under that lock.
+Retirement retains protected relationships and audit events, revokes remaining
+Station administrator and temporary access, and withdraws Station publication
+delivery and key grants. Existing Department resources and historical Report
+Transfer grants retain their scope and expiry rules.
+
 Publication scopes are first-class persisted identity: `SYSTEM` has no department or station, `DEPARTMENT` has a department only, and `STATION` has both a department and station. A SYSTEM publication has one global lifecycle and is never copied per department. Scope ownership is deliberately separate from tablet exposure: a usable publication still requires the dataset exposure policy and installation/department authorization before it enters a manifest.
 
 SYSTEM-managed configuration is distinct from SYSTEM-published datasets. Vehicle Rescue Guides is the first such configuration: one system-administered Euro RESCUE HTTPS web URL is delivered as a signed tablet capability to every authorized installation. It has no publication, artifact, build, or per-department copy. SYSTEM datasets retain their own globally authored publication lifecycle; Dangerous Goods is an implemented SYSTEM dataset (`dangerous_goods`, schema 1,

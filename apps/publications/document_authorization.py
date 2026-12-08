@@ -52,6 +52,19 @@ def _authorized_generation(*, publication, installation):
                 for candidate in publications
             )
         )
+        if retained_library and publication.station_id:
+            from apps.audit.models import AuditEvent
+
+            # Pre-activation generations were withdrawn. They are historical
+            # even after a new Station files generation becomes current.
+            retained_library = (
+                publication.published_at is not None
+                and not AuditEvent.objects.filter(
+                    station_id=publication.station_id,
+                    action="organization.station_activated",
+                    timestamp__gte=publication.published_at,
+                ).exists()
+            )
         if not retained_library:
             raise ManifestError("Installation is not authorized for this publication.")
     return active_installation

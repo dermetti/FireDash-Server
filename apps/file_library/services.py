@@ -34,6 +34,7 @@ class LibraryError(ValueError):
 TEMPORARY_ACCESS_DURATION = timedelta(hours=6)
 ACCESS_NORMAL = "normal"
 ACCESS_TEMPORARY = "temporary"
+ACCESS_HISTORICAL = "historical"
 MAX_FOLDER_DEPTH = 5
 
 
@@ -123,7 +124,7 @@ def _revoke_access(
 def active_temporary_access(actor, *, lock=False):
     query = TemporaryStationAccess.objects.select_related("department", "station")
     if lock:
-        query = query.select_for_update()
+        query = query.select_for_update(of=("self",))
     access = query.filter(user=actor, revoked_at__isnull=True).first()
     if access is None:
         return None
@@ -143,12 +144,13 @@ def active_temporary_access(actor, *, lock=False):
 
 @transaction.atomic
 def activate_temporary_access(*, actor, station):
+    from apps.file_library.locking import lock_department_sources
+
+    department_id = Station.objects.values_list("department_id", flat=True).get(pk=station.pk)
+    lock_department_sources(department_id)
     station = Station.objects.select_related("department").get(pk=station.pk)
     if station.department_id not in active_department_ids(actor) or not station.active:
         raise PermissionDenied
-    from apps.file_library.locking import lock_department_sources
-
-    lock_department_sources(station.department_id)
     # Serialize activation/switching for one user. The partial unique constraint is
     # the final defense against concurrent requests.
     get_user_model().objects.select_for_update().get(pk=actor.pk)
@@ -212,7 +214,7 @@ def revoke_temporary_access(
 @transaction.atomic
 def revoke_temporary_access_for_user(*, user, actor, reason="authority_revoked"):
     access = (
-        TemporaryStationAccess.objects.select_for_update()
+        TemporaryStationAccess.objects.select_for_update(of=("self",))
         .select_related("department", "station")
         .filter(user=user, revoked_at__isnull=True)
         .first()
@@ -225,7 +227,7 @@ def revoke_temporary_access_for_user(*, user, actor, reason="authority_revoked")
 @transaction.atomic
 def revoke_department_temporary_accesses(*, department, actor, reason="authority_revoked"):
     accesses = list(
-        TemporaryStationAccess.objects.select_for_update()
+        TemporaryStationAccess.objects.select_for_update(of=("self",))
         .select_related("department", "station", "user")
         .filter(department=department, revoked_at__isnull=True)
         .order_by("id")
@@ -235,7 +237,29 @@ def revoke_department_temporary_accesses(*, department, actor, reason="authority
     return len(accesses)
 
 
+def revoke_station_temporary_accesses(*, actor, station):
+    """The Station transition holds the department source lock."""
+    accesses = (
+        TemporaryStationAccess.objects.select_for_update(of=("self",))
+        .select_related("department", "station", "user")
+        .filter(station=station, department_id=station.department_id, revoked_at__isnull=True)
+        .order_by("id")
+    )
+    for access in accesses:
+        _revoke_access(access, actor=actor, reason="authority_revoked")
+
+
 def require_library_access(actor, library, *, permission):
+    if library.station_id:
+        station = Station.objects.get(pk=library.station_id)
+        if station.retired_at is not None:
+            if (
+                permission == "read"
+                and not is_system_admin(actor)
+                and station.department_id in active_department_ids(actor)
+            ):
+                return ACCESS_HISTORICAL
+            raise PermissionDenied
     try:
         require_library(actor, library)
         return ACCESS_NORMAL
@@ -259,6 +283,7 @@ def get_library(actor, *, department_id=None, station_id=None):
     # Creation can also initialize the shared quota policy. Acquire the department source lock
     # before those writes, as initialization subsequently assesses publication.
     lock_department_sources(owner_id)
+    require_scope(actor, department_id=department_id, station_id=station_id)
     scope = {"department_id": department_id} if department_id else {"station_id": station_id}
     library, _ = Library.objects.get_or_create(**scope)
     from apps.file_library.publication import initialize_library

@@ -1,0 +1,21 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "base.html" %}
+{% load publications_extras department_presentation %}
+{% block title %}{{ scope_title }} — Publication history{% endblock %}
+{% block content %}
+<p class="mb-1"><a href="{% url 'portal-station-manage' scope.station_id %}">Back to Station</a></p>
+<h1 class="h2">{{ scope_title }} history</h1>
+<p class="text-body-secondary">Retained publication records for this retired station.</p>
+<table class="table table-hover align-middle">
+  <thead><tr><th scope="col">Version</th><th scope="col">Status</th><th scope="col">Created / published</th></tr></thead>
+  <tbody>
+    {% for publication in history_page %}
+    <tr>
+      <td>v{{ publication.version_number }}</td>
+      <td>{{ publication.status|publication_status_label }}</td>
+      <td>{{ publication.published_at|default:publication.created_at|department_datetime:scope.department }}</td>
+    </tr>
+    {% empty %}<tr><td colspan="3" class="text-body-secondary">No publication history.</td></tr>{% endfor %}
+  </tbody>
+</table>
+{% include "components/_pagination.html" with page=history_page %}
+{% endblock %}

@@ -63,7 +63,7 @@ def move_tablet(installation):
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("change", ["expired_lease", "stale", "assignment"])
+@pytest.mark.parametrize("change", ["expired_lease", "stale", "assignment", "station_retired"])
 @pytest.mark.parametrize("already_logged_in", [False, True])
 def test_issued_portal_access_survives_operational_changes(
     submitted, mail, change, already_logged_in
@@ -75,6 +75,16 @@ def test_issued_portal_access_survives_operational_changes(
         assert response.status_code == 302
     if change == "assignment":
         move_tablet(installation)
+    elif change == "station_retired":
+        from apps.authorization.models import DepartmentMembership
+        from apps.organizations.services import retire_station, retire_vehicle
+
+        admin = row.department.created_by
+        DepartmentMembership.objects.get_or_create(
+            user=admin, department=row.department, defaults={"created_by": admin}
+        )
+        retire_vehicle(actor=admin, vehicle=row.station.vehicles.get())
+        retire_station(actor=admin, station=row.station)
     else:
         installation.authorization_valid_until = timezone.now() - timedelta(seconds=1)
         if change == "stale":

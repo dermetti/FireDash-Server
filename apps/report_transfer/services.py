@@ -60,6 +60,9 @@ def submit(*, installation, envelope):
     payload_key = None
     try:
         with transaction.atomic():
+            from apps.file_library.locking import lock_department_sources
+
+            lock_department_sources(installation.tablet.department_id, shared=True)
             AppInstallation.objects.select_for_update().get(pk=installation.pk)
             installation, vehicle = authorize(installation)
             if header["department_id"] != str(installation.tablet.department_id) or header[

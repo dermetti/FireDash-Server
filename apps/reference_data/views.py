@@ -264,6 +264,8 @@ def phonebook_detail(request: HttpRequest, entry_id) -> HttpResponse:
 @require_http_methods(["GET", "POST"])
 def phonebook_edit_modal(request: HttpRequest, entry_id) -> HttpResponse:
     entry = _phonebook_entry_or_404(request, entry_id)
+    if entry.station is not None and entry.station.retired_at is not None:
+        raise PermissionDenied("Retired Station entries are historical records.")
     form = PhonebookEntryForm(request.POST or None, instance=entry, department=entry.department)
     if request.method == "POST" and form.is_valid():
         update_phonebook_entry(actor=request.user, entry=entry, **form.cleaned_data)
@@ -397,7 +399,7 @@ def _phonebook_manual_review_state(*, request: HttpRequest, department: Departme
     station_id = stored.get("station")
     station = None
     if station_id is not None:
-        station = department.stations.filter(pk=station_id).first()
+        station = department.stations.filter(pk=station_id, active=True).first()
         if station is None:
             raise ValueError("The selected Phonebook station is no longer available.")
     values = {

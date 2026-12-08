@@ -110,12 +110,65 @@ def _validate_scope(*, department, station, dataset_type_code: str, scope_type=N
         raise PublicationError("Station must belong to the scope department.")
 
 
+def _lock_publication_source(*, department, station, dataset_type_code):
+    from apps.file_library.locking import lock_department_sources, lock_file_scope
+
+    if station is not None:
+        lock_department_sources(department.pk)
+    else:
+        lock_file_scope(department=department, dataset_type_code=dataset_type_code)
+
+
+def _station_operational(station_id) -> bool:
+    from apps.organizations.models import Station
+
+    return station_id is None or Station.objects.filter(pk=station_id, active=True).exists()
+
+
+def _require_operational_scope(scope: DatasetScopeState) -> None:
+    if not _station_operational(scope.station_id):
+        raise PublicationError("Only active stations can publish operational data.")
+
+
+def withdraw_station_publications(*, actor, station) -> None:
+    """Withdraw delivery under the station lifecycle's department source lock."""
+    scopes = (
+        DatasetScopeState.objects.select_for_update()
+        .filter(department_id=station.department_id, station=station)
+        .order_by("id")
+    )
+    for scope in scopes:
+        if scope.current_published_publication_id:
+            publication = DatasetPublication.objects.select_for_update().get(
+                pk=scope.current_published_publication_id
+            )
+            publication.status = DatasetPublication.Status.SUPERSEDED
+            publication.save(update_fields=("status",))
+            scope.current_published_publication = None
+            scope.save(update_fields=("current_published_publication", "updated_at"))
+            record_event(
+                action="publication.withdrawn_for_station_lifecycle",
+                actor_user=actor,
+                department=station.department,
+                station=station,
+                target_type="dataset_publication",
+                target_uuid=publication.pk,
+                metadata={"dataset_type_code": publication.dataset_type_code},
+            )
+    # File-library delivery allows retained generations while a scope is current.
+    # Withdraw grants for those generations as well as for the last current one.
+    for publication in DatasetPublication.objects.filter(
+        department_id=station.department_id, station=station
+    ).only("pk", "dataset_type_code"):
+        revoke_publication_dataset_key_grants(publication=publication, include_retained_files=True)
+
+
 def _locked_scope(
     *, department, station, dataset_type_code: str, scope_type=None
 ) -> DatasetScopeState:
-    from apps.file_library.locking import lock_file_scope
-
-    lock_file_scope(department=department, dataset_type_code=dataset_type_code)
+    _lock_publication_source(
+        department=department, station=station, dataset_type_code=dataset_type_code
+    )
     scope_type = scope_type or _registered_scope_type(dataset_type_code)
     scope = (
         DatasetScopeState.objects.select_for_update()
@@ -297,9 +350,9 @@ def mark_dirty(
 ) -> DatasetScopeState:
     """Advance a scope revision and queue exactly one build after commit."""
     _validate_scope(department=department, station=station, dataset_type_code=dataset_type_code)
-    from apps.file_library.locking import lock_file_scope
-
-    lock_file_scope(department=department, dataset_type_code=dataset_type_code)
+    _lock_publication_source(
+        department=department, station=station, dataset_type_code=dataset_type_code
+    )
     now = timezone.now()
     scope = (
         DatasetScopeState.objects.select_for_update()
@@ -356,7 +409,7 @@ def mark_dirty(
         target_uuid=scope.id,
         metadata={"dataset_type_code": dataset_type_code, "source_revision": scope.source_revision},
     )
-    if dirty:
+    if dirty and _station_operational(scope.station_id):
         # This nested service call shares the already-held scope lock and the
         # canonical mutation transaction. Passing the computed state avoids a
         # second full source reconstruction while retaining rollback safety.
@@ -389,6 +442,7 @@ def enqueue_publication_job(
     scope = _locked_scope(
         department=department, station=station, dataset_type_code=dataset_type_code
     )
+    _require_operational_scope(scope)
     if source_snapshot is None or source_fingerprint_value is None:
         snapshot, fingerprint = _current_source_state(scope=scope)
         stored_fingerprint = _stored_source_fingerprint(scope=scope, fingerprint=fingerprint)
@@ -551,6 +605,20 @@ def _claim_job(candidate) -> PublicationJob | None:
     )
     if job is None:
         return None
+    if not _station_operational(job.station_id):
+        if job.build_publication_id:
+            staged_attempt = DatasetPublication.objects.select_for_update().get(
+                pk=job.build_publication_id
+            )
+            if staged_attempt.status == DatasetPublication.Status.STAGED:
+                staged_attempt.status = DatasetPublication.Status.CANCELLED
+                staged_attempt.save(update_fields=("status",))
+        job.status = PublicationJob.Status.CANCELLED
+        job.completed_at = timezone.now()
+        job.error_category = "station_unavailable"
+        job.error_message = "The station is unavailable for publication."
+        job.save(update_fields=("status", "completed_at", "error_category", "error_message"))
+        return None
     try:
         get_dataset_definition(job.dataset_type_code)
     except DatasetRegistryError:
@@ -657,6 +725,12 @@ def build_claimed_job(*, job_id) -> PublicationJob:
     job = PublicationJob.objects.select_related("department", "station").get(pk=job_id)
     if job.status != PublicationJob.Status.RUNNING:
         return job
+    if not _station_operational(job.station_id):
+        return fail_publication_job(
+            job_id=job.id,
+            error_category="station_unavailable",
+            error_message="The station is unavailable for publication.",
+        )
     if job.build_publication_id is None:
         return fail_publication_job(
             job_id=job.id,
@@ -828,21 +902,28 @@ def _queue_follow_up_if_stale(*, job: PublicationJob) -> None:
     scope = _locked_scope(
         department=job.department, station=job.station, dataset_type_code=job.dataset_type_code
     )
-    if not _scope_is_dirty(scope=scope):
+    if not _station_operational(scope.station_id) or not _scope_is_dirty(scope=scope):
         return
     department = job.department
     station = job.station
     dataset_type_code = job.dataset_type_code
     debounce_started_at = scope.dirty_since
-    transaction.on_commit(
-        lambda: enqueue_publication_job(
-            department=department,
-            station=station,
-            dataset_type_code=dataset_type_code,
-            trigger_type=PublicationJob.TriggerType.DATA_CHANGE,
-            debounce_started_at=debounce_started_at,
+
+    @transaction.atomic
+    def queue_follow_up():
+        _lock_publication_source(
+            department=department, station=station, dataset_type_code=dataset_type_code
         )
-    )
+        if _station_operational(job.station_id):
+            enqueue_publication_job(
+                department=department,
+                station=station,
+                dataset_type_code=dataset_type_code,
+                trigger_type=PublicationJob.TriggerType.DATA_CHANGE,
+                debounce_started_at=debounce_started_at,
+            )
+
+    transaction.on_commit(queue_follow_up)
 
 
 @transaction.atomic
@@ -867,6 +948,13 @@ def finalize_publication_job(
     if job.status != PublicationJob.Status.RUNNING:
         _schedule_artifact_removal(str(artifact.get("artifact_path", "")))
         return job
+    if not _station_operational(job.station_id):
+        _schedule_artifact_removal(str(artifact.get("artifact_path", "")))
+        return fail_publication_job(
+            job_id=job.id,
+            error_category="station_unavailable",
+            error_message="The station is unavailable for publication.",
+        )
     if job.build_publication_id is None:
         return fail_publication_job(
             job_id=job.id,
@@ -1184,6 +1272,7 @@ def publish_publication(*, actor, publication: DatasetPublication) -> DatasetPub
         station=publication.station,
         dataset_type_code=publication.dataset_type_code,
     )
+    _require_operational_scope(scope)
     publication = DatasetPublication.objects.select_for_update().get(pk=publication.pk)
     if publication.status != DatasetPublication.Status.READY_FOR_REVIEW:
         raise PublicationError("Only a review-ready publication can be published.")
@@ -1276,9 +1365,9 @@ def request_rebuild(
         actor, department=department, station=station, dataset_type_code=dataset_type_code
     )
     _validate_scope(department=department, station=station, dataset_type_code=dataset_type_code)
-    from apps.file_library.locking import lock_file_scope
-
-    lock_file_scope(department=department, dataset_type_code=dataset_type_code)
+    _lock_publication_source(
+        department=department, station=station, dataset_type_code=dataset_type_code
+    )
     with transaction.atomic():
         scope = (
             DatasetScopeState.objects.select_for_update()
@@ -1352,6 +1441,7 @@ def stage_publication_update(
     scope = _locked_scope(
         department=department, station=station, dataset_type_code=dataset_type_code
     )
+    _require_operational_scope(scope)
     if dataset_type_code in {"department_files", "station_files"}:
         snapshot, fingerprint = _current_source_state(scope=scope)
         if _reconcile_clean_source(
@@ -1404,6 +1494,7 @@ def build_staged_publication(*, actor, scope: DatasetScopeState) -> PublicationJ
     # `build_publication` is nullable.  Preserve scope -> job -> publication
     # locking by loading the job directly and locking the staged attempt in a
     # separate base-row query below.
+    _require_operational_scope(scope)
     job = (
         PublicationJob.objects.select_for_update()
         .filter(scope_state=locked_scope, status=PublicationJob.Status.PENDING)
@@ -1575,6 +1666,7 @@ def cancel_publication_build(*, actor, publication: DatasetPublication) -> Datas
 def _activate_publication(
     *, scope: DatasetScopeState, target: DatasetPublication, actor, action: str
 ) -> DatasetPublication:
+    _require_operational_scope(scope)
     previous = scope.current_published_publication
     if previous is not None and previous.pk != target.pk:
         revoke_publication_dataset_key_grants(publication=previous)
@@ -1746,10 +1838,13 @@ def bulk_request_rebuilds(*, actor, department) -> dict[str, int]:
     PENDING/RUNNING job are already queued and are left untouched.
     """
     require_department_admin(actor, department)
+    from apps.file_library.locking import lock_department_sources
+
+    lock_department_sources(department.pk)
     scopes = list(
-        DatasetScopeState.objects.filter(department=department).select_related(
-            "station", "latest_built_publication"
-        )
+        DatasetScopeState.objects.filter(department=department)
+        .filter(Q(station__isnull=True) | Q(station__active=True))
+        .select_related("station", "latest_built_publication")
     )
     running_scope_ids = set(
         PublicationJob.objects.filter(

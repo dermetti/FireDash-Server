@@ -374,6 +374,9 @@ def request_dataset_key_grant(
     retry_failed: bool = False,
 ) -> DatasetKeyGrant:
     """Persist an idempotent worker request without handling KEK or CEK material."""
+    from apps.file_library.locking import lock_department_sources
+
+    lock_department_sources(installation.tablet.department_id)
     _, _, publications = authorized_publications(installation=installation)
     if publication.pk not in {candidate.pk for candidate in publications}:
         raise ManifestError("Installation is not authorized for this publication.")
@@ -439,7 +442,9 @@ def revoke_dataset_key_grants(*, installation: AppInstallation) -> int:
     ).update(status=DatasetKeyGrant.Status.REVOKED, revoked_at=timezone.now())
 
 
-def revoke_publication_dataset_key_grants(*, publication: DatasetPublication) -> int:
+def revoke_publication_dataset_key_grants(
+    *, publication: DatasetPublication, include_retained_files: bool = False
+) -> int:
     """Invalidate grant material for a publication that is no longer current.
 
     Manifest and download authorization independently require a current
@@ -448,7 +453,10 @@ def revoke_publication_dataset_key_grants(*, publication: DatasetPublication) ->
     decision as well, while retaining the immutable grant history.
     """
     generic_count = 0
-    if publication.dataset_type_code not in {"department_files", "station_files"}:
+    if include_retained_files or publication.dataset_type_code not in {
+        "department_files",
+        "station_files",
+    }:
         generic_count = (
             DocumentGenerationKeyGrant.objects.filter(
                 publication=publication,
@@ -475,8 +483,11 @@ def request_manifest(
     This is safe to call in the web process: it only reads publication metadata and
     queues database work. KEK and signing credentials are deliberately not imported.
     """
+    from apps.file_library.locking import lock_department_sources
+
     now = now or timezone.now()
     with transaction.atomic():
+        lock_department_sources(installation.tablet.department_id)
         installation, vehicle, publications = manifest_publications(
             installation=installation, now=now
         )

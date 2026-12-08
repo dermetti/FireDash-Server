@@ -18,7 +18,7 @@
         {% include "components/_sidebar_nav.html" %}
       </aside>
       <main class="app-main-with-sidebar col-lg-9 col-xl-10 px-3 px-lg-4 py-4">
-        {% include "components/_alerts.html" %}
+        {% block feedback %}{% include "components/_alerts.html" %}{% endblock %}
         {% block content %}{% endblock %}
       </main>
     </div>

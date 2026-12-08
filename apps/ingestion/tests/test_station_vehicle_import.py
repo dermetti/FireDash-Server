@@ -291,3 +291,32 @@ def test_station_vehicle_import_page_has_csv_template_recent_batches_and_back_li
     response = client.get(reverse("ingestion-import-station-vehicles", args=(department.id,)))
     assert response.status_code == 200
     assert [b.original_filename for b in response.context["batches"]] == ["newest.csv"]
+
+
+@pytest.mark.django_db
+def test_pending_import_blocks_retirement_and_retired_identity_conflicts(station_vehicle_context):
+    from apps.assignments.services import AssignmentError
+    from apps.organizations.services import retire_station
+
+    actor, department, _ = station_vehicle_context
+    station = Station.objects.create(department=department, name="Station 25", short_code="F25")
+    payload = csv_rows("station,F25,Station 25,,,,,,,", "vehicle,F25,,,,,,HLF 1,F 1,A1")
+    batch = preview(actor, department, payload)
+    assert batch.status == ImportBatch.Status.PREVIEW_READY
+    with pytest.raises(AssignmentError):
+        retire_station(actor=actor, station=station)
+
+    from apps.ingestion.services import cancel_preview
+
+    cancel_preview(actor=actor, batch_id=batch.pk)
+    retire_station(actor=actor, station=station)
+    # Even an active candidate with the same code must not hide a historical collision.
+    Station.objects.create(department=department, name="Station 26", short_code="F25")
+    new_batch = preview(actor, department, payload)
+    assert new_batch.status == ImportBatch.Status.INVALID
+    assert "permanently retired Station" in new_batch.validation_errors[0]["message"]
+    with pytest.raises(ImportError):
+        apply_preview(actor=actor, batch_id=new_batch.pk)
+    station.refresh_from_db()
+    assert station.retired_at is not None and not station.active
+    assert not Vehicle.objects.filter(department=department).exists()

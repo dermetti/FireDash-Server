@@ -241,6 +241,13 @@ def process_next_signed_manifest(*, exclude_ids: set[UUID] | None = None) -> Sig
 
 @transaction.atomic
 def build_claimed_signed_manifest(*, manifest_id) -> SignedManifest:
+    from apps.file_library.locking import lock_department_sources
+
+    lock_department_sources(
+        SignedManifest.objects.values_list(
+            "app_installation__tablet__department_id", flat=True
+        ).get(pk=manifest_id)
+    )
     manifest = (
         SignedManifest.objects.select_for_update(of=("self",))
         .select_related("app_installation")

@@ -266,7 +266,6 @@ def test_successful_station_configuration_revokes_but_noop_does_not(scope):
         "house_number": station.house_number,
         "postal_code": station.postal_code,
         "city": station.city,
-        "active": station.active,
     }
     update_station(actor=admin, station=station, **values)
     access.refresh_from_db()

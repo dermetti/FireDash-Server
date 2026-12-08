@@ -14,7 +14,7 @@ from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Prefetch, Q
 from django.forms import BaseForm
-from django.http import Http404, HttpRequest, HttpResponse
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.dateparse import parse_datetime
@@ -76,9 +76,12 @@ from apps.organizations.legal import (
 from apps.organizations.models import Department, Station, SystemImpressum, Vehicle
 from apps.organizations.presentation import system_presentation_policy
 from apps.organizations.services import (
+    activate_station,
+    assess_station_lifecycle,
     create_station,
     create_vehicle,
-    delete_station,
+    deactivate_station,
+    retire_station,
     retire_vehicle,
     update_station,
     update_vehicle,
@@ -105,6 +108,7 @@ from apps.portal.forms import (
     SmtpMailConfigurationForm,
     StationForm,
     StationListFilterForm,
+    StationRetirementForm,
     SystemMailDeliveryModeForm,
     VehicleForm,
     VehicleRescueGuidesWebUrlForm,
@@ -1265,10 +1269,27 @@ def department_manage(request: HttpRequest, department_id) -> HttpResponse:
         return redirect("portal-department-manage", department_id=department.id)
     effective_memberships = effective_department_admin_memberships(department)
     current_station_assignments = StationAdminAssignment.objects.filter(
-        station__department=department,
-        station__active=True,
-        status=StationAdminAssignment.Status.ACTIVE,
+        station__department=department
     )
+    outstanding_station_id = request.GET.get("outstanding_station")
+    if outstanding_station_id:
+        try:
+            outstanding_station = get_object_or_404(
+                Station, pk=outstanding_station_id, department=department, retired_at__isnull=True
+            )
+        except ValidationError as error:
+            raise Http404 from error
+        current_station_assignments = current_station_assignments.filter(
+            station=outstanding_station,
+            status__in=(
+                StationAdminAssignment.Status.ACTIVE,
+                StationAdminAssignment.Status.SUSPENDED,
+            ),
+        )
+    else:
+        current_station_assignments = current_station_assignments.filter(
+            station__active=True, status=StationAdminAssignment.Status.ACTIVE
+        )
     # This presentation query includes pending users without treating them as
     # effective administrators for authorization or last-administrator protection.
     current_memberships = DepartmentMembership.objects.filter(
@@ -1278,17 +1299,20 @@ def department_manage(request: HttpRequest, department_id) -> HttpResponse:
     )
     current_membership_for_user = current_memberships.filter(user_id=OuterRef("pk"))
     current_station_assignment_for_user = current_station_assignments.filter(user_id=OuterRef("pk"))
-    administrators = (
-        User.objects.annotate(
-            has_pending_setup=Exists(
-                AccountSetupToken.objects.filter(user_id=OuterRef("pk"), used_at__isnull=True)
-            ),
-            has_current_department_admin=Exists(current_membership_for_user),
-            has_current_station_admin=Exists(current_station_assignment_for_user),
-        )
-        .filter(Q(is_active=True) | Q(has_pending_setup=True))
-        .filter(Q(has_current_department_admin=True) | Q(has_current_station_admin=True))
+    administrators = User.objects.annotate(
+        has_pending_setup=Exists(
+            AccountSetupToken.objects.filter(user_id=OuterRef("pk"), used_at__isnull=True)
+        ),
+        has_current_department_admin=Exists(current_membership_for_user),
+        has_current_station_admin=Exists(current_station_assignment_for_user),
     )
+    if outstanding_station_id:
+        administrators = administrators.filter(has_current_station_admin=True)
+    else:
+        administrators = administrators.filter(
+            Q(is_active=True) | Q(has_pending_setup=True),
+            Q(has_current_department_admin=True) | Q(has_current_station_admin=True),
+        )
     query = request.GET.get("q", "").strip()
     scope_filter = request.GET.get("scope", request.GET.get("station", ""))
     if query:
@@ -1884,9 +1908,10 @@ def data_hub(request: HttpRequest, department_id) -> HttpResponse:
 @require_http_methods(["GET", "POST"])
 def stations(request: HttpRequest, department_id) -> HttpResponse:
     department = _department_or_403(request, department_id)
-    form = StationForm(request.POST or None)
+    form = StationForm(request.POST if request.method == "POST" else None)
     if request.method == "POST" and form.is_valid():
         create_station(actor=request.user, department=department, **form.cleaned_data)
+        messages.success(request, "Station created successfully.")
         return redirect("portal-stations", department_id=department.id)
     filter_form = StationListFilterForm(request.GET or None)
     queryset = department.stations.all()
@@ -1901,7 +1926,9 @@ def stations(request: HttpRequest, department_id) -> HttpResponse:
         if selected_status == "active":
             queryset = queryset.filter(active=True)
         elif selected_status == "inactive":
-            queryset = queryset.filter(active=False)
+            queryset = queryset.filter(active=False, retired_at__isnull=True)
+        elif selected_status == "retired":
+            queryset = queryset.filter(retired_at__isnull=False)
         elif selected_status != "all":
             queryset = queryset.filter(active=True)
     else:
@@ -1920,7 +1947,7 @@ def stations(request: HttpRequest, department_id) -> HttpResponse:
         "filter_form": filter_form,
         "page_query": page_query.urlencode(),
     }
-    if request.headers.get("HX-Request") == "true":
+    if request.method == "GET" and request.headers.get("HX-Request") == "true":
         return render(request, "portal/_station_results.html", context)
     return render(
         request,
@@ -1953,8 +1980,10 @@ def station_edit_modal(request: HttpRequest, station_id) -> HttpResponse:
     station = _station_or_404(request, station_id)
     if station.department_id not in active_department_ids(request.user):
         raise PermissionDenied("Department administrator role is required.")
+    if station.retired_at is not None:
+        raise PermissionDenied("Retired stations cannot be edited.")
     form = StationForm(
-        request.POST or None,
+        request.POST if request.method == "POST" else None,
         initial={
             "name": station.name,
             "short_code": station.short_code,
@@ -1962,18 +1991,28 @@ def station_edit_modal(request: HttpRequest, station_id) -> HttpResponse:
             "house_number": station.house_number,
             "postal_code": station.postal_code,
             "city": station.city,
-            "active": station.active,
         },
     )
     if request.method == "POST" and form.is_valid():
-        data = form.cleaned_data
-        data["active"] = station.active
-        update_station(actor=request.user, station=station, **data)
-        return _modal_redirect(request, reverse("portal-station-manage", args=[station.id]))
+        try:
+            update_station(actor=request.user, station=station, **form.cleaned_data)
+        except AssignmentError as error:
+            form.add_error(None, str(error))
+        else:
+            messages.success(request, "Station data saved.")
+            return _modal_redirect(request, reverse("portal-station-manage", args=[station.id]))
     return _modal(
         request,
-        "portal/_station_form_modal.html",
-        {"form": form, "station": station, "modal_container_id": "portal-action-modal-container"},
+        "portal/_station_form_modal.html"
+        if request.headers.get("HX-Request") == "true"
+        else "portal/station_edit.html",
+        {
+            "form": form,
+            "station": station,
+            "action_url": reverse("portal-station-edit", args=[station.id]),
+            "modal_container_id": "portal-action-modal-container",
+            "is_modal": request.headers.get("HX-Request") == "true",
+        },
     )
 
 
@@ -1983,12 +2022,20 @@ def vehicle_create_modal(request: HttpRequest, station_id) -> HttpResponse:
     station = _station_or_404(request, station_id)
     if station.department_id not in active_department_ids(request.user):
         raise PermissionDenied("Department administrator role is required.")
+    if not station.active:
+        raise PermissionDenied("Only active stations can receive new vehicles.")
     form = VehicleForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
         data = form.cleaned_data
         data["active"] = True
-        create_vehicle(actor=request.user, department=station.department, station=station, **data)
-        return _modal_redirect(request, reverse("portal-station-manage", args=[station.id]))
+        try:
+            create_vehicle(
+                actor=request.user, department=station.department, station=station, **data
+            )
+        except AssignmentError as error:
+            form.add_error(None, str(error))
+        else:
+            return _modal_redirect(request, reverse("portal-station-manage", args=[station.id]))
     return _modal(
         request,
         "portal/_vehicle_form_modal.html",
@@ -2007,6 +2054,8 @@ def vehicle_edit_modal(request: HttpRequest, vehicle_id) -> HttpResponse:
     vehicle = get_object_or_404(Vehicle, pk=vehicle_id)
     if vehicle.department_id not in active_department_ids(request.user):
         raise PermissionDenied("Department administrator role is required.")
+    if vehicle.station.retired_at is not None:
+        raise PermissionDenied("Vehicles at retired stations are historical records.")
     form = VehicleForm(
         request.POST or None,
         initial={
@@ -2035,33 +2084,90 @@ def vehicle_edit_modal(request: HttpRequest, vehicle_id) -> HttpResponse:
 
 @login_required
 @require_http_methods(["GET", "POST"])
-def station_delete_modal(request: HttpRequest, station_id) -> HttpResponse:
+def station_lifecycle(request: HttpRequest, station_id, action: str) -> HttpResponse:
+    actions = {
+        "activate": ("Activate Station", activate_station, "Station activated."),
+        "deactivate": (
+            "Deactivate Station",
+            deactivate_station,
+            "Station deactivated. Historical records remain available.",
+        ),
+        "retire": (
+            "Retire Station",
+            retire_station,
+            "Station permanently retired. Historical records have been preserved.",
+        ),
+    }
+    if action not in actions:
+        raise Http404
     station = _station_or_404(request, station_id)
-    if station.department_id not in active_department_ids(request.user):
-        raise PermissionDenied("Department administrator role is required.")
+    assessment = assess_station_lifecycle(actor=request.user, station=station, action=action)
+    title, service, success = actions[action]
+    detail_url = reverse("portal-station-manage", args=[station.id])
+    form = (
+        StationRetirementForm(request.POST if request.method == "POST" else None)
+        if action == "retire"
+        else None
+    )
+    error = ""
     if request.method == "POST":
-        try:
-            delete_station(actor=request.user, station=station)
-        except AssignmentError as error:
-            return _modal(
-                request,
-                "portal/_delete_modal.html",
-                {
-                    "object": station,
-                    "error": str(error),
-                    "action_url": request.path,
-                    "modal_container_id": "portal-action-modal-container",
-                },
+        require_recent_reauthentication(request, return_url=request.path)
+        if form is None or form.is_valid():
+            try:
+                service(actor=request.user, station=station)
+            except AssignmentError as exc:
+                error = str(exc)
+                station.refresh_from_db()
+                assessment = assess_station_lifecycle(
+                    actor=request.user, station=station, action=action
+                )
+            else:
+                messages.success(request, success)
+                return _modal_redirect(request, detail_url)
+
+    department_id = station.department_id
+    destinations = {
+        "vehicles": (
+            f"{detail_url}?vehicle_status=active#station-vehicles-heading",
+            "View station vehicles",
+        ),
+        "personnel": (reverse("personnel-list", args=[department_id]), "Open Personnel"),
+        "tablets": (reverse("tablet-list", args=[department_id]), "Open Tablets"),
+        "administrators": (
+            f"{reverse('portal-department-manage', args=[department_id])}?outstanding_station={station.pk}",
+            "Review Station Administrator assignments",
+        ),
+    }
+    blockers = []
+    destination: tuple[str, str] | None
+    for blocker in assessment.blockers:
+        if blocker.destination == "imports" and blocker.target_id:
+            destination = (
+                reverse("ingestion-preview", args=[department_id, blocker.target_id]),
+                "Review or cancel the import",
             )
-        return _modal_redirect(request, reverse("portal-stations", args=[station.department_id]))
+        elif blocker.destination == "publications" and blocker.target_id:
+            destination = (
+                reverse("publications-scope-detail", args=[blocker.target_id]),
+                "Review the publication build",
+            )
+        else:
+            destination = destinations.get(blocker.destination)
+        blockers.append((blocker, destination))
     return _modal(
         request,
-        "portal/_delete_modal.html",
-        {
-            "object": station,
-            "action_url": request.path,
-            "modal_container_id": "portal-action-modal-container",
-        },
+        "portal/_station_lifecycle_modal.html"
+        if request.headers.get("HX-Request") == "true"
+        else "portal/station_lifecycle.html",
+        station=station,
+        action=action,
+        title=title,
+        form=form,
+        assessment=assessment,
+        blockers=blockers,
+        error=error,
+        detail_url=detail_url,
+        is_modal=request.headers.get("HX-Request") == "true",
     )
 
 
@@ -2071,6 +2177,8 @@ def vehicle_retire_modal(request: HttpRequest, vehicle_id) -> HttpResponse:
     vehicle = get_object_or_404(Vehicle, pk=vehicle_id)
     if vehicle.department_id not in active_department_ids(request.user):
         raise PermissionDenied("Department administrator role is required.")
+    if vehicle.station.retired_at is not None:
+        raise PermissionDenied("Vehicles at retired stations are historical records.")
     if request.method == "POST":
         require_recent_reauthentication(request, return_url=request.path)
         try:
@@ -2098,59 +2206,31 @@ def vehicle_retire_modal(request: HttpRequest, vehicle_id) -> HttpResponse:
 def station_manage(request: HttpRequest, station_id) -> HttpResponse:
     station = _station_or_404(request, station_id)
     department_admin = station.department_id in active_department_ids(request.user)
-    form = StationForm(
-        request.POST or None,
-        initial={
-            "name": station.name,
-            "short_code": station.short_code,
-            "street": station.street,
-            "house_number": station.house_number,
-            "postal_code": station.postal_code,
-            "city": station.city,
-            "active": station.active,
-        },
-    )
-    admin_form = AdministratorForm()
-    if request.method == "POST" and not department_admin:
-        raise PermissionDenied("Department administrator role is required.")
-    if request.method == "POST" and request.POST.get("action") == "station" and form.is_valid():
-        update_station(actor=request.user, station=station, **form.cleaned_data)
-        return redirect("portal-station-manage", station_id=station.id)
-    if request.method == "POST" and request.POST.get("action") == "delete":
-        if request.POST.get("confirm") != "DELETE":
-            messages.error(request, "Type DELETE to permanently remove this erroneous station.")
-        else:
-            try:
-                delete_station(actor=request.user, station=station)
-            except AssignmentError as error:
-                messages.error(request, str(error))
-            else:
-                messages.success(request, "Station data permanently deleted.")
-                return redirect("portal-stations", department_id=station.department_id)
-    if request.method == "POST" and request.POST.get("action") == "provision":
-        require_recent_reauthentication(
-            request,
-            return_url=reverse("portal-station-manage", args=(station.id,)),
-        )
-        admin_form = AdministratorForm(request.POST)
-        if admin_form.is_valid():
-            try:
-                token = provision_station_admin(
-                    actor=request.user, station=station, **admin_form.cleaned_data
-                )
-            except DuplicateEmailError as error:
-                admin_form.add_error("email", str(error))
-            else:
-                return render(
-                    request,
-                    "portal/setup_link.html",
-                    {
-                        "setup_url": request.build_absolute_uri(
-                            reverse("accounts-setup", args=(token,))
-                        )
-                    },
-                )
-    vehicle_status = request.GET.get("vehicle_status", "active")
+    if request.method == "POST":
+        if not department_admin or station.retired_at is not None:
+            raise PermissionDenied("This station cannot be changed.")
+        if request.POST.get("action") == "station":
+            return station_edit_modal(request, station_id)
+        if request.POST.get("action") != "provision":
+            return HttpResponseBadRequest("Unknown station action.")
+        if not station.active:
+            raise PermissionDenied("Only active stations can receive administrator assignments.")
+        return administrator_provision_modal(request, station.department_id, station_id=station_id)
+
+    historical_library = None
+    historical_scopes = None
+    historical_phonebook = False
+    if department_admin and station.retired_at is not None:
+        from apps.file_library.models import Library
+        from apps.publications.models import DatasetScopeState
+        from apps.reference_data.models import PhonebookEntry
+
+        historical_phonebook = PhonebookEntry.objects.filter(station=station).exists()
+        historical_library = Library.objects.filter(station=station).only("id").first()
+        historical_scopes = DatasetScopeState.objects.filter(
+            department_id=station.department_id, station=station
+        ).order_by("dataset_type_code")
+    vehicle_status = request.GET.get("vehicle_status", "active" if station.active else "all")
     vehicles = station.vehicles.all()
     if vehicle_status == "active":
         vehicles = vehicles.filter(active=True)
@@ -2164,11 +2244,9 @@ def station_manage(request: HttpRequest, station_id) -> HttpResponse:
         {
             "station": station,
             "department_admin": department_admin,
-            "form": form,
-            "admin_form": admin_form,
-            "assignments": StationAdminAssignment.objects.filter(
-                station=station, status=StationAdminAssignment.Status.ACTIVE
-            ),
+            "historical_library": historical_library,
+            "historical_scopes": historical_scopes,
+            "historical_phonebook": historical_phonebook,
             "vehicles": vehicles.order_by("-active", "display_name", "id"),
             "vehicle_status": vehicle_status,
         },
@@ -2176,7 +2254,7 @@ def station_manage(request: HttpRequest, station_id) -> HttpResponse:
 
 
 @login_required
-@require_http_methods(["GET", "POST"])
+@require_http_methods(["GET"])
 def vehicles(request: HttpRequest, station_id) -> HttpResponse:
     station = _station_or_404(request, station_id)
     return redirect("portal-station-manage", station_id=station.id)
@@ -2190,7 +2268,7 @@ def vehicle_manage(request: HttpRequest, vehicle_id) -> HttpResponse:
     station_admin = vehicle.station_id in active_station_ids(request.user)
     if not department_admin and not station_admin:
         raise PermissionDenied("Station scope or department administrator scope is required.")
-    if not department_admin:
+    if not department_admin or vehicle.station.retired_at is not None:
         if request.method == "POST":
             raise PermissionDenied("Department administrator role is required.")
         return render(request, "portal/vehicle_manage.html", {"vehicle": vehicle, "form": None})
@@ -2204,7 +2282,9 @@ def vehicle_manage(request: HttpRequest, vehicle_id) -> HttpResponse:
         },
     )
     if request.method == "POST" and form.is_valid():
-        update_vehicle(actor=request.user, vehicle=vehicle, **form.cleaned_data)
+        update_vehicle(
+            actor=request.user, vehicle=vehicle, **(form.cleaned_data | {"active": vehicle.active})
+        )
         return redirect("portal-vehicle-manage", vehicle_id=vehicle.id)
     return render(request, "portal/vehicle_manage.html", {"vehicle": vehicle, "form": form})
 

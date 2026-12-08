@@ -15,6 +15,7 @@ from apps.assignments.models import PersonnelStationAssignment
 from apps.assignments.services import ensure_current_home
 from apps.audit.services import record_event
 from apps.authorization.scopes import active_department_ids, active_station_ids
+from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department, Station
 from apps.personnel.models import Person, PersonnelRetentionPolicy
 from apps.publications.services import mark_dirty
@@ -119,6 +120,8 @@ def create_person(
     incident_commander_eligible: bool = False,
     incident_commander_email: str = "",
 ) -> Person:
+    lock_department_sources(department.pk)
+    home_station = Station.objects.get(pk=home_station.pk)
     if not _is_department_admin(actor, department.id):
         raise PermissionDenied("Only department administrators can create personnel.")
     if department.id != home_station.department_id or not home_station.active:
@@ -169,6 +172,9 @@ def create_person(
 def update_person(
     *, actor, person: Person, personnel_number: str | None, first_name: str, last_name: str
 ) -> Person:
+    lock_department_sources(
+        Person.objects.values_list("department_id", flat=True).get(pk=person.pk)
+    )
     person = Person.objects.select_for_update().get(pk=person.pk)
     _require_department_person_admin(actor, person)
     if person.lifecycle_status != Person.LifecycleStatus.ACTIVE:
@@ -204,6 +210,9 @@ def update_person(
 @transaction.atomic
 def delete_person(*, actor, person: Person) -> None:
     """Permanently remove only an erroneous person with no protected history."""
+    lock_department_sources(
+        Person.objects.values_list("department_id", flat=True).get(pk=person.pk)
+    )
     person = Person.objects.select_for_update().select_related("department").get(pk=person.pk)
     _require_department_person_admin(actor, person)
     affected_station_ids = _visible_station_ids(person)
@@ -240,6 +249,9 @@ def delete_person(*, actor, person: Person) -> None:
 def set_commander_eligibility(
     *, actor, person: Person, eligible: bool, station: Station | None = None
 ) -> Person:
+    lock_department_sources(
+        Person.objects.values_list("department_id", flat=True).get(pk=person.pk)
+    )
     person = Person.objects.select_for_update().get(pk=person.pk)
     if not _is_department_admin(actor, person.department_id) and not (
         station
@@ -276,6 +288,9 @@ def set_commander_eligibility(
 
 @transaction.atomic
 def set_commander_email(*, actor, person: Person, email: str) -> Person:
+    lock_department_sources(
+        Person.objects.values_list("department_id", flat=True).get(pk=person.pk)
+    )
     person = Person.objects.select_for_update().get(pk=person.pk)
     _require_department_person_admin(actor, person)
     if not person.incident_commander_eligible:
@@ -307,6 +322,9 @@ def set_commander_email(*, actor, person: Person, email: str) -> Person:
 
 @transaction.atomic
 def verify_commander_email(*, actor, person: Person) -> Person:
+    lock_department_sources(
+        Person.objects.values_list("department_id", flat=True).get(pk=person.pk)
+    )
     person = Person.objects.select_for_update().get(pk=person.pk)
     _require_department_person_admin(actor, person)
     if not person.incident_commander_eligible or not person.incident_commander_email:
@@ -365,6 +383,9 @@ def set_retention_policy(
 
 @transaction.atomic
 def offboard_person(*, actor, person: Person) -> Person:
+    lock_department_sources(
+        Person.objects.values_list("department_id", flat=True).get(pk=person.pk)
+    )
     person = Person.objects.select_for_update().select_related("department").get(pk=person.pk)
     if not _is_department_admin(actor, person.department_id):
         raise PermissionDenied("Only department administrators can offboard personnel.")
@@ -373,9 +394,11 @@ def offboard_person(*, actor, person: Person) -> Person:
         raise PersonnelError("A department retention policy is required before offboarding.")
     now = timezone.now()
     affected_station_ids = _visible_station_ids(person)
-    PersonnelStationAssignment.objects.filter(
-        person=person, ended_at__isnull=True, valid_until__isnull=True
-    ).update(valid_until=now, ended_at=now, ended_by=actor)
+    outstanding = PersonnelStationAssignment.objects.filter(
+        person=person, ended_at__isnull=True
+    ).filter(Q(valid_until__isnull=True) | Q(valid_until__gt=now))
+    outstanding.filter(valid_from__lt=now).update(valid_until=now, ended_at=now, ended_by=actor)
+    outstanding.update(ended_at=now, ended_by=actor)
     person.lifecycle_status = Person.LifecycleStatus.DEPARTED
     person.active = False
     person.departed_at = now
@@ -404,6 +427,9 @@ def offboard_person(*, actor, person: Person) -> Person:
 
 @transaction.atomic
 def anonymize_person(*, actor, person: Person) -> Person:
+    lock_department_sources(
+        Person.objects.values_list("department_id", flat=True).get(pk=person.pk)
+    )
     person = Person.objects.select_for_update().select_related("department").get(pk=person.pk)
     if not _is_department_admin(actor, person.department_id):
         raise PermissionDenied("Only department administrators can anonymize personnel.")

@@ -2,8 +2,6 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
-from typing import cast
-
 from django.contrib.gis.geos import Point
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
@@ -11,6 +9,7 @@ from django.db.models.deletion import ProtectedError
 
 from apps.audit.services import record_event
 from apps.authorization.services import require_department_admin
+from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Station
 from apps.publications.services import mark_dirty
 from apps.reference_data.models import (
@@ -35,10 +34,12 @@ def _mark_phonebook_scope_dirty(*, department, station, actor) -> None:
 
 @transaction.atomic
 def create_phonebook_entry(*, actor, department, **values) -> PhonebookEntry:
+    lock_department_sources(department.pk)
     require_department_admin(actor, department)
     station = values.get("station")
-    if station is not None and station.department_id != department.id:
-        raise PermissionDenied("Station is outside this department.")
+    if station is not None:
+        if not Station.objects.filter(pk=station.pk, department=department, active=True).exists():
+            raise PermissionDenied("Select an active station in this department.")
     entry = PhonebookEntry(department=department, **values)
     entry.phone_number = normalize_phone_number(entry.phone_number)
     entry.full_clean()
@@ -57,12 +58,17 @@ def create_phonebook_entry(*, actor, department, **values) -> PhonebookEntry:
 
 @transaction.atomic
 def update_phonebook_entry(*, actor, entry: PhonebookEntry, **values) -> PhonebookEntry:
+    lock_department_sources(
+        PhonebookEntry.objects.values_list("department_id", flat=True).get(pk=entry.pk)
+    )
     entry = PhonebookEntry.objects.select_for_update().get(pk=entry.pk)
     require_department_admin(actor, entry.department)
     old_department, old_station = (
         entry.department,
         entry.station,
     )  # retained for later publication dirtying.
+    if old_station is not None and old_station.retired_at is not None:
+        raise PermissionDenied("Retired Station entries are historical records.")
     for field in (
         "station",
         "first_name",
@@ -73,8 +79,13 @@ def update_phonebook_entry(*, actor, entry: PhonebookEntry, **values) -> Phonebo
     ):
         if field in values:
             setattr(entry, field, values[field])
-    if entry.station_id and cast(Station, entry.station).department_id != entry.department_id:
-        raise PermissionDenied("Station is outside this department.")
+    if (
+        entry.station_id
+        and not Station.objects.filter(
+            pk=entry.station_id, department_id=entry.department_id, active=True
+        ).exists()
+    ):
+        raise PermissionDenied("Select an active station in this department.")
     entry.phone_number = normalize_phone_number(entry.phone_number)
     entry.full_clean()
     entry.save()
@@ -101,6 +112,7 @@ def require_current_phonebook_reconciliation_candidate(
     *, actor, department, entry_id, fingerprint: str
 ) -> PhonebookEntry:
     """Lock and verify the candidate selected by a reconciliation dialog."""
+    lock_department_sources(department.pk)
     require_department_admin(actor, department)
     try:
         entry = PhonebookEntry.objects.select_for_update().get(pk=entry_id)
@@ -115,6 +127,9 @@ def require_current_phonebook_reconciliation_candidate(
 
 @transaction.atomic
 def delete_phonebook_entry(*, actor, entry: PhonebookEntry) -> None:
+    lock_department_sources(
+        PhonebookEntry.objects.values_list("department_id", flat=True).get(pk=entry.pk)
+    )
     entry = PhonebookEntry.objects.select_for_update().get(pk=entry.pk)
     require_department_admin(actor, entry.department)
     entry_id, department, station = entry.id, entry.department, entry.station
@@ -141,6 +156,7 @@ def resolve_phonebook_duplicate(
     second_fingerprint: str,
     action: str,
 ) -> None:
+    lock_department_sources(department.pk)
     require_department_admin(actor, department)
     entries = {
         str(entry.id): entry

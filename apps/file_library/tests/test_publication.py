@@ -672,3 +672,73 @@ def test_claim_serializes_with_source_mutation(scope, pdf_pipeline, crypto, monk
         editing.result(timeout=15)
     assert job.build_publication.source_snapshot["library"]["name"] == "Documents"
     assert build_claimed_job(job_id=job.id).status == "OBSOLETE"
+
+
+def test_station_withdrawal_denies_old_document_generations_after_reactivation(
+    scope, crypto, pdf_pipeline, settings, client
+):
+    from apps.assignments.services import assign_tablet_vehicle
+    from apps.authorization.models import StationAdminAssignment
+    from apps.authorization.services import revoke_station_admin
+    from apps.organizations.services import (
+        activate_station,
+        create_vehicle,
+        deactivate_station,
+        retire_station,
+        retire_vehicle,
+    )
+    from apps.publications.document_v2 import request_generation_key_grant
+    from apps.publications.manifests import ManifestError
+
+    admin, station_admin, _, department, _, station, _ = scope
+    library = services.get_library(station_admin, station_id=station.pk)
+    document = services.upload_pdf(actor=station_admin, library_id=library.pk, upload=pdf())
+    generation = publish(station_admin, library)
+    installation, _, credential, vehicle = installation_for(scope, settings)
+    initial_expiry = installation.authorization_valid_until
+    grant = request_generation_key_grant(publication=generation, installation=installation)
+    process_next_generation_key_grant()
+    grant.refresh_from_db()
+    assert grant.status == DocumentGenerationKeyGrant.Status.READY
+    artifact = generation.document_artifact_references.get().document_artifact_id
+    url = reverse("api-document-artifact-download", args=[generation.pk, artifact])
+    auth = {"HTTP_AUTHORIZATION": f"Bearer {credential}"}
+    assert client.get(url, **auth).status_code == 200
+
+    # Resolve the assignment and administrator through the ordinary workflows.
+    retire_vehicle(actor=admin, vehicle=vehicle)
+    revoke_station_admin(
+        actor=admin, assignment=StationAdminAssignment.objects.get(station=station)
+    )
+    deactivate_station(actor=admin, station=station)
+    generation.refresh_from_db()
+    grant.refresh_from_db()
+    assert generation.status == "SUPERSEDED"
+    assert grant.status == DocumentGenerationKeyGrant.Status.REVOKED
+    assert generation.scope_state.current_published_publication_id is None
+    blocked = client.get(url, **auth)
+    assert blocked.status_code in (403, 404) and "X-Accel-Redirect" not in blocked
+
+    activate_station(actor=admin, station=station)
+    replacement = create_vehicle(
+        actor=admin, department=department, station=station, display_name="Replacement"
+    )
+    assign_tablet_vehicle(actor=admin, tablet=installation.tablet, vehicle=replacement)
+    request_rebuild(
+        actor=admin, department=department, station=station, dataset_type_code="station_files"
+    )
+    fresh = process_next_job()
+    assert fresh is not None and fresh.status == PublicationJob.Status.SUCCEEDED
+    assert fresh.build_publication_id != generation.pk
+    with pytest.raises(ManifestError):
+        request_generation_key_grant(publication=generation, installation=installation)
+
+    retire_vehicle(actor=admin, vehicle=replacement)
+    retire_station(actor=admin, station=station)
+    assert library.entries.filter(pk=document.pk).exists()
+    assert generation.document_artifact_references.filter(document_artifact_id=artifact).exists()
+    installation.refresh_from_db()
+    assert installation.authorization_valid_until == initial_expiry
+    assert installation.status == AppInstallation.Status.ACTIVE
+    with pytest.raises(ManifestError):
+        request_generation_key_grant(publication=fresh.build_publication, installation=installation)

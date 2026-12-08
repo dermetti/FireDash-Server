@@ -1,0 +1,42 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% if action == "retire" %}
+  <p>Permanently retire <strong>{{ station.name }}</strong> from operational service?</p>
+  <p class="text-body-secondary">Historical records will be retained. This station cannot be reactivated.</p>
+{% elif action == "activate" %}
+  <p>Activate <strong>{{ station.name }}</strong> for operational use?</p>
+  <p class="text-body-secondary">Previous revoked permissions and ended assignments will not be restored. Station publications must be made available again before tablets can receive them.</p>
+{% else %}
+  <p>Temporarily deactivate <strong>{{ station.name }}</strong>?</p>
+  <p class="text-body-secondary">It will no longer be available for operational use. Station publications will be withdrawn and historical records will be preserved.</p>
+{% endif %}
+{% if error %}<p class="alert alert-danger" role="alert">{{ error }}</p>
+{% elif assessment.transition_error %}<p class="alert alert-warning">{{ assessment.transition_error }}</p>{% endif %}
+
+{% if blockers %}
+  <p class="alert alert-warning">Resolve these operational dependencies before continuing.</p>
+  <dl class="row small mb-3">
+    {% for blocker, destination in blockers %}
+      <dt class="col-9 fw-normal">{{ blocker.label }}</dt>
+      <dd class="col-3 text-end fw-semibold">{{ blocker.count }}</dd>
+      {% if destination %}<dd class="col-12 mb-3"><a href="{{ destination.0 }}">{{ destination.1 }}</a></dd>{% endif %}
+    {% endfor %}
+  </dl>
+{% endif %}
+{% if assessment.retained_resources %}
+  <p class="small text-body-secondary">New tablet delivery will stop. Previously downloaded data may remain available offline under existing authorizations.</p>
+  <h3 class="h6">Retained resources</h3>
+  <dl class="row small mb-3">
+    {% for resource in assessment.retained_resources %}
+      <dt class="col-9 fw-normal">{{ resource.label }}</dt>
+      <dd class="col-3 text-end">{{ resource.count }}</dd>
+    {% endfor %}
+  </dl>
+{% endif %}
+{% if assessment.revoke_access %}
+  <p class="small">Applicable temporary access{% if action == "retire" %} and remaining Station Administrator assignments{% endif %} will be revoked.</p>
+{% endif %}
+{% if form and assessment.allowed or form.confirm.errors %}
+  <div class="mb-3">
+    {% include "components/_form_field.html" with field=form.confirm %}
+    <p class="form-text">Retirement cannot be undone.</p>
+  </div>
+{% endif %}

@@ -136,9 +136,22 @@ urlpatterns = [
     path("stations/<uuid:station_id>/", views.station_manage, name="portal-station-manage"),
     path("stations/<uuid:station_id>/edit/", views.station_edit_modal, name="portal-station-edit"),
     path(
-        "stations/<uuid:station_id>/delete/",
-        views.station_delete_modal,
-        name="portal-station-delete",
+        "stations/<uuid:station_id>/activate/",
+        views.station_lifecycle,
+        {"action": "activate"},
+        name="portal-station-activate",
+    ),
+    path(
+        "stations/<uuid:station_id>/deactivate/",
+        views.station_lifecycle,
+        {"action": "deactivate"},
+        name="portal-station-deactivate",
+    ),
+    path(
+        "stations/<uuid:station_id>/retire/",
+        views.station_lifecycle,
+        {"action": "retire"},
+        name="portal-station-retire",
     ),
     path(
         "stations/<uuid:station_id>/vehicles/create/",

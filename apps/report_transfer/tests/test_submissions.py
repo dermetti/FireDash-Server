@@ -361,7 +361,9 @@ def test_foreign_scope_rejected(context, report_key, field):
     assert not ReportSubmission.objects.exists()
 
 
-@pytest.mark.parametrize("change", ["revoked", "lease", "inactive", "assignment", "station"])
+@pytest.mark.parametrize(
+    "change", ["revoked", "lease", "inactive", "assignment", "station", "retired"]
+)
 def test_authorization_revocation_blocks_upload_and_status(context, report_key, change):
     installation, _, client, header = context
     envelope = encrypt(report_key, header, package(header))
@@ -378,6 +380,16 @@ def test_authorization_revocation_blocks_upload_and_status(context, report_key, 
         TabletVehicleAssignment.objects.filter(tablet=installation.tablet).update(
             ended_at=timezone.now()
         )
+    elif change == "retired":
+        from apps.authorization.models import DepartmentMembership
+        from apps.organizations.services import retire_station, retire_vehicle
+
+        department = installation.tablet.department
+        admin = department.created_by
+        DepartmentMembership.objects.create(user=admin, department=department, created_by=admin)
+        station = Station.objects.get(pk=header["station_id"])
+        retire_vehicle(actor=admin, vehicle=station.vehicles.get())
+        retire_station(actor=admin, station=station)
     else:
         Station.objects.filter(pk=header["station_id"]).update(active=False)
     assert post(client, envelope).status_code == 403

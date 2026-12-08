@@ -121,31 +121,88 @@ def test_station_edit_modal_validation_success_audit_and_department_boundary(
 
 
 @pytest.mark.django_db
-def test_station_delete_confirmation_success_and_protected_rollback(client, station_vehicle_scope):
+def test_station_delete_route_and_legacy_mutation_are_removed(client, station_vehicle_scope):
     department = station_vehicle_scope["department"]
-    safe_station = Station.objects.create(
-        department=department, name="Disposable", short_code="DEL"
+    station = Station.objects.create(department=department, name="Empty", short_code="EMPTY")
+    detail = reverse("portal-station-manage", args=[station.pk])
+    assert client.post(f"{detail}delete/").status_code == 404
+    assert client.post(detail, {"action": "delete", "confirm": "DELETE"}).status_code == 400
+    assert Station.objects.filter(pk=station.pk).exists()
+
+
+@pytest.mark.django_db
+def test_retirement_confirmation_rechecks_blockers_and_handles_reauthentication(
+    client, station_vehicle_scope
+):
+    department = station_vehicle_scope["department"]
+    station = Station.objects.create(department=department, name="Retire", short_code="RET")
+    url = reverse("portal-station-retire", args=[station.pk])
+    detail = reverse("portal-station-manage", args=[station.pk])
+    outside_url = reverse("portal-station-retire", args=[station_vehicle_scope["other_station"].pk])
+    assert client.get(outside_url).status_code == 404
+    assert client.post(outside_url, {"confirm": "RETIRE"}).status_code == 404
+    assert client.get(url).context["assessment"].allowed
+    redirect = client.post(url, {"confirm": "RETIRE"}, HTTP_HX_REQUEST="true")
+    assert redirect.status_code == 200
+    assert reverse("accounts-reauthenticate") in redirect["HX-Redirect"]
+    session = client.session
+    session["recent_reauthentication_at"] = timezone.now().timestamp()
+    session.save()
+    invalid = client.post(url, {"confirm": "RETIRE "}, HTTP_HX_REQUEST="true")
+    assert invalid.status_code == 200
+    assert invalid.context["form"]["confirm"].value() == "RETIRE "
+    assert invalid.context["form"].errors["confirm"]
+
+    vehicle = Vehicle.objects.create(station=station, department=department, display_name="Blocker")
+    blocked = client.post(url, {"confirm": "RETIRE"}, HTTP_HX_REQUEST="true")
+    assert blocked.context["assessment"].blockers[0].destination == "vehicles"
+    assert Station.objects.get(pk=station.pk).active
+    from apps.organizations.services import retire_vehicle
+
+    retire_vehicle(actor=station_vehicle_scope["admin"], vehicle=vehicle)
+    result = client.post(url, {"confirm": "RETIRE"}, HTTP_HX_REQUEST="true")
+    assert result.status_code == 204 and result["HX-Redirect"] == detail
+    assert b"Station permanently retired." in client.get(detail).content
+    assert (
+        client.post(reverse("portal-station-edit", args=[station.pk]), _station_data()).status_code
+        == 403
     )
-    delete_url = reverse("portal-station-delete", args=(safe_station.id,))
+    assert (
+        client.post(
+            reverse("portal-vehicle-create", args=[station.pk]), _vehicle_data()
+        ).status_code
+        == 403
+    )
 
-    confirmation = client.get(delete_url, HTTP_HX_REQUEST="true")
-    assert confirmation.status_code == 200
-    assert Station.objects.filter(pk=safe_station.id).exists()
 
-    deleted = client.post(delete_url)
-    assert deleted.status_code == 302
-    assert not Station.objects.filter(pk=safe_station.id).exists()
-    assert AuditEvent.objects.filter(
-        action="organization.station_deleted", target_uuid=safe_station.id
-    ).exists()
+@pytest.mark.django_db
+def test_station_filters_distinguish_inactive_and_retired(client, station_vehicle_scope):
+    department = station_vehicle_scope["department"]
+    active = station_vehicle_scope["station"]
+    inactive = Station.objects.create(
+        department=department, name="Inactive", short_code="IN", active=False
+    )
+    retired = Station.objects.create(
+        department=department,
+        name="Retired",
+        short_code="RET",
+        active=False,
+        retired_at=timezone.now(),
+    )
+    url = reverse("portal-stations", args=[department.pk])
+    for status, expected in {
+        "": {active.pk},
+        "active": {active.pk},
+        "inactive": {inactive.pk},
+        "retired": {retired.pk},
+        "all": {active.pk, inactive.pk, retired.pk},
+    }.items():
+        response = client.get(url, {"active": status}, HTTP_HX_REQUEST="true")
+        assert set(response.context["stations"].values_list("pk", flat=True)) == expected
+        assert response.context["total_count"] == len(expected)
 
-    protected_station = station_vehicle_scope["station"]
-    protected = client.post(reverse("portal-station-delete", args=(protected_station.id,)))
-    assert protected.status_code == 200
-    assert Station.objects.filter(pk=protected_station.id).exists()
-    assert not AuditEvent.objects.filter(
-        action="organization.station_deleted", target_uuid=protected_station.id
-    ).exists()
+    tablets = client.get(reverse("tablet-list", args=[department.pk]))
+    assert str(retired.pk) not in dict(tablets.context["station_options"])
 
 
 @pytest.mark.django_db
@@ -280,7 +337,7 @@ def test_gets_do_not_mutate_and_csrf_remains_enforced(client, station_vehicle_sc
 
     for url in (
         reverse("portal-station-edit", args=(station.id,)),
-        reverse("portal-station-delete", args=(station.id,)),
+        reverse("portal-station-retire", args=(station.id,)),
         reverse("portal-vehicle-create", args=(station.id,)),
         reverse("portal-vehicle-edit", args=(vehicle.id,)),
         reverse("portal-vehicle-retire", args=(vehicle.id,)),
@@ -294,5 +351,11 @@ def test_gets_do_not_mutate_and_csrf_remains_enforced(client, station_vehicle_sc
     csrf_client.force_login(admin)
     blocked = csrf_client.post(reverse("portal-station-edit", args=(station.id,)), _station_data())
     assert blocked.status_code == 403
+    assert (
+        csrf_client.post(
+            reverse("portal-station-retire", args=[station.pk]), {"confirm": "RETIRE"}
+        ).status_code
+        == 403
+    )
     station.refresh_from_db()
     assert station.name == original_name

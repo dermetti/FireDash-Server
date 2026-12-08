@@ -24,12 +24,14 @@ from django.conf import settings
 from django.contrib.gis.geos import Point
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.assignments.models import PersonnelStationAssignment
 from apps.assignments.services import transfer_home
 from apps.audit.services import record_event
 from apps.authorization.services import require_department_admin, require_system_admin
+from apps.file_library.locking import lock_department_sources
 from apps.ingestion.dangerous_goods import DangerousGoodsValidationError, validate_dangerous_goods
 from apps.ingestion.models import ImportBatch
 from apps.ingestion.parsers import (
@@ -643,12 +645,35 @@ def _station_vehicle_baseline(*, department) -> dict[str, str]:
 def _station_matches(*, department, short_code: str, name: str) -> list[Station]:
     """Return same-department stations matching the preferred code or full name."""
     stations = list(
-        Station.objects.filter(department=department, active=True).only(
-            "id", "short_code", "name", "street", "house_number", "postal_code", "city", "active"
+        Station.objects.filter(department=department)
+        .filter(Q(active=True) | Q(retired_at__isnull=False))
+        .only(
+            "id",
+            "short_code",
+            "name",
+            "street",
+            "house_number",
+            "postal_code",
+            "city",
+            "active",
+            "retired_at",
         )
     )
     code_key = _station_reference_key(short_code)
     name_key = _station_reference_key(name)
+    if any(
+        station.retired_at is not None
+        and (
+            (code_key and _station_reference_key(station.short_code) == code_key)
+            or (name_key and _station_reference_key(station.name) == name_key)
+        )
+        for station in stations
+    ):
+        raise ImportError(
+            "A Station reference matches a permanently retired Station. "
+            "Check the Station name and Short Code and create a new preview."
+        )
+    stations = [station for station in stations if station.active]
     if code_key:
         code_matches = [
             station
@@ -711,6 +736,9 @@ def _phonebook_intent(*, rows, department):
         row["candidates"] = [
             {
                 "id": str(candidate.second.id),
+                "station_id": str(candidate.second.station_id)
+                if candidate.second.station_id
+                else None,
                 "fingerprint": candidate.second_fingerprint,
                 "reasons": list(candidate.reasons),
                 "conflicts": list(candidate.conflicts),
@@ -720,12 +748,13 @@ def _phonebook_intent(*, rows, department):
                 "scope": candidate.second.scope_label,
             }
             for candidate in candidates
+            if candidate.second.station is None or candidate.second.station.active
         ]
         row["key"] = f"phonebook:{index}"
         row["candidate_index"] = 0
-        row["resolution"] = "create" if not candidates else "pending"
+        row["resolution"] = "create" if not row["candidates"] else "pending"
         intent.append(row)
-        if candidates:
+        if row["candidates"]:
             review_items.append({"key": row["key"], "row_index": index})
     return intent, review_items
 
@@ -761,6 +790,9 @@ def phonebook_review_context(batch: ImportBatch) -> dict[str, Any]:
 
 @transaction.atomic
 def set_phonebook_reconciliation(*, actor, batch_id, row_index: int, action: str) -> ImportBatch:
+    department_id = ImportBatch.objects.values_list("department_id", flat=True).get(pk=batch_id)
+    if department_id is not None:
+        lock_department_sources(department_id)
     batch = (
         ImportBatch.objects.select_for_update(of=("self",))
         .select_related("department")
@@ -788,6 +820,14 @@ def set_phonebook_reconciliation(*, actor, batch_id, row_index: int, action: str
         if index >= len(candidates):
             raise ImportError("Select a valid Phonebook candidate.")
         target_id = str(candidates[index]["id"])
+        if not PhonebookEntry.objects.filter(
+            Q(station__isnull=True) | Q(station__active=True),
+            pk=target_id,
+            department=batch.department,
+        ).exists():
+            raise ImportError(
+                "The selected Phonebook entry is no longer operational. Create or skip this row."
+            )
         if any(
             other.get("resolution") == "update" and other.get("target_id") == target_id
             for other in rows
@@ -917,6 +957,7 @@ def _preview_station_vehicles(
     return (add, 0, 0, unchanged), updates
 
 
+@transaction.atomic
 def create_preview(
     *,
     actor,
@@ -929,6 +970,12 @@ def create_preview(
     station=None,
 ) -> ImportBatch:
     """Stage and parse one exact upload without touching canonical records."""
+    if station is not None or domain in {
+        ImportBatch.Domain.PERSONNEL,
+        ImportBatch.Domain.STATION_VEHICLES,
+        ImportBatch.Domain.PHONEBOOK,
+    }:
+        lock_department_sources(department.pk)
     require_department_admin(actor, department)
     maximum_bytes = (
         settings.MAX_INGEST_UPLOAD_BYTES
@@ -937,8 +984,10 @@ def create_preview(
     )
     if len(payload) > maximum_bytes:
         raise ImportError("Import exceeds the configured source size limit.")
-    if station is not None and station.department_id != department.id:
-        raise ImportError("Import station is outside the department.")
+    if station is not None:
+        station = Station.objects.filter(pk=station.pk, department=department, active=True).first()
+        if station is None:
+            raise ImportError("Import requires an active Station in this department.")
     batch = ImportBatch(
         domain=domain,
         department=department,
@@ -1190,12 +1239,22 @@ def _preview_personnel(*, intent, department):
 @transaction.atomic
 def apply_preview(*, actor, batch_id) -> ImportBatch:
     """Apply exactly the staged, still-current preview once."""
+    department_id = ImportBatch.objects.values_list("department_id", flat=True).get(pk=batch_id)
+    if department_id is not None:
+        lock_department_sources(department_id)
     batch = (
         ImportBatch.objects.select_for_update(of=("self",))
         .select_related("department")
         .get(pk=batch_id)
     )
     require_department_admin(actor, batch.department)
+    if (
+        batch.station_id
+        and not Station.objects.filter(
+            pk=batch.station_id, department=batch.department, active=True
+        ).exists()
+    ):
+        raise ImportError("Import requires an active Station in this department.")
     if batch.status != ImportBatch.Status.PREVIEW_READY:
         raise ImportError("Import batch is not confirmable.")
     try:
@@ -1319,7 +1378,7 @@ def _apply_phonebook(*, batch, actor):
         if row.get("station_id"):
             station = (
                 Station.objects.select_for_update()
-                .filter(id=row["station_id"], department=batch.department)
+                .filter(id=row["station_id"], department=batch.department, active=True)
                 .first()
             )
             if station is None:
@@ -1340,8 +1399,12 @@ def _apply_phonebook(*, batch, actor):
             add += 1
         elif resolution == "update":
             entry = (
-                PhonebookEntry.objects.select_for_update()
-                .filter(id=cast(str, row.get("target_id")), department=batch.department)
+                PhonebookEntry.objects.select_for_update(of=("self",))
+                .filter(
+                    Q(station__isnull=True) | Q(station__active=True),
+                    id=cast(str, row.get("target_id")),
+                    department=batch.department,
+                )
                 .first()
             )
             if entry is None or entry_fingerprint(entry) != row.get("target_fingerprint"):
@@ -1499,6 +1562,8 @@ def _apply_personnel(*, batch, rows):
             if state == "existing"
             else None
         )
+        if state == "existing" and home_station is None:
+            raise ImportError("A Home Station is no longer active; re-preview is required.")
         if person is None:
             if home_station is None:
                 raise ImportError("New personnel require an active Home Station.")
@@ -1590,7 +1655,7 @@ def _apply_station_vehicles(*, batch, actor):
                 (station for station in stations if str(station.id) == str(row.get("station_id"))),
                 None,
             )
-            if station is None:
+            if station is None or not station.active:
                 raise ImportError("A referenced Station changed; re-preview is required.")
             station_by_key[key] = station
             continue
@@ -2001,6 +2066,9 @@ def set_station_vehicle_resolution(
     The operation is intentionally not a canonical Station mutation.  It only
     makes the accepted Vehicle eligible for the later atomic Apply operation.
     """
+    department_id = ImportBatch.objects.values_list("department_id", flat=True).get(pk=batch_id)
+    if department_id is not None:
+        lock_department_sources(department_id)
     batch = (
         ImportBatch.objects.select_for_update(of=("self",))
         .select_related("department")
@@ -2071,6 +2139,9 @@ def set_personnel_home_station_resolution(
     *, actor, batch_id, key: str, station: Station
 ) -> ImportBatch:
     """Stage an explicit same-department resolution for an ambiguous home station."""
+    department_id = ImportBatch.objects.values_list("department_id", flat=True).get(pk=batch_id)
+    if department_id is not None:
+        lock_department_sources(department_id)
     batch = (
         ImportBatch.objects.select_for_update(of=("self",))
         .select_related("department")
@@ -2081,6 +2152,7 @@ def set_personnel_home_station_resolution(
         raise ImportError("Only a ready preview can be reviewed.")
     if batch.domain != ImportBatch.Domain.PERSONNEL:
         raise ImportError("Home Station resolution is only available for Personnel imports.")
+    station = Station.objects.get(pk=station.pk)
     item = next(
         (
             item

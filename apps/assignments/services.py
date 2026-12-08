@@ -70,6 +70,10 @@ def _current_home(person: Person):
 def create_person_with_home(
     *, department: Department, station: Station, actor, effective_at: datetime | None = None
 ) -> Person:
+    lock_department_sources(department.pk)
+    department = Department.objects.get(pk=department.pk)
+    require_department_admin(actor, department)
+    station = Station.objects.get(pk=station.pk)
     if department.id != station.department_id:
         raise AssignmentError("Person and home station must belong to the same department.")
     _validate_operational_department(department)
@@ -91,7 +95,11 @@ def create_person_with_home(
 def transfer_home(
     *, person: Person, station: Station, actor, effective_at: datetime | None = None
 ) -> PersonnelStationAssignment:
+    lock_department_sources(
+        Person.objects.values_list("department_id", flat=True).get(pk=person.pk)
+    )
     person = Person.objects.select_for_update().select_related("department").get(pk=person.pk)
+    station = Station.objects.get(pk=station.pk)
     require_department_admin(actor, person.department)
     _validate_person_station(person, station)
     effective = _now(effective_at)
@@ -139,7 +147,11 @@ def transfer_home(
 def create_temporary_assignment(
     *, person: Person, station: Station, actor, valid_until, reason: str = ""
 ) -> PersonnelStationAssignment:
+    lock_department_sources(
+        Person.objects.values_list("department_id", flat=True).get(pk=person.pk)
+    )
     person = Person.objects.select_for_update().select_related("department").get(pk=person.pk)
+    station = Station.objects.get(pk=station.pk)
     require_department_admin(actor, person.department)
     _validate_person_station(person, station)
     now = timezone.now()
@@ -173,6 +185,11 @@ def create_temporary_assignment(
 
 @transaction.atomic
 def end_temporary_assignment(*, assignment: PersonnelStationAssignment, actor=None) -> None:
+    lock_department_sources(
+        PersonnelStationAssignment.objects.values_list("person__department_id", flat=True).get(
+            pk=assignment.pk
+        )
+    )
     assignment = (
         PersonnelStationAssignment.objects.select_for_update()
         .select_related("person__department", "station")
@@ -222,15 +239,18 @@ def _authorize_tablet_vehicle_assignment(actor, tablet: Tablet, vehicle: Vehicle
         raise PermissionDenied("Department administrator scope is required.")
     if vehicle.station_id not in station_ids:
         raise PermissionDenied("Station administrator scope is required.")
-    current = (
-        TabletVehicleAssignment.objects.filter(
-            tablet=tablet, valid_until__isnull=True, ended_at__isnull=True
-        )
-        .select_related("vehicle")
-        .first()
-    )
-    if current is not None and current.vehicle.station_id not in station_ids:
+    if (
+        _unresolved_tablet_assignments(tablet, timezone.now())
+        .exclude(vehicle__station_id__in=station_ids)
+        .exists()
+    ):
         raise PermissionDenied("Station administrator scope is required.")
+
+
+def _unresolved_tablet_assignments(tablet: Tablet, now: datetime):
+    return TabletVehicleAssignment.objects.filter(tablet=tablet, ended_at__isnull=True).filter(
+        Q(valid_until__isnull=True) | Q(valid_until__gt=now)
+    )
 
 
 @transaction.atomic
@@ -251,21 +271,28 @@ def assign_tablet_vehicle(
     tablet = Tablet.objects.select_for_update().select_related("department").get(pk=tablet.pk)
     _authorize_tablet_vehicle_assignment(actor, tablet, vehicle)
     _validate_tablet_vehicle(tablet, vehicle)
-    current = (
-        TabletVehicleAssignment.objects.select_for_update()
-        .filter(tablet=tablet, valid_until__isnull=True, ended_at__isnull=True)
-        .first()
-    )
-    if current is not None:
-        current.valid_until = _now(effective_at)
-        current.ended_at = timezone.now()
+    now = timezone.now()
+    effective = _now(effective_at)
+    previous = list(_unresolved_tablet_assignments(tablet, now).select_for_update())
+    for current in previous:
+        if current.valid_from < effective and (
+            current.valid_until is None or current.valid_until > effective
+        ):
+            current.valid_until = effective
+        current.ended_at = now
         current.ended_by = actor
         current.end_reason = TabletVehicleAssignment.EndReason.REASSIGNED
         current.save(update_fields=("valid_until", "ended_at", "ended_by", "end_reason"))
+    if previous:
+        from apps.publications.manifests import revoke_dataset_key_grants
+        from apps.tablets.models import AppInstallation
+
+        for installation in AppInstallation.objects.filter(tablet=tablet):
+            revoke_dataset_key_grants(installation=installation)
     assignment = TabletVehicleAssignment.objects.create(
         tablet=tablet,
         vehicle=vehicle,
-        valid_from=_now(effective_at),
+        valid_from=effective,
         created_by=actor,
     )
     record_event(

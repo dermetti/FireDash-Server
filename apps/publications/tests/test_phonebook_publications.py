@@ -376,3 +376,56 @@ def test_phonebook_json_artifact_and_hpke_grant_obey_existing_authorization_cont
             request_dataset_key_grant(
                 publication=department_publication, installation=foreign_installation
             )
+
+
+@pytest.mark.django_db
+def test_unresolved_builds_block_retirement_and_retired_source_cannot_publish(phonebook_scope):
+    from django.core.exceptions import PermissionDenied
+
+    from apps.assignments.services import AssignmentError
+    from apps.organizations.services import retire_station
+    from apps.portal.overview import _publication_attention
+    from apps.publications.services import (
+        PublicationError,
+        delete_staged_publication,
+        request_rebuild,
+    )
+    from apps.publications.state import publication_scope_queryset
+
+    actor, department, station, _ = phonebook_scope
+    entry = create_phonebook_entry(
+        actor=actor,
+        department=department,
+        station=station,
+        organization_unit="Station",
+        phone_number="040 428512301",
+    )
+    job = PublicationJob.objects.get(station=station)
+    with pytest.raises(AssignmentError):
+        retire_station(actor=actor, station=station)
+    assert job.build_publication is not None
+    delete_staged_publication(actor=actor, publication=job.build_publication)
+    retire_station(actor=actor, station=station)
+    assert type(entry).objects.filter(pk=entry.pk, station=station).exists()
+    assert (
+        build_source_payload(
+            definition=get_dataset_definition("station_phonebook"),
+            department=department,
+            station=station,
+        )["entries"]
+        == []
+    )
+    with pytest.raises(PermissionDenied):
+        update_phonebook_entry(actor=actor, entry=entry, station=None)
+    with pytest.raises(PublicationError, match="Only active stations"):
+        request_rebuild(
+            actor=actor,
+            department=department,
+            station=station,
+            dataset_type_code="station_phonebook",
+        )
+    job.refresh_from_db()
+    assert job.status == PublicationJob.Status.CANCELLED
+    assert PublicationJob.objects.filter(station=station).count() == 1
+    assert not publication_scope_queryset(department).filter(station=station).exists()
+    assert not _publication_attention(department)

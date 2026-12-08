@@ -26,6 +26,14 @@ This capability is
 separate from normal scope authorization, publication authorization, and tablet
 installation entitlements.
 
+Deactivation and retirement revoke temporary access to the affected Station.
+Authorized Department Administrators can use the retired Station detail page
+to browse and download historical documents from an existing Station library
+after recent reauthentication.
+This archive path is read-only and does not confer source editing, temporary
+access, publication or Tablet delivery authority. Existing retention and
+privacy rules still govern stored content.
+
 Libraries are created lazily on first authorized access. A library has exactly one
 department or station owner. `Entry` gives folders and logical documents a shared,
 case-insensitive sibling namespace, including at root. UUIDs survive renames,

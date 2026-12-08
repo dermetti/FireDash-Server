@@ -1,15 +1,109 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "base.html" %}
+{% load department_presentation publications_extras %}
 {% block title %}{{ station.name }}{% endblock %}
+{% block feedback %}{% endblock %}
 {% block content %}
-<header class="mb-4">
+<header class="mb-3">
   <p class="mb-1"><a href="{% url 'portal-stations' station.department_id %}">Back to Stations</a></p>
-  <div class="d-flex justify-content-between align-items-start gap-3"><div><h1 class="h2 mb-1">{{ station.name }}</h1><p class="text-body-secondary mb-0">Short Code · {{ station.short_code }}</p></div><span class="badge text-bg-{% if station.active %}success{% else %}secondary{% endif %}">{% if station.active %}Active{% else %}Inactive{% endif %}</span></div>
-  {% if station.street or station.city %}<p class="text-body-secondary mt-2 mb-0">{{ station.street }} {{ station.house_number }} · {{ station.postal_code }} {{ station.city }}</p>{% endif %}
+  <div class="d-flex justify-content-between align-items-start gap-3">
+    <div>
+      <h1 class="h2 mb-1">{{ station.name }}</h1>
+      <p class="text-body-secondary mb-0">Short Code · {{ station.short_code }}</p>
+    </div>
+    {% include "portal/_station_status.html" %}
+  </div>
+  {% if station.street or station.city %}
+    <p class="text-body-secondary mt-2 mb-0">{{ station.street }} {{ station.house_number }} · {{ station.postal_code }} {{ station.city }}</p>
+  {% endif %}
 </header>
-{% if department_admin %}<section class="mb-4"><h2 class="h5">Actions</h2><div class="d-flex gap-2 flex-wrap"><button type="button" class="btn btn-outline-primary" hx-get="{% url 'portal-station-edit' station.id %}" hx-target="#portal-action-modal-container">Edit Data</button><button type="button" class="btn btn-outline-danger" hx-get="{% url 'portal-station-delete' station.id %}" hx-target="#portal-action-modal-container">Delete Data</button><button type="button" class="btn btn-primary" hx-get="{% url 'portal-vehicle-create' station.id %}" hx-target="#portal-action-modal-container">Create Vehicle</button></div></section>{% endif %}
-<section aria-labelledby="station-vehicles-heading">
-  <div class="d-flex justify-content-between align-items-center gap-3 mb-3"><h2 id="station-vehicles-heading" class="h5 mb-0">Vehicles</h2><form method="get"><label class="visually-hidden" for="vehicle-status">Vehicle status</label><select id="vehicle-status" name="vehicle_status" class="form-select form-select-sm" onchange="this.form.submit()"><option value="active" {% if vehicle_status == 'active' %}selected{% endif %}>Active vehicles</option><option value="retired" {% if vehicle_status == 'retired' %}selected{% endif %}>Retired vehicles</option><option value="all" {% if vehicle_status == 'all' %}selected{% endif %}>All vehicles</option></select></form></div>
-  <table class="table table-hover align-middle"><thead><tr><th scope="col">Vehicle</th><th scope="col">Status</th>{% if department_admin %}<th scope="col" class="text-end">Actions</th>{% endif %}</tr></thead><tbody>{% for vehicle in vehicles %}<tr><td><a href="{% url 'portal-vehicle-manage' vehicle.id %}">{{ vehicle.display_name }}</a>{% if vehicle.call_sign %}<div class="small text-body-secondary">{{ vehicle.call_sign }}</div>{% endif %}</td><td><span class="badge text-bg-{% if vehicle.active %}success{% else %}secondary{% endif %}">{% if vehicle.active %}Active{% else %}Retired{% endif %}</span></td>{% if department_admin %}<td class="text-end"><div class="dropdown"><button type="button" class="btn btn-sm btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">Actions</button><ul class="dropdown-menu dropdown-menu-end"><li><button type="button" class="dropdown-item" hx-get="{% url 'portal-vehicle-edit' vehicle.id %}" hx-target="#portal-action-modal-container">Edit Data</button></li>{% if vehicle.active %}<li><button type="button" class="dropdown-item" hx-get="{% url 'portal-vehicle-retire' vehicle.id %}" hx-target="#portal-action-modal-container">Retire</button></li>{% endif %}</ul></div></td>{% endif %}</tr>{% empty %}<tr><td colspan="3" class="text-body-secondary">No vehicles match this status filter.</td></tr>{% endfor %}</tbody></table>
+{% include "components/_alerts.html" %}
+{% if station.retired_at %}
+  <p class="text-body-secondary mt-3">
+    Retired on {{ station.retired_at|department_datetime:station.department }}<br>
+    This station is permanently retired. Historical records remain available.
+  </p>
+{% elif not station.active %}
+  <p class="text-body-secondary mt-3">This station is not available for operational use.</p>
+{% endif %}
+
+{% if department_admin and not station.retired_at %}
+<section class="mb-4" aria-labelledby="station-actions-heading">
+  <h2 class="h5" id="station-actions-heading">Actions</h2>
+  <div class="d-flex gap-2 flex-wrap">
+    {% url 'portal-station-edit' station.id as edit_url %}
+    <a class="btn btn-outline-secondary" href="{{ edit_url }}" hx-get="{{ edit_url }}" hx-target="#portal-action-modal-container">Edit Data</a>
+    {% if station.active %}
+      <button type="button" class="btn btn-primary" hx-get="{% url 'portal-vehicle-create' station.id %}" hx-target="#portal-action-modal-container">Create Vehicle</button>
+    {% endif %}
+  </div>
 </section>
-{% include "components/_htmx_action_modal.html" with modal_container_id="portal-action-modal-container" %}
+{% endif %}
+
+<section aria-labelledby="station-vehicles-heading">
+  <div class="d-flex justify-content-between align-items-center gap-3 mb-3">
+    <h2 id="station-vehicles-heading" class="h5 mb-0">Vehicles</h2>
+    <form method="get">
+      <label class="visually-hidden" for="vehicle-status">Vehicle status</label>
+      <select id="vehicle-status" name="vehicle_status" class="form-select form-select-sm" onchange="this.form.submit()">
+        <option value="active" {% if vehicle_status == 'active' %}selected{% endif %}>Active vehicles</option>
+        <option value="retired" {% if vehicle_status == 'retired' %}selected{% endif %}>Retired vehicles</option>
+        <option value="all" {% if vehicle_status == 'all' %}selected{% endif %}>All vehicles</option>
+      </select>
+      <noscript><button class="btn btn-sm btn-outline-secondary" type="submit">Filter</button></noscript>
+    </form>
+  </div>
+  <table class="table table-hover align-middle">
+    <thead><tr><th scope="col">Vehicle</th><th scope="col">Status</th>{% if department_admin and station.active %}<th scope="col" class="text-end">Actions</th>{% endif %}</tr></thead>
+    <tbody>{% for vehicle in vehicles %}
+      <tr>
+        <td><a href="{% url 'portal-vehicle-manage' vehicle.id %}">{{ vehicle.display_name }}</a>{% if vehicle.call_sign %}<div class="small text-body-secondary">{{ vehicle.call_sign }}</div>{% endif %}</td>
+        <td><span class="badge text-bg-{% if vehicle.active %}success{% else %}secondary{% endif %}">{% if vehicle.active %}Active{% else %}Retired{% endif %}</span></td>
+        {% if department_admin and station.active %}
+          <td class="text-end">
+            <div class="dropdown">
+              <button type="button" class="btn btn-sm btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">Actions</button>
+              <ul class="dropdown-menu dropdown-menu-end">
+                <li><button type="button" class="dropdown-item" hx-get="{% url 'portal-vehicle-edit' vehicle.id %}" hx-target="#portal-action-modal-container">Edit Data</button></li>
+                {% if vehicle.active %}<li><button type="button" class="dropdown-item" hx-get="{% url 'portal-vehicle-retire' vehicle.id %}" hx-target="#portal-action-modal-container">Retire</button></li>{% endif %}
+              </ul>
+            </div>
+          </td>
+        {% endif %}
+      </tr>
+    {% empty %}<tr><td colspan="{% if department_admin and station.active %}3{% else %}2{% endif %}" class="text-body-secondary">No vehicles match this status filter.</td></tr>{% endfor %}</tbody>
+  </table>
+</section>
+
+{% if department_admin and station.retired_at %}
+<section class="mt-4 pt-4 border-top" aria-labelledby="station-history-heading">
+  <h2 id="station-history-heading" class="h5">Historical resources</h2>
+  <ul class="mb-0">
+    {% if historical_library %}<li><a href="{% url 'file-library-explorer' historical_library.id %}">Historical Station documents</a></li>{% endif %}
+    {% if historical_phonebook %}<li><a href="{% url 'reference-data-phonebook' station.department_id %}?station={{ station.id }}">Historical Phonebook entries</a></li>{% endif %}
+    {% for scope in historical_scopes %}
+      <li><a href="{% url 'publications-scope-detail' scope.id %}">{{ scope.dataset_type_code|dataset_display_name }} publication history</a></li>
+    {% endfor %}
+    <li><a href="{% url 'portal-department-audit' station.department_id %}?station={{ station.id }}">Station audit history</a></li>
+  </ul>
+</section>
+{% elif department_admin %}
+<section class="mt-4 pt-4 border-top" aria-labelledby="station-lifecycle-heading">
+  <h2 id="station-lifecycle-heading" class="h5">Station lifecycle</h2>
+  {% if station.active %}
+    <p class="text-body-secondary">Temporarily deactivate this station or permanently retire it from operational use.</p>
+    {% url 'portal-station-deactivate' station.id as transition_url %}
+  {% else %}
+    <p class="text-body-secondary">Return this station to operational use or retire it permanently.</p>
+    {% url 'portal-station-activate' station.id as transition_url %}
+  {% endif %}
+  {% url 'portal-station-retire' station.id as retire_url %}
+  <div class="d-flex gap-2 flex-wrap">
+    <a class="btn btn-{% if station.active %}outline-secondary{% else %}primary{% endif %}" href="{{ transition_url }}" hx-get="{{ transition_url }}" hx-target="#portal-action-modal-container">{% if station.active %}Deactivate Station{% else %}Activate Station{% endif %}</a>
+    <a class="btn btn-outline-danger" href="{{ retire_url }}" hx-get="{{ retire_url }}" hx-target="#portal-action-modal-container">Retire Station</a>
+  </div>
+</section>
+{% endif %}
+{% if department_admin and not station.retired_at %}
+  {% include "components/_htmx_action_modal.html" with modal_container_id="portal-action-modal-container" %}
+{% endif %}
 {% endblock %}

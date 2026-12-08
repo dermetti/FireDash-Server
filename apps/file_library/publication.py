@@ -311,5 +311,13 @@ def initialize_missing_libraries():
             else {"active": True, "department__status": "ACTIVE"}
         )
         for owner in model.objects.filter(**active).exclude(pk__in=existing):
-            library, _ = Library.objects.get_or_create(**cast(dict[str, Any], {field: owner}))
-            initialize_library(library)
+            from apps.file_library.locking import lock_department_sources
+
+            with transaction.atomic():
+                lock_department_sources(
+                    owner.department_id if isinstance(owner, Station) else owner.pk
+                )
+                if not model.objects.filter(pk=owner.pk, **active).exists():
+                    continue
+                library, _ = Library.objects.get_or_create(**cast(dict[str, Any], {field: owner}))
+                initialize_library(library)
