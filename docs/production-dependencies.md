@@ -8,17 +8,19 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 `requirements/base.txt` remains the direct input. `production.lock` contains
 the complete CPython 3.13, Debian 13 amd64 dependency closure and one reviewed
-binary-wheel SHA-256 per package. It is intentionally not a Windows install
-file. Windows development continues to use `requirements/dev.txt`; use
-`-c requirements/production-constraints.txt` when reproducing production versions.
-Those generated constraints contain versions without Linux hashes.
+binary-wheel SHA-256 per package. Use `requirements/dev.txt` in the
+repository-local Linux development environment, with
+`-c requirements/production-constraints.txt` to reproduce production versions.
+The generated constraints contain versions without wheel hashes. The pypdf
+reader used by the Report Transfer document tests is pinned in
+`requirements/dev.txt` and excluded from the production closure.
 
-The initial lock preserves all 34 versions in CI artifact 15029872195 (run
-45628537680), adds `drf-spectacular-sidecar==2026.10.1`, and explicitly includes
+The initial lock preserved all 34 versions in CI artifact 15029872195 (run
+45628537680), added `drf-spectacular-sidecar==2026.10.1`, and explicitly included
 `packaging==26.4`, required by Gunicorn's actual wheel metadata but absent from
-that audit artifact. No existing application version was upgraded. The result
-contains 36 packages. The artifact is advisory evidence, not a complete install
-manifest; wheel metadata and a real resolver determine the install closure.
+that audit artifact. The initial result contained 36 packages. The artifact
+provides advisory evidence. Wheel metadata and a real resolver determine the
+complete install closure.
 
 ## Generate or update
 
@@ -70,9 +72,11 @@ The installer creates the virtual environment at its final SHA-addressed path,
 uses hash verification/binary-only installation and checks dependencies before
 marking the release complete. Failed installs/checks remain incomplete.
 Previously completed releases are reused without rebuilding or changing their
-packages; a new lock requires a new reviewed release SHA. No installed ACME
-environment is automatically replaced. Bootstrap pip itself remains an operator/
-Debian-provided installation tool, outside the application runtime lock.
+packages; a new lock requires a new reviewed release SHA. Updating the separate
+repository ACME lock does not update an installed ACME environment. Its
+installed dependencies require separate operator verification and a reviewed
+upgrade. The operator or Debian supplies the bootstrap pip separately from the
+application runtime lock.
 
 ## Installed-host acceptance
 

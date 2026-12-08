@@ -53,8 +53,9 @@ def test_lock_drift_rejected(tmp_path, monkeypatch, change):
     if change == "hash":
         content = content.replace("--hash=sha256:", "--hash=sha256:invalid", 1)
     elif change == "version":
-        content = content.replace("django==5.2.17", "django==1.0")
-        constraints = constraints.replace("django==5.2.17", "django==1.0")
+        django_pin = next(pin for pin in constraints.splitlines() if pin.startswith("django=="))
+        content = content.replace(django_pin, "django==1.0")
+        constraints = constraints.replace(django_pin, "django==1.0")
     elif change == "constraint":
         constraints += "unreviewed==1\n"
     else:

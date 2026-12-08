@@ -299,9 +299,7 @@ def test_pdf_oversized_repeated_column_headings_use_flowing_legend():
     # A code-point token can wrap across pages; remove intervening page footers
     # before reconstructing the uninterrupted logical content for this assertion.
     text = "".join(
-        page.extract_text()
-        .replace(f"Report {document['report_id']}\n", "")
-        .replace(f"Page {i}\n", "")
+        page.extract_text().removeprefix(f"Report {document['report_id']} Page {i}\n")
         for i, page in enumerate(PdfReader(io.BytesIO(raw)).pages, 1)
     )
     compact = "".join(text.split())
