@@ -49,6 +49,7 @@ def summary(log: Path, exit_code: str, outcome: str) -> str:
     )
     if (
         collected != selected + deselected
+        or counts.get("deselected", 0) != deselected
         or reported < selected
         or (reported > selected and not errored)
     ):
