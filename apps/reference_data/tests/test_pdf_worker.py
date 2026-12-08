@@ -7,6 +7,7 @@
 import hashlib
 import json
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 from unittest.mock import Mock
@@ -249,7 +250,7 @@ def test_native_qpdf_removes_multiple_uri_links_and_preserves_page_content(job, 
     assert source.read_bytes() == original
     assert digest == hashlib.sha256(output.read_bytes()).hexdigest()
     assert digest != hashlib.sha256(original).hexdigest()
-    assert not list(output.parent.glob("tmp*"))
+    assert set(output.parent.iterdir()) == {source, output, output.parent / "request.json"}
     with pikepdf.open(output) as sanitized:
         page, target = sanitized.pages
         assert page.obj.MediaBox == pikepdf.Array([0, 0, 360, 540])
@@ -355,8 +356,8 @@ def test_uri_rewrite_failure_cleans_intermediate_and_has_no_content_result(job, 
         page.obj["/Annots"] = pikepdf.Array([_link(A=_web_action())])
         document.save(source)
 
-    def fail_save(document, path, **kwargs):
-        path.write_bytes(b"synthetic partial rewrite")
+    def fail_save(document, stream, **kwargs):
+        stream.write(b"synthetic partial rewrite")
         raise pikepdf.PdfError("private synthetic parser diagnostic")
 
     monkeypatch.setattr(pikepdf.Pdf, "save", fail_save)
@@ -366,6 +367,38 @@ def test_uri_rewrite_failure_cleans_intermediate_and_has_no_content_result(job, 
         pdf_worker.process(source, output)
     normalize.assert_not_called()
     assert set(output.parent.iterdir()) == {source, output.parent / "request.json"}
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_uri_intermediate_is_private_and_removed_after_normalization(job, monkeypatch, fail):
+    source, output = job
+    with pikepdf.new() as document:
+        page = document.add_blank_page()
+        page.obj["/Annots"] = pikepdf.Array([_link(A=_web_action())])
+        document.save(source)
+
+    def normalize(command, **kwargs):
+        intermediate = Path(command[-2])
+        assert intermediate.parent == output.parent
+        assert intermediate not in {source, output}
+        assert stat.S_IMODE(intermediate.stat().st_mode) == 0o600
+        with pikepdf.open(intermediate) as prepared:
+            assert "/A" not in prepared.pages[0].obj.Annots[0]
+        if fail:
+            raise subprocess.CalledProcessError(2, command)
+        shutil.copyfile(intermediate, output)
+
+    monkeypatch.setattr(pdf_worker.subprocess, "run", normalize)
+    if fail:
+        with pytest.raises(subprocess.CalledProcessError):
+            pdf_worker.process(source, output)
+    else:
+        assert pdf_worker.process(source, output).startswith("OK ")
+    assert set(output.parent.iterdir()) == {
+        source,
+        output.parent / "request.json",
+        *([output] if not fail else []),
+    }
 
 
 def test_output_remains_strict_when_input_recovery_is_enabled(job, monkeypatch):

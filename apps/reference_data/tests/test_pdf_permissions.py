@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import traceback
 from pathlib import Path
 from unittest.mock import patch
@@ -124,6 +125,28 @@ def _check_native_permissions(scratch: Path) -> None:
     for path in (output, output.with_name("result.txt")):
         assert stat.S_IMODE((scratch / path).stat().st_mode) == 0o600
         assert (scratch / path).stat().st_uid == sanitizer
+
+    def leave_intermediate():
+        # Simulate the worker dying before the context manager can unlink its file.
+        fd, _ = tempfile.mkstemp(dir=output.parent, prefix="links-removed-", suffix=".pdf")
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(b"synthetic partial rewrite")
+
+    def clean_intermediate():
+        (leftover,) = output.parent.glob("links-removed-*.pdf")
+        assert stat.S_IMODE(leftover.stat().st_mode) == 0o600
+        assert leftover.stat().st_uid == sanitizer
+        with pytest.raises(PermissionError):
+            leftover.read_bytes()
+        with override_settings(
+            REFERENCE_DATA_QUARANTINE_ROOT=roots["quarantine"],
+            REFERENCE_DATA_SANITIZER_OUTPUT_ROOT=roots["output"],
+        ):
+            storage.cleanup(output)
+        assert not output.parent.exists()
+
+    as_identity(sanitizer, leave_intermediate)
+    as_identity(backend, clean_intermediate)
 
 
 def _run_native_permissions(scratch: Path) -> None:

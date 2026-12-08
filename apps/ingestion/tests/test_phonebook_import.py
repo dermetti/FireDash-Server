@@ -67,7 +67,8 @@ def preview(actor, department, rows, headers=None):
 
 
 @pytest.mark.django_db
-def test_phonebook_historical_scope_collision_requires_confirmation(scope):
+@pytest.mark.parametrize("reference", [" f2921 ", "  ff   bramfeld 2921 "])
+def test_phonebook_uses_active_station_without_confirming_retired_duplicate(scope, reference):
     from apps.organizations.services import retire_station
 
     actor, department, active, _ = scope
@@ -78,22 +79,56 @@ def test_phonebook_historical_scope_collision_requires_confirmation(scope):
     batch = preview(
         actor,
         department,
-        [
-            {
-                "organization_unit": "Control",
-                "phone_number": "040 428512300",
-                "scope": active.short_code,
-            }
-        ],
+        [{"organization_unit": "Control", "phone_number": "040 428512300", "scope": reference}],
     )
-    review = phonebook_review_context(batch)
-    assert review["current"]["historical_collision"]
-    assert review["current"]["station_id"] == str(active.id)
-    with pytest.raises(ImportError, match="Resolve each Phonebook review item"):
-        apply_preview(actor=actor, batch_id=batch.id)
-    set_phonebook_reconciliation(actor=actor, batch_id=batch.id, row_index=0, action="create")
+    assert batch.status == ImportBatch.Status.PREVIEW_READY
+    assert phonebook_review_context(batch)["current"] is None
+    assert batch.validation_summary["review_items"] == []
     apply_preview(actor=actor, batch_id=batch.id)
     assert PhonebookEntry.objects.get(department=department).station == active
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("active_matches", "error"),
+    [(0, "permanently retired Station"), (2, "ambiguous Phonebook scope")],
+)
+def test_phonebook_rejects_retired_only_or_ambiguous_active_scope(scope, active_matches, error):
+    from apps.organizations.services import retire_station
+
+    actor, department, original, other = scope
+    retire_station(actor=actor, station=original)
+    Station.objects.create(department=other, name=original.name, short_code=original.short_code)
+    for index in range(active_matches):
+        Station.objects.create(
+            department=department, name=f"Active {index}", short_code=original.short_code
+        )
+    batch = preview(
+        actor,
+        department,
+        [{"organization_unit": "Control", "phone_number": "040 428512300", "scope": "F2921"}],
+    )
+    assert batch.status == ImportBatch.Status.INVALID
+    assert error in batch.validation_errors[0]["message"]
+
+
+@pytest.mark.django_db
+def test_phonebook_rejects_stale_station_instead_of_switching_to_another_match(scope):
+    from django.utils import timezone
+
+    actor, department, active, _ = scope
+    batch = preview(
+        actor,
+        department,
+        [{"organization_unit": "Control", "phone_number": "040 428512300", "scope": "F2921"}],
+    )
+    assert batch.status == ImportBatch.Status.PREVIEW_READY
+    Station.objects.filter(pk=active.pk).update(active=False, retired_at=timezone.now())
+    Station.objects.create(department=department, name=active.name, short_code=active.short_code)
+
+    with pytest.raises(ImportError, match="Phonebook scope changed"):
+        apply_preview(actor=actor, batch_id=batch.id)
+    assert not PhonebookEntry.objects.filter(department=department).exists()
 
 
 @pytest.mark.django_db

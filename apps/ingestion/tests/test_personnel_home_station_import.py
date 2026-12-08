@@ -113,11 +113,20 @@ def test_ambiguous_home_station_requires_same_department_review_choice(
 ):
     actor, department, other = personnel_import_context
     first = Station.objects.create(department=department, short_code="F1", name="Mitte")
-    Station.objects.create(department=department, short_code="F2", name="Mitte")
+    second = Station.objects.create(department=department, short_code="F2", name="Mitte")
+    retired = Station.objects.create(
+        department=department,
+        short_code="F1",
+        name="Mitte",
+        active=False,
+        retired_at=first.created_at,
+    )
     foreign = Station.objects.create(department=other, short_code="F3", name="Mitte")
     batch = preview(actor, department, personnel_csv("P-1,Ada,Lovelace,Mitte,false"))
     item = batch.validation_summary["review_items"][0]
     assert item["kind"] == "personnel_ambiguous_home_station"
+    assert set(item["candidate_ids"]) == {str(first.pk), str(second.pk)}
+    assert str(retired.pk) not in item["candidate_ids"]
 
     client.force_login(actor)
     response = client.post(
@@ -150,27 +159,23 @@ def test_ambiguous_home_station_requires_same_department_review_choice(
 
 
 @pytest.mark.django_db
-def test_historical_home_station_collision_requires_explicit_active_choice(
+def test_retired_only_home_station_is_rejected_but_unique_active_name_resolves(
     personnel_import_context,
 ):
-    from apps.ingestion.services import set_personnel_home_station_resolution
     from apps.organizations.services import retire_station
 
     actor, department, _ = personnel_import_context
     retired = Station.objects.create(department=department, short_code="F1", name="Mitte")
     retire_station(actor=actor, station=retired)
-    data = personnel_csv("P-1,Ada,Lovelace,Mitte,false")
-    assert preview(actor, department, data).status == ImportBatch.Status.INVALID
+    data = personnel_csv("P-1,Ada,Lovelace, mitte ,false")
+    invalid = preview(actor, department, data)
+    assert invalid.status == ImportBatch.Status.INVALID
+    assert "permanently retired Station" in invalid.validation_errors[0]["message"]
     active = Station.objects.create(department=department, short_code="F2", name="Mitte")
 
     batch = preview(actor, department, data)
-    item = batch.validation_summary["review_items"][0]
-    assert item["historical_collision"] and item["candidate_ids"] == [str(active.id)]
-    with pytest.raises(ImportError, match="Resolve each Home Station"):
-        apply_preview(actor=actor, batch_id=batch.id)
-    set_personnel_home_station_resolution(
-        actor=actor, batch_id=batch.id, key=item["key"], station=active
-    )
+    assert batch.status == ImportBatch.Status.PREVIEW_READY
+    assert batch.validation_summary["review_items"] == []
     apply_preview(actor=actor, batch_id=batch.id)
     assert PersonnelStationAssignment.objects.get(person__personnel_number="P-1").station == active
 

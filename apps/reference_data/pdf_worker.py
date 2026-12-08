@@ -15,7 +15,8 @@ import os
 import subprocess  # nosec B404
 import sys
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile
+from typing import BinaryIO, cast
 from urllib.parse import urlsplit
 
 import pikepdf
@@ -111,13 +112,13 @@ def _strip_uri_links(document: pikepdf.Pdf) -> None:
 
 def _prepare_input(
     source: Path,
-    rewritten: Path,
+    rewritten: BinaryIO,
     *,
     strict: bool,
     max_input_bytes: int,
     max_output_bytes: int,
     max_pages: int,
-) -> Path:
+) -> bool:
     _validate_pdf_file(
         source,
         original_filename="input.pdf",
@@ -126,7 +127,7 @@ def _prepare_input(
     )
     with _validated_document(source, strict=strict, max_pages=max_pages) as (document, _):
         if not _contains_prohibited_content(document.Root):
-            return source
+            return False
         # Inspect the complete original graph, including nested and chained actions,
         # before editing it. Only URI names are eligible for removal.
         _validate_content(document.Root, prohibited_names=PROHIBITED_NAMES - {"/URI"})
@@ -136,11 +137,12 @@ def _prepare_input(
             document.save(rewritten, fix_metadata_version=False)
         except pikepdf.PdfError:
             raise RuntimeError("PDF sanitizer could not write the intermediate file.") from None
-    if rewritten.stat().st_size > max_output_bytes:
+    rewritten.flush()
+    if os.fstat(rewritten.fileno()).st_size > max_output_bytes:
         raise PdfValidationError(
             "Sanitized PDF exceeds the configured size limit.", code="output_too_large"
         )
-    return rewritten
+    return True
 
 
 def process(source: Path, output: Path) -> str:
@@ -160,8 +162,12 @@ def process(source: Path, output: Path) -> str:
     ):
         raise ValueError("Invalid worker policy.")
     try:
-        with TemporaryDirectory(dir=output.parent) as temporary:
-            prepared = _prepare_input(source, Path(temporary) / "links-removed.pdf", **policy)
+        # A private direct child can be unlinked by the backend after a hard kill.
+        with NamedTemporaryFile(
+            dir=output.parent, prefix="links-removed-", suffix=".pdf"
+        ) as rewritten:
+            needs_rewrite = _prepare_input(source, cast(BinaryIO, rewritten.file), **policy)
+            prepared = rewritten.name if needs_rewrite else source
             # Exit 2 is ambiguous; never translate process failure into content rejection.
             subprocess.run(  # nosec B603
                 [

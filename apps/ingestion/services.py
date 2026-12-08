@@ -578,10 +578,8 @@ def _personnel_import_intent(*, rows, department, fallback_station=None):
                 }
             )
         else:
-            matches, historical_collision = _station_matches(
-                department=department, short_code=reference, name=reference
-            )
-            if len(matches) == 1 and not historical_collision:
+            matches = _station_matches(department=department, short_code=reference, name=reference)
+            if len(matches) == 1:
                 row["home_station_resolution"] = {
                     "state": "existing",
                     "station_id": str(matches[0].id),
@@ -596,7 +594,6 @@ def _personnel_import_intent(*, rows, department, fallback_station=None):
                         "display_name": f"{row['first_name']} {row['last_name']}",
                         "reference": reference,
                         "candidate_ids": [str(station.id) for station in matches],
-                        "historical_collision": historical_collision,
                     }
                 )
             else:
@@ -640,55 +637,33 @@ def _station_vehicle_baseline(*, department) -> dict[str, str]:
     }
 
 
-def _station_matches(*, department, short_code: str, name: str) -> tuple[list[Station], bool]:
-    """Return eligible candidates and flag a match against retained retired identity."""
-    stations = list(
-        Station.objects.filter(department=department)
-        .filter(Q(active=True) | Q(retired_at__isnull=False))
-        .only(
-            "id",
-            "short_code",
-            "name",
-            "street",
-            "house_number",
-            "postal_code",
-            "city",
-            "active",
-            "retired_at",
-        )
-    )
+def _station_matches(*, department, short_code: str, name: str) -> list[Station]:
+    """Resolve operational identities before checking for retired-only references."""
+    stations = Station.objects.filter(department=department).only("id", "short_code", "name")
+    active = list(stations.filter(active=True, retired_at__isnull=True))
     code_key = _station_reference_key(short_code)
     name_key = _station_reference_key(name)
-    historical_collision = any(
-        station.retired_at is not None
-        and (
-            (code_key and _station_reference_key(station.short_code) == code_key)
-            or (name_key and _station_reference_key(station.name) == name_key)
-        )
-        for station in stations
-    )
-    active = [station for station in stations if station.active and station.retired_at is None]
-    code_matches = [
+    matches = [
         station
         for station in active
         if code_key and _station_reference_key(station.short_code) == code_key
-    ]
-    name_matches = [
+    ] or [
         station
         for station in active
         if name_key and _station_reference_key(station.name) == name_key
     ]
-    matches = (
-        list(dict.fromkeys([*code_matches, *name_matches]))
-        if historical_collision
-        else (code_matches or name_matches)
-    )
-    if historical_collision and not matches:
+    if matches:
+        return matches
+    if any(
+        (code_key and _station_reference_key(station.short_code) == code_key)
+        or (name_key and _station_reference_key(station.name) == name_key)
+        for station in stations.filter(retired_at__isnull=False).iterator()
+    ):
         raise ImportError(
             "A Station reference matches a permanently retired Station without an active match. "
             "Check the Station name and Short Code and create a new preview."
         )
-    return matches, historical_collision
+    return []
 
 
 def _phonebook_baseline(*, department) -> dict[str, str]:
@@ -712,13 +687,10 @@ def _phonebook_intent(*, rows, department):
     for index, source in enumerate(rows):
         row = dict(source)
         scope = row.pop("scope")
-        historical_collision = False
         if _station_reference_key(scope) == "department":
             station = None
         else:
-            matches, historical_collision = _station_matches(
-                department=department, short_code=scope, name=scope
-            )
+            matches = _station_matches(department=department, short_code=scope, name=scope)
             if not matches:
                 raise ImportError(
                     f"Row {index + 2}: Unknown Phonebook scope. Use 'department' or enter the "
@@ -730,9 +702,6 @@ def _phonebook_intent(*, rows, department):
         row["phone_number"] = normalize_phone_number(str(row["phone_number"]))
         row["station_id"] = str(station.id) if station else None
         row["scope_label"] = station.name if station else "Department"
-        if station and historical_collision:
-            row["scope_label"] = f"{station.name} ({station.short_code})"
-            row["historical_collision"] = True
         row["row_index"] = index
         staged = PhonebookEntry(
             department=department,
@@ -768,7 +737,7 @@ def _phonebook_intent(*, rows, department):
         ]
         row["key"] = f"phonebook:{index}"
         row["candidate_index"] = 0
-        needs_review = bool(row["candidates"]) or historical_collision
+        needs_review = bool(row["candidates"])
         row["resolution"] = "pending" if needs_review else "create"
         intent.append(row)
         if needs_review:
@@ -779,7 +748,7 @@ def _phonebook_intent(*, rows, department):
 def phonebook_review_context(batch: ImportBatch) -> dict[str, Any]:
     rows = [dict(row) for row in batch.normalized_intent.get("rows", []) if isinstance(row, dict)]
     current = next((row for row in rows if row.get("resolution") == "pending"), None)
-    review_rows = [row for row in rows if row.get("candidates") or row.get("historical_collision")]
+    review_items = batch.validation_summary.get("review_items", [])
     summary = {
         "create": sum(row.get("resolution") == "create" for row in rows),
         "update": sum(row.get("resolution") == "update" for row in rows),
@@ -797,10 +766,10 @@ def phonebook_review_context(batch: ImportBatch) -> dict[str, Any]:
         progress = {
             "current": next(
                 index
-                for index, row in enumerate(review_rows, start=1)
+                for index, row in enumerate(review_items, start=1)
                 if row.get("row_index") == current.get("row_index")
             ),
-            "total": len(review_rows),
+            "total": len(review_items),
         }
     return {"current": current, "summary": summary, "progress": progress}
 
@@ -888,27 +857,15 @@ def _station_vehicle_intent(
         key = f"{row['row_type']}:{index}"
         row["key"] = key
         if row["row_type"] == "station":
-            matches, historical_collision = _station_matches(
+            matches = _station_matches(
                 department=department,
                 short_code=str(row["station_short_code"]),
                 name=str(row["station_name"]),
             )
-            if len(matches) > 1 and not historical_collision:
+            if len(matches) > 1:
                 raise ImportValidationError("Station import matches multiple canonical Stations.")
             row["action"] = "existing" if matches else "new"
-            if historical_collision:
-                row["station_resolution"] = {"state": "ambiguous"}
-                review_items.append(
-                    {
-                        "key": key,
-                        "kind": "ambiguous",
-                        "station_name": row["station_name"],
-                        "station_short_code": row["station_short_code"],
-                        "candidate_ids": [str(station.id) for station in matches],
-                        "historical_collision": True,
-                    }
-                )
-            elif matches:
+            if matches:
                 row["station_id"] = str(matches[0].id)
             staged_by_code[_station_reference_key(row["station_short_code"])] = key
             staged_by_name[_station_reference_key(row["station_name"])] = key
@@ -919,12 +876,12 @@ def _station_vehicle_intent(
             if staged_key:
                 row["station_resolution"] = {"state": "staged", "station_key": staged_key}
             else:
-                matches, historical_collision = _station_matches(
+                matches = _station_matches(
                     department=department,
                     short_code=str(row["station_short_code"]),
                     name=str(row["station_name"]),
                 )
-                if len(matches) == 1 and not historical_collision:
+                if len(matches) == 1:
                     row["station_resolution"] = {
                         "state": "existing",
                         "station_id": str(matches[0].id),
@@ -941,7 +898,6 @@ def _station_vehicle_intent(
                             if row["station_short_code"]
                             else "Station name",
                             "candidate_ids": [str(station.id) for station in matches],
-                            "historical_collision": historical_collision,
                         }
                     )
                 else:
