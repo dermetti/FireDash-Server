@@ -58,6 +58,7 @@ LICENSING_ACKNOWLEDGMENT_MIGRATION = (
 )
 SYSTEM_PRESENTATION_MIGRATION = ("organizations", "0011_system_presentation_policy")
 SYSTEM_IMPRESSUM_MIGRATION = ("organizations", "0012_system_impressum")
+STATION_LIFECYCLE_MIGRATION = ("organizations", "0013_station_lifecycle")
 APPROVED_FORWARD_MIGRATIONS = {
     ("tablets", "0010_installation_credential_index"),
     ("organizations", "0008_infrastructure_department_association"),
@@ -65,6 +66,7 @@ APPROVED_FORWARD_MIGRATIONS = {
     LICENSING_ACKNOWLEDGMENT_MIGRATION,
     SYSTEM_PRESENTATION_MIGRATION,
     SYSTEM_IMPRESSUM_MIGRATION,
+    STATION_LIFECYCLE_MIGRATION,
 }
 PRESENTATION_TABLE = "organizations_systempresentationpolicy"
 PRESENTATION_COLUMNS = {
@@ -126,6 +128,21 @@ IMPRESSUM_INDEXES = {
         f"{IMPRESSUM_TABLE}_pkey",
         f"CREATE UNIQUE INDEX {IMPRESSUM_TABLE}_pkey ON public.{IMPRESSUM_TABLE} USING btree (id)",
     )
+}
+STATION_TABLE = "organizations_station"
+STATION_LIFECYCLE_COLUMNS = {
+    (STATION_TABLE, "retired_at", "timestamp with time zone", False, "", None),
+}
+STATION_LIFECYCLE_CONSTRAINTS = {
+    (
+        STATION_TABLE,
+        "station_retired_requires_inactive",
+        "c",
+        "CHECK (((retired_at IS NULL) OR (NOT active)))",
+        False,
+        False,
+        True,
+    ),
 }
 ASSOCIATION_TABLE = "organizations_infrastructuredepartmentassociation"
 # Exact PostgreSQL catalog additions, reviewed independently of the live model.
@@ -227,8 +244,12 @@ def assert_only_approved_forward_additions(before, after, *, pg_version):
         "columns": ASSOCIATION_COLUMNS
         | LEGAL_DECISION_COLUMNS
         | PRESENTATION_COLUMNS
-        | IMPRESSUM_COLUMNS,
-        "constraints": ASSOCIATION_CONSTRAINTS | PRESENTATION_CONSTRAINTS | IMPRESSUM_CONSTRAINTS,
+        | IMPRESSUM_COLUMNS
+        | STATION_LIFECYCLE_COLUMNS,
+        "constraints": ASSOCIATION_CONSTRAINTS
+        | PRESENTATION_CONSTRAINTS
+        | IMPRESSUM_CONSTRAINTS
+        | STATION_LIFECYCLE_CONSTRAINTS,
         "indexes": TABLET_INDEXES | ASSOCIATION_INDEXES | PRESENTATION_INDEXES | IMPRESSUM_INDEXES,
         "ownership": {
             (table, "r", department_owner, department_acl)
@@ -519,6 +540,8 @@ def test_permanent_graph_and_accepted_source_are_unchanged():
     assert len(impressum.operations) == 1
     assert isinstance(impressum.operations[0], CreateModel)
     assert impressum.operations[0].name == "SystemImpressum"
+    lifecycle = loader.disk_migrations[STATION_LIFECYCLE_MIGRATION]
+    assert lifecycle.dependencies == [SYSTEM_IMPRESSUM_MIGRATION]
     hashes = json.loads((HISTORY_DIR / "beta-phase1-source-hashes.json").read_text())
     assert set(hashes) == set(PHASE1_MAPPING)
     for app, name in HISTORICAL_MIGRATIONS:

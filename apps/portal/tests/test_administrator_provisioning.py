@@ -10,6 +10,7 @@ import pytest
 from django.db import IntegrityError, connection, connections
 from django.test import Client
 from django.urls import reverse
+from pytest_django.asserts import assertTemplateUsed
 
 from apps.accounts import services as account_services
 from apps.accounts.models import AccountSetupToken, User
@@ -154,5 +155,17 @@ def test_existing_provisioning_pages_handle_duplicate_email(
         {"action": "provision", "email": "existing@example.test", "display_name": "Duplicate"},
     )
     assert response.status_code == 200
-    assert list(response.context["admin_form"].errors) == ["email"]
+    if station_scope:
+        assertTemplateUsed(response, "portal/_administrator_provision_modal.html")
+    form = response.context["form" if station_scope else "admin_form"]
+    assert list(form.errors) == ["email"]
+    assert form.errors["email"] == ["An account with this email address already exists."]
+    assert b"An account with this email address already exists." in response.content
     assert not AccountSetupToken.objects.exists()
+    assert User.objects.filter(email="existing@example.test").count() == (
+        0 if after_form_validation else 1
+    )
+    assert not StationAdminAssignment.objects.filter(station=station).exists()
+    assert (
+        not DepartmentMembership.objects.filter(department=department).exclude(user=actor).exists()
+    )
