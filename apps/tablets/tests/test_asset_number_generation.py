@@ -447,7 +447,7 @@ def test_department_settings_ui_uses_a_scoped_audited_policy_form(client, asset_
             url,
             {"action": "asset-numbering", "auto_enabled": "on", "prefix": "BAD", "width": "4"},
         ).status_code
-        == 403
+        == 404
     )
 
 

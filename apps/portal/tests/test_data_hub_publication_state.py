@@ -256,7 +256,7 @@ def test_data_hub_counts_and_access_remain_department_scoped(data_hub_scope, cli
     response = client.get(reverse("portal-data-hub", args=(department.id,)))
     phonebook = next(m for m in response.context["modules"] if m["id"] == "department_phonebook")
     assert phonebook["count"] == 1
-    assert client.get(reverse("portal-data-hub", args=(other.id,))).status_code == 403
+    assert client.get(reverse("portal-data-hub", args=(other.id,))).status_code == 404
     assert client.get(reverse("portal-system-data-hub")).status_code == 403
     station = Station.objects.create(department=department, name="Station", short_code="ST")
     StationAdminAssignment.objects.create(user=outsider, station=station, created_by=admin)

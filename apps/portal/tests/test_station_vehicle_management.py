@@ -117,7 +117,7 @@ def test_station_edit_modal_validation_success_audit_and_department_boundary(
     forbidden = client.get(
         reverse("portal-station-edit", args=(station_vehicle_scope["other_station"].id,))
     )
-    assert forbidden.status_code == 403
+    assert forbidden.status_code == 404
 
 
 @pytest.mark.django_db
@@ -173,7 +173,7 @@ def test_vehicle_create_modal_validation_success_audit_and_department_boundary(
     forbidden = client.get(
         reverse("portal-vehicle-create", args=(station_vehicle_scope["other_station"].id,))
     )
-    assert forbidden.status_code == 403
+    assert forbidden.status_code == 404
 
 
 @pytest.mark.django_db

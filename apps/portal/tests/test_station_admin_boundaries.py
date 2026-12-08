@@ -79,18 +79,20 @@ def test_station_admin_cannot_view_other_station_personnel(client, station_admin
     response = client.get(reverse("personnel-detail", args=(department.id, person_two.id)))
     assert response.status_code == 404
 
-    assert client.get(reverse("portal-station-manage", args=(station_two.id,))).status_code == 403
+    assert client.get(reverse("portal-station-manage", args=(station_two.id,))).status_code == 404
 
 
 @pytest.mark.django_db
-def test_station_admin_multiple_assignments_fail_safely(client, station_admin_scope):
-    station_admin, department, station_one, station_two, _, _, _ = station_admin_scope
+@pytest.mark.parametrize("view", ["personnel-list", "personnel-detail"])
+def test_station_admin_multiple_assignments_fail_safely(client, station_admin_scope, view):
+    station_admin, department, _, station_two, person, _, _ = station_admin_scope
     StationAdminAssignment.objects.create(
         user=station_admin, station=station_two, created_by=station_admin
     )
     client.force_login(station_admin)
 
-    response = client.get(reverse("personnel-list", args=(department.id,)))
+    args = (department.id, person.id) if view == "personnel-detail" else (department.id,)
+    response = client.get(reverse(view, args=args))
 
     assert response.status_code == 403
     assert (

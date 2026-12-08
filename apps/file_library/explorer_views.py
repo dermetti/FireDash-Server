@@ -22,7 +22,7 @@ from apps.file_library import services
 from apps.file_library.explorer import Sort, read_explorer
 from apps.file_library.forms import ExplorerActionForm, TemporaryStationAccessForm
 from apps.file_library.models import Entry, Library
-from apps.file_library.views import identifier
+from apps.file_library.views import identifier, readable_library
 from apps.organizations.models import Station
 from apps.reference_data.pdf_sandbox import PdfSanitizerError
 from apps.reference_data.pdf_validation import PdfValidationError
@@ -102,8 +102,7 @@ ACTION_LABELS = {
 def action(request, library_id, action):
     if action not in ACTION_LABELS:
         raise Http404
-    library = get_object_or_404(Library, pk=library_id)
-    access = services.require_library_access(request.user, library, permission="read")
+    library, access = readable_library(request.user, library_id)
     if action != "delete":
         services.require_library(request.user, library)
     data = request.POST if request.method == "POST" else request.GET

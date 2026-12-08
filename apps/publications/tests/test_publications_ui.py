@@ -709,7 +709,7 @@ def test_rebuild_csrf_and_wrong_department(client, publication_ui_context):
     guarded.force_login(admin)
     assert guarded.post(url, {"confirm_rebuild": "yes"}).status_code == 403
     client.force_login(outsider)
-    assert client.post(url, {"confirm_rebuild": "yes"}).status_code == 403
+    assert client.post(url, {"confirm_rebuild": "yes"}).status_code == 404
     assert not PublicationJob.objects.filter(scope_state=scope).exists()
 
 
@@ -747,7 +747,7 @@ def test_rebuild_keeps_file_library_authority_boundaries(client, publication_ui_
             client.post(
                 reverse("publications-scope-rebuild", args=(scope.id,)), {"confirm_rebuild": "yes"}
             ).status_code
-            == 403
+            == 404
         )
     assert (
         client.post(
@@ -762,7 +762,7 @@ def test_rebuild_keeps_file_library_authority_boundaries(client, publication_ui_
             reverse("publications-scope-rebuild", args=(department_scope.id,)),
             {"confirm_rebuild": "yes"},
         ).status_code
-        == 403
+        == 404
     )
     assert PublicationJob.objects.filter(scope_state=own, allow_clean_rebuild=True).count() == 1
     assert not PublicationJob.objects.exclude(scope_state=own).exists()

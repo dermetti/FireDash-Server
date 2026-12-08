@@ -276,7 +276,7 @@ def test_permanent_removal_audit_safe_context_and_boundaries(client, scope, auth
     assert email not in content and name not in content
     assert str(target.id) in content
     client.force_login(other)
-    assert client.get(url).status_code == 403
+    assert client.get(url).status_code == 404
     assert (
         client.get(
             reverse("portal-department-audit-detail", args=(outside.id, event.id))

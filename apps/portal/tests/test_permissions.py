@@ -2,6 +2,8 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
+from uuid import uuid4
+
 import pytest
 from django.urls import reverse
 from django.utils import timezone
@@ -9,7 +11,11 @@ from django.utils import timezone
 from apps.accounts.models import User
 from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership, StationAdminAssignment, SystemRole
+from apps.file_library.models import Content, Entry, Library
 from apps.organizations.models import Department, Station, Vehicle
+from apps.personnel.models import Person
+from apps.publications.models import DatasetScopeState, PublicationJob
+from apps.tablets.models import Tablet
 
 
 @pytest.fixture
@@ -107,8 +113,8 @@ def test_station_pages_are_limited_to_assigned_station(client, portal_data):
     assert legacy.url == reverse("portal-station-manage", args=(station.id,))
     assert client.get(reverse("portal-vehicle-manage", args=(vehicle.id,))).status_code == 200
     client.force_login(outsider)
-    assert client.get(reverse("portal-station-manage", args=(station.id,))).status_code == 403
-    assert client.get(reverse("portal-vehicles", args=(station.id,))).status_code == 403
+    assert client.get(reverse("portal-station-manage", args=(station.id,))).status_code == 404
+    assert client.get(reverse("portal-vehicles", args=(station.id,))).status_code == 404
 
 
 @pytest.mark.django_db
@@ -134,7 +140,7 @@ def test_department_admin_grants_and_revokes_explicit_station_scope(client, port
     ).exists()
 
     client.force_login(station_admin)
-    assert client.get(reverse("portal-station-manage", args=(station.id,))).status_code == 403
+    assert client.get(reverse("portal-station-manage", args=(station.id,))).status_code == 404
 
     client.force_login(department_admin)
     session = client.session
@@ -167,4 +173,127 @@ def test_department_admin_cannot_grant_cross_department_station_scope(client, po
         reverse("portal-department-manage", args=(other_department.id,)),
         {"action": "grant-station", "user_id": outsider.id, "station_id": other_station.id},
     )
-    assert response.status_code == 403
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("route", "target", "method", "payload"),
+    [
+        ("portal-department-manage", "department", "get", {}),
+        (
+            "portal-administrator-provision",
+            "department",
+            "post",
+            {"email": "new@example.test", "display_name": "New Admin"},
+        ),
+        ("portal-station-manage", "station", "get", {}),
+        ("portal-station-edit", "station", "post", {"name": "Changed", "short_code": "CHG"}),
+        ("portal-administrator-detail", "administrator", "get", {}),
+        ("portal-administrator-detail", "administrator", "post", {"action": "revoke"}),
+        ("file-library", "library", "get", {}),
+        ("file-library", "library", "post", {"action": "library_name", "name": "Changed"}),
+        ("file-library-document", "document", "get", {}),
+        ("file-library-explorer-action", "library_action", "get", {}),
+        ("file-library-explorer-action", "library_action", "post", {"name": "Changed"}),
+        ("publications-list", "department", "get", {}),
+        ("publications-bulk-rebuild", "department", "post", {}),
+        ("publications-scope-detail", "scope", "get", {}),
+        ("publications-scope-rebuild", "scope", "post", {"confirm_rebuild": "yes"}),
+        ("tablet-list", "department", "get", {}),
+        (
+            "tablet-create",
+            "department",
+            "post",
+            {"display_name": "Changed", "asset_number": "NEW-01"},
+        ),
+        ("personnel-list", "department", "get", {}),
+        ("personnel-create", "department", "post", {"first_name": "Changed"}),
+        ("personnel-retention-policy", "department", "get", {}),
+        ("personnel-retention-policy", "department", "post", {"retention_days": "42"}),
+    ],
+)
+def test_foreign_web_objects_match_missing_objects(
+    client, portal_data, route, target, method, payload
+):
+    system_admin, actor, _, foreign_admin, own_department, _, _ = portal_data
+    foreign_department = Department.objects.create(
+        name="Private Department", short_code="PRIVATE", created_by=system_admin
+    )
+    membership = DepartmentMembership.objects.create(
+        user=foreign_admin, department=foreign_department, created_by=system_admin
+    )
+    station = Station.objects.create(
+        department=foreign_department, name="Private Station", short_code="PRIVATE"
+    )
+    library = Library.objects.create(station=station, name="Private Library")
+    content = Content.objects.create(
+        library=library, storage_key="private.pdf", size_bytes=1, sha256="0" * 64
+    )
+    entry = Entry.objects.create(
+        library=library, name="Private Document.pdf", content=content, modified_by=foreign_admin
+    )
+    scope = DatasetScopeState.objects.create(
+        department=foreign_department,
+        station=station,
+        scope_type=DatasetScopeState.ScopeType.STATION,
+        dataset_type_code="station_files",
+    )
+    missing_id = uuid4()
+    ids = {
+        "department": (foreign_department.id,),
+        "station": (station.id,),
+        "administrator": (own_department.id, foreign_admin.id),
+        "library": (library.id,),
+        "document": (library.id, entry.id),
+        "library_action": (library.id, "new-folder"),
+        "scope": (scope.id,),
+    }
+    missing_args = {
+        "administrator": (own_department.id, missing_id),
+        "document": (missing_id, entry.id),
+        "library_action": (missing_id, "new-folder"),
+    }
+    client.force_login(actor)
+    session = client.session
+    session["recent_reauthentication_at"] = timezone.now().timestamp()
+    session.save()
+    audit_count = AuditEvent.objects.count()
+    user_count = User.objects.count()
+    if route == "portal-administrator-detail" and method == "post":
+        payload = payload | {"membership_id": membership.id}
+    if route == "personnel-create":
+        payload = payload | {
+            "home_station": station.id,
+            "personnel_number": "42",
+            "last_name": "Member",
+        }
+
+    request = getattr(client, method)
+    missing = request(reverse(route, args=missing_args.get(target, (missing_id,))), payload)
+    foreign = request(reverse(route, args=ids[target]), payload)
+
+    assert missing.status_code == 404
+    assert foreign.status_code == 404
+    assert foreign.content == missing.content
+    for private_value in (
+        foreign_department.name,
+        foreign_admin.email,
+        station.name,
+        library.name,
+        entry.name,
+    ):
+        assert private_value.encode() not in foreign.content
+    if method == "post":
+        membership.refresh_from_db()
+        station.refresh_from_db()
+        library.refresh_from_db()
+        assert membership.status == DepartmentMembership.Status.ACTIVE
+        assert station.name == "Private Station"
+        assert library.name == "Private Library"
+        assert list(library.entries.all()) == [entry]
+        assert not PublicationJob.objects.exists()
+        assert not Tablet.objects.exists()
+        assert not Person.objects.exists()
+        assert not hasattr(foreign_department, "personnel_retention_policy")
+        assert User.objects.count() == user_count
+        assert AuditEvent.objects.count() == audit_count

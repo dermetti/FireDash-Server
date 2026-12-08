@@ -357,7 +357,7 @@ def test_accepted_infrastructure_documents_are_local_scoped_and_exact(
         user=guest, department=guest_department, created_by=operator
     )
     browser.force_login(guest)
-    assert browser.get(department_url).status_code == 403
+    assert browser.get(department_url).status_code == 404
     assert (
         browser.get(
             reverse(

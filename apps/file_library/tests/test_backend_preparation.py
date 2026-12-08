@@ -353,10 +353,10 @@ def test_department_publication_endpoint_denies_other_roles_and_csrf(scope, clie
     admin, station_admin, other, department, outside, station, _ = scope
     url = reverse("publications-department-files-publish", args=(department.id,))
     assert client.post(url).status_code == 302
-    for actor in (station_admin, other):
+    for actor, expected_status in ((station_admin, 403), (other, 404)):
         client.force_login(actor)
         _reauthenticate(client)
-        assert client.post(url).status_code == 403
+        assert client.post(url).status_code == expected_status
     SystemRole.objects.create(user=other)
     assert client.post(url).status_code == 403
     client.force_login(admin)
@@ -365,7 +365,7 @@ def test_department_publication_endpoint_denies_other_roles_and_csrf(scope, clie
         client.post(
             reverse("publications-department-files-publish", args=(outside.id,))
         ).status_code
-        == 403
+        == 404
     )
     from django.test import Client
 
@@ -374,7 +374,7 @@ def test_department_publication_endpoint_denies_other_roles_and_csrf(scope, clie
     assert csrf_client.post(url).status_code == 403
     assert not PublicationJob.objects.exists()
     DepartmentMembership.objects.filter(user=admin).update(status="SUSPENDED")
-    assert client.post(url).status_code == 403
+    assert client.post(url).status_code == 404
 
 
 @pytest.mark.parametrize("expired_grant", [False, True])

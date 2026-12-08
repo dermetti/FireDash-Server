@@ -155,11 +155,11 @@ def test_quota_settings_require_department_authority_and_recent_reauthentication
         "station_amount": "1",
         "station_unit": "MB",
     }
-    for user in (station_admin, other_admin):
+    for user, expected_status in ((station_admin, 403), (other_admin, 404)):
         client.force_login(user)
         reauthenticate(client)
-        assert client.get(settings_url(scope)).status_code == 403
-        assert client.post(settings_url(scope), values).status_code == 403
+        assert client.get(settings_url(scope)).status_code == expected_status
+        assert client.post(settings_url(scope), values).status_code == expected_status
     client.logout()
     assert client.get(settings_url(scope)).status_code == 302
     assert client.post(settings_url(scope), values).status_code == 302

@@ -39,6 +39,7 @@ from apps.authorization.scopes import (
     active_station_ids,
     effective_department_admin_memberships,
     is_system_admin,
+    visible_departments,
 )
 from apps.authorization.services import (
     change_department_status,
@@ -389,19 +390,18 @@ def _build_nav_context(request):
 
 
 def _department_or_403(request: HttpRequest, department_id) -> Department:
-    department = get_object_or_404(Department, pk=department_id)
+    department = get_object_or_404(visible_departments(request.user), pk=department_id)
     if department.id not in active_department_ids(request.user):
         raise PermissionDenied("Department administrator scope is required.")
     return department
 
 
-def _station_or_403(request: HttpRequest, station_id) -> Station:
-    station = get_object_or_404(Station, pk=station_id)
-    has_station = station.id in active_station_ids(request.user)
-    has_dept = station.department_id in active_department_ids(request.user)
-    if not has_station and not has_dept:
-        raise PermissionDenied("Station scope or department administrator scope is required.")
-    return station
+def _station_or_404(request: HttpRequest, station_id) -> Station:
+    stations = Station.objects.filter(
+        Q(pk__in=active_station_ids(request.user))
+        | Q(department_id__in=active_department_ids(request.user))
+    )
+    return get_object_or_404(stations, pk=station_id)
 
 
 @login_required
@@ -1400,7 +1400,12 @@ def administrator_provision_modal(
 @require_http_methods(["GET", "POST"])
 def administrator_detail(request: HttpRequest, department_id, user_id) -> HttpResponse:
     department = _department_or_403(request, department_id)
-    administrator = get_object_or_404(User, pk=user_id)
+    # Historical memberships and assignments still confer lifecycle visibility.
+    administrators = User.objects.filter(
+        Q(department_memberships__department=department)
+        | Q(station_admin_assignments__station__department=department)
+    ).distinct()
+    administrator = get_object_or_404(administrators, pk=user_id)
     memberships = DepartmentMembership.objects.filter(
         user=administrator, department=department
     ).order_by("-created_at")
@@ -1409,8 +1414,6 @@ def administrator_detail(request: HttpRequest, department_id, user_id) -> HttpRe
         .select_related("station")
         .order_by("station__short_code")
     )
-    if not memberships.exists() and not assignments.exists():
-        raise PermissionDenied("Administrator is outside this department.")
     removal_form = AdministratorRemovalForm(request.POST or None)
     if request.method == "POST":
         require_recent_reauthentication(request, return_url=request.path)
@@ -1947,7 +1950,7 @@ def _modal_redirect(request: HttpRequest, url: str) -> HttpResponse:
 @login_required
 @require_http_methods(["GET", "POST"])
 def station_edit_modal(request: HttpRequest, station_id) -> HttpResponse:
-    station = _station_or_403(request, station_id)
+    station = _station_or_404(request, station_id)
     if station.department_id not in active_department_ids(request.user):
         raise PermissionDenied("Department administrator role is required.")
     form = StationForm(
@@ -1977,7 +1980,7 @@ def station_edit_modal(request: HttpRequest, station_id) -> HttpResponse:
 @login_required
 @require_http_methods(["GET", "POST"])
 def vehicle_create_modal(request: HttpRequest, station_id) -> HttpResponse:
-    station = _station_or_403(request, station_id)
+    station = _station_or_404(request, station_id)
     if station.department_id not in active_department_ids(request.user):
         raise PermissionDenied("Department administrator role is required.")
     form = VehicleForm(request.POST or None)
@@ -2033,7 +2036,7 @@ def vehicle_edit_modal(request: HttpRequest, vehicle_id) -> HttpResponse:
 @login_required
 @require_http_methods(["GET", "POST"])
 def station_delete_modal(request: HttpRequest, station_id) -> HttpResponse:
-    station = _station_or_403(request, station_id)
+    station = _station_or_404(request, station_id)
     if station.department_id not in active_department_ids(request.user):
         raise PermissionDenied("Department administrator role is required.")
     if request.method == "POST":
@@ -2093,7 +2096,7 @@ def vehicle_retire_modal(request: HttpRequest, vehicle_id) -> HttpResponse:
 @login_required
 @require_http_methods(["GET", "POST"])
 def station_manage(request: HttpRequest, station_id) -> HttpResponse:
-    station = _station_or_403(request, station_id)
+    station = _station_or_404(request, station_id)
     department_admin = station.department_id in active_department_ids(request.user)
     form = StationForm(
         request.POST or None,
@@ -2175,7 +2178,7 @@ def station_manage(request: HttpRequest, station_id) -> HttpResponse:
 @login_required
 @require_http_methods(["GET", "POST"])
 def vehicles(request: HttpRequest, station_id) -> HttpResponse:
-    station = _station_or_403(request, station_id)
+    station = _station_or_404(request, station_id)
     return redirect("portal-station-manage", station_id=station.id)
 
 

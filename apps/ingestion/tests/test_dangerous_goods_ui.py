@@ -268,13 +268,13 @@ def test_system_publications_and_scope_detail_authorization(client, goods_ui):
     assert client.get(detail).status_code == 200
     client.force_login(outsider)
     assert client.get(reverse("system-publications-list")).status_code == 403
-    assert client.get(detail).status_code == 403
+    assert client.get(detail).status_code == 404
     for route in (
         "publications-scope-rebuild",
         "publications-scope-stage-update",
         "publications-scope-build-now",
     ):
-        assert client.post(reverse(route, args=(scope.id,))).status_code == 403
+        assert client.post(reverse(route, args=(scope.id,))).status_code == 404
     assert client.get(reverse("ingestion-dangerous-goods-modal")).status_code == 403
 
 

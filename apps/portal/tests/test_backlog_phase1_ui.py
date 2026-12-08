@@ -54,7 +54,7 @@ def test_phase1_bootstrap_forms_data_hub_and_scoped_htmx_lists(client, phase1_sc
     )
     assert filtered.status_code == 200
     assert [row.name for row in filtered.context["stations"]] == ["Retired Station"]
-    assert client.get(reverse("portal-stations", args=(other_department.id,))).status_code == 403
+    assert client.get(reverse("portal-stations", args=(other_department.id,))).status_code == 404
 
     hydrant_list = client.get(
         reverse("reference-data-hydrants", args=(department.id,)), HTTP_HX_REQUEST="true"
@@ -82,7 +82,7 @@ def test_phase1_audit_details_are_safe_and_scope_authorized(client, phase1_scope
         client.get(
             reverse("portal-department-audit-detail", args=(other_department.id, event.id))
         ).status_code
-        == 403
+        == 404
     )
 
     system_user = User.objects.create_user("phase1-system@example.test", "System", "password")

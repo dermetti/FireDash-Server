@@ -13,12 +13,13 @@ from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Q, Subquery
-from django.http import HttpRequest, HttpResponse, QueryDict
+from django.http import Http404, HttpRequest, HttpResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_http_methods
 
 from apps.accounts.reauth import require_recent_reauthentication
+from apps.authorization.scopes import visible_departments
 from apps.authorization.services import (
     require_department_admin,
     require_publication_scope,
@@ -71,21 +72,24 @@ SCOPE_FILTERS = {
 
 
 def _department_or_403(request: HttpRequest, department_id) -> Department:
-    department = get_object_or_404(Department, pk=department_id)
+    department = get_object_or_404(visible_departments(request.user), pk=department_id)
     require_department_admin(request.user, department)
     return department
 
 
-def _scope_or_403(request: HttpRequest, scope_id) -> DatasetScopeState:
+def _scope_or_404(request: HttpRequest, scope_id) -> DatasetScopeState:
     scope = get_object_or_404(
         DatasetScopeState.objects.select_related("department", "station"), pk=scope_id
     )
-    require_publication_scope(
-        request.user,
-        department=scope.department,
-        station=scope.station,
-        dataset_type_code=scope.dataset_type_code,
-    )
+    try:
+        require_publication_scope(
+            request.user,
+            department=scope.department,
+            station=scope.station,
+            dataset_type_code=scope.dataset_type_code,
+        )
+    except PermissionDenied as error:
+        raise Http404("No DatasetScopeState matches the given query.") from error
     return scope
 
 
@@ -548,14 +552,14 @@ def publication_status(request: HttpRequest, department_id) -> HttpResponse:
 @login_required
 @require_http_methods(["GET"])
 def publication_scope_row(request: HttpRequest, scope_id) -> HttpResponse:
-    scope = _scope_or_403(request, scope_id)
+    scope = _scope_or_404(request, scope_id)
     return render(request, "publications/_scope_row.html", _scope_row_context(scope))
 
 
 @login_required
 @require_http_methods(["GET"])
 def publication_scope_status(request: HttpRequest, scope_id) -> HttpResponse:
-    scope = _scope_or_403(request, scope_id)
+    scope = _scope_or_404(request, scope_id)
     return render(
         request,
         "publications/_scope_detail_status.html",
@@ -566,7 +570,7 @@ def publication_scope_status(request: HttpRequest, scope_id) -> HttpResponse:
 @login_required
 @require_http_methods(["GET"])
 def publication_scope_detail(request: HttpRequest, scope_id) -> HttpResponse:
-    scope = _scope_or_403(request, scope_id)
+    scope = _scope_or_404(request, scope_id)
     context = _scope_row_context(scope)
     context.update(
         _scope_history_context(
@@ -582,7 +586,7 @@ def publication_scope_detail(request: HttpRequest, scope_id) -> HttpResponse:
 @login_required
 @require_http_methods(["GET"])
 def publication_inspect_changes(request: HttpRequest, scope_id) -> HttpResponse:
-    scope = _scope_or_403(request, scope_id)
+    scope = _scope_or_404(request, scope_id)
     row = _scope_row_context(scope)["row"]
     candidate = None
     if row["state"] in (UPDATE_QUEUED, QUEUED):
@@ -639,7 +643,7 @@ def publication_inspect_changes(request: HttpRequest, scope_id) -> HttpResponse:
 @login_required
 @require_http_methods(["POST"])
 def scope_rebuild(request: HttpRequest, scope_id) -> HttpResponse:
-    scope = _scope_or_403(request, scope_id)
+    scope = _scope_or_404(request, scope_id)
     return_url = reverse("publications-scope-detail", args=(scope.id,))
     require_recent_reauthentication(request, return_url=return_url)
     if request.POST.get("confirm_rebuild") != "yes":
@@ -667,7 +671,7 @@ def _scope_mutation_response(request: HttpRequest, scope: DatasetScopeState) -> 
 @login_required
 @require_http_methods(["POST"])
 def scope_stage_update(request: HttpRequest, scope_id) -> HttpResponse:
-    scope = _scope_or_403(request, scope_id)
+    scope = _scope_or_404(request, scope_id)
     require_recent_reauthentication(
         request, return_url=reverse("publications-scope-detail", args=(scope.id,))
     )
@@ -688,7 +692,7 @@ def scope_stage_update(request: HttpRequest, scope_id) -> HttpResponse:
 @login_required
 @require_http_methods(["POST"])
 def scope_build_now(request: HttpRequest, scope_id) -> HttpResponse:
-    scope = _scope_or_403(request, scope_id)
+    scope = _scope_or_404(request, scope_id)
     require_recent_reauthentication(
         request, return_url=reverse("publications-scope-detail", args=(scope.id,))
     )

@@ -11,6 +11,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
+from apps.assignments.models import PersonnelStationAssignment
 from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership, StationAdminAssignment, SystemRole
 from apps.organizations.models import Department, Station
@@ -92,7 +93,8 @@ def test_retention_policy_requires_owning_department_authority(client, departmen
         assert department.personnel_retention_policy.retention_period == timedelta(days=42)
         assert AuditEvent.objects.count() > audit_before
     else:
-        assert read.status_code == update.status_code == 403
+        expected_status = 403 if role in {"station", "system"} else 404
+        assert read.status_code == update.status_code == expected_status
         assert b"137" not in read.content
         assert b"137" not in update.content
         assert department.personnel_retention_policy.retention_period == timedelta(days=137)
@@ -392,3 +394,64 @@ def test_offboard_success_message_only_on_success(client, department_admin):
     succeeded = client.post(reverse("personnel-offboard", args=(department.id, person.id)))
     succeeded_messages = _messages(succeeded)
     assert any("offboarded" in message.lower() for message in succeeded_messages)
+
+
+@pytest.mark.parametrize(
+    ("assignment", "visible"),
+    [
+        ("home", True),
+        ("temporary", True),
+        ("expired", False),
+        ("ended", False),
+        ("future", False),
+        ("other_station", False),
+    ],
+)
+def test_station_personnel_visibility_uses_current_assignment(
+    client, department_admin, assignment, visible
+):
+    actor, department, station = department_admin
+    other_station = Station.objects.create(
+        department=department, name="Station Two", short_code="TWO"
+    )
+    person = create_person(
+        actor=actor,
+        department=department,
+        home_station=station if assignment == "home" else other_station,
+        personnel_number="51",
+        first_name="Avery",
+        last_name="Member",
+    )
+    station_admin = User.objects.create_user(
+        "station@example.test", "Station Admin", "safe-password"
+    )
+    StationAdminAssignment.objects.create(user=station_admin, station=station, created_by=actor)
+    now = timezone.now()
+    if assignment not in {"home", "other_station"}:
+        PersonnelStationAssignment.objects.create(
+            person=person,
+            station=station,
+            assignment_type=PersonnelStationAssignment.AssignmentType.TEMPORARY,
+            valid_from=now + timedelta(hours=1 if assignment == "future" else -2),
+            valid_until=now + timedelta(hours=-1 if assignment == "expired" else 2),
+            ended_at=now if assignment == "ended" else None,
+            ended_by=actor if assignment == "ended" else None,
+            created_by=actor,
+        )
+
+    listing = reverse("personnel-list", args=(department.id,))
+    detail = reverse("personnel-detail", args=(department.id, person.id))
+    client.force_login(station_admin)
+    response = client.get(listing)
+    assert response.status_code == 200
+    assert (person in response.context["people"]) is visible
+    assert client.get(detail).status_code == (200 if visible else 404)
+
+    edit = reverse("personnel-edit", args=(department.id, person.id))
+    assert client.post(edit, {"first_name": "Changed"}).status_code == (403 if visible else 404)
+    person.refresh_from_db()
+    assert person.first_name == "Avery"
+
+    client.force_login(actor)
+    assert person in client.get(listing).context["people"]
+    assert client.get(detail).status_code == 200

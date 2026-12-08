@@ -140,14 +140,14 @@ def test_department_settings_are_validated_scoped_and_audited(client, stage4_sco
         client.get(
             reverse("portal-department-settings", args=(stage4_scope["other_department"].id,))
         ).status_code
-        == 403
+        == 404
     )
     assert (
         client.post(
             reverse("portal-department-settings", args=(stage4_scope["other_department"].id,)),
             {"action": "tablet-lease", "tablet_lease_days": 21},
         ).status_code
-        == 403
+        == 404
     )
     client.force_login(stage4_scope["station_admin"])
     assert client.post(url, {"action": "tablet-lease", "tablet_lease_days": 21}).status_code == 403
@@ -192,7 +192,7 @@ def test_department_audit_is_bounded_safe_and_department_scoped(client, stage4_s
     assert [event.action for event in filtered.context["events"]] == ["test.department_event_100"]
     assert (
         client.get(reverse("portal-department-audit", args=(other_department.id,))).status_code
-        == 403
+        == 404
     )
 
 
@@ -233,7 +233,7 @@ def test_department_accounts_are_bounded_and_mutations_require_reauth(client, st
         client.get(
             reverse("portal-department-manage", args=(stage4_scope["other_department"].id,))
         ).status_code
-        == 403
+        == 404
     )
 
 
@@ -375,5 +375,5 @@ def test_provision_rejects_cross_department_scope(client, stage4_scope, station_
         {"email": "unauthorized-new@example.test", "display_name": "Unauthorized"},
         HTTP_HX_REQUEST="true",
     )
-    assert response.status_code == 403
+    assert response.status_code == 404
     assert not User.objects.filter(email="unauthorized-new@example.test").exists()

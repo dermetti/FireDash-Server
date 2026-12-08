@@ -150,12 +150,12 @@ def test_other_department_admin_is_denied(client, tablet_ui_scope):
     tablet = _pending_tablet(scope.other_department)
     client.force_login(scope.admin)
 
-    assert client.get(reverse("tablet-list", args=(scope.other_department.id,))).status_code == 403
+    assert client.get(reverse("tablet-list", args=(scope.other_department.id,))).status_code == 404
     assert (
         client.get(
             reverse("tablet-detail", args=(scope.other_department.id, tablet.id))
         ).status_code
-        == 403
+        == 404
     )
 
 

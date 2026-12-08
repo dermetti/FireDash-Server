@@ -218,12 +218,20 @@ def test_temporary_parent_and_shared_explorer_restrict_consume_and_expire(
     assert client.get(url(library)).status_code == 403
     assert (
         client.get(reverse("file-library-document", args=(library.id, document.id))).status_code
-        == 403
+        == 404
     )
+    replacement = services.upload_pdf(actor=station_admin, library_id=library.id, upload=pdf())
     access = services.activate_temporary_access(actor=admin, station=station)
     access.activated_at = timezone.now() - timedelta(hours=1)
     access.expires_at = timezone.now() - timedelta(seconds=1)
     access.save(update_fields=("activated_at", "expires_at"))
+    denied = client.post(url(library, "delete"), {"entry": replacement.id, "confirm": "yes"})
+    assert denied.status_code == 404
+    assert Entry.objects.filter(pk=replacement.id).exists()
+    assert (
+        client.get(reverse("file-library-document", args=(library.id, replacement.id))).status_code
+        == 404
+    )
     assert client.get(url(library)).status_code == 403
     access.refresh_from_db()
     assert access.revocation_reason == "expired"
@@ -248,13 +256,13 @@ def test_all_direct_routes_reauthorize_and_never_reveal_foreign_entries(
                 client.get(url(library, action), {"entry": document.id}),
                 client.post(url(library, action), {"entry": document.id, "confirm": "yes"}),
             ):
-                assert response.status_code == 403 and b"secret.pdf" not in response.content
+                assert response.status_code == 404 and b"secret.pdf" not in response.content
         for suffix in ("", "?download=1"):
             assert (
                 client.get(
                     reverse("file-library-document", args=(library.id, document.id)) + suffix
                 ).status_code
-                == 403
+                == 404
             )
         assert (
             client.get(reverse("file-library-station-search", args=(department.id,))).status_code
@@ -287,7 +295,7 @@ def test_all_direct_routes_reauthorize_and_never_reveal_foreign_entries(
     csrf.force_login(admin)
     assert csrf.post(url(library, "new-folder"), {"name": "Denied"}).status_code == 403
     DepartmentMembership.objects.filter(user=admin).update(status="SUSPENDED")
-    assert client.post(url(library, "new-folder"), {"name": "Denied"}).status_code == 403
+    assert client.post(url(library, "new-folder"), {"name": "Denied"}).status_code == 404
     client.logout()
     assert client.get(url(library)).status_code == 302
 
@@ -377,13 +385,12 @@ def test_library_rename_overview_form_and_authorization(client, scope, role):
         == 403
     )
     client.force_login(scope[2])
-    assert client.get(parent_url, {"rename": "1"}).status_code == 403
-    assert client.post(parent_url, {"action": "library_name", "name": "Foreign"}).status_code == 403
+    assert client.get(parent_url, {"rename": "1"}).status_code == 404
+    assert client.post(parent_url, {"action": "library_name", "name": "Foreign"}).status_code == 404
     client.force_login(scope[1] if role == "department" else scope[0])
-    assert (
-        client.post(parent_url, {"action": "library_name", "name": "Wrong scope"}).status_code
-        == 403
-    )
+    assert client.post(
+        parent_url, {"action": "library_name", "name": "Wrong scope"}
+    ).status_code == (404 if role == "department" else 403)
     library.refresh_from_db()
     assert library.name == "New library" and library.source_revision == revision + 1
 

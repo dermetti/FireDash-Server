@@ -2,16 +2,20 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
+from django.db.models import Exists, Q, QuerySet
+
 from apps.authorization.models import DepartmentMembership, StationAdminAssignment, SystemRole
 from apps.organizations.models import Department, Station
 
 
+def _active_system_roles(user) -> QuerySet[SystemRole]:
+    if not user.is_authenticated or not user.is_active:
+        return SystemRole.objects.none()
+    return SystemRole.objects.filter(user=user, active=True)
+
+
 def is_system_admin(user) -> bool:
-    return bool(
-        user.is_authenticated
-        and user.is_active
-        and SystemRole.objects.filter(user=user, active=True).exists()
-    )
+    return _active_system_roles(user).exists()
 
 
 def effective_department_admin_memberships(department: Department | None = None):
@@ -65,6 +69,15 @@ def active_station_ids(user):
         department__status=Department.Status.ACTIVE,
     )
     return assigned_stations.values_list("id", flat=True).distinct()
+
+
+def visible_departments(user) -> QuerySet[Department]:
+    """Department identities visible in the web portal, independent of action authority."""
+    return Department.objects.filter(
+        Q(pk__in=managed_department_ids(user))
+        | Q(pk__in=active_station_ids(user).values("department_id"))
+        | Q(Exists(_active_system_roles(user)))
+    )
 
 
 def can_manage_department(user, department: Department) -> bool:

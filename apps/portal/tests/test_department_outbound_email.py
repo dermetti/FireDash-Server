@@ -84,8 +84,8 @@ def test_dedicated_email_workflow_requires_department_scope_and_reauth(client, s
     client.force_login(admin)
     url = _url(department)
     assert client.get(url).status_code == 200
-    assert client.get(_url(other)).status_code == 403
-    assert client.post(_url(other), _smtp_payload()).status_code == 403
+    assert client.get(_url(other)).status_code == 404
+    assert client.post(_url(other), _smtp_payload()).status_code == 404
     settings_url = reverse("portal-department-settings", args=(department.id,))
     assert client.post(settings_url, _smtp_payload()).status_code == 403
     assert client.post(url, _smtp_payload()).status_code == 302

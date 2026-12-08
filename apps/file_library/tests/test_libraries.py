@@ -301,9 +301,9 @@ def test_portal_bulk_errors_preview_search_and_confirmation(scope, pdf_pipeline,
     assert client.get(url + "?folder=invalid").status_code == 404
     for actor in [scope[1], scope[2]]:
         client.force_login(actor)
-        assert client.get(url).status_code == client.get(doc_url).status_code == 403
+        assert client.get(url).status_code == client.get(doc_url).status_code == 404
         for action in ["upload", "replace", "rename", "move", "delete", "folder", "library_name"]:
-            assert client.post(url, {"action": action, "entry": document.id}).status_code == 403
+            assert client.post(url, {"action": action, "entry": document.id}).status_code == 404
 
 
 def test_data_hub_role_tiles(scope, client):
@@ -466,7 +466,7 @@ def test_station_operations_audit_scope_and_cross_station_rejection(
     StationAdminAssignment.objects.filter(user=actor).update(station=scope[6])
     assert client.get(url).url == reverse("portal-safety-acknowledgment")
     prepare_safety_acknowledgment(actor)
-    assert client.get(url).status_code == client.get(doc_url).status_code == 403
+    assert client.get(url).status_code == client.get(doc_url).status_code == 404
 
 
 def test_shared_content_retained_until_last_reference_and_commit(

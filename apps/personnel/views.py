@@ -22,6 +22,7 @@ from apps.authorization.scopes import (
     active_department_ids,
     active_station_ids,
     station_admin_station,
+    visible_departments,
 )
 from apps.authorization.services import record_ambiguous_station_scope, require_department_admin
 from apps.ingestion.models import ImportBatch
@@ -107,7 +108,7 @@ def _station_admin_station_or_403(request: HttpRequest, department: Department) 
 
 @login_required
 def people(request: HttpRequest, department_id) -> HttpResponse:
-    department = get_object_or_404(Department, pk=department_id)
+    department = get_object_or_404(visible_departments(request.user), pk=department_id)
     department_admin = department.id in active_department_ids(request.user)
     selected_station = None
     if not department_admin:
@@ -188,7 +189,7 @@ def people(request: HttpRequest, department_id) -> HttpResponse:
 @require_http_methods(["GET", "POST"])
 @login_required
 def person_create_modal(request: HttpRequest, department_id) -> HttpResponse:
-    department = get_object_or_404(Department, pk=department_id)
+    department = get_object_or_404(visible_departments(request.user), pk=department_id)
     if department.id not in active_department_ids(request.user):
         raise PermissionDenied("Department administrator scope is required.")
     form = PersonCreateForm(request.POST or None, department=department)
@@ -396,7 +397,7 @@ def anonymize(request: HttpRequest, department_id, person_id) -> HttpResponse:
 @require_http_methods(["GET", "POST"])
 @login_required
 def retention_policy(request: HttpRequest, department_id) -> HttpResponse:
-    department = get_object_or_404(Department, pk=department_id)
+    department = get_object_or_404(visible_departments(request.user), pk=department_id)
     require_department_admin(request.user, department)
     if request.method == "POST":
         require_recent_reauthentication(

@@ -34,6 +34,15 @@ def identifier(value):
         raise services.LibraryError("Invalid item identifier.") from error
 
 
+def readable_library(user, library_id):
+    library = get_object_or_404(Library, pk=library_id)
+    try:
+        access = services.require_library_access(user, library, permission="read")
+    except PermissionDenied as error:
+        raise Http404("No Library matches the given query.") from error
+    return library, access
+
+
 @login_required
 @require_http_methods(["GET"])
 def index(request):
@@ -57,17 +66,17 @@ def library_view(request, library_id):
     library = get_object_or_404(Library, pk=library_id)
     try:
         access = services.require_library_access(request.user, library, permission="read")
-    except PermissionDenied:
-        if (
-            request.method == "GET"
-            and library.station_id
-            and cast(Station, library.station).department_id in active_department_ids(request.user)
-        ):
+    except PermissionDenied as error:
+        if library.station_id and cast(
+            Station, library.station
+        ).department_id in active_department_ids(request.user):
+            if request.method != "GET":
+                raise
             department_library = services.get_library(
                 request.user, department_id=cast(Station, library.station).department_id
             )
             return redirect("file-library", library_id=department_library.id)
-        raise
+        raise Http404("No Library matches the given query.") from error
     current = None
     try:
         current = services.parent_entry(library, identifier(request.GET.get("folder")))
@@ -183,8 +192,7 @@ def library_view(request, library_id):
 @login_required
 @require_http_methods(["GET"])
 def document(request, library_id, entry_id):
-    library = get_object_or_404(Library, pk=library_id)
-    services.require_library_access(request.user, library, permission="read")
+    library, _ = readable_library(request.user, library_id)
     entry = get_object_or_404(
         Entry.objects.select_related("content"), library=library, pk=entry_id, is_folder=False
     )

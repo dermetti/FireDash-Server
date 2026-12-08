@@ -166,7 +166,7 @@ def test_activity_view_scoped_to_department_admin(client, activity_scope):
     assert client.get(url).status_code == 200
     # A different department's admin cannot see this tablet's activity.
     client.force_login(scope.other_admin)
-    assert client.get(url).status_code == 403
+    assert client.get(url).status_code == 404
 
 
 @pytest.mark.django_db

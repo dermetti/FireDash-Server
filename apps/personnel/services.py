@@ -27,20 +27,16 @@ class PersonnelError(ValueError):
 def visible_to_user(*, user, department_id):
     if department_id in active_department_ids(user):
         return Person.objects.filter(department_id=department_id)
-    station_ids = active_station_ids(user)
-    if not Station.objects.filter(id__in=station_ids, department_id=department_id).exists():
-        return Person.objects.none()
-    department_people = Person.objects.filter(department_id=department_id)
+    station_ids = active_station_ids(user).filter(department_id=department_id)
     now = timezone.now()
-    assigned_people = department_people.filter(
+    return Person.objects.filter(
+        Q(station_assignments__valid_until__isnull=True)
+        | Q(station_assignments__valid_until__gt=now),
+        department_id=department_id,
         station_assignments__station_id__in=station_ids,
         station_assignments__valid_from__lte=now,
         station_assignments__ended_at__isnull=True,
-    ).filter(
-        Q(station_assignments__valid_until__isnull=True)
-        | Q(station_assignments__valid_until__gt=now)
-    )
-    return assigned_people.distinct()
+    ).distinct()
 
 
 def _is_department_admin(user, department_id) -> bool:

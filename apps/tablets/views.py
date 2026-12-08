@@ -24,7 +24,7 @@ from django.views.decorators.http import require_http_methods
 from apps.accounts.reauth import require_recent_reauthentication
 from apps.assignments.models import TabletVehicleAssignment
 from apps.assignments.services import AssignmentError, assign_tablet_vehicle
-from apps.authorization.scopes import active_department_ids
+from apps.authorization.scopes import active_department_ids, visible_departments
 from apps.organizations.models import Department, Vehicle
 from apps.tablets.forms import TabletForm, TabletReasonForm, TabletVehicleAssignmentForm
 from apps.tablets.models import (
@@ -102,7 +102,7 @@ def _with_next(base_url: str, next_url: str | None) -> str:
 
 
 def _department_or_403(request: HttpRequest, department_id) -> Department:
-    department = get_object_or_404(Department, pk=department_id)
+    department = get_object_or_404(visible_departments(request.user), pk=department_id)
     if department.id not in active_department_ids(request.user):
         raise PermissionDenied("Department administrator role is required.")
     return department

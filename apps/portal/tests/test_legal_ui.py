@@ -246,9 +246,16 @@ def test_scope_and_roles_cannot_review_accept_or_read_evidence(client, case, rol
         case.membership.save(update_fields=("status",))
     if role != "anonymous":
         client.force_login(actor)
-    response = client.get(legal_url(case))
-    assert response.status_code in (302, 403)
-    assert client.post(legal_url(case), {"action": "review"}).status_code in (302, 403)
+    expected_status = {
+        "anonymous": 302,
+        "inactive": 302,
+        "station": 403,
+        "system": 403,
+        "suspended": 404,
+        "unrelated": 404,
+    }[role]
+    assert client.get(legal_url(case)).status_code == expected_status
+    assert client.post(legal_url(case), {"action": "review"}).status_code == expected_status
     assert not DepartmentAgreementReview.objects.exists()
 
 
@@ -548,7 +555,7 @@ def test_revoked_scope_cannot_acknowledge_and_approval_actions_are_removed(brows
     submission = onboarding_data(browser.get(url))
     assert browser.post(url, {**submission, "identity": "invalid"}).context["form"].errors
     case.membership.delete()
-    assert browser.post(url, submission).status_code == 403
+    assert browser.post(url, submission).status_code == 404
     assert browser.get(reverse("portal-legal-safety", args=("de",))).status_code == 403
     assert not AuditEvent.objects.filter(action=safety.ACKNOWLEDGED).exists()
 

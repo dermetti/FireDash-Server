@@ -278,7 +278,7 @@ def test_station_search_bounded_fallback_and_authority(client, publication_ui_co
     )
     assert (
         client.get(reverse("publications-station-search", args=(other_department.id,))).status_code
-        == 403
+        == 404
     )
     StationAdminAssignment.objects.create(user=outsider, station=station, created_by=admin)
     client.force_login(outsider)
