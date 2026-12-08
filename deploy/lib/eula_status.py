@@ -251,8 +251,9 @@ def _without_extended_acl(fd: int) -> bool:
 
 
 @contextmanager
-def _status_directory(directory: Path, *, create: bool = False) -> Iterator[int]:
-    uid, gid = _owner()
+def _status_directory(
+    directory: Path, *, create_for: tuple[int, int] | None = None
+) -> Iterator[tuple[int, tuple[int, int]]]:
     require(directory.is_absolute() and ".." not in directory.parts, "Invalid status path")
     with ExitStack() as stack:
         flags = os.O_PATH | os.O_DIRECTORY
@@ -263,27 +264,29 @@ def _status_directory(directory: Path, *, create: bool = False) -> Iterator[int]
             parent = stack.enter_context(_fd(component, flags, parent))
         info = os.fstat(parent)
         require(_trusted_ancestor(info), "Unsafe status parent")
-        if create:
+        if create_for is not None:
             try:
                 os.mkdir(directory.name, 0o750, dir_fd=parent)
             except FileExistsError:
                 pass
             else:
                 with _fd(directory.name, os.O_RDONLY | os.O_DIRECTORY, parent) as created:
-                    os.fchown(created, uid, gid)
+                    os.fchown(created, *create_for)
                     # Root writes; the service group needs read and traversal.
                     os.fchmod(created, 0o750)  # nosec B103
                     os.fsync(created)
                 with _fd(".", os.O_RDONLY | os.O_DIRECTORY, parent) as sync_parent:
                     os.fsync(sync_parent)
         fd = stack.enter_context(_fd(directory.name, os.O_RDONLY | os.O_DIRECTORY, parent))
+        # A fresh host can lack both the status directory and the service group.
+        uid, gid = _owner() if create_for is None else create_for
         info = os.fstat(fd)
         require(
             (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (uid, gid, 0o750)
             and _without_extended_acl(fd),
             "Unsafe infrastructure status directory",
         )
-        yield fd
+        yield fd, (uid, gid)
 
 
 def _read_projected_file(parent: int, owner: tuple[int, int], name: str, limit: int) -> bytes:
@@ -336,8 +339,7 @@ def read_accepted_documents(
 ) -> tuple[bytes, bytes]:
     """Read both exact documents only when bound to the active status snapshot."""
     require(sys.platform == "linux", "Infrastructure document projection is unavailable")
-    owner = _owner()
-    with _status_directory(directory) as parent:
+    with _status_directory(directory) as (parent, owner):
         raw = _read_projected_file(parent, owner, DOCUMENTS_FILE, _DOCUMENTS_LIMIT)
         require(len(raw) > _DOCUMENTS_HEADER.size, "Incomplete projected agreement")
         binding, german_size = _DOCUMENTS_HEADER.unpack_from(raw)
@@ -355,8 +357,7 @@ def read_acceptance_identity(
 ) -> ProjectedAcceptanceIdentity:
     """Read self-declared identity from the projection of the active acceptance."""
     require(sys.platform == "linux", "Infrastructure acceptance identity is unavailable")
-    owner = _owner()
-    with _status_directory(directory) as parent:
+    with _status_directory(directory) as (parent, owner):
         data = _decode(_read_projected_file(parent, owner, IDENTITY_FILE, _IDENTITY_LIMIT))
         require(
             data.keys() == {"binding", "identity", "sha256"},
@@ -406,7 +407,7 @@ def publish_accepted_evidence(
         _acceptance_binding(ProjectedAcceptance.from_verified(record)) == binding,
         "Retained evidence differs from projected acceptance",
     )
-    with _status_directory(directory, create=True) as parent:
+    with _status_directory(directory, create_for=owner) as (parent, _):
         if documents:
             agreements = record.agreements
             german, english = agreements.german.content, agreements.english.content
@@ -434,8 +435,8 @@ def publish_accepted_evidence(
 
 
 def read_projection(directory: Path = STATUS_DIRECTORY) -> InfrastructureProjection:
-    with _status_directory(directory) as parent:
-        return _read_at(parent, _owner())
+    with _status_directory(directory) as (parent, owner):
+        return _read_at(parent, owner)
 
 
 def publish_projection(
@@ -446,11 +447,11 @@ def publish_projection(
     require(os.geteuid() == uid, "Infrastructure status publication requires root")
     raw = projection.encode()
     decode_projection(raw)
-    with _status_directory(directory, create=True) as parent:
+    with _status_directory(directory, create_for=(uid, gid)) as (parent, owner):
         # Retire a superseded affirmative scope before writing its replacement.
         # An interrupted publication must not keep that earlier scope current.
         try:
-            earlier = _read_at(parent, (uid, gid)).acceptance
+            earlier = _read_at(parent, owner).acceptance
         except (FileNotFoundError, EULAError):
             earlier = None
         if earlier is not None and (
@@ -459,7 +460,7 @@ def publish_projection(
         ):
             os.unlink(STATUS_FILE, dir_fd=parent)
             os.fsync(parent)
-        _replace_projected_file(parent, (uid, gid), STATUS_FILE, raw)
+        _replace_projected_file(parent, owner, STATUS_FILE, raw)
         if projection.acceptance is None:
             for name in (DOCUMENTS_FILE, IDENTITY_FILE):
                 with suppress(FileNotFoundError):

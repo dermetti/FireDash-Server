@@ -22,7 +22,7 @@ import pytest
 from deploy.lib import eula, eula_acceptance, eula_evidence, eula_status
 from deploy.lib import eula_installer as installer
 from deploy.lib.eula_modes import parse_legal_mode
-from deploy.lib.safety_notice import read_licensing_information
+from deploy.lib.safety_notice import read_licensing_information, read_safety_notices
 from deploy.tests import test_eula_evidence
 from deploy.tests.test_eula_acceptance import affirmative
 
@@ -110,8 +110,6 @@ def test_fresh_install_requires_acknowledgment_in_each_mode(
 def test_preparation_is_local_protected_and_reusable_for_the_same_notice(
     fresh_legal, release_case, etc_base, store, monkeypatch
 ):
-    from deploy.lib.safety_notice import read_safety_notices
-
     display = terminal(monkeypatch, ["en", "D", "ACKNOWLEDGE"])
     assert fresh_legal([], prepare=True) is None
     transcript = display.getvalue()
@@ -491,16 +489,119 @@ def test_cancel_at_operating_model_and_optional_existing_declaration(legal, etc_
 
 
 @pytest.fixture
-def projection_directory(tmp_path, monkeypatch):
-    uid, gid = os.getuid(), os.getgid()
+def status_directory(tmp_path, monkeypatch):
+    uid = os.getuid()
     root_uid = os.stat("/").st_uid
-    monkeypatch.setattr(eula_status, "_owner", lambda: (uid, gid))
     monkeypatch.setattr(
         eula_status,
         "_trusted_ancestor",
         lambda info: info.st_uid in {root_uid, uid} and not info.st_mode & 0o022,
     )
     return tmp_path / "legal-status"
+
+
+@pytest.fixture
+def projection_directory(status_directory, monkeypatch):
+    uid, gid = os.getuid(), os.getgid()
+    monkeypatch.setattr(eula_status, "_owner", lambda: (uid, gid))
+    return status_directory
+
+
+def missing_service_group(*args):
+    raise KeyError("fire_backend")
+
+
+@pytest.mark.parametrize("state", ["PRISTINE", "BOOTSTRAP_INCOMPLETE"])
+@pytest.mark.parametrize(
+    ("args", "mode"), [(["--eula-agpl-only"], "agpl_only"), (INTERACTIVE, "supplementary")]
+)
+def test_preflight_before_service_group_exists(
+    fresh_legal, status_directory, release_case, etc_base, monkeypatch, state, args, mode
+):
+    directory = status_directory.parent / "fire-backend" / status_directory.name
+    monkeypatch.setattr(
+        installer, "read_projection", lambda: eula_status.read_projection(directory)
+    )
+    monkeypatch.setattr(eula_status.grp, "getgrnam", missing_service_group)
+    monkeypatch.setattr(installer, "_ensure_minisign", lambda: None)
+    confirmations = ["ACKNOWLEDGE", "ACKNOWLEDGE"]
+    safety_identity = read_safety_notices(release_case.legal)[1]
+    licensing_identity = read_licensing_information(release_case.legal)[1]
+    if state == "BOOTSTRAP_INCOMPLETE":
+        directory.parent.mkdir()
+        terminal(monkeypatch, ["en", *confirmations, "0"])
+        with pytest.raises(eula.EULAError, match="Installation cancelled"):
+            fresh_legal([])
+        safety_at = installer.installer_acknowledgment(etc_base, safety_identity)
+        licensing_at = installer.installer_licensing_acknowledgment(etc_base, licensing_identity)
+        assert safety_at and licensing_at
+        confirmations = []
+
+    choices = manual_lines("en")[1:] if mode == "supplementary" else []
+    terminal(monkeypatch, ["en", *confirmations, *choices])
+    projection = fresh_legal(args, state=state)
+
+    assert projection.decision.mode == mode
+    assert (projection.acceptance is not None) == (mode == "supplementary")
+    assert projection.safety.identity == safety_identity
+    assert projection.licensing.identity == licensing_identity
+    if state == "BOOTSTRAP_INCOMPLETE":
+        assert projection.safety.acknowledged_at == safety_at
+        assert projection.licensing.acknowledged_at == licensing_at
+    assert not directory.exists()
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "missing-group",
+        "unsafe-mode",
+        "unsafe-parent",
+        "unreadable",
+        "dangling-symlink",
+        "malformed",
+    ],
+)
+@pytest.mark.parametrize("args", [["--eula-agpl-only"], INTERACTIVE])
+def test_fresh_preflight_rejects_existing_invalid_status(
+    fresh_legal, projection_directory, etc_base, monkeypatch, problem, args
+):
+    directory = projection_directory
+    if problem == "unsafe-parent":
+        parent = directory.with_name("unsafe-parent")
+        parent.mkdir()
+        parent.chmod(0o770)
+        directory = parent / directory.name
+    elif problem == "dangling-symlink":
+        directory.symlink_to(directory.with_name("missing"), target_is_directory=True)
+    else:
+        eula_status.publish_projection(eula_status.InfrastructureProjection(None), directory)
+    if problem == "missing-group":
+        monkeypatch.setattr(eula_status, "_owner", missing_service_group)
+    elif problem == "unsafe-mode":
+        directory.chmod(0o770)
+    elif problem == "unreadable":
+        open_fd = eula_status._fd
+
+        def deny_status_open(name, *args, **kwargs):
+            if name == directory.name:
+                raise PermissionError("Synthetic denial opening the status directory")
+            return open_fd(name, *args, **kwargs)
+
+        monkeypatch.setattr(eula_status, "_fd", deny_status_open)
+    elif problem == "malformed":
+        (directory / eula_status.STATUS_FILE).write_bytes(b"invalid JSON")
+    monkeypatch.setattr(
+        installer, "read_projection", lambda: eula_status.read_projection(directory)
+    )
+    terminal(monkeypatch, ["en", "ACKNOWLEDGE", "ACKNOWLEDGE"])
+    with pytest.raises(eula.EULAError, match="Could not inspect the protected infrastructure"):
+        fresh_legal(args)
+    assert not (etc_base / "eula").exists()
+    if args == ["--eula-agpl-only"]:
+        monkeypatch.setattr(installer, "production_terminal", no_terminal)
+        with pytest.raises(eula.EULAError, match="Could not inspect the protected infrastructure"):
+            fresh_legal(args)
 
 
 @pytest.fixture

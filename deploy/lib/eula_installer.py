@@ -669,6 +669,10 @@ def preflight(
                 request.mode is LegalMode.AGPL_ONLY,
                 "Pass --eula-agpl-only for unattended installation",
             )
+            require(
+                not status_read_failed,
+                "Could not inspect the protected infrastructure legal status",
+            )
             return replace(
                 previous,
                 safety=safety,
