@@ -6,6 +6,7 @@ from typing import Any, cast
 
 from django import forms
 
+from apps.organizations.models import Vehicle
 from apps.tablets.models import Tablet
 
 
@@ -77,7 +78,14 @@ class TabletForm(forms.Form):
 
 
 class TabletVehicleAssignmentForm(forms.Form):
-    vehicle_id = forms.UUIDField()
+    vehicle_id = forms.ModelChoiceField(
+        queryset=Vehicle.objects.none(),
+        error_messages={"invalid_choice": "Select an available vehicle."},
+    )
+
+    def __init__(self, *args, vehicles, **kwargs):
+        super().__init__(*args, **kwargs)
+        cast("forms.ModelChoiceField[Vehicle]", self.fields["vehicle_id"]).queryset = vehicles
 
 
 class TabletReasonForm(forms.Form):

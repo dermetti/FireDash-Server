@@ -787,6 +787,22 @@ control labelled with the department timezone for temporary expiry.
 Use publication feedback such as **Personnel update scheduled**. Tablet
 delivery follows the asynchronous publication workflow.
 
+## Station Administrator tablet management
+
+Show the fixed station name and short code under **Devices / Tablets**. Use
+the shared tablet summary, filters and results table with counts and vehicle
+choices scoped to the station. Show a direct **Transfer** action for eligible
+rows and in the detail action card. Tablet detail shows the asset, current
+assignment and current installation status using department-local timestamps.
+Registration, lifecycle actions, installation history and API activity
+require Department Administrator authority.
+
+Use the shared tablet action modal and ordinary GET and POST fallback. Show
+the current vehicle and station above a native **New vehicle** select. Start
+with an empty choice and show only alternative operational vehicles in the
+station. Keep Cancel available when there are no eligible targets. Transfer
+feedback confirms the assignment change.
+
 ---
 
 # 16. Import pages

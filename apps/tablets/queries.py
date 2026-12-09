@@ -8,16 +8,37 @@ These helpers never mutate state; mutations live in ``apps.tablets.services`` an
 ``apps.assignments.services``.
 """
 
-from django.db.models import Count, Exists, OuterRef, Prefetch
+from datetime import datetime
 
-from apps.assignments.models import TabletVehicleAssignment
-from apps.organizations.models import Department, Vehicle
+from django.db.models import Count, Exists, OuterRef, Prefetch, QuerySet
+
+from apps.assignments.models import (
+    TabletVehicleAssignment,
+    effective_tablet_assignment_at,
+    station_tablet_assignments,
+)
+from apps.organizations.models import Department, Station, Vehicle
 from apps.tablets.models import AppInstallation, Tablet
 
 
-def tablet_status_counts(department: Department) -> dict[str, int]:
-    """Return asset-state counts for a department's tablets, keyed for the status summary."""
-    rows = Tablet.objects.filter(department=department).values("status").annotate(total=Count("id"))
+def tablet_management_queries(department: Department, station: Station | None, at: datetime):
+    tablets = Tablet.objects.filter(department=department)
+    if station is None:
+        return tablets, None
+    assignments = station_tablet_assignments(station, at)
+    conflicting_assignment = TabletVehicleAssignment.objects.filter(
+        effective_tablet_assignment_at(at), tablet=OuterRef("pk")
+    ).exclude(vehicle__station=station, vehicle__department=department)
+    tablets = tablets.filter(
+        Exists(assignments.filter(tablet=OuterRef("pk"))),
+        ~Exists(conflicting_assignment),
+    )
+    return tablets, assignments
+
+
+def tablet_status_counts(tablets: QuerySet[Tablet]) -> dict[str, int]:
+    """Return asset-state counts for the authorized tablet queryset."""
+    rows = tablets.values("status").annotate(total=Count("id"))
     counts = {row["status"]: row["total"] for row in rows}
     active = counts.get(Tablet.Status.ACTIVE, 0)
     inactive = counts.get(Tablet.Status.INACTIVE, 0)
@@ -33,18 +54,20 @@ def tablet_status_counts(department: Department) -> dict[str, int]:
     }
 
 
-def current_vehicle(tablet: Tablet) -> Vehicle | None:
-    """Return the vehicle of the tablet's current open assignment, if any."""
-    assignment = (
-        tablet.vehicle_assignments.filter(
-            valid_until__isnull=True,
-            ended_at__isnull=True,
-            vehicle__active=True,
-            vehicle__station__active=True,
-        )
-        .select_related("vehicle__station")
-        .first()
+def _open_operational_assignments():
+    return TabletVehicleAssignment.objects.filter(
+        valid_until__isnull=True,
+        ended_at__isnull=True,
+        vehicle__active=True,
+        vehicle__station__active=True,
     )
+
+
+def current_vehicle(tablet: Tablet, *, assignments=None) -> Vehicle | None:
+    """Return the tablet's current vehicle within the supplied assignment scope."""
+    if assignments is None:
+        assignments = _open_operational_assignments()
+    assignment = assignments.filter(tablet=tablet).select_related("vehicle__station").first()
     return assignment.vehicle if assignment is not None else None
 
 
@@ -89,8 +112,10 @@ def tablet_adoption_ready(tablet: Tablet) -> bool:
     ).exists()
 
 
-def tablets_with_current_state(queryset):
+def tablets_with_current_state(queryset, *, assignments=None):
     """Attach the current installation and open vehicle assignment for list rendering."""
+    if assignments is None:
+        assignments = _open_operational_assignments()
     return queryset.prefetch_related(
         Prefetch(
             "installations",
@@ -101,12 +126,7 @@ def tablets_with_current_state(queryset):
         ),
         Prefetch(
             "vehicle_assignments",
-            queryset=TabletVehicleAssignment.objects.filter(
-                valid_until__isnull=True,
-                ended_at__isnull=True,
-                vehicle__active=True,
-                vehicle__station__active=True,
-            ).select_related("vehicle__station"),
+            queryset=assignments.select_related("vehicle__station"),
             to_attr="current_assignment",
         ),
     )

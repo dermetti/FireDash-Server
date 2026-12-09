@@ -24,7 +24,9 @@
           <dt class="col-sm-4">Asset state</dt><dd class="col-sm-8">{% include "tablets/_tablet_status_badge.html" with status=tablet.status %}</dd>
           <dt class="col-sm-4">Assigned</dt>
           <dd class="col-sm-8">{% if vehicle %}{{ vehicle.display_name }} &middot; {{ vehicle.station.name }}{% else %}<span class="badge text-bg-warning">Unassigned</span>{% endif %}</dd>
+          {% if department_admin %}
           <dt class="col-sm-4">Created</dt><dd class="col-sm-8">{{ tablet.created_at|department_datetime:department }}</dd>
+          {% endif %}
         </dl>
       </div>
     </div>
@@ -32,6 +34,7 @@
     <div class="card shadow-sm mb-4">
       <div class="card-header">Tablet actions</div>
       <div class="card-body">
+        {% if department_admin %}
         <div class="d-flex gap-2 flex-wrap">
           {% if tablet.status == "ACTIVE" %}
             <a class="btn btn-outline-primary btn-sm" href="{% url 'tablet-assign' department.id tablet.id %}?next={{ detail_url|urlencode }}"
@@ -59,6 +62,13 @@
         {% if tablet.status == "RETIRED" %}
           <p class="text-body-secondary small mt-2 mb-0">This tablet has been withdrawn from service.</p>
         {% endif %}
+        {% elif can_transfer %}
+          <a class="btn btn-outline-primary btn-sm" href="{% url 'tablet-assign' department.id tablet.id %}?next={{ detail_url|urlencode }}"
+             hx-get="{% url 'tablet-assign' department.id tablet.id %}?next={{ detail_url|urlencode }}" hx-target="#tablet-action-modal-container">Transfer</a>
+          <p class="text-body-secondary small mt-2 mb-0">Transfer this tablet between vehicles in your station.</p>
+        {% else %}
+          <p class="text-body-secondary mb-0">Transfer unavailable.</p>
+        {% endif %}
       </div>
     </div>
   </div>
@@ -75,28 +85,32 @@
             <dd class="col-sm-7">{% if current_installation_stale %}<span class="badge text-bg-warning">Stale</span>{% else %}<span class="badge text-bg-success">Healthy</span>{% endif %}</dd>
             <dt class="col-sm-5">Last contact</dt>
             <dd class="col-sm-7">{% if current_installation.last_successful_check_in_at %}{{ current_installation.last_successful_check_in_at|department_datetime:department }}{% else %}Never{% endif %}</dd>
+            {% if department_admin %}
             <dt class="col-sm-5">Adopted</dt>
             <dd class="col-sm-7">{{ current_installation.adopted_at|department_datetime:department }}</dd>
             <dt class="col-sm-5">Authorization valid until</dt>
             <dd class="col-sm-7">{{ current_installation.authorization_valid_until|department_datetime:department }}</dd>
+            {% endif %}
             <dt class="col-sm-5">App version</dt>
             <dd class="col-sm-7">{{ current_installation.app_version }}</dd>
           </dl>
+          {% if department_admin %}
           <div class="d-flex gap-2 flex-wrap">
             <a class="btn btn-outline-primary btn-sm" href="{% url 'tablet-replace' department.id tablet.id %}?next={{ detail_url|urlencode }}"
                hx-get="{% url 'tablet-replace' department.id tablet.id %}?next={{ detail_url|urlencode }}" hx-target="#tablet-action-modal-container">Re-provision FireDash</a>
             <a class="btn btn-outline-danger btn-sm" href="{% url 'tablet-revoke-installation' department.id tablet.id %}?next={{ detail_url|urlencode }}"
                hx-get="{% url 'tablet-revoke-installation' department.id tablet.id %}?next={{ detail_url|urlencode }}" hx-target="#tablet-action-modal-container">Revoke installation</a>
           </div>
+          {% endif %}
           {% if current_installation_stale %}
           <p class="text-body-secondary small mt-2 mb-0">This installation will recover automatically after it reconnects and successfully revalidates with FireDash.</p>
           {% endif %}
         {% else %}
-          <p class="text-body-secondary mb-3">No installation.{% if tablet.status == "INACTIVE" %} Setup pending.{% endif %}</p>
-          {% if adoption_ready and tablet.status != "RETIRED" and tablet.status != "LOST" %}
+          <p class="text-body-secondary {% if department_admin %}mb-3{% else %}mb-0{% endif %}">No installation.{% if department_admin and tablet.status == "INACTIVE" %} Setup pending.{% endif %}</p>
+          {% if department_admin and adoption_ready and tablet.status != "RETIRED" and tablet.status != "LOST" %}
             <a class="btn btn-primary btn-sm" href="{% url 'tablet-adopt' department.id tablet.id %}?next={{ detail_url|urlencode }}"
                hx-get="{% url 'tablet-adopt' department.id tablet.id %}?next={{ detail_url|urlencode }}" hx-target="#tablet-action-modal-container">Start adoption</a>
-          {% elif tablet.status == "INACTIVE" %}
+          {% elif department_admin and tablet.status == "INACTIVE" %}
             <p class="text-body-secondary small mb-0">Assign this tablet to an operational vehicle, then start adoption to provision FireDash.</p>
           {% endif %}
         {% endif %}
@@ -105,7 +119,7 @@
   </div>
 </div>
 
-{% if installations %}
+{% if department_admin and installations %}
 <div class="card shadow-sm mb-4">
   <div class="card-header">Installation history</div>
   <div class="card-body">
@@ -125,7 +139,9 @@
 </div>
 {% endif %}
 
-{% include "tablets/_tablet_api_activity.html" %}
+{% if department_admin %}
+  {% include "tablets/_tablet_api_activity.html" %}
+{% endif %}
 
 {% include "tablets/_action_modal.html" %}
 {% endblock %}

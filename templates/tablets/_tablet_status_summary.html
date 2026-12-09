@@ -9,7 +9,7 @@
         <button type="button" class="btn btn-link btn-sm p-0 align-baseline text-decoration-none"
                 aria-label="About tablet assets"
                 data-bs-toggle="popover" data-bs-trigger="focus" title="Tablet assets"
-                data-bs-content="Counts of registered physical tablets by their current asset state.">?</button>
+                data-bs-content="{% if department_admin %}Counts of registered physical tablets by their current asset state.{% else %}Counts by asset state for tablets assigned to your station.{% endif %}">?</button>
       </h2>
       <div class="d-flex gap-4 flex-wrap">
         <div>
@@ -30,7 +30,7 @@
         </div>
       </div>
       <div class="text-body-secondary small mt-3">
-        {{ counts.retired }} retired &middot;
+        {% if department_admin %}{{ counts.retired }} retired &middot;{% endif %}
         Last updated {{ last_updated|department_datetime:department }} &middot; Updates automatically
       </div>
     </div>

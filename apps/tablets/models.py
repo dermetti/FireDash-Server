@@ -22,6 +22,10 @@ class Tablet(models.Model):
     # Physical asset states that participate in the normal operational lifecycle.
     OPERATIONAL_STATES = (Status.INACTIVE, Status.ACTIVE, Status.LOST)
 
+    @property
+    def eligible_for_vehicle_assignment(self) -> bool:
+        return self.active and self.status in (self.Status.ACTIVE, self.Status.INACTIVE)
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     department = models.ForeignKey(
         Department, on_delete=models.PROTECT, related_name="tablet_identities"

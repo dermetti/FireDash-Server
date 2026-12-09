@@ -6,6 +6,7 @@ import base64
 import json
 from io import BytesIO
 from urllib.parse import urlencode, urlsplit
+from uuid import UUID
 
 import qrcode
 from django.conf import settings
@@ -24,8 +25,13 @@ from django.views.decorators.http import require_http_methods
 from apps.accounts.reauth import require_recent_reauthentication
 from apps.assignments.models import TabletVehicleAssignment
 from apps.assignments.services import AssignmentError, assign_tablet_vehicle
-from apps.authorization.scopes import active_department_ids, visible_departments
-from apps.organizations.models import Department, Vehicle
+from apps.authorization.scopes import (
+    StationAdminContextError,
+    active_department_ids,
+    station_admin_station,
+    visible_departments,
+)
+from apps.organizations.models import Department, Station
 from apps.tablets.forms import TabletForm, TabletReasonForm, TabletVehicleAssignmentForm
 from apps.tablets.models import (
     AdoptionInvitation,
@@ -36,6 +42,7 @@ from apps.tablets.models import (
 from apps.tablets.queries import (
     current_vehicle,
     tablet_adoption_ready,
+    tablet_management_queries,
     tablet_status_counts,
     tablets_with_current_state,
 )
@@ -113,16 +120,31 @@ def _tablet_or_404(request: HttpRequest, department_id, tablet_id) -> Tablet:
     return get_object_or_404(Tablet, pk=tablet_id, department=department)
 
 
-def _eligible_vehicles(tablet: Tablet):
-    return (
-        Vehicle.objects.filter(department=tablet.department, active=True, station__active=True)
-        .select_related("station")
-        .order_by("display_name")
-    )
+def _tablet_management_scope(
+    request: HttpRequest, department_id
+) -> tuple[Department, Station | None]:
+    department = get_object_or_404(visible_departments(request.user), pk=department_id)
+    if department.id in active_department_ids(request.user):
+        return department, None
+    try:
+        station = station_admin_station(request.user)
+    except StationAdminContextError as error:
+        raise PermissionDenied(str(error)) from error
+    if station is None or station.department_id != department.id:
+        raise PermissionDenied(
+            "Tablet management requires department or station administrator scope."
+        )
+    return department, station
 
 
-def _tablet_queryset(department: Department, request: HttpRequest):
-    queryset = Tablet.objects.filter(department=department)
+def _eligible_vehicles(department: Department, station: Station | None):
+    vehicles = department.vehicles.filter(active=True, station__active=True)
+    if station is not None:
+        vehicles = vehicles.filter(station=station)
+    return vehicles.select_related("station").order_by("display_name")
+
+
+def _filter_tablets(queryset, request: HttpRequest, *, station_assignments):
     query = request.GET.get("search", "").strip()
     status = request.GET.get("status", "").strip()
     installation = request.GET.get("installation", "").strip()
@@ -140,18 +162,23 @@ def _tablet_queryset(department: Department, request: HttpRequest):
         # assets. LOST and RETIRED tablets remain available through the explicit
         # physical Asset State filter.
         queryset = queryset.filter(status__in=(Tablet.Status.ACTIVE, Tablet.Status.INACTIVE))
-    if station_id:
-        queryset = queryset.filter(
-            vehicle_assignments__valid_until__isnull=True,
-            vehicle_assignments__ended_at__isnull=True,
-            vehicle_assignments__vehicle__station_id=station_id,
-        )
-    if vehicle_id:
-        queryset = queryset.filter(
-            vehicle_assignments__valid_until__isnull=True,
-            vehicle_assignments__ended_at__isnull=True,
-            vehicle_assignments__vehicle_id=vehicle_id,
-        )
+    open_assignments = TabletVehicleAssignment.objects.filter(
+        tablet=OuterRef("pk"), valid_until__isnull=True, ended_at__isnull=True
+    )
+    try:
+        if station_assignments is None and station_id:
+            queryset = queryset.filter(
+                Exists(open_assignments.filter(vehicle__station_id=UUID(station_id)))
+            )
+        if vehicle_id:
+            assignments = (
+                open_assignments
+                if station_assignments is None
+                else station_assignments.filter(tablet=OuterRef("pk"))
+            )
+            queryset = queryset.filter(Exists(assignments.filter(vehicle_id=UUID(vehicle_id))))
+    except ValueError:
+        queryset = queryset.none()
     current_installation = AppInstallation.objects.filter(
         tablet=OuterRef("pk"),
         status__in=(AppInstallation.Status.ACTIVE, AppInstallation.Status.STALE),
@@ -170,7 +197,7 @@ def _tablet_queryset(department: Department, request: HttpRequest):
         installation_status=Subquery(current_installation.values("status")[:1]),
         has_open_vehicle=open_vehicle,
     )
-    if assignment_state == "unassigned":
+    if station_assignments is None and assignment_state == "unassigned":
         queryset = queryset.filter(has_open_vehicle=False)
     if installation == "current":
         queryset = queryset.filter(installation_status=AppInstallation.Status.ACTIVE)
@@ -206,24 +233,37 @@ def _page_query(request: HttpRequest) -> str:
     return params.urlencode()
 
 
-def _list_context(department: Department, request: HttpRequest) -> dict[str, object]:
-    queryset = tablets_with_current_state(_tablet_queryset(department, request))
+def _list_context(department, station, tablets, assignments, request) -> dict[str, object]:
+    queryset = tablets_with_current_state(
+        _filter_tablets(tablets, request, station_assignments=assignments),
+        assignments=assignments,
+    )
     matched_count = queryset.count()
     paginator = Paginator(queryset, _TABLET_PAGE_SIZE)
     page = paginator.get_page(request.GET.get("page"))
-    station_options = [
-        (str(station.id), station.name)
-        for station in department.stations.filter(retired_at__isnull=True).order_by("name", "id")
-    ]
-    vehicle_options = [
-        (str(v.id), v.display_name) for v in department.vehicles.order_by("display_name")
-    ]
+    station_options = (
+        []
+        if station is not None
+        else [
+            (str(station.id), station.name)
+            for station in department.stations.filter(retired_at__isnull=True).order_by(
+                "name", "id"
+            )
+        ]
+    )
+    vehicles = (
+        department.vehicles.order_by("display_name")
+        if station is None
+        else _eligible_vehicles(department, station)
+    )
     return {
         "department": department,
+        "department_admin": station is None,
+        "station_context": station,
         "tablets": page.object_list,
         "page": page,
         "page_query": _page_query(request),
-        "total_count": Tablet.objects.filter(department=department).count(),
+        "total_count": tablets.count(),
         "matched_count": matched_count,
         "statuses": Tablet.Status.choices,
         "installation_options": [
@@ -233,7 +273,7 @@ def _list_context(department: Department, request: HttpRequest) -> dict[str, obj
         ],
         "assignment_options": [("unassigned", "Unassigned")],
         "station_options": station_options,
-        "vehicle_options": vehicle_options,
+        "vehicle_options": [(str(v.id), v.display_name) for v in vehicles],
         "filters": {
             "search": request.GET.get("search", ""),
             "status": request.GET.get("status", ""),
@@ -252,29 +292,34 @@ def _list_context(department: Department, request: HttpRequest) -> dict[str, obj
 @require_http_methods(["GET"])
 @login_required
 def tablet_list(request: HttpRequest, department_id) -> HttpResponse:
-    department = _department_or_403(request, department_id)
+    department, station = _tablet_management_scope(request, department_id)
+    now = timezone.now()
+    tablets, assignments = tablet_management_queries(department, station, now)
+    context = _list_context(department, station, tablets, assignments, request)
     # The canonical URL serves both full pages and, for HTMX filter/sort requests,
     # only the results partial. This keeps `hx-push-url` on the canonical URL so a
     # direct reload renders a complete page rather than a bare partial.
     if _is_hx(request):
-        return render(request, "tablets/_tablet_results.html", _list_context(department, request))
-    context = _list_context(department, request)
-    context["counts"] = tablet_status_counts(department)
-    context["last_updated"] = timezone.now()
+        return render(request, "tablets/_tablet_results.html", context)
+    context["counts"] = tablet_status_counts(tablets)
+    context["last_updated"] = now
     return render(request, "tablets/list.html", context)
 
 
 @require_http_methods(["GET"])
 @login_required
 def tablet_status_summary(request: HttpRequest, department_id) -> HttpResponse:
-    department = _department_or_403(request, department_id)
+    department, station = _tablet_management_scope(request, department_id)
+    now = timezone.now()
+    tablets, _ = tablet_management_queries(department, station, now)
     return render(
         request,
         "tablets/_tablet_status_summary.html",
         {
             "department": department,
-            "counts": tablet_status_counts(department),
-            "last_updated": timezone.now(),
+            "department_admin": station is None,
+            "counts": tablet_status_counts(tablets),
+            "last_updated": now,
         },
     )
 
@@ -308,44 +353,39 @@ def tablet_create(request: HttpRequest, department_id) -> HttpResponse:
 @require_http_methods(["GET"])
 @login_required
 def tablet_detail(request: HttpRequest, department_id, tablet_id) -> HttpResponse:
-    tablet = _tablet_or_404(request, department_id, tablet_id)
-    department = tablet.department
-    vehicle = current_vehicle(tablet)
+    department, station = _tablet_management_scope(request, department_id)
+    tablets, assignments = tablet_management_queries(department, station, timezone.now())
+    tablet = get_object_or_404(tablets, pk=tablet_id)
+    vehicle = current_vehicle(tablet, assignments=assignments)
     installations = tablet.installations.order_by("-adopted_at")
     current_installation = installations.filter(
         status__in=(AppInstallation.Status.ACTIVE, AppInstallation.Status.STALE)
     ).first()
-    activity = (
-        TabletApiActivity.objects.filter(app_installation__tablet=tablet)
-        .select_related("app_installation")
-        .order_by("-occurred_at")[:_RECENT_API_ACTIVITY_LIMIT]
-    )
     context = {
         "department": department,
+        "department_admin": station is None,
+        "station_context": station,
+        "can_transfer": vehicle is not None and tablet.eligible_for_vehicle_assignment,
         "tablet": tablet,
         "vehicle": vehicle,
-        "installations": installations,
         "current_installation": current_installation,
         "current_installation_stale": (
             current_installation is not None
             and current_installation.status == AppInstallation.Status.STALE
         ),
-        "adoption_ready": tablet_adoption_ready(tablet),
-        "activity": activity,
-        "activity_url": reverse("tablet-api-activity", args=(department_id, tablet.id)),
         "detail_url": reverse("tablet-detail", args=(department_id, tablet.id)),
-        "assign_url": reverse("tablet-assign", args=(department_id, tablet.id)),
-        "adopt_url": reverse("tablet-adopt", args=(department_id, tablet.id)),
-        "replace_url": reverse("tablet-replace", args=(department_id, tablet.id)),
-        "activate_url": reverse("tablet-activate", args=(department_id, tablet.id)),
-        "deactivate_url": reverse("tablet-deactivate", args=(department_id, tablet.id)),
-        "mark_lost_url": reverse("tablet-mark-lost", args=(department_id, tablet.id)),
-        "recover_url": reverse("tablet-recover", args=(department_id, tablet.id)),
-        "retire_url": reverse("tablet-retire", args=(department_id, tablet.id)),
-        "revoke_installation_url": reverse(
-            "tablet-revoke-installation", args=(department_id, tablet.id)
-        ),
     }
+    if station is None:
+        context.update(
+            installations=installations,
+            adoption_ready=tablet_adoption_ready(tablet),
+            activity=(
+                TabletApiActivity.objects.filter(app_installation__tablet=tablet)
+                .select_related("app_installation")
+                .order_by("-occurred_at")[:_RECENT_API_ACTIVITY_LIMIT]
+            ),
+            activity_url=reverse("tablet-api-activity", args=(department_id, tablet.id)),
+        )
     return render(request, "tablets/detail.html", context)
 
 
@@ -373,14 +413,22 @@ def tablet_api_activity(request: HttpRequest, department_id, tablet_id) -> HttpR
 @require_http_methods(["GET", "POST"])
 @login_required
 def tablet_assign(request: HttpRequest, department_id, tablet_id) -> HttpResponse:
-    tablet = _tablet_or_404(request, department_id, tablet_id)
-    vehicles = _eligible_vehicles(tablet)
-    vehicle = current_vehicle(tablet)
+    department, station = _tablet_management_scope(request, department_id)
+    tablets, assignments = tablet_management_queries(department, station, timezone.now())
+    tablet = get_object_or_404(tablets, pk=tablet_id)
+    vehicle = current_vehicle(tablet, assignments=assignments)
+    vehicles = _eligible_vehicles(department, station)
+    if station is not None:
+        if vehicle is None or not tablet.eligible_for_vehicle_assignment:
+            raise PermissionDenied("This tablet is unavailable for transfer.")
+        vehicles = vehicles.exclude(pk=vehicle.pk)
     next_url = _validated_next(request)
     return_url = next_url or reverse("tablet-detail", args=(department_id, tablet.id))
-    form = TabletVehicleAssignmentForm(request.POST or None)
+    form = TabletVehicleAssignmentForm(
+        request.POST if request.method == "POST" else None, vehicles=vehicles
+    )
     if request.method == "POST" and form.is_valid():
-        selected = get_object_or_404(Vehicle, pk=form.cleaned_data["vehicle_id"])
+        selected = form.cleaned_data["vehicle_id"]
         try:
             assign_tablet_vehicle(tablet=tablet, vehicle=selected, actor=request.user)
         except AssignmentError as error:
@@ -396,26 +444,14 @@ def tablet_assign(request: HttpRequest, department_id, tablet_id) -> HttpRespons
                 response["HX-Redirect"] = return_url
                 return response
             return redirect(return_url)
-    if _is_hx(request):
-        return render(
-            request,
-            "tablets/_assign_modal.html",
-            {
-                "form": form,
-                "tablet": tablet,
-                "department": tablet.department,
-                "vehicles": vehicles,
-                "vehicle": vehicle,
-                "next": return_url,
-            },
-        )
     return render(
         request,
-        "tablets/assign.html",
+        "tablets/_assign_modal.html" if _is_hx(request) else "tablets/assign.html",
         {
             "form": form,
             "tablet": tablet,
-            "department": tablet.department,
+            "department": department,
+            "station_context": station,
             "vehicles": vehicles,
             "vehicle": vehicle,
             "next": return_url,
@@ -589,15 +625,20 @@ def _invitation_state(invitation) -> str:
     return "waiting"
 
 
-def _adoption_status_response(request, department_id, tablet_id, invitation, mode) -> HttpResponse:
+@require_http_methods(["GET"])
+@login_required
+def tablet_adoption_status(
+    request: HttpRequest, department_id, tablet_id, invitation_id
+) -> HttpResponse:
     tablet = _tablet_or_404(request, department_id, tablet_id)
+    invitation = get_object_or_404(AdoptionInvitation, pk=invitation_id, tablet=tablet)
     state = _invitation_state(invitation)
     return render(
         request,
         "tablets/_adoption_status.html",
         {
             "state": state,
-            "mode": mode,
+            "mode": "adoption",
             "tablet": tablet,
             "department": tablet.department,
             "invitation": invitation,
@@ -606,15 +647,6 @@ def _adoption_status_response(request, department_id, tablet_id, invitation, mod
             ),
         },
     )
-
-
-@require_http_methods(["GET"])
-@login_required
-def tablet_adoption_status(
-    request: HttpRequest, department_id, tablet_id, invitation_id
-) -> HttpResponse:
-    invitation = get_object_or_404(AdoptionInvitation, pk=invitation_id, tablet_id=tablet_id)
-    return _adoption_status_response(request, department_id, tablet_id, invitation, mode="adoption")
 
 
 def _asset_action(

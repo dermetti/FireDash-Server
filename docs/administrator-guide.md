@@ -408,9 +408,22 @@ server-derived data scope, but it does **not** create a new installation:
     new assignment
     new server-derived data scope
 
-Use **Assign** when there is currently no assignment. Department administrators
-can transfer a tablet anywhere within the department; station administrators can
-only transfer between vehicles in their own station.
+Department Administrators use **Assign** for unassigned tablets and **Transfer**
+to move tablets between vehicles anywhere in the department. They also manage
+registration, adoption, asset state, and installation lifecycle.
+
+Station Administrators open **Devices / Tablets** from the sidebar. The list,
+filters and summary cover tablets currently assigned to operational vehicles in
+their active station. Open a tablet to see its current vehicle, installation
+status and health, last contact and app version. Installation history and
+detailed API activity require Department Administrator authority.
+
+To move an Active or Inactive tablet, choose **Transfer** on the row or detail
+page, check the current vehicle and station, and select another active vehicle
+in the same station. **Cancel** leaves the assignment unchanged. A successful
+transfer keeps the tablet's asset number, current installation and assignment
+history. FireDash derives access from the new assignment and revokes existing
+dataset key grants.
 
 ## Re-provision FireDash
 

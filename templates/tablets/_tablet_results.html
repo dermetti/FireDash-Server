@@ -34,6 +34,7 @@
           {% if tablet.last_seen %}<span title="{{ tablet.last_seen|department_datetime:department }}">{{ tablet.last_seen|timesince }} ago</span>{% else %}&mdash;{% endif %}
         </td>
         <td class="text-end">
+          {% if department_admin %}
           <div class="dropdown">
             <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button"
                     data-bs-toggle="dropdown" aria-expanded="false">Actions</button>
@@ -71,6 +72,14 @@
               {% endif %}
             </ul>
           </div>
+          {% elif tablet.current_assignment and tablet.eligible_for_vehicle_assignment %}
+          <a class="btn btn-outline-primary btn-sm"
+             href="{% url 'tablet-assign' department.id tablet.id %}?next={{ list_url|urlencode }}"
+             hx-get="{% url 'tablet-assign' department.id tablet.id %}?next={{ list_url|urlencode }}"
+             hx-target="#tablet-action-modal-container">Transfer</a>
+          {% else %}
+          <span class="text-body-secondary small">Transfer unavailable</span>
+          {% endif %}
         </td>
       </tr>
       {% endfor %}
@@ -86,6 +95,8 @@
     {% if total_count %}
       <p class="mb-2">No tablets match these filters.</p>
       <a href="{% url 'tablet-list' department.id %}" class="btn btn-outline-secondary btn-sm">Reset filters</a>
+    {% elif station_context %}
+      <p class="mb-0">No tablets are assigned to your station.</p>
     {% else %}
       <p class="mb-2">No tablets registered.</p>
       <a href="{% url 'tablet-create' department.id %}" class="btn btn-primary btn-sm"

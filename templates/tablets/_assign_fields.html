@@ -1,12 +1,36 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% for error in form.non_field_errors %}<div class="alert alert-danger py-2">{{ error }}</div>{% endfor %}
+{% if station_context %}
+<dl class="mb-3">
+  <dt>Current vehicle</dt>
+  <dd>{{ vehicle.display_name }}</dd>
+  <dt>Station</dt>
+  <dd>{{ station_context.name }} ({{ station_context.short_code }})</dd>
+</dl>
+{% endif %}
+{% if station_context and not vehicles %}
+<p class="text-body-secondary mb-3">No other active vehicles are available in your station.</p>
+{% for error in form.vehicle_id.errors %}<div class="text-danger mb-3">{{ error }}</div>{% endfor %}
+{% else %}
 <div class="mb-3">
-  <label class="form-label" for="id_vehicle_id">Vehicle</label>
-  <select name="vehicle_id" id="id_vehicle_id" class="form-select" required>
+  <label class="form-label" for="id_vehicle_id">{% if station_context %}New vehicle{% else %}Vehicle{% endif %}</label>
+  <select name="vehicle_id" id="id_vehicle_id" class="form-select{% if form.vehicle_id.errors %} is-invalid{% endif %}" required
+          aria-describedby="tablet-vehicle-help{% if form.vehicle_id.errors %} tablet-vehicle-errors{% endif %}">
     <option value="">Select vehicle&hellip;</option>
     {% for v in vehicles %}
-    <option value="{{ v.id }}" {% if form.vehicle_id.value|stringformat:"s" == v.id|stringformat:"s" %}selected{% endif %}>{{ v.display_name }} &mdash; {{ v.station.name }}</option>
+    <option value="{{ v.id }}" {% if form.vehicle_id.value|stringformat:"s" == v.id|stringformat:"s" %}selected{% endif %}>{{ v.display_name }}{% if not station_context %} &mdash; {{ v.station.name }}{% endif %}</option>
     {% endfor %}
   </select>
-  <div class="form-text">The vehicle and its station determine where this tablet reports.</div>
-  {% for error in form.vehicle_id.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+  <div class="form-text" id="tablet-vehicle-help">
+    {% if station_context %}
+      The tablet will remain in your station. Its vehicle assignment will change without creating a new installation.
+    {% else %}
+      The vehicle and its station determine where this tablet reports.
+    {% endif %}
+  </div>
+  {% if form.vehicle_id.errors %}
+  <div class="invalid-feedback" id="tablet-vehicle-errors">
+    {% for error in form.vehicle_id.errors %}{{ error }}{% endfor %}
+  </div>
+  {% endif %}
 </div>
+{% endif %}

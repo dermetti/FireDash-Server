@@ -6,6 +6,7 @@
 
 import pytest
 from django.test import RequestFactory
+from django.urls import reverse
 
 from apps.accounts.models import User
 from apps.authorization.models import DepartmentMembership, StationAdminAssignment, SystemRole
@@ -57,6 +58,24 @@ def test_station_admin_nav_resolves_single_station(nav_roles):
     assert context["nav_role"] == "station"
     assert context["nav_station"] == s1
     assert context["nav_station_ambiguous"] is False
+
+
+@pytest.mark.django_db
+def test_station_admin_can_follow_tablets_navigation(client, nav_roles):
+    system_admin, _, station_admin, department, station, _ = nav_roles
+    client.force_login(station_admin)
+    overview = client.get(reverse("dashboard"))
+    station_section = next(
+        section for section in overview.context["nav_sections"] if section["label"] == "Station"
+    )
+    link = next(item for item in station_section["children"] if item["label"] == "Tablets")
+    assert link["url"] == reverse("tablet-list", args=(department.id,))
+    tablets = client.get(link["url"])
+    assert tablets.status_code == 200
+    assert tablets.context["station_context"] == station
+
+    client.force_login(system_admin)
+    assert client.get(link["url"]).status_code == 403
 
 
 @pytest.mark.django_db

@@ -2,7 +2,7 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
-"""Department-admin tablet management UI and adoption workflow tests (PostgreSQL-backed)."""
+"""Tablet management and adoption workflow tests (PostgreSQL-backed)."""
 
 import uuid
 from datetime import timedelta
@@ -10,14 +10,17 @@ from types import SimpleNamespace
 
 import pytest
 from django.db import connection
+from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.assignments.models import TabletVehicleAssignment
+from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership, StationAdminAssignment
 from apps.organizations.models import Department, Station, Vehicle
+from apps.publications.models import DatasetKeyGrant, DatasetPublication, DatasetScopeState
 from apps.tablets.models import AdoptionInvitation, AppInstallation, Tablet
 from apps.tablets.queries import tablet_adoption_ready, tablet_status_counts
 from apps.tablets.services import create_adoption_invitation
@@ -92,7 +95,7 @@ def test_tablet_status_counts_are_department_scoped(tablet_ui_scope):
     _pending_tablet(scope.department, status=Tablet.Status.RETIRED, display_name="Four")
     _pending_tablet(scope.other_department, status=Tablet.Status.ACTIVE)
 
-    counts = tablet_status_counts(scope.department)
+    counts = tablet_status_counts(Tablet.objects.filter(department=scope.department))
     assert counts == {
         "total": 4,
         "operational": 3,
@@ -132,16 +135,17 @@ def test_department_admin_can_view_tablet_pages(client, tablet_ui_scope):
 
 
 @pytest.mark.django_db
-def test_station_admin_is_denied_tablet_pages(client, tablet_ui_scope):
+def test_station_admin_cannot_access_unassigned_tablet(client, tablet_ui_scope):
     scope = tablet_ui_scope
     tablet = _pending_tablet(scope.department)
     client.force_login(scope.station_admin)
 
-    assert client.get(reverse("tablet-list", args=(scope.department.id,))).status_code == 403
-    assert (
-        client.get(reverse("tablet-detail", args=(scope.department.id, tablet.id))).status_code
-        == 403
-    )
+    args = (scope.department.id, tablet.id)
+    assert client.get(reverse("tablet-detail", args=args)).status_code == 404
+    assign_url = reverse("tablet-assign", args=args)
+    assert client.get(assign_url).status_code == 404
+    assert client.post(assign_url, {"vehicle_id": scope.vehicle.id}).status_code == 404
+    assert not tablet.vehicle_assignments.exists()
 
 
 @pytest.mark.django_db
@@ -215,8 +219,6 @@ def test_assign_vehicle_same_department(client, tablet_ui_scope):
     )
     assert response.status_code == 302
     assignment = tablet.vehicle_assignments.get(vehicle=scope.vehicle, ended_at__isnull=True)
-    from apps.audit.models import AuditEvent
-
     assert AuditEvent.objects.filter(
         action="tablet.vehicle_assigned",
         target_type="tablet_vehicle_assignment",
@@ -254,13 +256,92 @@ def test_tablet_list_filters(client, tablet_ui_scope):
 
 
 @pytest.mark.django_db
-def test_tablet_list_partial_requires_department_admin(client, tablet_ui_scope):
+@pytest.mark.parametrize("htmx", [False, True])
+def test_station_tablet_list_applies_scope_before_filters(client, tablet_ui_scope, htmx):
     scope = tablet_ui_scope
-    client.force_login(scope.station_admin)
-    response = client.get(
-        reverse("tablet-list", args=(scope.department.id,)), HTTP_HX_REQUEST="true"
+    own = _pending_tablet(scope.department, display_name="Station tablet")
+    lost = _pending_tablet(scope.department, display_name="Lost tablet", status=Tablet.Status.LOST)
+    other = _pending_tablet(scope.department, display_name="Other station tablet")
+    future = _pending_tablet(scope.department, display_name="Future tablet")
+    nonoperational = _pending_tablet(scope.department, display_name="Nonoperational tablet")
+    _pending_tablet(scope.department, display_name="Unassigned tablet")
+    foreign = _pending_tablet(scope.other_department)
+    other_station_vehicle = Vehicle.objects.create(
+        department=scope.department, station=scope.other_station, display_name="Other engine"
     )
-    assert response.status_code == 403
+    inactive_vehicle = Vehicle.objects.create(
+        department=scope.department, station=scope.station, display_name="Inactive", active=False
+    )
+    own_assignment = _assign(own, scope.vehicle, scope.admin)
+    own_assignment.valid_until = timezone.now() + timedelta(days=1)
+    own_assignment.save(update_fields=("valid_until",))
+    _assign(lost, scope.vehicle, scope.admin)
+    _assign(other, other_station_vehicle, scope.admin)
+    _assign(foreign, scope.other_vehicle, scope.admin)
+    _assign(nonoperational, inactive_vehicle, scope.admin)
+    future_assignment = _assign(future, scope.vehicle, scope.admin)
+    future_assignment.valid_from = timezone.now() + timedelta(days=1)
+    future_assignment.save(update_fields=("valid_from",))
+    client.force_login(scope.station_admin)
+    url = reverse("tablet-list", args=(scope.department.id,))
+    headers = {"HX-Request": "true"} if htmx else {}
+    response = client.get(url, headers=headers)
+    assert response.status_code == 200
+    assert list(response.context["tablets"]) == [own]
+    assert response.context["total_count"] == 2
+    assert response.context["vehicle_options"] == [
+        (str(scope.vehicle.id), scope.vehicle.display_name)
+    ]
+    assert response.context["station_context"] == scope.station
+    summary = client.get(
+        reverse("tablet-status-summary", args=(scope.department.id,)), headers=headers
+    )
+    assert summary.context["counts"] == {
+        "total": 2,
+        "operational": 2,
+        "active": 0,
+        "inactive": 1,
+        "lost": 1,
+        "retired": 0,
+    }
+    if not htmx:
+        assert response.context["counts"] == summary.context["counts"]
+    response = client.get(
+        url,
+        {
+            "station": scope.other_station.id,
+            "assignment": "unassigned",
+            "vehicle": scope.vehicle.id,
+        },
+        headers=headers,
+    )
+    assert list(response.context["tablets"]) == [own]
+    for filters in (
+        {"search": other.display_name},
+        {"vehicle": other_station_vehicle.id},
+        {"vehicle": scope.other_vehicle.id},
+        {"vehicle": "bad-id"},
+    ):
+        response = client.get(url, filters, headers=headers)
+        assert response.status_code == 200
+        assert not response.context["tablets"]
+
+    for inaccessible in (other, foreign, future, nonoperational):
+        args = (inaccessible.department_id, inaccessible.id)
+        assert client.get(reverse("tablet-detail", args=args), headers=headers).status_code == 404
+        assert client.get(reverse("tablet-assign", args=args), headers=headers).status_code == 404
+        assert (
+            client.post(
+                reverse("tablet-assign", args=args),
+                {"vehicle_id": scope.vehicle.id},
+                headers=headers,
+            ).status_code
+            == 404
+        )
+    assert (
+        client.get(reverse("tablet-detail", args=(scope.department.id, foreign.id))).status_code
+        == 404
+    )
 
 
 # --- detail / secret exposure ----------------------------------------------
@@ -282,6 +363,218 @@ def _adopted_installation(tablet, credential_hash="f" * 64, fingerprint="b" * 64
         adopted_at=now,
         authorization_valid_until=now + timedelta(days=7),
     )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("htmx", [False, True])
+def test_station_transfer_form_and_submission(tablet_ui_scope, htmx):
+    scope = tablet_ui_scope
+    status = Tablet.Status.ACTIVE if htmx else Tablet.Status.INACTIVE
+    tablet = _pending_tablet(scope.department, status=status, asset_number="FD-0001")
+    previous = _assign(tablet, scope.vehicle, scope.admin)
+    installation = _adopted_installation(tablet)
+    installation_before = AppInstallation.objects.values().get(pk=installation.pk)
+    state = DatasetScopeState.objects.create(
+        department=scope.department, dataset_type_code="department_hydrants"
+    )
+    publication = DatasetPublication.objects.create(
+        department=scope.department,
+        dataset_type_code=state.dataset_type_code,
+        scope_state=state,
+        version_number=1,
+        schema_version=1,
+        source_revision=1,
+    )
+    grant = DatasetKeyGrant.objects.create(publication=publication, app_installation=installation)
+    target = Vehicle.objects.create(
+        department=scope.department, station=scope.station, display_name="Target engine"
+    )
+    inactive = Vehicle.objects.create(
+        department=scope.department, station=scope.station, display_name="Inactive", active=False
+    )
+    outside = Vehicle.objects.create(
+        department=scope.department, station=scope.other_station, display_name="Other engine"
+    )
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(scope.station_admin)
+    args = (scope.department.id, tablet.id)
+    detail = client.get(reverse("tablet-detail", args=args))
+    assert detail.status_code == 200
+    assert detail.context["vehicle"] == scope.vehicle
+    assert detail.context["current_installation"] == installation
+    assert detail.context["can_transfer"] is True
+    assert "installations" not in detail.context
+    assert "activity" not in detail.context
+    assert installation_before["credential_hash"].encode() not in detail.content
+    url = reverse("tablet-assign", args=args)
+    next_url = reverse("tablet-list", args=(scope.department.id,)) + "?search=FD-0001"
+    headers = {"HX-Request": "true"} if htmx else {}
+    audit_count = AuditEvent.objects.count()
+    dialog = client.get(url, {"next": next_url}, headers=headers)
+    assert dialog.status_code == 200
+    assert list(dialog.context["vehicles"]) == [target]
+    assert dialog.context["vehicle"] == scope.vehicle
+    assert dialog.context["next"] == next_url
+    assert not dialog.context["form"].is_bound
+    assert client.post(url, {"vehicle_id": target.id}, headers=headers).status_code == 403
+    csrf_token = client.cookies["csrftoken"].value
+    for disallowed in (
+        scope.vehicle.id,
+        inactive.id,
+        outside.id,
+        scope.other_vehicle.id,
+        "bad-id",
+        "",
+    ):
+        rejected = client.post(
+            url,
+            {"vehicle_id": disallowed, "next": next_url, "csrfmiddlewaretoken": csrf_token},
+            headers=headers,
+        )
+        assert rejected.status_code == 200
+        assert "vehicle_id" in rejected.context["form"].errors
+        assert rejected.context["next"] == next_url
+        assert list(rejected.context["vehicles"]) == [target]
+
+    previous.refresh_from_db()
+    grant.refresh_from_db()
+    assert previous.ended_at is None and previous.valid_until is None
+    assert tablet.vehicle_assignments.count() == 1
+    assert AppInstallation.objects.values().get(pk=installation.pk) == installation_before
+    assert grant.status == DatasetKeyGrant.Status.PENDING and grant.revoked_at is None
+    assert AuditEvent.objects.count() == audit_count
+
+    response = client.post(
+        url,
+        {"vehicle_id": target.id, "next": next_url, "csrfmiddlewaretoken": csrf_token},
+        headers=headers,
+    )
+    if htmx:
+        assert response.status_code == 204
+        assert response["HX-Redirect"] == next_url
+    else:
+        assert response.status_code == 302
+        assert response["Location"] == next_url
+    tablet.refresh_from_db()
+    assert (tablet.status, tablet.asset_number) == (status, "FD-0001")
+    assert list(AppInstallation.objects.filter(tablet=tablet).values()) == [installation_before]
+    current = tablet.vehicle_assignments.get(ended_at__isnull=True)
+    assert (current.vehicle_id, current.created_by_id) == (target.id, scope.station_admin.id)
+    previous.refresh_from_db()
+    assert previous.ended_by_id == scope.station_admin.id
+    assert previous.valid_until == current.valid_from
+    assert previous.end_reason == TabletVehicleAssignment.EndReason.REASSIGNED
+    grant.refresh_from_db()
+    assert grant.status == DatasetKeyGrant.Status.REVOKED and grant.revoked_at is not None
+    assert AuditEvent.objects.filter(
+        action="tablet.vehicle_assigned",
+        target_uuid=current.pk,
+        actor_user=scope.station_admin,
+        station=scope.station,
+        department=scope.department,
+    ).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("status", [Tablet.Status.LOST, Tablet.Status.RETIRED])
+def test_station_cannot_open_or_post_transfer_for_ineligible_asset(client, tablet_ui_scope, status):
+    scope = tablet_ui_scope
+    tablet = _pending_tablet(scope.department, status=status, active=False)
+    previous = _assign(tablet, scope.vehicle, scope.admin)
+    client.force_login(scope.station_admin)
+    args = (scope.department.id, tablet.id)
+    detail = client.get(reverse("tablet-detail", args=args))
+    assert detail.status_code == 200
+    assert detail.context["can_transfer"] is False
+    url = reverse("tablet-assign", args=args)
+    assert client.get(url).status_code == 403
+    assert client.post(url, {"vehicle_id": scope.vehicle.id}).status_code == 403
+    assert list(tablet.vehicle_assignments.all()) == [previous]
+
+
+@pytest.mark.django_db
+def test_station_transfer_with_no_alternative_vehicle(client, tablet_ui_scope):
+    scope = tablet_ui_scope
+    tablet = _pending_tablet(scope.department)
+    _assign(tablet, scope.vehicle, scope.admin)
+    client.force_login(scope.station_admin)
+    url = reverse("tablet-assign", args=(scope.department.id, tablet.id))
+    response = client.get(url, HTTP_HX_REQUEST="true")
+    assert response.status_code == 200
+    assert not response.context["vehicles"]
+
+
+@pytest.mark.django_db
+def test_station_cannot_access_lifecycle_invitation_or_activity(client, tablet_ui_scope):
+    scope = tablet_ui_scope
+    tablet = _pending_tablet(scope.department, status=Tablet.Status.ACTIVE)
+    _assign(tablet, scope.vehicle, scope.admin)
+    invitation, _ = create_adoption_invitation(actor=scope.admin, tablet=tablet)
+    _login_with_reauth(client, scope.station_admin)
+    args = (scope.department.id, tablet.id)
+    audit_count = AuditEvent.objects.count()
+    restricted_urls = [reverse("tablet-create", args=(scope.department.id,))]
+    restricted_urls.extend(
+        reverse(route, args=args)
+        for route in (
+            "tablet-adopt",
+            "tablet-replace",
+            "tablet-activate",
+            "tablet-deactivate",
+            "tablet-mark-lost",
+            "tablet-recover",
+            "tablet-retire",
+            "tablet-revoke-installation",
+        )
+    )
+    for url in restricted_urls:
+        assert client.get(url, HTTP_HX_REQUEST="true").status_code == 403
+        assert (
+            client.post(url, {"display_name": "Denied"}, HTTP_HX_REQUEST="true").status_code == 403
+        )
+    assert client.get(reverse("tablet-api-activity", args=args)).status_code == 403
+    for invitation_id in (invitation.pk, uuid.uuid4()):
+        assert (
+            client.get(reverse("tablet-adoption-status", args=(*args, invitation_id))).status_code
+            == 403
+        )
+    assert Tablet.objects.count() == 1
+    assert AdoptionInvitation.objects.count() == 1
+    assert AuditEvent.objects.count() == audit_count
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("state", ["suspended", "revoked", "ambiguous", "inactive_station"])
+def test_station_tablet_access_requires_effective_authority(client, tablet_ui_scope, state):
+    scope = tablet_ui_scope
+    tablet = _pending_tablet(scope.department)
+    previous = _assign(tablet, scope.vehicle, scope.admin)
+    client.force_login(scope.station_admin)
+    list_url = reverse("tablet-list", args=(scope.department.id,))
+    assert client.get(list_url).status_code == 200
+    if state == "ambiguous":
+        StationAdminAssignment.objects.create(
+            user=scope.station_admin, station=scope.other_station, created_by=scope.admin
+        )
+    elif state == "inactive_station":
+        Station.objects.filter(pk=scope.station.pk).update(active=False)
+    else:
+        StationAdminAssignment.objects.filter(user=scope.station_admin).update(
+            status=state.upper(), **{f"{state}_at": timezone.now(), f"{state}_by": scope.admin}
+        )
+    expected = 403 if state == "ambiguous" else 404
+    args = (scope.department.id, tablet.id)
+    assert client.get(list_url).status_code == expected
+    assert client.get(list_url, HTTP_HX_REQUEST="true").status_code == expected
+    assert client.get(reverse("tablet-status-summary", args=args[:1])).status_code == expected
+    assert client.get(reverse("tablet-detail", args=args)).status_code == expected
+    assert (
+        client.post(
+            reverse("tablet-assign", args=args), {"vehicle_id": scope.vehicle.id}
+        ).status_code
+        == expected
+    )
+    assert list(tablet.vehicle_assignments.all()) == [previous]
 
 
 @pytest.mark.django_db

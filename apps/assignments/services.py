@@ -7,16 +7,21 @@ from uuid import UUID
 
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Q
 from django.utils import timezone
 
 from apps.assignments.models import (
     PersonnelStationAssignment,
     TabletVehicleAssignment,
+    station_tablet_assignments,
     unresolved_personnel_assignment_at,
+    unresolved_tablet_assignment_at,
 )
 from apps.audit.services import record_event
-from apps.authorization.scopes import active_department_ids, active_station_ids
+from apps.authorization.scopes import (
+    StationAdminContextError,
+    active_department_ids,
+    station_admin_station,
+)
 from apps.authorization.services import require_department_admin
 from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department, Station, Vehicle
@@ -288,34 +293,45 @@ def end_temporary_assignment(*, assignment: PersonnelStationAssignment, actor=No
     return True
 
 
-def _authorize_tablet_vehicle_assignment(actor, tablet: Tablet, vehicle: Vehicle) -> None:
-    """Authorize a tablet reassignment for department or station administrators.
-
-    Department administrators may move a tablet anywhere within the department.
-    Station administrators may only move a tablet between vehicles in their own
-    fixed station: the target vehicle must be in their station, and the tablet's
-    current open assignment (if any) must also be in that station. This is a
-    server-side authorization boundary, not a UI-only filter.
-    """
+def _authorize_tablet_vehicle_assignment(
+    actor, tablet: Tablet, vehicle: Vehicle, now: datetime
+) -> None:
     if tablet.department_id in active_department_ids(actor):
         require_department_admin(actor, tablet.department)
         return
-    station_ids = list(active_station_ids(actor))
-    if not station_ids:
-        raise PermissionDenied("Department administrator scope is required.")
-    if vehicle.station_id not in station_ids:
+    try:
+        station = station_admin_station(actor)
+    except StationAdminContextError as error:
+        raise PermissionDenied(str(error)) from error
+    if (
+        station is None
+        or station.department_id != tablet.department_id
+        or vehicle.station_id != station.id
+        or vehicle.department_id != station.department_id
+    ):
         raise PermissionDenied("Station administrator scope is required.")
     if (
-        _unresolved_tablet_assignments(tablet, timezone.now())
-        .exclude(vehicle__station_id__in=station_ids)
+        _unresolved_tablet_assignments(tablet, now)
+        .exclude(vehicle__station=station, vehicle__department_id=station.department_id)
         .exists()
     ):
         raise PermissionDenied("Station administrator scope is required.")
+    source_ids = list(
+        station_tablet_assignments(station, now)
+        .filter(tablet=tablet)
+        .values_list("vehicle_id", flat=True)[:2]
+    )
+    if len(source_ids) != 1:
+        raise PermissionDenied("A current operational assignment in your station is required.")
+    if not tablet.eligible_for_vehicle_assignment:
+        raise AssignmentError("Only active or inactive tablets can be transferred.")
+    if source_ids[0] == vehicle.id:
+        raise AssignmentError("Choose a different vehicle.")
 
 
 def _unresolved_tablet_assignments(tablet: Tablet, now: datetime):
-    return TabletVehicleAssignment.objects.filter(tablet=tablet, ended_at__isnull=True).filter(
-        Q(valid_until__isnull=True) | Q(valid_until__gt=now)
+    return TabletVehicleAssignment.objects.filter(
+        unresolved_tablet_assignment_at(now), tablet=tablet
     )
 
 
@@ -335,9 +351,9 @@ def assign_tablet_vehicle(
         .get(pk=vehicle.pk)
     )
     tablet = Tablet.objects.select_for_update().select_related("department").get(pk=tablet.pk)
-    _authorize_tablet_vehicle_assignment(actor, tablet, vehicle)
-    _validate_tablet_vehicle(tablet, vehicle)
     now = timezone.now()
+    _authorize_tablet_vehicle_assignment(actor, tablet, vehicle, now)
+    _validate_tablet_vehicle(tablet, vehicle)
     effective = _now(effective_at)
     previous = list(_unresolved_tablet_assignments(tablet, now).select_for_update())
     for current in previous:

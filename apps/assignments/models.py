@@ -22,6 +22,25 @@ def effective_personnel_assignment_at(at: datetime) -> Q:
     return unresolved_personnel_assignment_at(at) & Q(valid_from__lte=at)
 
 
+def unresolved_tablet_assignment_at(at: datetime) -> Q:
+    return Q(ended_at__isnull=True) & (Q(valid_until__isnull=True) | Q(valid_until__gt=at))
+
+
+def effective_tablet_assignment_at(at: datetime) -> Q:
+    return unresolved_tablet_assignment_at(at) & Q(valid_from__lte=at)
+
+
+def station_tablet_assignments(station: Station, at: datetime):
+    """Effective assignments to operational vehicles in the given station."""
+    return TabletVehicleAssignment.objects.filter(
+        effective_tablet_assignment_at(at),
+        vehicle__station=station,
+        vehicle__department_id=station.department_id,
+        vehicle__active=True,
+        vehicle__station__active=True,
+    )
+
+
 class PersonnelStationAssignment(models.Model):
     class AssignmentType(models.TextChoices):
         HOME = "HOME", "Home"

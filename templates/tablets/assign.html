@@ -10,8 +10,10 @@
       {% csrf_token %}
       {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
       {% include "tablets/_assign_fields.html" %}
-      <a href="{% url 'tablet-detail' department.id tablet.id %}" class="btn btn-outline-secondary">Cancel</a>
+      <a href="{{ next }}" class="btn btn-outline-secondary">Cancel</a>
+      {% if vehicles or not station_context %}
       <button type="submit" class="btn btn-primary">{% if vehicle %}Transfer tablet{% else %}Assign vehicle{% endif %}</button>
+      {% endif %}
     </form>
   </div></div>
 </div></div>

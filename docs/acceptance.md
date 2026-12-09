@@ -325,6 +325,43 @@ Administrator for one station. Sign in as a Department Administrator first.
 12. Disable JavaScript and repeat opening, validating, cancelling, and
     submitting the standalone assignment forms.
 
+### Station Administrator Tablet Management (E.12.1-F12)
+
+Use synthetic tablet assets in a disposable department with two active
+stations. Give the first station two active vehicles and one inactive vehicle.
+Prepare an Active tablet with an installation, an Inactive tablet, an unassigned
+tablet and a tablet assigned to the second station. Record the synthetic asset
+number and installation ID before transferring the Active tablet.
+
+1. As the first station's Station Administrator, open **Devices / Tablets**
+   from the sidebar. Check the station name and short code, the scoped summary
+   counts, and the same scope after automatic refresh.
+2. Search by name and asset number. Filter by asset state, installation and
+   vehicle. Check sorting, reset and the filtered empty state. Confirm that
+   other-station and unassigned tablets stay out of the results. Check the
+   unfiltered empty state with a station that has no assigned tablets.
+3. Open an assigned tablet and confirm its vehicle, station, installation
+   status, health, last contact and version. Check the neutral state for a
+   tablet without an installation. Verify that registration, adoption, other
+   lifecycle controls, installation history and API activity are absent.
+4. Open **Transfer** from the list and the detail page. Confirm the current
+   vehicle and station. Verify that the select starts blank and offers only
+   alternative active vehicles in the same station. With only one active
+   vehicle in the station, verify the empty message and Cancel.
+5. Cancel and verify that the assignment is unchanged. Reopen the dialog,
+   select an eligible vehicle, and submit. Confirm the success alert and
+   return to the originating filtered list or detail page. Verify the new
+   vehicle and the same tablet and installation identities. Repeat with the
+   Inactive tablet.
+6. Disable JavaScript and repeat opening, cancelling and submitting the
+   standalone transfer form.
+7. As a Department Administrator, check the department-wide list, filters and
+   totals. Register an asset, assign an unassigned tablet, transfer a tablet
+   between stations, and check the existing lifecycle controls.
+8. Use a keyboard to operate the filters and transfer dialog in light and dark
+   themes. Check that the list, detail and transfer form remain usable in a
+   narrow viewport.
+
 ## Remaining beta preparation
 
 Environment evidence remains required for real Swift/tablet, mailbox/browser,
