@@ -1,0 +1,43 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% load department_presentation %}
+<dl class="mb-3">
+  <dt>Person</dt>
+  <dd>{{ person.display_name }}{% if person.personnel_number %} &middot; {{ person.personnel_number }}{% endif %}</dd>
+  {% if assignment %}
+    <dt>Temporary station</dt>
+    <dd>{{ assignment.station.name }} ({{ assignment.station.short_code }})</dd>
+    <dt>Current expiry</dt>
+    <dd>{% if assignment.valid_until %}{{ assignment.valid_until|department_datetime:department }} ({{ department.timezone }}){% else %}No expiry recorded{% endif %}</dd>
+  {% elif home %}
+    <dt>Current home station</dt>
+    <dd>{{ home.station.name }} ({{ home.station.short_code }})</dd>
+  {% endif %}
+</dl>
+{% if error %}
+  <div class="alert alert-warning" role="alert">{{ error }}</div>
+{% else %}
+  {% for error in form.non_field_errors %}
+    <div class="alert alert-danger" role="alert">{{ error }}</div>
+  {% endfor %}
+  {% for field in form.hidden_fields %}
+    {{ field }}
+    {% for error in field.errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
+  {% endfor %}
+  {% for field in form.visible_fields %}
+    <div class="mb-3">
+      <label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+      {{ field }}
+      {% if field.help_text %}<div id="{{ field.auto_id }}_helptext" class="form-text">{{ field.help_text }}</div>{% endif %}
+      {% if field.errors %}<div id="{{ field.auto_id }}_error" class="invalid-feedback d-block">{{ field.errors }}</div>{% endif %}
+    </div>
+  {% endfor %}
+  <p class="text-body-secondary">
+    {% if assignment %}
+      This temporary assignment will end immediately. The home station remains unchanged.
+    {% elif transfer %}
+      The current home assignment will end immediately. Personnel updates will be scheduled for both affected stations.
+    {% else %}
+      The home station remains unchanged. The person will additionally be assigned to the selected station until the specified time.
+    {% endif %}
+  </p>
+{% endif %}

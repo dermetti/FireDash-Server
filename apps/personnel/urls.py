@@ -24,6 +24,21 @@ urlpatterns = [
         name="personnel-edit",
     ),
     path(
+        "departments/<uuid:department_id>/people/<uuid:person_id>/assignments/transfer/",
+        views.person_transfer_home,
+        name="personnel-transfer-home",
+    ),
+    path(
+        "departments/<uuid:department_id>/people/<uuid:person_id>/assignments/temporary/add/",
+        views.person_add_temporary_assignment,
+        name="personnel-add-temporary-assignment",
+    ),
+    path(
+        "departments/<uuid:department_id>/people/<uuid:person_id>/assignments/temporary/<uuid:assignment_id>/end/",
+        views.person_end_temporary_assignment,
+        name="personnel-end-temporary-assignment",
+    ),
+    path(
         "departments/<uuid:department_id>/people/<uuid:person_id>/delete/",
         views.person_delete_modal,
         name="personnel-delete",

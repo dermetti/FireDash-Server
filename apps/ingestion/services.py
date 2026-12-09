@@ -28,7 +28,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from apps.assignments.models import PersonnelStationAssignment
-from apps.assignments.services import transfer_home
+from apps.assignments.services import AssignmentError, transfer_home
 from apps.audit.services import record_event
 from apps.authorization.services import require_department_admin, require_system_admin
 from apps.file_library.locking import lock_department_sources
@@ -1603,7 +1603,10 @@ def _apply_personnel(*, batch, rows):
                     .first()
                 )
                 if current_home_id != home_station.id:
-                    transfer_home(person=person, station=home_station, actor=batch.actor)
+                    try:
+                        transfer_home(person=person, station=home_station, actor=batch.actor)
+                    except AssignmentError as error:
+                        raise ImportError(str(error)) from error
                     changed = True
             if changed:
                 update += 1

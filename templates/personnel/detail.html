@@ -5,16 +5,18 @@
 <li class="nav-item"><a class="nav-link" href="{% url 'personnel-list' person.department_id %}">Personnel</a></li>
 {% endblock %}
 {% block content %}
+<a class="d-inline-block mb-2" href="{% url 'personnel-list' person.department_id %}">Back to Personnel</a>
 <h1>{{ person.display_name }}</h1>
 <p class="text-muted">{{ person.personnel_number|default:"" }}</p>
-<div class="row">
-   {% if department_admin %}<div class="col-md-6">
+{% if department_admin %}
     <div class="card mb-3"><div class="card-body">
     <h5>Data</h5>
     <button type="button" class="btn btn-outline-primary" hx-get="{% url 'personnel-edit' person.department_id person.id %}" hx-target="#person-action-modal-container">Edit Data</button>
     <button type="button" class="btn btn-outline-danger" hx-get="{% url 'personnel-delete' person.department_id person.id %}" hx-target="#person-action-modal-container">Delete Data</button>
     </div></div>
-   </div>{% endif %}
+    {% include "personnel/_station_assignments.html" with department=person.department %}
+{% endif %}
+<div class="row">
   <div class="col-md-6">
     <div class="card mb-3"><div class="card-body">
     <h5>Commander</h5>

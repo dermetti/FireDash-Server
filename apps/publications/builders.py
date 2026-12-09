@@ -12,7 +12,11 @@ from django.conf import settings
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
 
-from apps.assignments.models import PersonnelStationAssignment
+from apps.assignments.models import (
+    PersonnelStationAssignment,
+    effective_personnel_assignment_at,
+)
+from apps.personnel.models import Person
 from apps.publications.models import DatasetSourceRevision
 from apps.publications.registry import DatasetTypeDefinition
 from apps.reference_data.models import FirePlan, Hydrant, KlgvPlan, PhonebookEntry
@@ -187,29 +191,22 @@ def _build_fire_plans(*, department, station, source_revision: int) -> dict[str,
     }
 
 
-def _build_personnel(*, department, station, source_revision: int) -> dict[str, Any]:
+def _station_personnel(*, department, station):
     if station is None or station.department_id != department.id:
-        raise PublicationBuildError("Personnel builder requires a station in the department.")
-    # This mirrors the current personnel visibility predicate for active assignments.
-    visible_people = PersonnelStationAssignment.objects.filter(
+        raise PublicationBuildError("Personnel requires a station in the department.")
+    assignments = PersonnelStationAssignment.objects.filter(
+        effective_personnel_assignment_at(timezone.now()),
         station=station,
         station__active=True,
-        person__department=department,
-        person__active=True,
-        ended_at__isnull=True,
-        valid_from__lte=timezone.now(),
-    )
-    visible_people = visible_people.filter(
-        Q(valid_until__isnull=True) | Q(valid_until__gt=timezone.now())
-    )
-    aggregates = visible_people.aggregate(
-        person_count=Count("person_id", distinct=True),
-        commander_eligible_count=Count(
-            "person_id", filter=Q(person__incident_commander_eligible=True), distinct=True
-        ),
-        verified_commander_email_count=Count(
-            "person_id", filter=Q(person__email_verified_at__isnull=False), distinct=True
-        ),
+    ).values("person_id")
+    return Person.objects.filter(department=department, active=True, pk__in=assignments)
+
+
+def _build_personnel(*, department, station, source_revision: int) -> dict[str, Any]:
+    aggregates = _station_personnel(department=department, station=station).aggregate(
+        person_count=Count("id"),
+        commander_eligible_count=Count("id", filter=Q(incident_commander_eligible=True)),
+        verified_commander_email_count=Count("id", filter=Q(email_verified_at__isnull=False)),
     )
     return {
         "person_count": aggregates["person_count"],
@@ -375,36 +372,19 @@ def _hydrant_source_payload(*, department, station) -> dict[str, Any]:
 
 
 def _personnel_source_payload(*, department, station) -> dict[str, Any]:
-    if station is None or station.department_id != department.id:
-        raise PublicationBuildError("Personnel source requires a station in the department.")
-    now = timezone.now()
-    assignments = (
-        PersonnelStationAssignment.objects.filter(
-            station=station,
-            station__active=True,
-            person__department=department,
-            person__active=True,
-            ended_at__isnull=True,
-            valid_from__lte=now,
-        )
-        .filter(Q(valid_until__isnull=True) | Q(valid_until__gt=now))
-        .select_related("person")
-        .order_by("person_id")
-    )
+    people = _station_personnel(department=department, station=station).order_by("id")
     return {
         "station_id": str(station.id),
         "people": [
             {
-                "id": str(assignment.person_id),
-                "display_name": assignment.person.display_name,
-                "incident_commander_eligible": assignment.person.incident_commander_eligible,
+                "id": str(person.id),
+                "display_name": person.display_name,
+                "incident_commander_eligible": person.incident_commander_eligible,
                 "commander_email": (
-                    assignment.person.incident_commander_email
-                    if assignment.person.email_verified_at
-                    else None
+                    person.incident_commander_email if person.email_verified_at else None
                 ),
             }
-            for assignment in assignments
+            for person in people
         ],
     }
 

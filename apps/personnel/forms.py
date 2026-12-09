@@ -2,9 +2,13 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
+from datetime import datetime
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 from django import forms
+from django.forms.utils import from_current_timezone
+from django.utils import timezone
 
 from apps.organizations.models import Station
 from apps.personnel.models import Person
@@ -93,3 +97,61 @@ class CommanderEmailForm(forms.Form):
 
 class RetentionPolicyForm(forms.Form):
     retention_days = forms.IntegerField(min_value=1, max_value=36500)
+
+
+class StationAssignmentChoiceField(forms.ModelChoiceField):  # type: ignore[type-arg]
+    def label_from_instance(self, obj: Station) -> str:
+        return f"{obj.name} ({obj.short_code})"
+
+
+class StationAssignmentForm(forms.Form):
+    station = StationAssignmentChoiceField(
+        queryset=Station.objects.none(),
+        empty_label="Choose a station",
+        widget=forms.Select(attrs={"class": "form-select"}),
+    )
+
+    def __init__(self, *args, stations, **kwargs):
+        super().__init__(*args, **kwargs)
+        cast(StationAssignmentChoiceField, self.fields["station"]).queryset = stations
+
+
+class TransferHomeForm(StationAssignmentForm):
+    expected_home_id = forms.UUIDField(widget=forms.HiddenInput)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["station"].label = "New home station"
+
+
+class TemporaryAssignmentForm(StationAssignmentForm):
+    valid_until = forms.CharField(
+        label="Valid until",
+        widget=forms.DateTimeInput(attrs={"type": "datetime-local", "class": "form-control"}),
+    )
+    reason = forms.CharField(
+        max_length=512,
+        required=False,
+        label="Reason (optional)",
+        widget=forms.Textarea(attrs={"class": "form-control", "rows": 3}),
+    )
+
+    def __init__(self, *args, department_timezone: str, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.department_timezone = department_timezone
+        self.fields["valid_until"].help_text = f"Department timezone: {department_timezone}"
+        self.fields["station"].error_messages["invalid_choice"] = (
+            "Choose an available station other than the home station. "
+            "A station with an active temporary assignment cannot be selected again."
+        )
+
+    def clean_valid_until(self) -> datetime:
+        try:
+            local = datetime.strptime(self.cleaned_data["valid_until"], "%Y-%m-%dT%H:%M")
+        except ValueError as error:
+            raise forms.ValidationError("Enter a local date and time.") from error
+        with timezone.override(ZoneInfo(self.department_timezone)):
+            expiry = from_current_timezone(local)
+        if expiry <= timezone.now():
+            raise forms.ValidationError("Enter an expiry in the future.")
+        return expiry

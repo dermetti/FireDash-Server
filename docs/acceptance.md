@@ -285,6 +285,46 @@ PDF.
   unavailable and that the retired station's historical Explorer requires recent
   reauthentication and allows preview and download only.
 
+### Personnel station assignments (E.12.1-F11)
+
+Use disposable acceptance data with an active person, three active stations
+in one department, a configured department timezone, and a Station
+Administrator for one station. Sign in as a Department Administrator first.
+
+1. Open a person from **Personnel**. Check their personnel number and the
+   home station name and short code. Follow **Back to Personnel** once to
+   verify the canonical destination.
+2. Open **Transfer**, check the person and current home station, select a new
+   station, and submit. Verify that detail refreshes, the new home is current,
+   and the success alert reports scheduled personnel updates.
+3. Return to **Personnel**. Filter by the new home station and find the
+   person. Filter by the old home station and confirm they are absent.
+   Check that search and pagination still work with the filter.
+4. Open **Add assignment**, choose the third station, enter a future local
+   expiry and an optional reason, and save.
+5. Verify the home station remains the same. Return to the list and check the
+   temporary assignment count.
+6. On detail, compare the expiry with the entered date and time and the
+   configured timezone.
+7. Reopen **Add assignment** and verify the current receiving station is
+   unavailable. Submit a form for that station left open in a second tab
+   before the first save, and verify the conflict is reported.
+8. Open **End assignment**, verify the station and expiry, and confirm.
+   Check that the selected temporary assignment disappears from the current
+   list while the home remains current.
+9. Expand **Assignment history** and verify the old home and ended temporary
+   record with their dates and statuses. With an expired fixture, verify it
+   displays **Expired** before and after the expiry command runs.
+10. Sign in as a Station Administrator. Verify their Personnel list retains
+    its scoped columns and detail omits assignment management/history.
+    Open each copied dialog URL directly and verify access is denied.
+11. As Department Administrator, submit a past or DST-ambiguous expiry and
+    verify field feedback and retained input. Cancel a dialog and verify
+    focus returns to its opener. Use Tab, Enter, and Escape to operate the
+    dialog and keyboard-select a station. Repeat in light and dark themes.
+12. Disable JavaScript and repeat opening, validating, cancelling, and
+    submitting the standalone assignment forms.
+
 ## Remaining beta preparation
 
 Environment evidence remains required for real Swift/tablet, mailbox/browser,

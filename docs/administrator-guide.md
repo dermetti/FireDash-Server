@@ -109,11 +109,33 @@ data before it can be delivered again. Offline Tablets may still hold data
 downloaded earlier. They reconcile when they reconnect, and their existing
 signed authorization and expiry still apply while they are offline.
 
-Create personnel with
-a single current HOME assignment. Transfers end the existing HOME assignment
-and create the replacement; temporary assignments have an inclusive start and
-exclusive end and remain historical after they expire. Keep commander
-eligibility and verified email current.
+### Personnel station assignments
+
+Department Administrators can open a person from **Personnel** and manage
+station assignments under **Station Assignments**. The Personnel list shows
+the current home station and the number of active temporary assignments.
+The **Home station** filter follows the current home assignment.
+
+- **Transfer** immediately ends the old home assignment and starts the new
+  one. The person keeps their personnel number, personal data, commander
+  eligibility, verified email and unrelated temporary assignments. If the
+  destination already has a conflicting temporary assignment, resolve it
+  before transferring.
+- **Add assignment** immediately adds the person to another active station
+  in the same department while keeping their home station. Enter an explicit
+  future expiry in the displayed department timezone. Times skipped or
+  repeated during a daylight-saving transition must be entered as another
+  valid local time. An optional reason can contain up to 512 characters.
+- **End assignment** removes only the selected temporary assignment early.
+  At its expiry, a temporary assignment stops being current even if automatic
+  cleanup has yet to run. Expand **Assignment history** to see up to 20
+  recent records, including expired and manually ended assignments.
+
+Station Administrators retain their own-station Personnel view. The assignment
+management section and its history are available to Department Administrators.
+Assignment changes schedule station personnel publication work. The portal
+shows the new assignment immediately after saving. Tablets receive changes
+through the existing asynchronous publication and delivery workflow.
 
 Offboarding closes active assignments, removes commander eligibility and
 verified-email access, and retains the historical person record. After the

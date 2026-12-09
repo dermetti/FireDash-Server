@@ -768,6 +768,25 @@ Danger zone
 
 Do not crowd detail pages with every possible related record. Keep histories bounded.
 
+## Personnel station assignments
+
+In the Department Administrator Personnel list, show the current home station
+and short code in one column, with the effective temporary assignment count
+as secondary text. Keep search, filters and pagination in the shared HTMX
+results region. Station Administrators keep their scoped Person and Status
+columns.
+
+On the person detail page, use one full-width **Station Assignments** card
+between **Data** and **Commander**, with a compact temporary assignment list
+and a collapsed, read-only recent history. Show effective start and end times
+in the department presentation policy and label expired and manually ended
+records explicitly. Assignment actions open the shared person action modal
+and have ordinary GET and POST fallbacks. Use a scoped native station select
+with an empty first choice, visible field errors, and a local date and time
+control labelled with the department timezone for temporary expiry.
+Use publication feedback such as **Personnel update scheduled**. Tablet
+delivery follows the asynchronous publication workflow.
+
 ---
 
 # 16. Import pages

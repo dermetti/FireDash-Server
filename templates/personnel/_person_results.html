@@ -1,1 +1,37 @@
-{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}<div id="person-results"><p class="text-body-secondary small mb-2">Showing {{ page.start_index }}&ndash;{{ page.end_index }} of {{ total_count }} personnel record{{ total_count|pluralize }}.</p><table class="table table-hover align-middle"><thead><tr><th scope="col">Person</th><th scope="col">Status</th></tr></thead><tbody>{% for person in people %}<tr><td><a href="{% url 'personnel-detail' department.id person.id %}">{{ person.display_name }}</a><div class="text-body-secondary small">{{ person.personnel_number }}</div></td><td><span class="badge text-bg-{% if person.lifecycle_status == 'ACTIVE' %}success{% else %}secondary{% endif %}">{{ person.get_lifecycle_status_display }}</span></td></tr>{% empty %}<tr><td colspan="2" class="text-body-secondary">No personnel records match the current filters.</td></tr>{% endfor %}</tbody></table>{% include "components/_pagination.html" with hx_target="#person-results" hx_base=request.path hx_swap="outerHTML" page_query=page_query %}</div>
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<div id="person-results">
+  <p class="text-body-secondary small mb-2">Showing {{ page.start_index }}&ndash;{{ page.end_index }} of {{ total_count }} personnel record{{ total_count|pluralize }}.</p>
+  <table class="table table-hover align-middle">
+    <thead><tr>
+      <th scope="col">Person</th>
+      {% if department_admin %}<th scope="col">Home station</th>{% endif %}
+      <th scope="col">Status</th>
+    </tr></thead>
+    <tbody>
+      {% for person in people %}
+        <tr>
+          <td>
+            <a href="{% url 'personnel-detail' department.id person.id %}">{{ person.display_name }}</a>
+            <div class="text-body-secondary small">{{ person.personnel_number }}</div>
+          </td>
+          {% if department_admin %}
+            <td>
+              {% if person.current_home %}
+                {{ person.current_home.name }} <span class="text-body-secondary small">({{ person.current_home.short_code }})</span>
+              {% else %}
+                <span class="text-body-secondary">No current home station</span>
+              {% endif %}
+              {% if person.temporary_assignment_count %}
+                <div class="text-body-secondary small">+ {{ person.temporary_assignment_count }} temporary assignment{{ person.temporary_assignment_count|pluralize }}</div>
+              {% endif %}
+            </td>
+          {% endif %}
+          <td><span class="badge text-bg-{% if person.lifecycle_status == 'ACTIVE' %}success{% else %}secondary{% endif %}">{{ person.get_lifecycle_status_display }}</span></td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="{% if department_admin %}3{% else %}2{% endif %}" class="text-body-secondary">No personnel records match the current filters.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% include "components/_pagination.html" with hx_target="#person-results" hx_base=request.path hx_swap="outerHTML" page_query=page_query %}
+</div>

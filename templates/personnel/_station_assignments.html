@@ -1,0 +1,87 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% load department_presentation %}
+<section class="card mb-4" aria-labelledby="station-assignments-heading">
+  <div class="card-body">
+    <h2 class="h5" id="station-assignments-heading">Station Assignments</h2>
+    <h3 class="h6 text-body-secondary">Home station</h3>
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+      {% if current_home %}
+        <div>
+          <strong>{{ current_home.station.name }}</strong>
+          <div class="small text-body-secondary">{{ current_home.station.short_code }} &middot; Since {{ current_home.valid_from|department_datetime:department }}</div>
+        </div>
+        {% if person.active %}
+          {% url 'personnel-transfer-home' department.id person.id as transfer_url %}
+          <a class="btn btn-outline-primary btn-sm" href="{{ transfer_url }}" hx-get="{{ transfer_url }}" hx-target="#person-action-modal-container">Transfer</a>
+        {% endif %}
+      {% elif person.active %}
+        <p class="alert alert-warning mb-0">{{ home_error }}</p>
+      {% else %}
+        <p class="text-body-secondary mb-0">No current home station.</p>
+      {% endif %}
+    </div>
+    <hr>
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+      <h3 class="h6 mb-0">Temporary assignments</h3>
+      {% if person.active and current_home %}
+        {% url 'personnel-add-temporary-assignment' department.id person.id as add_url %}
+        <a class="btn btn-outline-primary btn-sm" href="{{ add_url }}" hx-get="{{ add_url }}" hx-target="#person-action-modal-container">Add assignment</a>
+      {% endif %}
+    </div>
+    {% if temporary_assignments %}
+      <ul class="list-group list-group-flush">
+        {% for assignment in temporary_assignments %}
+          <li class="list-group-item px-0 d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <div>
+              <strong>{{ assignment.station.name }}</strong>
+              <span class="small text-body-secondary">({{ assignment.station.short_code }})</span>
+              <div class="small text-body-secondary">
+                {% if assignment.valid_until %}Expires {{ assignment.valid_until|department_datetime:department }} ({{ department.timezone }})
+                {% else %}No expiry recorded{% endif %}
+              </div>
+              {% if assignment.reason %}<div class="small text-break">{{ assignment.reason|linebreaksbr }}</div>{% endif %}
+            </div>
+            {% if person.active %}
+              {% url 'personnel-end-temporary-assignment' department.id person.id assignment.id as end_url %}
+              <a class="btn btn-outline-danger btn-sm" href="{{ end_url }}" hx-get="{{ end_url }}" hx-target="#person-action-modal-container"
+                 aria-label="End assignment at {{ assignment.station.name }}">End assignment</a>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="text-body-secondary mb-0">No active temporary assignments.</p>
+    {% endif %}
+    <hr>
+    <details>
+      <summary class="fw-semibold">Assignment history</summary>
+      {% if assignment_history %}
+        <p class="small text-body-secondary mt-2">Showing up to {{ assignment_history_limit }} recent records. Times are shown in {{ department.timezone }}.</p>
+        <div class="table-responsive">
+          <table class="table table-sm align-middle mb-0">
+            <thead><tr>
+              <th scope="col">Station</th>
+              <th scope="col">Type</th>
+              <th scope="col">Start</th>
+              <th scope="col">End</th>
+              <th scope="col">Status</th>
+            </tr></thead>
+            <tbody>
+              {% for row in assignment_history %}
+                <tr>
+                  <td>{{ row.assignment.station.name }} ({{ row.assignment.station.short_code }})</td>
+                  <td>{{ row.assignment.get_assignment_type_display }}</td>
+                  <td>{{ row.assignment.valid_from|department_datetime:department }}</td>
+                  <td>{{ row.end|department_datetime:department }}</td>
+                  <td>{{ row.status }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <p class="text-body-secondary mt-2 mb-0">No previous assignments.</p>
+      {% endif %}
+    </details>
+  </div>
+</section>

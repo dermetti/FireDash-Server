@@ -3,6 +3,7 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 import uuid
+from datetime import datetime
 
 from django.conf import settings
 from django.db import models
@@ -11,6 +12,14 @@ from django.db.models import Q
 from apps.organizations.models import Station, Vehicle
 from apps.personnel.models import Person
 from apps.tablets.models import Tablet
+
+
+def unresolved_personnel_assignment_at(at: datetime) -> Q:
+    return Q(ended_at__isnull=True) & (Q(valid_until__isnull=True) | Q(valid_until__gt=at))
+
+
+def effective_personnel_assignment_at(at: datetime) -> Q:
+    return unresolved_personnel_assignment_at(at) & Q(valid_from__lte=at)
 
 
 class PersonnelStationAssignment(models.Model):
