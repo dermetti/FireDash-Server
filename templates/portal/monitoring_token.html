@@ -18,7 +18,7 @@
   <textarea class="form-control font-monospace text-break mb-3" id="monitoring-token" rows="2" readonly autocomplete="off" spellcheck="false" aria-describedby="monitoring-token-help">{{ monitoring_token }}</textarea>
   <div class="d-flex flex-wrap gap-2">
     <button class="btn btn-outline-primary" type="button" id="monitoring-copy" hidden>Copy token</button>
-    <a class="btn btn-primary" id="monitoring-done" href="{% url 'portal-system-settings' %}#monitoring">Done</a>
+    <a class="btn btn-primary" id="monitoring-done" href="{% url 'portal-system-settings' %}?monitoring_done=1#monitoring">Done</a>
   </div>
   <p class="small text-body-secondary mt-2 mb-0" id="monitoring-copy-status" role="status"></p>
 </div></section>

@@ -16,9 +16,16 @@
 
   window.addEventListener("pagehide", clearToken);
   window.addEventListener("pageshow", (event) => {
-    if (event.persisted) window.location.replace(settings.href);
+    if (event.persisted) {
+      clearToken();
+      window.location.replace(settings.href);
+    }
   });
-  settings.addEventListener("click", clearToken);
+  settings.addEventListener("click", (event) => {
+    event.preventDefault();
+    clearToken();
+    window.location.replace(settings.href);
+  });
 
   if (navigator.clipboard?.writeText) {
     button.hidden = false;

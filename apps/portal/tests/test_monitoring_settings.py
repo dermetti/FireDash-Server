@@ -56,10 +56,33 @@ def _feedback(response):
 
 
 def _issued(response):
+    assert response.status_code == 200
     matches = re.findall(rb"fdm_[A-Za-z0-9_-]{43}", response.content)
     assert len(matches) == 1
     assert "no-store" in response["Cache-Control"]
+    assert response["Referrer-Policy"] == "no-referrer"
     return matches[0].decode()
+
+
+def _assert_done_get_preserves_credential(client, token):
+    url = reverse("portal-system-settings")
+    state = tokens.read_state()
+    events = AuditEvent.objects.filter(action__startswith="monitoring.")
+    event_count = events.count()
+    assert tokens.authorized(state, f"Bearer {token}")
+
+    done = client.get(url, {"monitoring_done": "1"})
+    assert done.status_code == 200
+    assert "portal/system_settings.html" in [template.name for template in done.templates]
+    assert done.context["monitoring"]["status"] == "enabled"
+    assert done.context["monitoring"]["generation"] == state.generation
+    assert token.encode() not in done.content
+    assert state.digest is not None and state.digest.encode() not in done.content
+
+    current = tokens.read_state()
+    assert current == state
+    assert tokens.authorized(current, f"Bearer {token}")
+    assert events.count() == event_count
 
 
 def test_settings_token_lifecycle_replay_and_audit(client, admin, state_dir, settings):
@@ -73,9 +96,14 @@ def test_settings_token_lifecycle_replay_and_audit(client, admin, state_dir, set
             "endpoint": settings.FIREDASH_PUBLIC_ORIGIN + "/health/application",
         }
         assert not list(state_dir.iterdir())
-        assert client.get(url, {"action": "monitoring-generate"}).status_code == 200
+        ignored_action = client.get(
+            url,
+            {"monitoring_done": "1", "action": "monitoring-generate", "generation": "initial"},
+        )
+        assert ignored_action.status_code == 200
         assert not list(state_dir.iterdir())
         old = _issued(_post(client))
+        _assert_done_get_preserves_credential(client, old)
         active = client.get(url)
         assert old.encode() not in active.content
         digest = tokens.read_state().digest
@@ -92,6 +120,7 @@ def test_settings_token_lifecycle_replay_and_audit(client, admin, state_dir, set
     assert confirmation.context["monitoring"]["generation"] == generation
     new = _issued(_post(client, "renew", generation, confirm="yes"))
     assert new != old
+    _assert_done_get_preserves_credential(client, new)
     assert client.get("/health/application", HTTP_AUTHORIZATION=f"Bearer {old}").status_code == 401
     assert _post(client, "revoke", generation, confirm="yes").status_code == 302
     assert _post(client, "renew", generation, confirm="yes").status_code == 302
@@ -99,6 +128,19 @@ def test_settings_token_lifecycle_replay_and_audit(client, admin, state_dir, set
 
     confirmation = client.get(url, {"confirm_monitoring": "revoke"})
     generation = confirmation.context["monitoring"]["generation"]
+    state = tokens.read_state()
+    for action in ("renew", "revoke"):
+        ignored_action = client.get(
+            url,
+            {
+                "monitoring_done": "1",
+                "action": f"monitoring-{action}",
+                "generation": generation,
+                "confirm": "yes",
+            },
+        )
+        assert ignored_action.status_code == 200
+        assert tokens.read_state() == state
     assert _post(client, "revoke", generation, confirm="yes").status_code == 302
     assert client.get("/health/application", HTTP_AUTHORIZATION=f"Bearer {new}").status_code == 404
     assert _post(client).status_code == 302
