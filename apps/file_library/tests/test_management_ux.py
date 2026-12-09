@@ -16,7 +16,12 @@ from apps.audit.services import record_event
 from apps.authorization.models import DepartmentMembership, SystemRole
 from apps.authorization.services import permanently_remove_administrator
 from apps.file_library import services
-from apps.file_library.models import CapacityReview, DepartmentQuotaPolicy, Library
+from apps.file_library.models import (
+    CapacityReview,
+    DepartmentQuotaPolicy,
+    Library,
+    TemporaryStationAccess,
+)
 from apps.file_library.tests.test_libraries import (  # noqa: F401
     library_for,
     pdf,
@@ -176,77 +181,59 @@ def test_quota_settings_two_groups_preserve_arbitrary_bytes(client, scope):
     assert (policy.department_files_bytes, policy.station_files_bytes) == (1234567, 9876543)
 
 
-def test_temporary_selector_bounded_search_and_normal_form_errors(client, scope):
-    admin, _station_admin, _other, department, outside, station, _second = scope
+def test_station_selector_bounded_search_and_fallback_validation(client, scope):
+    admin, station_admin, other, department, outside, station, _ = scope
     library = library_for(scope)
+    foreign_library = services.get_library(other, department_id=outside.id)
     Station.objects.bulk_create(
         [
             Station(department=department, name=f"Station {index:03}", short_code=f"S{index:03}")
             for index in range(110)
         ]
     )
-    foreign = Station.objects.create(department=outside, name="Forbidden", short_code="NO")
+    foreign = Station.objects.create(department=outside, name="S109 Foreign", short_code="NO")
     inactive = Station.objects.create(
-        department=department, name="Inactive", short_code="OFF", active=False
+        department=department, name="S109 Inactive", short_code="OFF", active=False
     )
     client.force_login(admin)
-    url = reverse("file-library-station-access-choose", args=(library.id,))
+    url = reverse("file-library-choose-station", args=(library.id,))
     response = client.get(url)
-    assert len(response.context["station_access_form"].options) == 25
-    found = client.get(url, {"station_q": "S109"})
-    assert len(found.context["station_access_form"].options) == 1
-    post_url = reverse("file-library-station-access-select")
-    for bad in (str(foreign.id), str(inactive.id), str(uuid.uuid4()), "not-a-uuid"):
-        response = client.post(
-            post_url, {"department_id": department.id, "station_id": bad, "confirm": "yes"}
-        )
+    assert len(response.context["station_form"].options) == 25
+    found = client.get(url, {"station_q": "s109"})
+    assert [label for _, label in found.context["station_form"].options] == ["Station 109 (S109)"]
+    search = reverse("file-library-station-search", args=(department.id,))
+    assert len(client.get(search, {"q": "station"}).context["results"]) == 20
+    assert [row.short_code for row in client.get(search, {"q": "s109"}).context["results"]] == [
+        "S109"
+    ]
+    assert not Library.objects.filter(station__isnull=False).exists()
+    for bad in (foreign.id, inactive.id, uuid.uuid4(), "not-a-uuid"):
+        response = client.post(url, {"station_id": bad}, HTTP_HX_REQUEST="true")
         assert response.status_code == 200
-        assert "station_id" in response.context["station_access_form"].errors
-    response = client.post(post_url, {"department_id": department.id, "station_id": station.id})
-    assert "confirm" in response.context["station_access_form"].errors
-    denied_confirmation = client.post(
-        post_url, {"department_id": department.id, "station_id": station.id, "confirm": "no"}
-    )
-    assert "confirm" in denied_confirmation.context["station_access_form"].errors
-    assert client.post(post_url, {"department_id": "invalid"}).status_code == 400
+        assert "station_id" in response.context["station_form"].errors
     assert (
         client.post(
-            post_url, {"department_id": outside.id, "station_id": foreign.id, "confirm": "yes"}
+            reverse("file-library-choose-station", args=(foreign_library.id,)),
+            {"station_id": foreign.id},
         ).status_code
         == 403
     )
-    response = client.post(
-        post_url, {"department_id": department.id, "station_id": station.id, "confirm": "yes"}
+    fallback_station = Station.objects.get(department=department, short_code="S109")
+    assert client.post(url, {"station_id": fallback_station.id}).url == reverse(
+        "file-library", args=(Library.objects.get(station=fallback_station).id,)
     )
-    assert response.status_code == 302 and response.url.startswith(
-        reverse("accounts-reauthenticate")
-    )
-    assert str(station.id) in client.session["pending_reauth"]["return_url"]
-    reauth(client)
-    response = client.post(
-        post_url, {"department_id": department.id, "station_id": station.id, "confirm": "yes"}
-    )
-    assert response.status_code == 302
-    assert services.active_temporary_access(admin).station_id == station.id
-
-
-def test_station_selector_requires_department_admin_and_stale_station_is_rejected(client, scope):
-    admin, station_admin, _other, department, _outside, station, _second = scope
     client.force_login(station_admin)
-    assert (
-        client.post(
-            reverse("file-library-station-access-select"),
-            {"department_id": department.id, "station_id": station.id, "confirm": "yes"},
-        ).status_code
-        == 403
-    )
-    assert (
-        client.get(reverse("portal-scoped-selector", args=(department.id, "stations"))).status_code
-        == 403
-    )
+    assert client.post(url, {"station_id": station.id}).status_code == 403
+    assert client.get(search).status_code == 403
+    portal_selector = reverse("portal-scoped-selector", args=(department.id, "stations"))
+    assert client.get(portal_selector).status_code == 403
+
+    client.force_login(admin)
     Station.objects.filter(pk=station.pk).update(active=False)
-    with pytest.raises(PermissionDenied):
-        services.activate_temporary_access(actor=admin, station=station)
+    assert (
+        "station_id" in client.post(url, {"station_id": station.id}).context["station_form"].errors
+    )
+    assert not TemporaryStationAccess.objects.exists()
 
 
 @pytest.mark.parametrize("authority", ["department", "station"])

@@ -1,14 +1,20 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "base.html" %}
 {% block title %}File Explorer &middot; {{ library.name }}{% endblock %}
 {% block content %}
-{% if access_mode == "historical" %}<p><a href="{% url 'portal-station-manage' library.station_id %}">Back to Station</a></p>{% else %}<div class="mb-3"><a class="link-secondary text-decoration-none" href="{% url 'file-library' library.id %}"><span aria-hidden="true">&larr;</span> File Management</a></div>{% endif %}
+{% if access_mode == "historical" %}
+  <p><a href="{% url 'portal-station-manage' library.station_id %}">Back to Station</a></p>
+{% else %}
+  <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <a class="link-secondary text-decoration-none" href="{% url 'file-library' library.id %}"><span aria-hidden="true">&larr;</span> File Management</a>
+    {% if department_files_url %}<a class="link-secondary text-decoration-none" href="{{ department_files_url }}">Back to Department Files</a>{% endif %}
+  </div>
+{% endif %}
 {% if access_mode == "historical" %}
   {% include "components/_page_header.html" with title="Historical Station documents" description="Browse and download retained Station documents." %}
 {% else %}
   {% include "components/_page_header.html" with title="File Explorer" description="Browse and manage PDF files and folders." %}
 {% endif %}
-<p class="small text-body-secondary mb-3">{% if library.department_id %}Department files &middot; {{ library.department.name }}{% else %}Station files &middot; {{ library.station.name }}{% endif %}</p>
-{% if access_mode == "temporary" %}{% include "file_library/_temporary_access_banner.html" %}{% endif %}
+<p class="small text-body-secondary mb-3">{% if library.department_id %}Department files &middot; {{ library.department.name }}{% else %}Station files &middot; {{ library.station.name }}{% if department_files_url %} ({{ library.station.short_code }}){% endif %}{% endif %}</p>
 <nav aria-label="Folder path" class="mb-3"><ol class="breadcrumb mb-0">
   <li class="breadcrumb-item{% if not breadcrumbs %} active{% endif %}"{% if not breadcrumbs %} aria-current="page"{% endif %}>{% if breadcrumbs %}<a href="{% url 'file-library-explorer' library.id %}">Files</a>{% else %}Files{% endif %}</li>
   {% for folder in breadcrumbs %}<li class="breadcrumb-item{% if forloop.last %} active{% endif %}"{% if forloop.last %} aria-current="page"{% endif %}>{% if forloop.last %}{{ folder.name }}{% else %}<a href="{% url 'file-library-explorer' library.id %}?folder={{ folder.id }}">{{ folder.name }}</a>{% endif %}</li>{% endfor %}

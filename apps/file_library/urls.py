@@ -8,20 +8,26 @@ from apps.file_library import explorer_views, views
 
 urlpatterns = [
     path("stations/<uuid:station_id>/data/", views.station_hub, name="station-data-hub"),
+    path("stations/<uuid:station_id>/files/", views.station_files, name="file-library-station"),
     path("files/", views.index, name="file-library-index"),
     path(
+        "departments/<uuid:department_id>/files/",
+        views.department_files,
+        name="file-library-department",
+    ),
+    path(
         "files/station-access/activate/",
-        views.select_station_access,
+        views.retired_station_access,
         name="file-library-station-access-select",
     ),
     path(
         "files/station-access/<uuid:station_id>/activate/",
-        views.activate_station_access,
+        views.retired_station_access,
         name="file-library-station-access-activate",
     ),
     path(
         "files/station-access/release/",
-        views.release_station_access,
+        views.retired_station_access,
         name="file-library-station-access-release",
     ),
     path(
@@ -33,9 +39,9 @@ urlpatterns = [
         name="file-library-explorer-action",
     ),
     path(
-        "files/<uuid:library_id>/station-access/",
-        explorer_views.choose_station_access,
-        name="file-library-station-access-choose",
+        "files/<uuid:library_id>/choose-station/",
+        explorer_views.choose_station,
+        name="file-library-choose-station",
     ),
     path(
         "files/station-search/<uuid:department_id>/",

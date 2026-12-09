@@ -262,15 +262,14 @@ def require_publication_scope(actor, *, department, station, dataset_type_code):
             raise PermissionDenied("Invalid system publication scope.")
         require_system_admin(actor)
         return
-    if (
-        dataset_type_code == "station_files"
-        and not is_system_admin(actor)
-        and department.id in active_department_ids(actor)
-    ):
-        if station is None or station.department_id != department.id:
+    if dataset_type_code == "station_files":
+        if department is None or station is None or station.department_id != department.id:
             raise PermissionDenied("Station does not belong to this department.")
-        require_department_admin(actor, department)
-        return
+        # Central Publications manages the owning department's publication lifecycle,
+        # including scopes whose station source is no longer operational.
+        if not is_system_admin(actor) and department.id in active_department_ids(actor):
+            require_department_admin(actor, department)
+            return
     if dataset_type_code in {"department_files", "station_files"}:
         from apps.file_library.services import require_scope
 

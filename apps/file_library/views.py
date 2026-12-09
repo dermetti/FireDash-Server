@@ -10,7 +10,7 @@ from typing import cast
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.http import FileResponse, Http404, HttpResponseBadRequest
+from django.http import FileResponse, Http404, HttpResponseGone
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_http_methods
@@ -18,7 +18,6 @@ from django.views.decorators.http import require_http_methods
 from apps.accounts.reauth import require_recent_reauthentication
 from apps.authorization.scopes import active_department_ids
 from apps.file_library import services
-from apps.file_library.forms import TemporaryStationAccessForm
 from apps.file_library.models import Content, Entry, Library
 from apps.file_library.publication import publication_state, publish_now
 from apps.organizations.models import Station
@@ -55,28 +54,36 @@ def index(request):
 @login_required
 @require_http_methods(["GET"])
 def station_hub(request, station_id):
-    services.require_scope(request.user, station_id=station_id)
     library = services.get_library(request.user, station_id=station_id)
     return render(request, "file_library/station_hub.html", {"library": library})
+
+
+def station_department_context(user, library):
+    if library.station_id:
+        department_id = cast(Station, library.station).department_id
+        if department_id in active_department_ids(user):
+            return department_id
+    return None
+
+
+@login_required
+@require_http_methods(["GET"])
+def department_files(request, department_id):
+    library = services.get_library(request.user, department_id=department_id)
+    return redirect("file-library", library_id=library.id)
+
+
+@login_required
+@require_http_methods(["GET"])
+def station_files(request, station_id):
+    library = services.get_library(request.user, station_id=station_id)
+    return redirect("file-library", library_id=library.id)
 
 
 @login_required
 @require_http_methods(["GET", "POST"])
 def library_view(request, library_id):
-    library = get_object_or_404(Library, pk=library_id)
-    try:
-        access = services.require_library_access(request.user, library, permission="read")
-    except PermissionDenied as error:
-        if library.station_id and cast(
-            Station, library.station
-        ).department_id in active_department_ids(request.user):
-            if request.method != "GET":
-                raise
-            department_library = services.get_library(
-                request.user, department_id=cast(Station, library.station).department_id
-            )
-            return redirect("file-library", library_id=department_library.id)
-        raise Http404("No Library matches the given query.") from error
+    library, access = readable_library(request.user, library_id)
     if access == services.ACCESS_HISTORICAL:
         if request.method != "GET":
             raise PermissionDenied
@@ -89,11 +96,8 @@ def library_view(request, library_id):
     library_name_error = None
     library_name_value = library.name
     if request.method == "POST":
-        deletion_access = None
         try:
             action = request.POST.get("action")
-            if access == services.ACCESS_TEMPORARY and action != "delete":
-                raise PermissionDenied
             common = {"actor": request.user, "library_id": library.id}
             if action == "publish":
                 if not library.station_id or access != services.ACCESS_NORMAL:
@@ -144,7 +148,7 @@ def library_view(request, library_id):
                 elif action == "delete":
                     if request.POST.get("confirm") != "yes":
                         raise services.LibraryError("Confirm recursive deletion explicitly.")
-                    deletion_access = services.delete_entry(**common, entry_id=entry_id)
+                    services.delete_entry(**common, entry_id=entry_id)
                 else:
                     upload = request.FILES.get("pdf")
                     if upload is None:
@@ -164,12 +168,11 @@ def library_view(request, library_id):
                 messages.error(request, str(error))
         except (PdfSanitizerError, StorageError, OSError):
             messages.error(request, "PDF processing unavailable; retry later.")
-        if action == "delete" and deletion_access == services.ACCESS_TEMPORARY:
-            return redirect("file-library-index")
         if library_name_error is None:
             return redirect(request.path if action == "library_name" else request.get_full_path())
     department_admin = bool(library.department_id and access == services.ACCESS_NORMAL)
     station_admin = bool(library.station_id and access == services.ACCESS_NORMAL)
+    station_department_id = station_department_context(request.user, library)
     return render(
         request,
         "file_library/library.html",
@@ -184,9 +187,14 @@ def library_view(request, library_id):
             "access_mode": access,
             "is_department_library_admin": department_admin,
             "is_station_library_admin": station_admin,
-            "temporary_access": (
-                services.active_temporary_access(request.user)
-                if access == services.ACCESS_TEMPORARY or department_admin
+            "department_files_url": (
+                reverse("file-library-department", args=(station_department_id,))
+                if station_department_id
+                else None
+            ),
+            "station_selector_url": (
+                reverse("file-library-choose-station", args=(library.id,))
+                if department_admin or station_department_id
                 else None
             ),
         },
@@ -225,60 +233,5 @@ def document(request, library_id, entry_id):
 
 @login_required
 @require_http_methods(["POST"])
-def activate_station_access(request, station_id):
-    station = get_object_or_404(
-        Station.objects.select_related("department"), pk=station_id, active=True
-    )
-    department_library = services.get_library(request.user, department_id=station.department_id)
-    if request.POST.get("confirm") != "yes":
-        return HttpResponseBadRequest("Confirm temporary station access explicitly.")
-    require_recent_reauthentication(
-        request, return_url=reverse("file-library", args=(department_library.id,))
-    )
-    access = services.activate_temporary_access(actor=request.user, station=station)
-    library = Library.objects.get(station=access.station)
-    messages.success(
-        request,
-        f"Temporary view-and-delete access activated for {station.name} until "
-        f"{access.expires_at:%Y-%m-%d %H:%M %Z}.",
-    )
-    return redirect("file-library", library_id=library.id)
-
-
-@login_required
-@require_http_methods(["POST"])
-def select_station_access(request):
-    try:
-        department_id = identifier(request.POST.get("department_id"))
-    except services.LibraryError:
-        return HttpResponseBadRequest("Invalid department identifier.")
-    services.require_scope(request.user, department_id=department_id)
-    library = services.get_library(request.user, department_id=department_id)
-    form = TemporaryStationAccessForm(
-        request.POST, department_id=department_id, query=request.POST.get("station_q", "")[:255]
-    )
-    if not form.is_valid():
-        from apps.file_library.explorer_views import station_access_response
-
-        return station_access_response(request, library, form)
-    require_recent_reauthentication(
-        request,
-        return_url=reverse("file-library-station-access-choose", args=(library.id,))
-        + f"?station_id={form.cleaned_data['station_id'].id}",
-    )
-    station = form.cleaned_data["station_id"]
-    access = services.activate_temporary_access(actor=request.user, station=station)
-    station_library = Library.objects.get(station=access.station)
-    messages.success(request, "Temporary station access activated.")
-    from apps.file_library.explorer_views import finish
-
-    return finish(request, reverse("file-library", args=(station_library.id,)))
-
-
-@login_required
-@require_http_methods(["POST"])
-def release_station_access(request):
-    access = services.revoke_temporary_access(actor=request.user, reason="released")
-    if access:
-        messages.success(request, "Temporary station access released.")
-    return redirect("file-library-index")
+def retired_station_access(request, station_id=None):
+    return HttpResponseGone("Temporary station access has been retired.")

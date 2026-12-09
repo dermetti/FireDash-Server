@@ -26,6 +26,7 @@ from apps.file_library import services
 from apps.file_library.explorer import Sort, read_explorer
 from apps.file_library.models import Content, DepartmentQuotaPolicy, Entry, Library, default_quota
 from apps.file_library.publication import initialize_missing_libraries
+from apps.file_library.tests.helpers import legacy_grant
 from apps.file_library.tests.test_libraries import (  # noqa: F401
     library_for,
     pdf,
@@ -231,7 +232,7 @@ def test_explorer_bounded_database_queries_and_invalid_inputs(
         read_explorer(actor=scope[0], library_id=library.id, sort=cast(Sort, "unknown"))
 
 
-def test_explorer_authorization_temporary_access_and_stale_grants(scope, explorer_tree):
+def test_explorer_authorization_department_station_inheritance(scope, explorer_tree):
     admin, station_admin, other, department, outside, station, second = scope
     library, root, child, files = explorer_tree
     station_library = services.get_library(station_admin, station_id=station.id)
@@ -243,22 +244,24 @@ def test_explorer_authorization_temporary_access_and_stale_grants(scope, explore
     services.create_folder(actor=other, library_id=other_library.id, name="Needle outside")
     search = read_explorer(actor=admin, library_id=library.id, query="Needle")
     assert [item.entry for item in search.items] == [files[-1]]
-    for actor, target in ((station_admin, library), (other, library), (admin, station_library)):
+    for actor, target in ((station_admin, library), (other, library), (other, station_library)):
         with pytest.raises(PermissionDenied):
             read_explorer(actor=actor, library_id=target.id)
-    grant = services.activate_temporary_access(actor=admin, station=station)
-    temporary = read_explorer(actor=admin, library_id=station_library.id)
-    assert temporary.access_mode == services.ACCESS_TEMPORARY
-    assert temporary.operations == {"preview", "download", "delete"}
+    for target in (station_library, services.get_library(admin, station_id=second.id)):
+        station_files = read_explorer(actor=admin, library_id=target.id)
+        assert station_files.access_mode == services.ACCESS_NORMAL
+        assert station_files.operations == {
+            "preview",
+            "download",
+            "delete",
+            "upload",
+            "create_folder",
+            "rename",
+            "move",
+            "replace",
+        }
     with pytest.raises(services.LibraryError):
         read_explorer(actor=admin, library_id=station_library.id, folder_id=root.id)
-    grant.expires_at = timezone.now() - timedelta(seconds=1)
-    grant.activated_at = grant.expires_at - timedelta(hours=6)
-    grant.save(update_fields=("expires_at", "activated_at"))
-    with pytest.raises(PermissionDenied):
-        read_explorer(actor=admin, library_id=station_library.id)
-    grant.refresh_from_db()
-    assert grant.revocation_reason == "expired"
     SystemRole.objects.create(user=other)
     with pytest.raises(PermissionDenied):
         read_explorer(actor=other, library_id=library.id)
@@ -313,7 +316,7 @@ def test_department_publication_endpoint_coalesces_and_rejects_obsolete_form(
     assert client.post(url).url.startswith(reverse("accounts-reauthenticate"))
     assert not Library.objects.filter(department=department).exists()
     _reauthenticate(client)
-    grant = services.activate_temporary_access(actor=admin, station=station)
+    grant = legacy_grant(admin, station)
     with django_capture_on_commit_callbacks(execute=True):
         response = client.post(url)
     assert response.status_code == 302 and response.url == reverse(
@@ -384,10 +387,7 @@ def test_department_publication_endpoint_rolls_back_on_audit_failure(
     admin, _, _, department, _, station, _ = scope
     grant = None
     if expired_grant:
-        grant = services.activate_temporary_access(actor=admin, station=station)
-        grant.expires_at = timezone.now() - timedelta(seconds=1)
-        grant.activated_at = grant.expires_at - timedelta(hours=6)
-        grant.save(update_fields=("expires_at", "activated_at"))
+        grant = legacy_grant(admin, station, expired=True)
     client.force_login(admin)
     _reauthenticate(client)
     original = record_event

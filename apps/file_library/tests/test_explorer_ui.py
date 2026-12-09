@@ -3,8 +3,6 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # ruff: noqa: F811
-from datetime import timedelta
-
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client
@@ -15,8 +13,8 @@ from apps.accounts.models import User
 from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership, StationAdminAssignment, SystemRole
 from apps.file_library import services
-from apps.file_library.models import CapacityReview, Entry, Library
-from apps.file_library.tests.helpers import tablet_for
+from apps.file_library.models import CapacityReview, Entry, Library, TemporaryStationAccess
+from apps.file_library.tests.helpers import legacy_grant, tablet_for
 from apps.file_library.tests.test_libraries import (  # noqa: F401
     library_for,
     pdf,
@@ -24,6 +22,7 @@ from apps.file_library.tests.test_libraries import (  # noqa: F401
     scope,
 )
 from apps.file_library.tests.test_management_ux import reauth
+from apps.publications.models import DatasetScopeState
 
 pytestmark = pytest.mark.django_db
 
@@ -37,7 +36,7 @@ def url(library, action=None):
 
 
 def normal(scope, role):
-    actor = scope[0] if role == "department" else scope[1]
+    actor = scope[1] if role == "station" else scope[0]
     library = (
         library_for(scope)
         if role == "department"
@@ -46,17 +45,33 @@ def normal(scope, role):
     return actor, library
 
 
-@pytest.mark.parametrize("role", ["department", "station"])
+@pytest.mark.parametrize("role", ["department", "station", "inherited_station"])
 def test_same_parent_explorer_navigation_and_full_operations(client, scope, role, pdf_pipeline):
     actor, library = normal(scope, role)
     client.force_login(actor)
     parent = client.get(reverse("file-library", args=(library.id,)))
     assert parent.status_code == 200
+    index_library = library_for(scope) if role == "inherited_station" else library
     assert client.get(reverse("file-library-index")).url == reverse(
-        "file-library", args=(library.id,)
+        "file-library", args=(index_library.id,)
     )
     response = client.get(url(library))
     assert response.status_code == 200
+    assert response.context["can_manage_files"] and response.context["can_delete_files"]
+    if role == "inherited_station":
+        department_files = reverse("file-library-department", args=(scope[3].id,))
+        assert (
+            parent.context["department_files_url"]
+            == response.context["department_files_url"]
+            == department_files
+        )
+        assert parent.context["station_selector_url"] == reverse(
+            "file-library-choose-station", args=(library.id,)
+        )
+    elif role == "station":
+        assert parent.context["department_files_url"] is None
+        assert parent.context["station_selector_url"] is None
+        assert response.context["department_files_url"] is None
     for action in ("upload", "new-folder"):
         for headers in ({}, {"HTTP_HX_REQUEST": "true"}):
             page = client.get(url(library, action), **headers)
@@ -105,7 +120,10 @@ def test_same_parent_explorer_navigation_and_full_operations(client, scope, role
     assert library.source_revision == 6 and library.usage_bytes == 0
     events = AuditEvent.objects.filter(action__startswith="file_library.")
     assert events.count() == 6 and all(event.actor_user_id == actor.id for event in events)
-    assert all(event.station_id == library.station_id for event in events)
+    assert all(
+        event.station_id == library.station_id and event.department_id == scope[3].id
+        for event in events
+    )
 
 
 @pytest.mark.parametrize("role", ["department", "station"])
@@ -192,52 +210,50 @@ def test_action_errors_preserve_values_and_move_browser(client, scope, role, pdf
     assert library.entries.filter(name="capacity.pdf").exists()
 
 
-def test_temporary_parent_and_shared_explorer_restrict_consume_and_expire(
-    client, scope, pdf_pipeline
-):
-    admin, station_admin, _, _, _, station, _ = scope
-    library = services.get_library(station_admin, station_id=station.id)
-    document = services.upload_pdf(actor=station_admin, library_id=library.id, upload=pdf())
-    access = services.activate_temporary_access(actor=admin, station=station)
+def test_recursive_deletions_keep_normal_station_access(client, scope, pdf_pipeline):
+    admin, _, _, department, _, station, _ = scope
+    library = services.get_library(admin, station_id=station.id)
+    grant = legacy_grant(admin, station, expired=True)
+    root = services.create_folder(actor=admin, library_id=library.id, name="Root")
+    nested = services.create_folder(
+        actor=admin, library_id=library.id, name="Nested", parent_id=root.id
+    )
+    document = services.upload_pdf(
+        actor=admin, library_id=library.id, upload=pdf(), parent_id=nested.id
+    )
+    spare = services.create_folder(actor=admin, library_id=library.id, name="Spare")
     client.force_login(admin)
-    for action in ("upload", "new-folder", "rename", "move", "replace"):
-        assert client.get(url(library, action), {"entry": document.id}).status_code == 403
-        assert client.post(url(library, action), {"entry": document.id}).status_code == 403
     assert (
-        client.post(reverse("file-library", args=(library.id,)), {"action": "publish"}).status_code
-        == 403
+        client.post(url(library, "rename"), {"entry": root.id, "name": "Renamed"}).status_code
+        == 302
     )
-    failed = client.post(url(library, "delete"), {"entry": document.id, "confirm": "no"})
-    assert failed.status_code == 200 and services.active_temporary_access(admin).id == access.id
-    result = client.post(
-        url(library, "delete"), {"entry": document.id, "confirm": "yes"}, HTTP_HX_REQUEST="true"
-    )
-    assert result.status_code == 204 and result["HX-Redirect"] == reverse("file-library-index")
-    access.refresh_from_db()
-    assert access.revoked_at is not None and not Entry.objects.filter(pk=document.pk).exists()
-    assert client.get(url(library)).status_code == 403
     assert (
-        client.get(reverse("file-library-document", args=(library.id, document.id))).status_code
-        == 404
+        client.post(url(library, "move"), {"entry": nested.id, "destination": spare.id}).status_code
+        == 302
     )
-    replacement = services.upload_pdf(actor=station_admin, library_id=library.id, upload=pdf())
-    access = services.activate_temporary_access(actor=admin, station=station)
-    access.activated_at = timezone.now() - timedelta(hours=1)
-    access.expires_at = timezone.now() - timedelta(seconds=1)
-    access.save(update_fields=("activated_at", "expires_at"))
-    denied = client.post(url(library, "delete"), {"entry": replacement.id, "confirm": "yes"})
-    assert denied.status_code == 404
-    assert Entry.objects.filter(pk=replacement.id).exists()
-    assert (
-        client.get(reverse("file-library-document", args=(library.id, replacement.id))).status_code
-        == 404
+    failed = client.post(url(library, "delete"), {"entry": spare.id, "confirm": "no"})
+    assert failed.status_code == 200 and library.entries.count() == 4
+    for item in (spare, root):
+        result = client.post(
+            url(library, "delete"), {"entry": item.id, "confirm": "yes"}, HTTP_HX_REQUEST="true"
+        )
+        assert result.status_code == 204 and result["HX-Redirect"] == url(library)
+        assert client.get(url(library)).context["access_mode"] == services.ACCESS_NORMAL
+    assert not library.entries.exists()
+    library.refresh_from_db()
+    state = DatasetScopeState.objects.get(station=station, dataset_type_code="station_files")
+    assert library.usage_bytes == 0 and state.source_revision == library.source_revision
+    assert state.dirty_since is not None
+    assert document.content_id and services.collect_content(document.content_id)
+    event = AuditEvent.objects.get(action="file_library.deleted", target_uuid=spare.id)
+    assert (event.actor_user_id, event.department_id, event.station_id) == (
+        admin.id,
+        department.id,
+        station.id,
     )
-    assert client.get(url(library)).status_code == 403
-    access.refresh_from_db()
-    assert access.revocation_reason == "expired"
-    assert AuditEvent.objects.filter(
-        action="file_library.temporary_access_expired", target_uuid=access.id
-    ).exists()
+    assert event.metadata["item_count"] == 3 and event.metadata["elevated"] is False
+    grant.refresh_from_db()
+    assert grant.revoked_at is None
 
 
 def test_all_direct_routes_reauthorize_and_never_reveal_foreign_entries(
@@ -279,10 +295,7 @@ def test_all_direct_routes_reauthorize_and_never_reveal_foreign_entries(
         ).status_code
         == 404
     )
-    assert (
-        client.get(reverse("file-library-station-access-choose", args=(library.id,))).status_code
-        == 403
-    )
+    assert client.get(reverse("file-library-choose-station", args=(library.id,))).status_code == 403
     assert client.get(reverse("publications-list", args=(department.id,))).status_code == 403
     other_station = Library.objects.create(station=second)
     assert client.get(url(other_station)).status_code == 403
@@ -300,58 +313,121 @@ def test_all_direct_routes_reauthorize_and_never_reveal_foreign_entries(
     assert client.get(url(library)).status_code == 302
 
 
-def test_station_dialog_bounded_search_fallback_reauth_and_stale_choice(client, scope):
-    admin, station_admin, _, department, outside, station, _ = scope
-    library = library_for(scope)
-    from apps.organizations.models import Station
-
-    Station.objects.bulk_create(
-        [
-            Station(department=department, name=f"Similar {i:03}", short_code=f"S{i:03}")
-            for i in range(120)
-        ]
+def test_department_admin_cannot_read_or_mutate_foreign_station_files(client, scope, pdf_pipeline):
+    admin, _, owner, department, outside, station, _ = scope
+    foreign_station = outside.stations.create(name="Foreign station", short_code="FOREIGN")
+    foreign = services.get_library(owner, station_id=foreign_station.id)
+    foreign_file = services.upload_pdf(actor=owner, library_id=foreign.id, upload=pdf())
+    foreign_folder = services.create_folder(
+        actor=owner, library_id=foreign.id, name="Foreign folder"
     )
-    Station.objects.create(department=outside, name="Foreign station", short_code="FOREIGN")
-    inactive = Station.objects.create(
-        department=department, name="Inactive station", short_code="OFF", active=False
-    )
+    foreign.refresh_from_db()
+    own = services.get_library(admin, station_id=station.id)
+    document = services.upload_pdf(actor=admin, library_id=own.id, upload=pdf())
     client.force_login(admin)
-    choose = reverse("file-library-station-access-choose", args=(library.id,))
-    response = client.get(choose, HTTP_HX_REQUEST="true")
-    assert len(response.context["station_access_form"].options) == 25
-    endpoint = reverse("file-library-station-search", args=(department.id,))
-    result = client.get(endpoint, {"q": "Similar"})
+    parent = reverse("file-library", args=(foreign.id,))
+    assert client.get(parent).status_code == 404
+    assert client.get(url(foreign), {"folder": foreign_folder.id}).status_code == 403
+    assert client.get(reverse("station-data-hub", args=(foreign_station.id,))).status_code == 403
     assert (
-        "Foreign station" not in result.content.decode()
-        and "Inactive station" not in result.content.decode()
+        client.get(reverse("file-library-station", args=(foreign_station.id,))).status_code == 403
     )
-    result = client.get(choose, {"station_q": "S119"})
-    assert len(result.context["station_access_form"].options) == 1
-    post = reverse("file-library-station-access-select")
-    assert client.post(
-        post, {"department_id": department.id, "station_id": station.id, "confirm": "yes"}
-    ).url.startswith(reverse("accounts-reauthenticate"))
-    assert choose in client.session["pending_reauth"]["return_url"]
-    reauth(client)
-    result = client.post(
-        post,
-        {"department_id": department.id, "station_id": station.id, "confirm": "yes"},
-        HTTP_HX_REQUEST="true",
+    for suffix in ("", "?download=1"):
+        assert (
+            client.get(
+                reverse("file-library-document", args=(foreign.id, foreign_file.id)) + suffix
+            ).status_code
+            == 404
+        )
+    for action, data in (
+        ("upload", {"pdfs": [pdf()]}),
+        ("new-folder", {"name": "Denied"}),
+        ("rename", {"entry": foreign_file.id, "name": "Denied.pdf"}),
+        ("move", {"entry": foreign_file.id, "destination": foreign_folder.id}),
+        ("replace", {"entry": foreign_file.id, "pdf": pdf()}),
+        ("delete", {"entry": foreign_file.id, "confirm": "yes"}),
+    ):
+        assert client.get(url(foreign, action), {"entry": foreign_file.id}).status_code == 404
+        assert client.post(url(foreign, action), data).status_code == 404
+    for action in (
+        "upload",
+        "replace",
+        "rename",
+        "move",
+        "delete",
+        "folder",
+        "library_name",
+        "publish",
+    ):
+        assert client.post(parent, {"action": action, "entry": foreign_file.id}).status_code == 404
+    assert client.get(url(own), {"folder": foreign_folder.id}).status_code == 404
+    assert (
+        client.post(
+            url(own, "move"), {"entry": document.id, "destination": foreign_folder.id}
+        ).status_code
+        == 404
     )
-    assert result.status_code == 204 and result["HX-Redirect"] == reverse(
-        "file-library", args=(Library.objects.get(station=station).id,)
+    assert client.get(reverse("publications-list", args=(outside.id,))).status_code == 404
+    assert client.get(reverse("publications-list", args=(department.id,))).status_code == 200
+    assert Library.objects.get(pk=foreign.id).source_revision == foreign.source_revision
+
+
+def test_station_dialog_full_navigation_and_independent_contexts(client, scope):
+    admin, station_admin, _, department, _, station, second = scope
+    library = library_for(scope)
+    client.force_login(admin)
+    department_parent = reverse("file-library", args=(library.id,))
+    choose = reverse("file-library-choose-station", args=(library.id,))
+    department_page = client.get(department_parent)
+    assert department_page.context["station_selector_url"] == choose
+    assert choose.encode() in department_page.content
+    assert b"/station-access/" not in department_page.content
+    modal = client.get(choose, HTTP_HX_REQUEST="true")
+    assert modal.templates[0].name == "file_library/_station_access_dialog.html"
+    assert not modal.context["selected_station"]
+    assert b'name="confirm"' not in modal.content
+    assert b"station-access/activate/" not in modal.content
+    csrf = Client(enforce_csrf_checks=True)
+    csrf.force_login(admin)
+    assert csrf.post(choose, {"station_id": station.id}).status_code == 403
+    for item in (station, second):
+        assert client.get(reverse("station-data-hub", args=(item.id,))).status_code == 200
+    selection = client.post(choose, {"station_id": station.id}, HTTP_HX_REQUEST="true")
+    first = Library.objects.get(station=station)
+    second_library = Library.objects.get(station=second)
+    first_parent = reverse("file-library", args=(first.id,))
+    second_parent = reverse("file-library", args=(second_library.id,))
+    assert selection.status_code == 204 and selection["HX-Redirect"] == first_parent
+    assert client.get(reverse("file-library-station", args=(station.id,))).url == first_parent
+    parent = client.get(first_parent)
+    assert parent.templates[0].name == "file_library/library.html"
+    assert parent.context["library"].station == station
+    assert (
+        parent.context["is_station_library_admin"] and parent.context["publication"]["can_publish"]
     )
-    result = client.post(
-        post,
-        {"department_id": department.id, "station_id": inactive.id, "confirm": "yes"},
-        HTTP_HX_REQUEST="true",
-    )
-    assert result.status_code == 200 and result.context["station_access_form"].errors
+    switch = parent.context["station_selector_url"]
+    assert switch == reverse("file-library-choose-station", args=(first.id,))
+    fallback = client.get(switch)
+    assert fallback.templates[0].name == "file_library/station_access.html"
+    assert fallback.context["selected_station"] == station.id
+    assert first_parent.encode() in fallback.content
+    assert client.post(switch, {"station_id": second.id}).url == second_parent
+    for target, expected in ((second_library, second), (first, station), (second_library, second)):
+        page = client.get(url(target))
+        assert page.templates[0].name == "file_library/explorer.html"
+        assert page.context["library"].station == expected
+        assert client.get(page.context["department_files_url"]).url == department_parent
+    assert not StationAdminAssignment.objects.filter(user=admin).exists()
+    assert not TemporaryStationAccess.objects.exists()
+    assert "pending_reauth" not in client.session
     client.force_login(station_admin)
-    assert client.get(choose).status_code == 403 and client.get(endpoint).status_code == 403
+    assert client.get(choose).status_code == 403
+    assert client.get(switch).status_code == 403
+    assert client.get(second_parent).status_code == 404
+    assert client.get(reverse("file-library-department", args=(department.id,))).status_code == 403
 
 
-@pytest.mark.parametrize("role", ["department", "station"])
+@pytest.mark.parametrize("role", ["department", "station", "inherited_station"])
 def test_library_rename_overview_form_and_authorization(client, scope, role):
     actor, library = normal(scope, role)
     parent_url = reverse("file-library", args=(library.id,))
@@ -387,35 +463,13 @@ def test_library_rename_overview_form_and_authorization(client, scope, role):
     client.force_login(scope[2])
     assert client.get(parent_url, {"rename": "1"}).status_code == 404
     assert client.post(parent_url, {"action": "library_name", "name": "Foreign"}).status_code == 404
-    client.force_login(scope[1] if role == "department" else scope[0])
-    assert client.post(
-        parent_url, {"action": "library_name", "name": "Wrong scope"}
-    ).status_code == (404 if role == "department" else 403)
-    library.refresh_from_db()
-    assert library.name == "New library" and library.source_revision == revision + 1
-
-
-def test_temporary_access_cannot_rename_library(client, scope):
-    actor, library = normal(scope, "station")
-    grant = services.activate_temporary_access(actor=scope[0], station=scope[5])
-    client.force_login(scope[0])
-    library.refresh_from_db()
-    original_name, revision = library.name, library.source_revision
-    for query in ({}, {"rename": "1"}):
-        response = client.get(reverse("file-library", args=(library.id,)), query)
-        assert response.status_code == 200
+    client.force_login(scope[1] if role == "department" else scope[2])
     assert (
-        client.post(
-            reverse("file-library", args=(library.id,)),
-            {"action": "library_name", "name": "Denied"},
-        ).status_code
-        == 403
+        client.post(parent_url, {"action": "library_name", "name": "Wrong scope"}).status_code
+        == 404
     )
     library.refresh_from_db()
-    grant.refresh_from_db()
-    assert library.name == original_name and library.source_revision == revision
-    assert grant.revoked_at is None
-    assert not AuditEvent.objects.filter(action="file_library.library_renamed").exists()
+    assert library.name == "New library" and library.source_revision == revision + 1
 
 
 @pytest.mark.parametrize("role", ["department", "station"])
@@ -493,6 +547,9 @@ def test_retired_station_documents_allow_scoped_historical_read_only(client, sco
     reauth(client)
     listing = client.get(url(library))
     assert listing.context["access_mode"] == services.ACCESS_HISTORICAL
+    assert listing.context["department_files_url"] is None
+    assert not listing.context["can_manage_files"] and not listing.context["can_delete_files"]
+    assert client.get(reverse("station-data-hub", args=(station.id,))).status_code == 403
     assert [entry.id for entry in listing.context["page"]] == [document.pk]
     assert (
         client.post(url(library, "delete"), {"entry": document.pk, "confirm": "yes"}).status_code

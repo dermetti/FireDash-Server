@@ -95,9 +95,9 @@ def read_explorer(
     items = tuple(
         ExplorerItem(entry, services.folder_ancestry(library, entry.parent)) for entry in selected
     )
-    operations = frozenset({"preview", "download", "delete"})
+    operations = frozenset({"preview", "download"})
     if access == services.ACCESS_NORMAL:
-        operations |= {"upload", "create_folder", "rename", "move", "replace"}
+        operations |= {"upload", "create_folder", "rename", "move", "replace", "delete"}
     return ExplorerReadModel(
         library=library,
         current_folder=current,

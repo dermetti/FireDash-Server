@@ -244,14 +244,46 @@ do not adopt again, reset or delete its private state root for this exercise.
   rejection of incomplete generations, active deletion with a safe predecessor
   and refusal without one. Review both retention policies with the read-only
   audit; actual flag activation/destructive cleanup requires separate approval.
-- [ ] Exercise the same Explorer for normal Department/Station admins and temporary
-  station access: search paths, sort/page, upload/replace/delete, folder mutations,
-  source quotas and per-file failure feedback. Prove unauthorized direct GET/POST
-  and PDF requests fail. Temporary grants expire/release and allow one successful
-  delete only. Publication controls remain in their scope-specific destinations.
-- [ ] Manually verify keyboard/mobile dialogs, focus return, station combobox
-  stale-choice protection, readable errors/labels and no-JavaScript fallbacks.
-  Capacity approval queues, warnings and tablet storage gates must be absent.
+### Department Administrator station libraries (E.12.1-F10)
+
+Use disposable acceptance data with two active stations in the department, an
+inactive or retired station, a station in a different department, and a synthetic
+PDF.
+
+- [ ] From Department File Management, choose **Choose station…**. Focus the search
+  field to see results. Search by short code, select a row and check the announced
+  station. Open it with **Open station library**. Confirm that the station name,
+  short code and scope match the selection.
+- [ ] In File Explorer, create a folder, upload a synthetic PDF, preview it,
+  rename and move it, replace it, and download the replacement. Exercise folder
+  navigation, search, sort, pagination, quota feedback and a failed upload.
+  Perform two separate confirmed deletions, including a recursive deletion.
+  Confirm the Explorer remains in the same station and management controls still
+  work. Cancel a deletion and verify that the contents are retained.
+- [ ] Return to the station's File Management page. Verify library rename, quota,
+  and the station publication panel. Use **Publish Now** when permitted and
+  verify the request in the owning Department Publications page. Choose another
+  station, verify its scope, and use **Back to Department Files** from both a
+  station File Management page and the station Explorer.
+- [ ] Open two authorized station libraries in separate tabs. Open one from a
+  direct or bookmarked URL, and open the other via the Station Data Hub or the
+  active Station detail. Confirm each tab retains its own station. Cancel station
+  switching and confirm the current page and focus are restored.
+- [ ] Use keyboard arrows and Enter to select a result, Escape to close results,
+  and Tab to reach **Open station library**. Verify that empty searches show
+  **No matching active stations.** and that editing a selected result clears
+  the choice and disables submission. Try a double submit and verify that it
+  produces one navigation. Check the dialog and both navigation rows in light
+  and dark themes and at a narrow viewport without horizontal overflow.
+- [ ] Disable JavaScript. From the standalone selector, search for a station
+  beyond the initial result limit, choose it with the native select and open its
+  files. Use **Cancel** and **Back to Department Files** and verify their destinations.
+- [ ] As a Station Administrator, verify normal own-station controls and try
+  direct URLs for another station and the department library. Confirm that both
+  are denied and that the department return and switching controls are absent.
+  As the Department Administrator, verify that foreign and inactive stations are
+  unavailable and that the retired station's historical Explorer requires recent
+  reauthentication and allows preview and download only.
 
 ## Remaining beta preparation
 

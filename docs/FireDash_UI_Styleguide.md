@@ -1135,33 +1135,30 @@ unbounded destination selectors. Tables remain in normal document flow so row
 menus are not clipped by overflow containers. Narrow layouts hide secondary
 columns while retaining names and accessible action menus.
 
-Department administrators manage their own department library; department and
-station publication administration/history live in Publications, while Data Hub
-cards retain a read-only publication summary. Publication authority never grants
-station source-file authoring. Normal Station administrators publish only from
-their station File Management parent because they lack department Publications
-access. The Explorer contains no publication controls. The parent supports
-library renaming, current source usage/quota and the role-specific access or
-station publication controls, not a second file table.
+Department Administrators manage the department library and active station
+libraries within their department. The Department Files parent includes
+**Station File Management** and **Choose station…**. On the station parent, show
+the station name and short code, a direct **Back to Department Files** link and
+**Choose another station…** in a compact navigation row. The station Explorer
+links back to its own parent and to the department parent. Keep the existing
+station-only presentation and historical **Back to Station** navigation.
 
-Temporary station grants use the same Explorer in browse/download/single-delete
-mode. Show station, absolute expiry and Release access prominently. Omit upload,
-folder creation, rename, move, replace and publication controls; the server still
-rejects direct unauthorized requests. One successful deletion consumes access,
-then redirects to an authorized location. Expired grants permit no continued
-browsing. Scope and persisted access mode, not station membership alone,
-determine actions.
-
-The department parent's station chooser uses a bounded combobox (20 active
+The shared chooser uses a Bootstrap modal and a bounded combobox (20 active
 same-department search results), Arrow/Enter/Escape/Tab and pointer behavior,
-selection announcements and valid ARIA relationships. Typing clears the previous
-UUID and confirmation; ignore stale results. Standalone search and native select
-remain available without JavaScript. Activation requires explicit confirmation
-and recent reauthentication; after returning, submit deliberately again.
+selection announcements and valid ARIA relationships. Editing search text
+clears the previous choice. Ignore stale results and require a selected station
+before enabling **Open station library**. Standalone search and native select
+remain available without JavaScript. Selection opens the station's canonical
+File Management URL. Each browser tab retains its own station context.
+
+Both roles use the same station publication panel on the File Management
+parent, with the existing **Publish Now** status and lifecycle rules. Department
+and station publication administration and history remain in Publications.
+The File Explorer contains the shared file management controls.
 
 Explorer action anchors open one focused HTMX dialog or a standalone GET form.
 Use ordinary CSRF POSTs, associated errors, retained input and per-file upload
-outcomes. Recursive delete explains scope and grant consumption and requires
+outcomes. Recursive delete explains the affected items and requires explicit
 confirmation. Move uses bounded destination browsing; preserve UUIDs on rename,
 move and replacement. Search is library-wide; show containing paths and preserve
 folder/search/sort in pagination. Names are escaped; folder/file links and action

@@ -21,9 +21,9 @@ from django.views.decorators.http import require_GET, require_http_methods
 from apps.accounts.reauth import require_recent_reauthentication
 from apps.file_library import services
 from apps.file_library.explorer import Sort, read_explorer
-from apps.file_library.forms import ExplorerActionForm, TemporaryStationAccessForm
+from apps.file_library.forms import ExplorerActionForm, StationSelectionForm
 from apps.file_library.models import Entry, Library
-from apps.file_library.views import identifier, readable_library
+from apps.file_library.views import identifier, readable_library, station_department_context
 from apps.organizations.models import Station
 from apps.reference_data.pdf_sandbox import PdfSanitizerError
 from apps.reference_data.pdf_validation import PdfValidationError
@@ -63,12 +63,19 @@ def explorer(request, library_id):
     previous["page"] = str(model.page.number - 1)
     following = query.copy()
     following["page"] = str(model.page.number + 1)
+    station_department_id = (
+        station_department_context(request.user, model.library)
+        if model.access_mode == services.ACCESS_NORMAL
+        else None
+    )
     context = {
         "library": model.library,
         "access_mode": model.access_mode,
-        "temporary_access": services.active_temporary_access(request.user)
-        if model.access_mode == services.ACCESS_TEMPORARY
-        else None,
+        "department_files_url": (
+            reverse("file-library-department", args=(station_department_id,))
+            if station_department_id
+            else None
+        ),
         "current_folder": model.current_folder,
         "breadcrumbs": model.breadcrumbs,
         "items": model.items,
@@ -109,8 +116,6 @@ def action(request, library_id, action):
     library, access = readable_library(request.user, library_id)
     if access == services.ACCESS_HISTORICAL:
         raise PermissionDenied
-    if action != "delete":
-        services.require_library(request.user, library)
     data = request.POST if request.method == "POST" else request.GET
     try:
         current = services.parent_entry(library, identifier(data.get("folder")))
@@ -136,7 +141,6 @@ def action(request, library_id, action):
     if request.method == "POST" and form.is_valid():
         common = {"actor": request.user, "library_id": library.id}
         try:
-            deletion_access = None
             if action in {"upload", "replace"}:
                 uploads = (
                     form.cleaned_data["pdfs"] if action == "upload" else [form.cleaned_data["pdf"]]
@@ -178,15 +182,13 @@ def action(request, library_id, action):
             elif action == "delete":
                 if entry is None:
                     raise Http404("The selected item is unavailable in this library.")
-                deletion_access = services.delete_entry(**common, entry_id=entry.id)
+                services.delete_entry(**common, entry_id=entry.id)
             if not form.errors:
                 if action not in {"upload", "replace"}:
                     messages.success(request, "Library updated.")
                 url = reverse("file-library-explorer", args=(library.id,))
                 if current and Entry.objects.filter(pk=current.id).exists():
                     url += "?" + urlencode({"folder": str(current.id)})
-                if deletion_access == services.ACCESS_TEMPORARY:
-                    url = reverse("file-library-index")
                 return finish(request, url)
         except (services.LibraryError, ValidationError) as error:
             form.add_error("name" if action in {"rename", "new-folder"} else None, str(error))
@@ -210,7 +212,6 @@ def action(request, library_id, action):
             )
     context = {
         "library": library,
-        "access_mode": access,
         "entry": entry,
         "current_folder": current,
         "folder_display_path": " / ".join(["Files", *(folder.name for folder in breadcrumbs)]),
@@ -237,17 +238,35 @@ def action(request, library_id, action):
     )
 
 
-def station_access_response(request, library, form):
+@login_required
+@require_http_methods(["GET", "POST"])
+def choose_station(request, library_id):
+    library = get_object_or_404(Library, pk=library_id)
     services.require_library(request.user, library)
-    if not library.department_id:
+    department_id = library.department_id or station_department_context(request.user, library)
+    if department_id is None:
         raise PermissionDenied
-    selected = form.data.get("station_id") if form.is_bound else form.initial.get("station_id", "")
+    data = request.POST if request.method == "POST" else request.GET
+    query = data.get("station_q", "").strip()[:255]
+    form = StationSelectionForm(
+        request.POST if request.method == "POST" else None,
+        department_id=department_id,
+        query=query,
+        initial={"station_id": library.station_id} if not query else None,
+    )
+    if request.method == "POST" and form.is_valid():
+        station_library = services.get_library(
+            request.user, station_id=form.cleaned_data["station_id"].id
+        )
+        return finish(request, reverse("file-library", args=(station_library.id,)))
+    selected = form["station_id"].value()
     selected_label = next((label for value, label in form.options if value == str(selected)), "")
     context = {
         "library": library,
-        "station_access_form": form,
+        "department_id": department_id,
+        "station_form": form,
         "is_modal": bool(request.headers.get("HX-Request")),
-        "station_query": request.GET.get("station_q", request.POST.get("station_q", ""))[:255],
+        "station_query": query,
         "selected_station": selected if selected_label else "",
         "selected_label": selected_label,
     }
@@ -262,25 +281,12 @@ def station_access_response(request, library, form):
 
 @login_required
 @require_GET
-def choose_station_access(request, library_id):
-    library = get_object_or_404(Library, pk=library_id)
-    services.require_library(request.user, library)
-    if not library.department_id:
-        raise PermissionDenied
-    form = TemporaryStationAccessForm(
-        department_id=library.department_id,
-        query=request.GET.get("station_q", "").strip()[:255],
-        initial={"station_id": request.GET.get("station_id", "")},
-    )
-    return station_access_response(request, library, form)
-
-
-@login_required
-@require_GET
 def station_search(request, department_id):
     services.require_scope(request.user, department_id=department_id)
     query = request.GET.get("q", "").strip()[:255]
-    results = Station.objects.filter(department_id=department_id, active=True)
+    results = Station.objects.filter(
+        department_id=department_id, active=True, retired_at__isnull=True
+    )
     if query:
         results = results.filter(Q(name__icontains=query) | Q(short_code__icontains=query))
     return render(

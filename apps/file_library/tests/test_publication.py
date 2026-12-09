@@ -25,6 +25,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.assignments.models import TabletVehicleAssignment
+from apps.audit.models import AuditEvent
 from apps.file_library import services
 from apps.file_library.models import Content, PublicationContent
 from apps.file_library.publication import initialize_missing_libraries, publish_now, scope_kwargs
@@ -172,14 +173,13 @@ def test_frozen_metadata_reuse_replacement_and_retention(scope, pdf_pipeline, cr
     assert third.document_artifact_references.exists()
 
 
-def test_elevated_deletion_preserves_published_content(scope, pdf_pipeline, crypto):
+def test_department_admin_deletion_preserves_published_station_content(scope, pdf_pipeline, crypto):
     admin, station_admin, _other, _department, _outside, station, _second = scope
     library = services.get_library(station_admin, station_id=station.id)
     document = services.upload_pdf(actor=station_admin, library_id=library.id, upload=pdf())
     content = document.content
     generation = publish(station_admin, library)
 
-    services.activate_temporary_access(actor=admin, station=station)
     services.delete_entry(actor=admin, library_id=library.id, entry_id=document.id)
 
     generation.refresh_from_db()
@@ -223,10 +223,11 @@ def test_revision_race_and_failure_preserve_previous(scope, pdf_pipeline, crypto
 
 
 @pytest.mark.django_db(transaction=True)
-def test_publication_permissions_and_ui(scope, client, crypto):
+@pytest.mark.parametrize("publisher", ["department", "station"])
+def test_publication_permissions_and_ui(scope, client, crypto, publisher):
     library = library_for(scope)
     station_library = services.get_library(scope[1], station_id=scope[5].id)
-    for actor, target in ((scope[0], station_library), (scope[1], library), (scope[2], library)):
+    for actor, target in ((scope[2], station_library), (scope[1], library), (scope[2], library)):
         with pytest.raises(PermissionDenied):
             publish_now(actor=actor, library_id=target.id)
     from apps.publications.services import PublicationError
@@ -244,13 +245,23 @@ def test_publication_permissions_and_ui(scope, client, crypto):
             station=scope[5],
             dataset_type_code="station_personnel",
         )
-    client.force_login(scope[1])
+    actor = scope[0] if publisher == "department" else scope[1]
+    client.force_login(actor)
     url = f"/files/{station_library.id}/"
     assert client.post(url, {"action": "publish"}).status_code == 302
     generation_job = process_next_job()
     assert generation_job is not None and generation_job.build_publication is not None
     generation = generation_job.build_publication
     assert generation.station_id == scope[5].id
+    assert generation_job.requested_by_id == actor.id
+    event = AuditEvent.objects.get(
+        action="file_library.publish_requested", target_uuid=station_library.id
+    )
+    assert (event.actor_user_id, event.department_id, event.station_id) == (
+        actor.id,
+        scope[3].id,
+        scope[5].id,
+    )
     client.force_login(scope[0])
     assert (
         client.get(

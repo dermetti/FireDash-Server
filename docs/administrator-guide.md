@@ -284,30 +284,30 @@ be restorable; it retires their payload, preserving identity and audit history.
 ## Shared File Explorer
 
 Open **File Management** from the role-specific sidebar or Station Data Hub,
-then **Open File Explorer**. Department admins manage their own department
-library; normal Station admins manage only their own station library. Both use
-the same Explorer. Department publication controls/history live in Publications
-(including authorized station publication scopes); normal Station admins use the
-compact **Station file publication** panel on their File Management parent.
-The Explorer has no publication controls. Publication administration does not
-confer station source-file authoring rights.
+then **Open File Explorer**. Department Administrators manage the department
+library and active station libraries in their department. On the department
+page, select **Choose station…**, search by name or short code, select a station
+and choose **Open station library**. The standalone selector includes a search
+form and native station list for browsers with JavaScript disabled.
 
-Browse folders with breadcrumbs, search the whole authorized library (results
-show ancestor paths), sort, and paginate. Normal management supports PDF upload,
-new folder, rename, move, replacement preserving logical identity, and explicitly
-confirmed recursive deletion. Each upload has its own outcome; source quotas and
-sanitizer checks apply. File Management also supports renaming the library.
-Neither accepted upload nor published state proves tablet receipt.
+The station page shows the current station and the **Station file publication**
+panel. Use **Choose another station…** to switch, or **Back to Department Files**
+to return to the owning department. The Explorer also provides that return link.
+Each tab keeps its own station URL. Station Administrators use the same
+management tools in their own active station library. Department navigation and
+station switching are available to the owning Department Administrator.
 
-A Department admin needs an explicitly confirmed, recently reauthenticated
-six-hour temporary grant to inspect a station library. The same Explorer then
-permits browse/preview/download and one successful deletion only. No upload,
-rename, move, replace, folder creation or publication is permitted. The banner
-shows station, expiry and Release access. Expiry/release/consumption stops all
-further access; failed deletion does not consume a valid grant. See
-[File Libraries](file-libraries.md#shared-explorer-routes-and-permissions) for
-route, permission and revocation details. Capacity-review screens and tablet
-storage gates are retired; source-library quota feedback remains active.
+Browse folders with breadcrumbs, search the whole authorized library, sort and
+paginate. The Explorer supports PDF upload, folder creation, rename, move,
+replacement that keeps the document's identity, and explicitly confirmed
+recursive deletion. Storage quotas and PDF sanitizer checks apply. Rename the
+library from File Management. Use **Publish Now** on that page to request a
+station publication. Department Publications continues to provide publication
+administration and history. Publication status does not establish tablet receipt.
+
+Retired Station details link to retained historical documents for authorized
+Department Administrators. Viewing or downloading them requires recent
+reauthentication. [File Libraries](file-libraries.md#shared-explorer-routes-and-permissions)
 
 ## Overview and attention
 

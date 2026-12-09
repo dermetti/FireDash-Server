@@ -33,6 +33,7 @@
     {% url 'portal-station-edit' station.id as edit_url %}
     <a class="btn btn-outline-secondary" href="{{ edit_url }}" hx-get="{{ edit_url }}" hx-target="#portal-action-modal-container">Edit Data</a>
     {% if station.active %}
+      <a class="btn btn-outline-secondary" href="{% url 'file-library-station' station.id %}">File Management</a>
       <button type="button" class="btn btn-primary" hx-get="{% url 'portal-vehicle-create' station.id %}" hx-target="#portal-action-modal-container">Create Vehicle</button>
     {% endif %}
   </div>

@@ -59,13 +59,14 @@ class ExplorerActionForm(forms.Form):
         return cleaned
 
 
-class TemporaryStationAccessForm(forms.Form):
+class StationSelectionForm(forms.Form):
     station_id = forms.ModelChoiceField(queryset=Station.objects.none(), label="Station")
-    confirm = forms.BooleanField(required=True)
 
     def __init__(self, *args, department_id, query="", **kwargs):
         super().__init__(*args, **kwargs)
-        stations = Station.objects.filter(department_id=department_id, active=True)
+        stations = Station.objects.filter(
+            department_id=department_id, active=True, retired_at__isnull=True
+        )
         cast("forms.ModelChoiceField[Station]", self.fields["station_id"]).queryset = stations
         results = stations
         if query:
@@ -79,12 +80,7 @@ class TemporaryStationAccessForm(forms.Form):
         except (ValueError, forms.ValidationError):
             choice = None
         if choice and choice not in options:
-            options.append(choice)
+            options = [*options[:24], choice]
         self.options = [
             (str(station.id), f"{station.name} ({station.short_code})") for station in options
         ]
-
-    def clean_confirm(self):
-        if self.data.get("confirm") != "yes":
-            raise forms.ValidationError("Confirm temporary station access explicitly.")
-        return True

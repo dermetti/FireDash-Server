@@ -87,7 +87,6 @@ def test_scope_isolation_and_role_precedence(scope):
     department_library = library_for(scope)
     station_library = services.get_library(station_admin, station_id=station.id)
     for actor, library in [
-        (admin, station_library),
         (station_admin, department_library),
         (other, department_library),
         (other, station_library),
@@ -100,15 +99,110 @@ def test_scope_isolation_and_role_precedence(scope):
     ]:
         with pytest.raises(PermissionDenied):
             services.get_library(station_admin, station_id=station_id)
-    StationAdminAssignment.objects.create(user=admin, station=station, created_by=admin)
+    for item in (station, second):
+        library = services.get_library(admin, station_id=item.id)
+        assert (
+            services.require_library_access(admin, library, permission="manage")
+            == services.ACCESS_NORMAL
+        )
+    assert not StationAdminAssignment.objects.filter(user=admin).exists()
+    foreign_station = outside.stations.create(name="Foreign", short_code="FOREIGN")
+    foreign_library = services.get_library(other, station_id=foreign_station.id)
+    StationAdminAssignment.objects.create(user=admin, station=foreign_station, created_by=admin)
     with pytest.raises(PermissionDenied):
-        services.require_library(admin, station_library)
+        services.require_library(admin, foreign_library)
     SystemRole.objects.create(user=other, created_by=admin)
     with pytest.raises(PermissionDenied):
         services.get_library(other, department_id=outside.id)
     DepartmentMembership.objects.filter(user=admin).update(status="SUSPENDED")
     with pytest.raises(PermissionDenied):
         services.require_library(admin, department_library)
+
+
+def test_ambiguous_station_only_assignments_fail_closed(scope):
+    admin, station_admin, _, department, _, station, second = scope
+    StationAdminAssignment.objects.create(user=station_admin, station=second, created_by=admin)
+    with pytest.raises(PermissionDenied):
+        services.authorized_libraries(station_admin)
+    for item in (station, second):
+        library = services.get_library(admin, station_id=item.id)
+        with pytest.raises(PermissionDenied):
+            services.get_library(station_admin, station_id=item.id)
+        with pytest.raises(PermissionDenied):
+            services.require_library_access(station_admin, library, permission="read")
+    with pytest.raises(PermissionDenied):
+        services.get_library(station_admin, department_id=department.id)
+
+
+@pytest.mark.parametrize(
+    "condition", ["unrelated", "inactive_user", "suspended", "revoked", "inactive_station"]
+)
+def test_station_file_access_denies_ineffective_authority(client, scope, condition):
+    from django.utils import timezone
+
+    admin, _, _, department, _, station, _ = scope
+    library = services.get_library(admin, station_id=station.id)
+    client.force_login(admin)
+    membership = DepartmentMembership.objects.filter(user=admin, department=department)
+    if condition == "unrelated":
+        membership.delete()
+    elif condition == "inactive_user":
+        User.objects.filter(pk=admin.id).update(is_active=False)
+    elif condition == "suspended":
+        membership.update(status="SUSPENDED", suspended_at=timezone.now(), suspended_by=admin)
+    elif condition == "revoked":
+        membership.update(status="REVOKED", revoked_at=timezone.now(), revoked_by=admin)
+    elif condition == "inactive_station":
+        Station.objects.filter(pk=station.id).update(active=False)
+    for permission in ("read", "manage", "delete"):
+        with pytest.raises(PermissionDenied):
+            services.require_library_access(admin, library, permission=permission)
+    with pytest.raises(PermissionDenied):
+        services.get_library(admin, station_id=station.id)
+    assert client.get(reverse("station-data-hub", args=(station.id,))).status_code == (
+        302 if condition == "inactive_user" else 403
+    )
+    assert client.get(reverse("file-library", args=(library.id,))).status_code == (
+        302 if condition == "inactive_user" else 404
+    )
+
+
+@pytest.mark.parametrize("change", ["revoked", "deactivated"])
+@pytest.mark.parametrize("operation", ["upload", "rename", "publish"])
+def test_locked_station_operations_recheck_persisted_authority(
+    scope, pdf_pipeline, monkeypatch, change, operation
+):
+    from django.utils import timezone
+
+    from apps.file_library import locking
+    from apps.file_library.publication import publish_now
+
+    admin, _, _, department, _, station, _ = scope
+    library = services.get_library(admin, station_id=station.id)
+    original_lock = locking.lock_department_sources
+
+    def change_at_lock(department_id, **kwargs):
+        original_lock(department_id, **kwargs)
+        if change == "revoked":
+            DepartmentMembership.objects.filter(user=admin, department=department).update(
+                status="REVOKED", revoked_at=timezone.now(), revoked_by=admin
+            )
+        else:
+            Station.objects.filter(pk=station.id).update(active=False)
+
+    monkeypatch.setattr(locking, "lock_department_sources", change_at_lock)
+    before = AuditEvent.objects.count()
+    with pytest.raises(PermissionDenied):
+        if operation == "upload":
+            services.upload_pdf(actor=admin, library_id=library.id, upload=pdf())
+        elif operation == "rename":
+            services.rename_library(actor=admin, library_id=library.id, name="Denied")
+        else:
+            publish_now(actor=admin, library_id=library.id)
+    assert AuditEvent.objects.count() == before
+    assert not library.entries.exists()
+    assert not list((pdf_pipeline / "accepted").rglob("*.pdf"))
+    assert Library.objects.get(pk=library.id).source_revision == 0
 
 
 def test_upload_replace_delete_revision_accounting_and_gc(scope, pdf_pipeline):
@@ -310,7 +404,7 @@ def test_data_hub_role_tiles(scope, client):
     client.force_login(scope[0])
     assert client.get(reverse("portal-data-hub", args=[scope[3].id])).status_code == 200
     station_hub = reverse("station-data-hub", args=[scope[5].id])
-    assert client.get(station_hub).status_code == 403
+    assert client.get(station_hub).status_code == 200
     client.force_login(scope[1])
     assert client.get(station_hub).status_code == 200
     assert client.get(reverse("portal-data-hub", args=[scope[3].id])).status_code == 403

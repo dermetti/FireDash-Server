@@ -102,3 +102,21 @@ def serialized_operations(first, second, *, while_blocked=None):
         finally:
             release.set()
         return holding.result(timeout=20), waiting.result(timeout=20)
+
+
+def legacy_grant(actor, station, *, expired=False):
+    """Seed pre-F10 history without invoking an activation workflow."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.file_library.models import TemporaryStationAccess
+
+    expires = timezone.now() + timedelta(hours=-1 if expired else 1)
+    return TemporaryStationAccess.objects.create(
+        user=actor,
+        department_id=station.department_id,
+        station=station,
+        activated_at=expires - timedelta(hours=6),
+        expires_at=expires,
+    )

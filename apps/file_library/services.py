@@ -3,19 +3,22 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 import uuid
-from datetime import timedelta
 from functools import wraps
 from typing import cast
 
 from django.conf import settings
-from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 
 from apps.audit.services import record_event
-from apps.authorization.scopes import active_department_ids, active_station_ids, is_system_admin
+from apps.authorization.scopes import (
+    StationAdminContextError,
+    active_department_ids,
+    is_system_admin,
+    station_admin_station,
+)
 from apps.file_library.models import (
     Content,
     DepartmentQuotaPolicy,
@@ -31,36 +34,21 @@ class LibraryError(ValueError):
     pass
 
 
-TEMPORARY_ACCESS_DURATION = timedelta(hours=6)
 ACCESS_NORMAL = "normal"
-ACCESS_TEMPORARY = "temporary"
 ACCESS_HISTORICAL = "historical"
 MAX_FOLDER_DEPTH = 5
 
 
 def _library_mutation(function):
-    """Persist expiry cleanup before entering a mutation's rollback boundary."""
-
     @wraps(function)
     def wrapped(*args, **kwargs):
-        active_temporary_access(kwargs["actor"])
-        try:
-            with transaction.atomic():
-                from apps.file_library.locking import lock_library_department
+        with transaction.atomic():
+            from apps.file_library.locking import lock_library_department
 
-                library = Library.objects.get(pk=kwargs["library_id"])
-                lock_library_department(library)
-                require_library_access(
-                    kwargs["actor"],
-                    library,
-                    permission="delete" if function.__name__ == "delete_entry" else "manage",
-                )
-                return function(*args, **kwargs)
-        except PermissionDenied:
-            # The grant may expire between preflight and locked authorization.
-            # Repeat cleanup after rollback so that revocation is durable too.
-            active_temporary_access(kwargs["actor"])
-            raise
+            library = Library.objects.get(pk=kwargs["library_id"])
+            lock_library_department(library)
+            require_library(kwargs["actor"], library)
+            return function(*args, **kwargs)
 
     return wrapped
 
@@ -71,13 +59,23 @@ def require_scope(actor, *, department_id=None, station_id=None):
     departments = active_department_ids(actor)
     if department_id is not None and station_id is None and department_id in departments:
         return
-    if (
-        station_id is not None
-        and department_id is None
-        and not departments.exists()
-        and station_id in active_station_ids(actor)
-    ):
-        return
+    if station_id is not None and department_id is None:
+        if Station.objects.filter(
+            pk=station_id, active=True, retired_at__isnull=True, department_id__in=departments
+        ).exists():
+            return
+        if not departments.exists():
+            try:
+                station = station_admin_station(actor)
+            except StationAdminContextError as error:
+                raise PermissionDenied from error
+            if (
+                station is not None
+                and station.id == station_id
+                and station.active
+                and station.retired_at is None
+            ):
+                return
     raise PermissionDenied
 
 
@@ -90,9 +88,6 @@ def _revoke_access(
     *,
     reason,
     actor=None,
-    target_uuid=None,
-    target_type="temporary_station_access",
-    audit=True,
 ):
     if access.revoked_at is not None:
         return access
@@ -100,15 +95,13 @@ def _revoke_access(
     access.revoked_at = now
     access.revocation_reason = reason
     access.save(update_fields=("revoked_at", "revocation_reason"))
-    if not audit:
-        return access
     record_event(
         action=f"file_library.temporary_access_{reason}",
         actor_user=actor or access.user,
         department=access.department,
         station=access.station,
-        target_type=target_type,
-        target_uuid=target_uuid or access.id,
+        target_type="temporary_station_access",
+        target_uuid=access.id,
         metadata={
             "access_id": str(access.id),
             "access_user_id": str(access.user_id),
@@ -122,6 +115,7 @@ def _revoke_access(
 
 @transaction.atomic
 def active_temporary_access(actor, *, lock=False):
+    """Inspect legacy grants for audit and revocation only."""
     query = TemporaryStationAccess.objects.select_related("department", "station")
     if lock:
         query = query.select_for_update(of=("self",))
@@ -143,71 +137,10 @@ def active_temporary_access(actor, *, lock=False):
 
 
 @transaction.atomic
-def activate_temporary_access(*, actor, station):
-    from apps.file_library.locking import lock_department_sources
-
-    department_id = Station.objects.values_list("department_id", flat=True).get(pk=station.pk)
-    lock_department_sources(department_id)
-    station = Station.objects.select_related("department").get(pk=station.pk)
-    if station.department_id not in active_department_ids(actor) or not station.active:
-        raise PermissionDenied
-    # Serialize activation/switching for one user. The partial unique constraint is
-    # the final defense against concurrent requests.
-    get_user_model().objects.select_for_update().get(pk=actor.pk)
-    previous = active_temporary_access(actor, lock=True)
-    if previous and previous.station_id == station.id:
-        return previous
-    switched_from = previous.station_id if previous else None
-    switched_access_id = previous.id if previous else None
-    if previous:
-        _revoke_access(previous, reason="switched", actor=actor, audit=False)
-    now = timezone.now()
-    access = TemporaryStationAccess.objects.create(
-        user=actor,
-        department=station.department,
-        station=station,
-        activated_at=now,
-        expires_at=now + TEMPORARY_ACCESS_DURATION,
-    )
-    record_event(
-        action=(
-            "file_library.temporary_access_switched"
-            if switched_from
-            else "file_library.temporary_access_activated"
-        ),
-        actor_user=actor,
-        department=station.department,
-        station=station,
-        target_type="temporary_station_access",
-        target_uuid=access.id,
-        metadata={
-            "station_id": str(station.id),
-            "previous_station_id": str(switched_from) if switched_from else None,
-            "previous_access_id": str(switched_access_id) if switched_access_id else None,
-            "activated_at": now.isoformat(),
-            "expires_at": access.expires_at.isoformat(),
-        },
-    )
-    library, _ = Library.objects.get_or_create(station=station)
-    from apps.file_library.publication import initialize_library
-
-    initialize_library(library)
-    return access
-
-
-@transaction.atomic
-def revoke_temporary_access(
-    *, actor, reason="released", target_uuid=None, target_type="temporary_station_access"
-):
+def revoke_temporary_access(*, actor, reason="released"):
     access = active_temporary_access(actor, lock=True)
     if access:
-        _revoke_access(
-            access,
-            reason=reason,
-            actor=actor,
-            target_uuid=target_uuid,
-            target_type=target_type,
-        )
+        _revoke_access(access, reason=reason, actor=actor)
     return access
 
 
@@ -260,16 +193,8 @@ def require_library_access(actor, library, *, permission):
             ):
                 return ACCESS_HISTORICAL
             raise PermissionDenied
-    try:
-        require_library(actor, library)
-        return ACCESS_NORMAL
-    except PermissionDenied:
-        if permission not in {"read", "delete"} or not library.station_id:
-            raise
-    access = active_temporary_access(actor, lock=permission == "delete")
-    if access is None or access.station_id != library.station_id:
-        raise PermissionDenied
-    return ACCESS_TEMPORARY
+    require_library(actor, library)
+    return ACCESS_NORMAL
 
 
 @transaction.atomic
@@ -298,21 +223,22 @@ def authorized_libraries(actor):
     departments = Department.objects.filter(id__in=active_department_ids(actor))
     if departments.exists():
         return [get_library(actor, department_id=item.id) for item in departments]
-    return [
-        get_library(actor, station_id=item.id)
-        for item in Station.objects.filter(id__in=active_station_ids(actor))
-    ]
+    try:
+        station = station_admin_station(actor)
+    except StationAdminContextError as error:
+        raise PermissionDenied from error
+    return [get_library(actor, station_id=station.id)] if station is not None else []
 
 
-def locked_library(actor, library_id, *, permission="manage", return_access=False):
+def locked_library(actor, library_id):
     from apps.file_library.publication import lock_scope
 
     preview = Library.objects.get(pk=library_id)
-    access = require_library_access(actor, preview, permission=permission)
+    require_library(actor, preview)
     lock_scope(preview)
     library = Library.objects.select_for_update().get(pk=library_id)
-    access = require_library_access(actor, library, permission=permission)
-    return (library, access) if return_access else library
+    require_library(actor, library)
+    return library
 
 
 def name_value(value, *, pdf=False):
@@ -462,7 +388,7 @@ def edit_entry(*, actor, library_id, entry_id, name=None, parent_id=None, move=F
 
 @_library_mutation
 def delete_entry(*, actor, library_id, entry_id):
-    library, access = locked_library(actor, library_id, permission="delete", return_access=True)
+    library = locked_library(actor, library_id)
     entry = scoped_entry(library, entry_id)
     ids, frontier = [entry.id], [entry.id]
     while frontier:
@@ -484,22 +410,12 @@ def delete_entry(*, actor, library_id, entry_id):
         is_folder=entry.is_folder,
         item_count=len(items),
         removed_ids=",".join(str(item.id) for item in items),
-        elevated=access == ACCESS_TEMPORARY,
+        elevated=False,
     )
-    if access == ACCESS_TEMPORARY:
-        revoke_temporary_access(
-            actor=actor,
-            reason="consumed_by_deletion",
-            target_uuid=target_id,
-            target_type="library_entry",
-        )
     # Immutable content remains until explicit reference-aware collection.
-    return access
 
 
 def upload_pdf(*, actor, library_id, upload, parent_id=None, replace_id=None, approval_id=None):
-    # Expiry revocation must commit even when the following authorization fails.
-    active_temporary_access(actor)
     library = Library.objects.get(pk=library_id)
     require_library(actor, library)
     name = name_value(upload.name, pdf=True)

@@ -15,6 +15,7 @@ from django.utils import timezone
 from apps.audit.models import AuditEvent
 from apps.file_library import services
 from apps.file_library.models import Entry
+from apps.file_library.tests.helpers import legacy_grant
 from apps.file_library.tests.test_libraries import (  # noqa: F401
     library_for,
     pdf,
@@ -136,7 +137,7 @@ def test_quota_settings_require_department_scope_reauth_and_show_shortcut(client
 def test_quota_noop_preserves_temporary_access_and_rejects_invalid_values(scope):
     admin, _station_admin, _other, _department, _outside, station, _second = scope
     library = library_for(scope)
-    access = services.activate_temporary_access(actor=admin, station=station)
+    access = legacy_grant(admin, station)
     before = AuditEvent.objects.count()
     services.set_library_quota(actor=admin, library_id=library.id, quota_bytes=library.quota_bytes)
     for invalid in (-1, True, 1.5, 2**63):

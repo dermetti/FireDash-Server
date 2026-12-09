@@ -3,191 +3,70 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # ruff: noqa: F811
-from datetime import timedelta
-
 import pytest
 from django.core.exceptions import PermissionDenied
 from django.urls import reverse
-from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership
 from apps.authorization.services import set_department_tablet_lease, suspend_department_admin
 from apps.file_library import services
-from apps.file_library.models import Content, TemporaryStationAccess
-from apps.file_library.publication import publish_now
+from apps.file_library.models import TemporaryStationAccess
+from apps.file_library.tests.helpers import legacy_grant
 from apps.file_library.tests.test_libraries import (  # noqa: F401
     library_for,
-    pdf,
-    pdf_pipeline,
     scope,
 )
 from apps.organizations.services import update_station
-from apps.publications.models import DatasetScopeState
 
 pytestmark = pytest.mark.django_db
 
 
-def _activate(actor, station):
-    return services.activate_temporary_access(actor=actor, station=station)
-
-
-def test_one_station_switch_release_expiry_and_authority_loss(scope):
-    admin, _station_admin, _other, _department, _outside, station, second = scope
-    first = _activate(admin, station)
-    assert first.expires_at == first.activated_at + timedelta(hours=6)
-    same = _activate(admin, station)
-    assert same.id == first.id
-
-    switched = _activate(admin, second)
-    first.refresh_from_db()
-    assert first.revocation_reason == "switched"
-    assert switched.station == second
-    assert TemporaryStationAccess.objects.filter(user=admin, revoked_at__isnull=True).count() == 1
-    assert AuditEvent.objects.filter(
-        action="file_library.temporary_access_switched", station=second
-    ).exists()
-
-    services.revoke_temporary_access(actor=admin)
-    switched.refresh_from_db()
-    assert switched.revocation_reason == "released"
-
-    expired = _activate(admin, station)
-    TemporaryStationAccess.objects.filter(pk=expired.pk).update(
-        activated_at=timezone.now() - timedelta(hours=2),
-        expires_at=timezone.now() - timedelta(hours=1),
-    )
-    assert services.active_temporary_access(admin) is None
-    expired.refresh_from_db()
-    assert expired.revocation_reason == "expired"
-
-    invalid = _activate(admin, station)
-    DepartmentMembership.objects.filter(user=admin).update(status="SUSPENDED")
-    assert services.active_temporary_access(admin) is None
-    invalid.refresh_from_db()
-    assert invalid.revocation_reason == "authority_revoked"
-
-
-def test_activation_rejects_cross_department_and_requires_confirmation_and_reauth(client, scope):
-    admin, _station_admin, _other, _department, outside, station, _second = scope
-    outside_station = outside.stations.create(name="Outside", short_code="OUT")
-    with pytest.raises(PermissionDenied):
-        _activate(admin, outside_station)
-
+def test_retired_endpoints_cannot_grant_or_release_access(client, scope):
+    admin, _, _, _, _, station, _ = scope
     client.force_login(admin)
-    url = reverse("file-library-station-access-activate", args=(station.id,))
-    assert client.post(url).status_code == 400
-    response = client.post(url, {"confirm": "yes"})
-    assert response.status_code == 302
-    assert response.url.startswith(reverse("accounts-reauthenticate"))
-    assert not TemporaryStationAccess.objects.filter(revoked_at__isnull=True).exists()
-    assert client.session["pending_reauth"]["return_url"].startswith("/files/")
+    for name, args in (
+        ("activate", (station.id,)),
+        ("select", ()),
+        ("release", ()),
+    ):
+        url = reverse(f"file-library-station-access-{name}", args=args)
+        assert client.get(url).status_code == 405
+        assert client.post(url, {"confirm": "yes", "station_id": station.id}).status_code == 410
+    assert not TemporaryStationAccess.objects.exists()
+    grant = legacy_grant(admin, station)
+    assert client.post(reverse("file-library-station-access-release")).status_code == 410
+    grant.refresh_from_db()
+    assert grant.revoked_at is None
 
-    session = client.session
-    session["recent_reauthentication_at"] = timezone.now().timestamp()
-    session.save()
-    activated = client.post(url, {"confirm": "yes"})
-    access = TemporaryStationAccess.objects.get(revoked_at__isnull=True)
-    station_library = access.station.library
-    assert activated.status_code == 302
-    assert activated.url == reverse("file-library", args=(station_library.id,))
 
-    TemporaryStationAccess.objects.filter(pk=access.pk).update(
-        activated_at=timezone.now() - timedelta(hours=2),
-        expires_at=timezone.now() - timedelta(hours=1),
-    )
-    expired = client.get(reverse("file-library", args=(station_library.id,)))
-    assert expired.status_code == 302
-    assert expired.url != reverse("file-library", args=(station_library.id,))
-
+@pytest.mark.parametrize("expired", [False, True])
+def test_legacy_grant_never_authorizes_access(client, scope, expired):
+    admin, _, other, _, _, station, _ = scope
+    library = services.get_library(admin, station_id=station.id)
+    folder = services.create_folder(actor=admin, library_id=library.id, name="Keep")
+    grant = legacy_grant(other, station, expired=expired)
+    for permission in ("read", "manage", "delete"):
+        with pytest.raises(PermissionDenied):
+            services.require_library_access(other, library, permission=permission)
+    client.force_login(other)
+    assert client.get(reverse("file-library", args=(library.id,))).status_code == 404
     assert (
         client.post(
-            reverse("file-library-station-access-activate", args=(outside_station.id,)),
-            {"confirm": "yes"},
+            reverse("file-library-explorer-action", args=(library.id, "delete")),
+            {"entry": folder.id, "confirm": "yes"},
         ).status_code
-        == 403
+        == 404
     )
-
-
-def test_elevated_permission_boundary_and_read_only_ui(client, scope, pdf_pipeline):
-    admin, station_admin, _other, _department, _outside, station, _second = scope
-    station_library = services.get_library(station_admin, station_id=station.id)
-    document = services.upload_pdf(actor=station_admin, library_id=station_library.id, upload=pdf())
-    _activate(admin, station)
-
-    assert (
-        services.require_library_access(admin, station_library, permission="read")
-        == services.ACCESS_TEMPORARY
-    )
-    with pytest.raises(PermissionDenied):
-        services.require_library(admin, station_library)
-    with pytest.raises(PermissionDenied):
-        services.create_folder(actor=admin, library_id=station_library.id, name="Denied")
-    with pytest.raises(PermissionDenied):
-        services.edit_entry(
-            actor=admin, library_id=station_library.id, entry_id=document.id, name="Denied.pdf"
-        )
-    with pytest.raises(PermissionDenied):
-        services.upload_pdf(actor=admin, library_id=station_library.id, upload=pdf("denied.pdf"))
-    with pytest.raises(PermissionDenied):
-        publish_now(actor=admin, library_id=station_library.id)
-
-    client.force_login(admin)
-    page = client.get(reverse("file-library-explorer", args=(station_library.id,)))
-    assert page.status_code == 200
-    assert (
-        client.get(
-            reverse("file-library-document", args=(station_library.id, document.id))
-        ).status_code
-        == 200
-    )
-    assert (
-        client.post(
-            reverse("file-library", args=(station_library.id,)),
-            {"action": "folder", "name": "Denied"},
-        ).status_code
-        == 403
-    )
-
-
-def test_elevated_delete_uses_source_lifecycle_and_consumes_grant(scope, pdf_pipeline):
-    admin, station_admin, _other, _department, _outside, station, _second = scope
-    station_library = services.get_library(station_admin, station_id=station.id)
-    document = services.upload_pdf(actor=station_admin, library_id=station_library.id, upload=pdf())
-    content_id = document.content_id
-    station_library.refresh_from_db()
-    before = station_library.source_revision
-    _activate(admin, station)
-
-    access_mode = services.delete_entry(
-        actor=admin, library_id=station_library.id, entry_id=document.id
-    )
-    station_library.refresh_from_db()
-    assert access_mode == services.ACCESS_TEMPORARY
-    assert station_library.source_revision == before + 1
-    assert station_library.usage_bytes == 0
-    station_scope = DatasetScopeState.objects.get(
-        dataset_type_code="station_files", station=station
-    )
-    assert station_scope.source_revision == station_library.source_revision
-    assert not DatasetScopeState.objects.filter(dataset_type_code="department_files").exists()
-    assert services.active_temporary_access(admin) is None
-    assert Content.objects.filter(pk=content_id).exists()
-    assert services.collect_content(content_id)
-    deleted = AuditEvent.objects.get(action="file_library.deleted", target_uuid=document.id)
-    assert deleted.metadata["elevated"] is True
-    assert AuditEvent.objects.filter(
-        action="file_library.temporary_access_consumed_by_deletion",
-        station=station,
-        target_uuid=document.id,
-    ).exists()
+    assert library.entries.filter(pk=folder.id).exists()
+    assert TemporaryStationAccess.objects.filter(pk=grant.id).exists()
 
 
 def test_department_library_mutation_clears_access(scope):
     admin, _station_admin, _other, _department, _outside, station, _second = scope
     library = library_for(scope)
-    access = _activate(admin, station)
+    access = legacy_grant(admin, station)
     services.rename_library(actor=admin, library_id=library.id, name="Renamed")
     access.refresh_from_db()
     assert access.revocation_reason == "department_mutation"
@@ -199,7 +78,7 @@ def test_authority_lifecycle_immediately_revokes_and_audits_access(scope):
     membership = DepartmentMembership.objects.create(
         user=target, department=department, created_by=actor
     )
-    access = _activate(target, station)
+    access = legacy_grant(target, station)
 
     suspend_department_admin(actor=actor, membership=membership)
 
@@ -212,28 +91,23 @@ def test_authority_lifecycle_immediately_revokes_and_audits_access(scope):
     assert event.metadata["access_user_id"] == str(target.id)
 
 
-def test_expiry_audit_survives_rejected_mutation(scope):
-    admin, station_admin, _other, _department, _outside, station, _second = scope
-    library = services.get_library(station_admin, station_id=station.id)
-    access = _activate(admin, station)
-    TemporaryStationAccess.objects.filter(pk=access.pk).update(
-        activated_at=timezone.now() - timedelta(hours=2),
-        expires_at=timezone.now() - timedelta(hours=1),
-    )
-
-    with pytest.raises(PermissionDenied):
-        services.create_folder(actor=admin, library_id=library.id, name="Denied")
-
-    access.refresh_from_db()
-    assert access.revocation_reason == "expired"
+def test_expired_history_cleanup_leaves_normal_access_intact(scope):
+    admin, _, _, _, _, station, _ = scope
+    library = services.get_library(admin, station_id=station.id)
+    grant = legacy_grant(admin, station, expired=True)
+    assert services.create_folder(actor=admin, library_id=library.id, name="Before cleanup")
+    assert services.active_temporary_access(admin, lock=True) is None
+    grant.refresh_from_db()
+    assert grant.revocation_reason == "expired"
     assert AuditEvent.objects.filter(
-        action="file_library.temporary_access_expired", target_uuid=access.id
+        action="file_library.temporary_access_expired", target_uuid=grant.id
     ).exists()
+    assert services.create_folder(actor=admin, library_id=library.id, name="After cleanup")
 
 
 def test_successful_settings_mutation_revokes_but_noop_and_failure_do_not(scope):
     admin, _station_admin, _other, department, _outside, station, _second = scope
-    first = _activate(admin, station)
+    first = legacy_grant(admin, station)
     set_department_tablet_lease(
         actor=admin,
         department=department,
@@ -258,7 +132,7 @@ def test_successful_settings_mutation_revokes_but_noop_and_failure_do_not(scope)
 
 def test_successful_station_configuration_revokes_but_noop_does_not(scope):
     admin, _station_admin, _other, _department, _outside, station, _second = scope
-    access = _activate(admin, station)
+    access = legacy_grant(admin, station)
     values = {
         "name": station.name,
         "short_code": station.short_code,
@@ -276,44 +150,11 @@ def test_successful_station_configuration_revokes_but_noop_does_not(scope):
     assert access.revocation_reason == "department_mutation"
 
 
-def test_expiry_between_preflight_and_locked_delete_persists_after_denial(scope, monkeypatch):
-    admin, station_admin, _other, _department, _outside, station, _second = scope
-    library = services.get_library(station_admin, station_id=station.id)
-    folder = services.create_folder(actor=station_admin, library_id=library.id, name="Keep")
-    access = _activate(admin, station)
-    original = services.active_temporary_access
-    first = True
-
-    def expire_after_preflight(actor, **kwargs):
-        nonlocal first
-        result = original(actor, **kwargs)
-        if first:
-            first = False
-            TemporaryStationAccess.objects.filter(pk=access.pk).update(
-                activated_at=timezone.now() - timedelta(hours=2),
-                expires_at=timezone.now() - timedelta(hours=1),
-            )
-        return result
-
-    monkeypatch.setattr(services, "active_temporary_access", expire_after_preflight)
-    with pytest.raises(PermissionDenied):
-        services.delete_entry(actor=admin, library_id=library.id, entry_id=folder.id)
-    access.refresh_from_db()
-    assert access.revocation_reason == "expired"
-    assert library.entries.filter(pk=folder.id).exists()
-    assert (
-        AuditEvent.objects.filter(
-            action="file_library.temporary_access_expired", target_uuid=access.id
-        ).count()
-        == 1
-    )
-
-
 def test_successful_administrator_provisioning_revokes_access(scope):
     from apps.authorization.services import provision_station_admin
 
     admin, _station_admin, _other, _department, _outside, station, _second = scope
-    access = _activate(admin, station)
+    access = legacy_grant(admin, station)
     provision_station_admin(
         actor=admin, station=station, email="new-station@example.test", display_name="New admin"
     )

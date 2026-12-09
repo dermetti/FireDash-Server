@@ -8,23 +8,22 @@
 (function () {
   const initialized = new WeakSet();
   function initialize() {
-    document.querySelectorAll('[data-station-access], [data-station-selector]').forEach(function (root) {
+    document.querySelectorAll('[data-station-selector]').forEach(function (root) {
       if (initialized.has(root) || !window.htmx) return;
       initialized.add(root);
       const input = root.querySelector('#station-combobox');
       const chosen = root.querySelector('#chosen-station-id');
       const results = root.querySelector('#station-search-results');
       const status = root.querySelector('#station-selection-status');
-      const confirm = root.querySelector('#station-access-confirm');
-      const activate = root.querySelector('#activate-station-access');
+      const openLibrary = root.querySelector('#open-station-library');
       const publication = root.hasAttribute('data-publication-station');
-      let searching = !chosen.value;
+      let searching = !publication || !chosen.value;
       input.disabled = false;
       root.querySelector('[data-station-enhanced]').hidden = false;
       root.querySelectorAll('[data-station-fallback]').forEach(function (el) { el.hidden = true; });
       root.querySelector('#station-select-fallback').disabled = true;
       chosen.disabled = false;
-      if (activate) activate.disabled = !chosen.value;
+      if (openLibrary) openLibrary.disabled = !chosen.value;
       let index = -1;
       if (publication) {
         root.querySelectorAll('[data-station-fallback] input').forEach(function (el) { el.disabled = true; });
@@ -46,22 +45,25 @@
         highlight(-1);
       }
       function select(row) {
-        if (confirm && chosen.value !== row.dataset.stationId) confirm.checked = false;
         chosen.value = row.dataset.stationId;
         input.value = row.dataset.stationLabel;
         status.textContent = 'Selected: ' + row.dataset.stationLabel;
-        if (activate) activate.disabled = false;
+        if (openLibrary) openLibrary.disabled = false;
         searching = false;
         close();
         if (publication) chosen.form.requestSubmit();
+      }
+      if (!publication) {
+        input.addEventListener('focus', function () {
+          if (!chosen.value || !input.value) searching = true;
+        });
       }
       input.addEventListener('input', function () {
         searching = true;
         // Filter searches must not change the active station until a row is chosen.
         if (!publication) {
           chosen.value = '';
-          if (confirm) confirm.checked = false;
-          if (activate) activate.disabled = true;
+          if (openLibrary) openLibrary.disabled = true;
           status.textContent = 'No station selected.';
         }
         close();
@@ -84,8 +86,12 @@
             event.preventDefault();
             event.stopPropagation();
           }
+          if (!publication) searching = false;
           close();
-        } else if (event.key === 'Tab') close();
+        } else if (event.key === 'Tab') {
+          if (!publication) searching = false;
+          close();
+        }
       });
       results.addEventListener('click', function (event) {
         const row = event.target.closest('[role="option"]');
@@ -94,22 +100,45 @@
       root.addEventListener('htmx:beforeSwap', function (event) {
         if (event.detail.target !== results) return;
         const query = event.detail.requestConfig.parameters.q;
-        if (query !== input.value || (publication ? !searching : chosen.value)) event.detail.shouldSwap = false;
+        if (query !== input.value || !searching) event.detail.shouldSwap = false;
       });
       root.addEventListener('htmx:afterSwap', function (event) {
         if (event.target !== results) return;
         highlight(-1);
         results.hidden = false;
         input.setAttribute('aria-expanded', String(options().length > 0));
-        if (!publication) status.textContent = options().length ? 'Choose a matching station.' : 'No matching active stations.';
+        if (!publication && !chosen.value) status.textContent = options().length ? 'Choose a matching station.' : 'No matching active stations.';
       });
-      chosen.form.addEventListener('submit', function (event) {
-        if (activate && !chosen.value) { event.preventDefault(); input.focus(); }
-      });
+      if (openLibrary) {
+        chosen.form.addEventListener('submit', function (event) {
+          if (!chosen.value || openLibrary.disabled) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            if (!chosen.value) input.focus();
+            return;
+          }
+          openLibrary.disabled = true;
+          input.disabled = true;
+        }, true);
+        chosen.form.addEventListener('htmx:afterRequest', function (event) {
+          if (event.detail.elt === chosen.form && !event.detail.xhr.getResponseHeader('HX-Redirect')) {
+            openLibrary.disabled = !chosen.value;
+            input.disabled = false;
+          }
+        });
+      }
     });
   }
   initialize();
   document.body.addEventListener('htmx:afterSwap', initialize);
   document.body.addEventListener('htmx:historyRestore', initialize);
-  window.addEventListener('pageshow', initialize);
+  window.addEventListener('pageshow', function () {
+    initialize();
+    const button = document.querySelector('#open-station-library');
+    const chosen = button && button.form.querySelector('#chosen-station-id');
+    if (chosen && !chosen.disabled) {
+      button.disabled = !chosen.value;
+      button.form.querySelector('#station-combobox').disabled = false;
+    }
+  });
 })();

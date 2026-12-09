@@ -4,35 +4,33 @@
  * See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
  */
 
-const input=document.querySelector('#station-combobox'), results=document.querySelector('#station-search-results'), chosen=document.querySelector('#chosen-station-id'), confirm=document.querySelector('#station-access-confirm'), activate=document.querySelector('#activate-station-access');
+const input=document.querySelector('#station-combobox'), results=document.querySelector('#station-search-results'), chosen=document.querySelector('#chosen-station-id'), openLibrary=document.querySelector('#open-station-library');
 let submissions=0;
-if(!activate) chosen.form.addEventListener('submit',event=>{ event.preventDefault(); submissions++; });
+if(!openLibrary) chosen.form.addEventListener('submit',event=>{ event.preventDefault(); submissions++; });
 function check(value,message) { if(!value) throw Error(message); }
 function key(value) { input.dispatchEvent(new KeyboardEvent('keydown',{key:value,bubbles:true,cancelable:true})); }
 function render() { results.innerHTML='<ul id="station-listbox" role="listbox"><li id="station-option-0" role="option" data-station-id="a" data-station-label="Alpha">Alpha</li><li id="station-option-1" role="option" data-station-id="b" data-station-label="Alpine">Alpine</li></ul>'; results.dispatchEvent(new CustomEvent('htmx:afterSwap',{bubbles:true})); }
 try {
-  check(!chosen.disabled && (!activate || activate.disabled),'initial state');
+  check(!chosen.disabled && (!openLibrary || openLibrary.disabled === !chosen.value),'initial state');
   render(); key('ArrowDown');
   check(input.getAttribute('aria-activedescendant')==='station-option-0','arrow down');
   key('ArrowUp'); check(input.getAttribute('aria-activedescendant')==='station-option-1','arrow wrap');
-  key('Enter'); check(chosen.value==='b' && (!activate || !activate.disabled) && results.hidden,'keyboard selection');
-  if(!activate) check(submissions===1,'station selection immediately submits');
-  if(confirm) confirm.checked=true;
+  key('Enter'); check(chosen.value==='b' && (!openLibrary || !openLibrary.disabled) && results.hidden,'keyboard selection');
+  if(!openLibrary) check(submissions===1,'station selection immediately submits');
   input.value='Other'; input.dispatchEvent(new Event('input',{bubbles:true}));
-  check((activate ? !chosen.value : chosen.value==='b') && (!confirm || !confirm.checked) && (!activate || activate.disabled) && !input.hasAttribute('aria-activedescendant'),'search preserves active filter but clears temporary authority');
+  check((openLibrary ? !chosen.value : chosen.value==='b') && (!openLibrary || openLibrary.disabled) && !input.hasAttribute('aria-activedescendant'),'search preserves active filter but clears a station choice');
   check(!results.querySelector('[role="option"]'),'typing removes stale options');
   const detail={target:results,requestConfig:{parameters:{q:'Older'}},shouldSwap:true};
   results.dispatchEvent(new CustomEvent('htmx:beforeSwap',{bubbles:true,detail})); check(!detail.shouldSwap,'stale response rejected');
   render(); results.querySelector('[role="option"]').click();
-  check(chosen.value==='a' && (!activate || !activate.disabled),'pointer selection');
-  if(!activate) check(submissions===2,'pointer selection immediately submits');
+  check(chosen.value==='a' && (!openLibrary || !openLibrary.disabled),'pointer selection');
+  if(!openLibrary) check(submissions===2,'pointer selection immediately submits');
   key('Escape'); check(chosen.value==='a' && results.hidden,'escape keeps selection');
   key('Tab'); check(input.getAttribute('aria-expanded')==='false','tab closes');
   results.querySelector('[role="listbox"]').replaceChildren(); results.dispatchEvent(new CustomEvent('htmx:afterSwap',{bubbles:true}));
   check(input.getAttribute('aria-expanded')==='false','empty results close listbox');
-  if(activate) check(document.querySelector('#station-selection-status').textContent.includes('No matching'),'empty temporary results');
-  if(!activate) {
-    check(!confirm,'filter has no access confirmation');
+  if(openLibrary) check(document.querySelector('#station-selection-status').textContent.includes('No matching'),'empty station results');
+  if(!openLibrary) {
     check(input.name==='q' && input.getAttribute('hx-params')==='q','search query uses native named field');
     check(chosen.form.getAttribute('hx-params')==='scope,station_id,state','filter excludes search text');
     check(new FormData(chosen.form).getAll('station_id').length===1,'no duplicate station parameters');

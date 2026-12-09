@@ -7,32 +7,27 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 # File libraries
 
 `apps.file_library` owns department and station source libraries. The existing
-persisted authorization scopes apply; department roles do not inherit station
-library access, including when a department administrator has a station assignment.
-System administrators have no library access. Suspended resources fail closed.
+persisted authorization scopes apply. An effective Department Administrator
+manages the department library and each active station library in that
+department without a Station Administrator assignment. A Station Administrator
+manages only the single active station they are assigned to. Ambiguous
+station-only assignments fail closed. System Administrators have no operational
+library access. Inactive users, ineffective authority, inactive stations and
+inactive departments are denied.
 
-Department administrators may activate one audited temporary station-library
-grant from their department library after explicit confirmation and recent
-reauthentication. The persisted grant is bound to the user and station and has
-an absolute six-hour expiry. It permits browsing, search, preview, download,
-and one successful recursive deletion only. Switching stations, explicit
-release, expiry, loss of department authority, another department-library
-mutation, or that successful deletion revokes the grant. Successful department
-Settings, station/vehicle configuration, administrator lifecycle, and tablet
-management mutations also revoke it at their domain-service boundary. Read-only,
-invalid, and no-op operations preserve valid access. Expiry cleanup commits
-outside the file mutation's rollback boundary, including when deletion is denied.
-This capability is
-separate from normal scope authorization, publication authorization, and tablet
-installation entitlements.
+Station selection opens a library in its own URL. The selector does not store a
+station in the session, change authority or require recent reauthentication.
+Legacy Temporary Station Access records and related audit events are retained.
+Outstanding grants became ineffective when library authorization stopped reading
+them. The former activation and release POST endpoints return HTTP 410.
+Existing lifecycle and maintenance hooks can still revoke and audit old records,
+including when a station is deactivated or retired.
 
-Deactivation and retirement revoke temporary access to the affected Station.
-Authorized Department Administrators can use the retired Station detail page
-to browse and download historical documents from an existing Station library
-after recent reauthentication.
-This archive path is read-only and does not confer source editing, temporary
-access, publication or Tablet delivery authority. Existing retention and
-privacy rules still govern stored content.
+Authorized Department Administrators can use a retired Station detail page to
+browse and download historical documents from an existing Station library after
+recent reauthentication. Historical access is read-only. Source editing,
+publication actions and tablet delivery are governed by their own existing
+lifecycle rules. Retention and privacy rules continue to apply.
 
 Libraries are created lazily on first authorized access. A library has exactly one
 department or station owner. `Entry` gives folders and logical documents a shared,
@@ -345,28 +340,28 @@ on the parent remain supported; the obsolete department publish action is denied
 
 `file-library` is one shared, compact parent page for department and station
 administrators. It displays scope, storage usage and an Open File Explorer link.
-The department parent includes temporary station-access selection. Normal station
-administrators see a compact station publication panel.
-Department and station file-publication administration and history live in
-Publications. File scope details use the normal Build now action; they
-do not render the compatibility Publish Now endpoint as an additional control.
+The department parent includes **Station File Management** and **Choose station…**.
+The shared selector supports keyboard and pointer input, validates the selected
+active station in the owning department, and ignores stale search responses.
+Without JavaScript, the standalone selector supports search and a native select
+with up to 25 options. The enhanced search returns up to 20 results. Selection
+opens the canonical station File Management URL through a regular redirect or
+`HX-Redirect`. Independent browser tabs retain the station in their own URLs.
 
-The shared Explorer, route and permission details are specified
-[below](#shared-explorer-routes-and-permissions). The department station selector
-has keyboard/pointer behavior, stale-result protection and a no-JavaScript search
-with up to 25 options plus the validated current selection. Selection survives
-reauthentication return, but activation still requires a fresh explicit POST.
+On a station parent, Department Administrators can choose another station or
+return through **Back to Department Files**. The Explorer links to the current
+station's File Management page and provides the department return link. Active
+station detail also links to File Management. Station-only administrators use
+their own station parent and Explorer.
 
 ### Manual publication controls
 
-Department Publications includes department and station file scopes. Department
-administrators may administer station publication lifecycles without gaining
-station File Explorer authoring privileges. Scope filters, counts and pagination
-remain department-scoped. File rows lead to publication details, where **Build now**
-is available for an eligible staged candidate. Station administrators retain
-**Publish Now** on their own File Management page; running builds still disable
-that control. Services enforce authorization and lifecycle checks independently
-of HTML controls. No capacity review pages, queues, warnings or decisions remain.
+Department Publications continues to administer department and station
+publication scopes, with department-scoped filtering, counts and pagination.
+File scope details offer **Build now** for eligible staged candidates. Both
+authorized roles use **Publish Now** in the station File Management panel.
+Running builds still disable that control. Existing services enforce lifecycle
+and access checks independently of the page's controls.
 
 ## Logical reverts and clean rebuild intent
 
@@ -392,32 +387,28 @@ for read-only inspection and separately authorized repair.
 | --- | --- |
 | `GET /files/` | Authorized-library dispatcher: redirect for one library, picker for multiple. |
 | `GET /files/<library_id>/` | Scope/usage, library-name management, Open Explorer and role-specific controls. |
-| `GET /files/<library_id>/explorer/` | Shared folder/search/list view in all three access modes. |
+| `GET /files/<library_id>/explorer/` | Shared folder/search/list view for normal and historical access. |
 | `GET/POST /files/<library_id>/explorer/actions/<action>/` | Action form or scoped mutation: `upload`, `new-folder`, `rename`, `move`, `replace`, `delete`. |
 | `GET /files/<library_id>/<entry_id>/pdf/` | Authorized preview; `?download=1` downloads the validated PDF. |
-| `GET /files/<library_id>/station-access/` | Department-library temporary station chooser, including no-JavaScript fallback. |
-| `GET /files/station-search/<department_id>/` | Authorized active-station name/short-code search, at most 20 results. |
-| `POST /files/station-access/activate/` | Validated station selection, confirmation and recent reauthentication. |
-| `POST /files/station-access/<station_id>/activate/` | Explicit scoped grant activation. |
-| `POST /files/station-access/release/` | Release grant. |
-| `GET /stations/<station_id>/data/` | Station Data Hub entry point. |
+| `GET /departments/<department_id>/files/` | Opens the owning department's canonical File Management page. |
+| `GET/POST /files/<library_id>/choose-station/` | Authorized station selector from a department or active station library, including the no-JavaScript fallback. |
+| `GET /files/station-search/<department_id>/` | Authorized active-station name and short-code search, at most 20 results. |
+| `GET /stations/<station_id>/files/` | Opens the station's canonical File Management page. |
+| `GET /stations/<station_id>/data/` | Station Data Hub for authorized administrators of an active station. |
 
-The shared `explorer.html` and read model serve normal Department admins, normal
-Station admins and temporary Department-admin station access. Normal roles can
-manage their authorized library; temporary mode permits only browsing, PDF
-preview/download and one successful recursive deletion. Department membership
-or a station assignment never substitutes for the service's persisted access
-mode. System/unrelated administrators gain no source access. Department
-Publications manages department files and authorized station publication scopes;
-Station admins publish only from their own parent page. Temporary grants cannot
-publish, and legacy department `action=publish` on File Management is denied.
+The shared Explorer shows the complete management workflow in normal access
+mode. Historical access is limited to preview and download. Department
+Publications keeps its existing lifecycle controls for department and authorized
+station publication scopes. Legacy department `action=publish` on File
+Management is denied.
 
 Every list, dialog GET, mutation POST, preview and download independently checks
 current user/library/entry scope. Posted UUIDs and display operation hints are
 untrusted. Denials must not reveal foreign names or paths. Mutation POSTs require
-CSRF; GET action forms do not mutate files. Malformed nonempty folder IDs never
-silently select root. Grant-expiry revocation commits even if the requested
-mutation rolls back. A consumed grant redirects to an authorized destination.
+CSRF, and recursive deletion requires explicit confirmation. GET action forms
+only display forms. Malformed nonempty folder IDs are rejected. Locked mutation
+services recheck current authority and station lifecycle before changing source
+or requesting publication.
 
 Explorer query parameters are `folder`, `q`, `sort` (`name`, `modified`, `size`),
 `direction` (`asc`, `desc`), `page`, and `page_size` (default 25, range 1-100).

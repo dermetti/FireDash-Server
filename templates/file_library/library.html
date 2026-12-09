@@ -2,9 +2,14 @@
 {% load static %}
 {% block title %}File Management{% endblock %}
 {% block content %}
+{% if department_files_url %}
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+  <a class="link-secondary text-decoration-none" href="{{ department_files_url }}"><span aria-hidden="true">&larr;</span> Back to Department Files</a>
+  {% include "file_library/_choose_station_link.html" with label="Choose another station…" button_size="btn-sm" %}
+</div>
+{% endif %}
 {% include "components/_page_header.html" with title="File Management" description="Manage the files in this library." %}
-<p class="text-body-secondary mb-2">{% if library.department_id %}Department files &middot; {{ library.department.name }}{% else %}Station files &middot; {{ library.station.name }}{% endif %}</p>
-{% if access_mode == "temporary" %}{% include "file_library/_temporary_access_banner.html" %}{% endif %}
+<p class="text-body-secondary mb-2">{% if library.department_id %}Department files &middot; {{ library.department.name }}{% else %}Station files &middot; {{ library.station.name }}{% if department_files_url %} ({{ library.station.short_code }}){% endif %}{% endif %}</p>
 {% if library.usage_bytes > library.quota_bytes %}<div class="alert alert-danger" role="alert">This library is over quota. Storage-increasing operations are blocked.</div>{% endif %}
 <section class="card shadow-sm mb-4" aria-label="Library overview">
   <div class="card-body">
@@ -23,14 +28,12 @@
   </div>
 </section>
 {% if is_department_library_admin %}
-  <section class="mb-4" aria-labelledby="station-access-heading">
-    <h2 id="station-access-heading" class="h5">Temporary station access</h2>
-    <p class="text-body-secondary mb-2">Temporarily view, download or delete files in an authorized station library.</p>
-    {% if temporary_access %}<div class="alert alert-warning" role="status"><p>Active for <strong>{{ temporary_access.station.name }}</strong> until {{ temporary_access.expires_at }}. <a href="{% url 'file-library' temporary_access.station.library.id %}">Open library</a></p><form method="post" action="{% url 'file-library-station-access-release' %}">{% csrf_token %}<button type="submit" class="btn btn-outline-dark btn-sm">Release access</button></form></div>{% endif %}
-    <a class="btn btn-outline-secondary" href="{% url 'file-library-station-access-choose' library.id %}" hx-get="{% url 'file-library-station-access-choose' library.id %}" hx-target="#station-access-dialog">Choose station&hellip;</a>
+  <section class="mb-4" aria-labelledby="station-management-heading">
+    <h2 id="station-management-heading" class="h5">Station File Management</h2>
+    <p class="text-body-secondary mb-2">Select a station to manage its files, folders and publications.</p>
+    {% include "file_library/_choose_station_link.html" with label="Choose station…" %}
   </section>
   <p><a href="{% url 'publications-list' library.department_id %}">Department Publications</a> &middot; <a href="{% url 'portal-department-settings' library.department_id %}">System Settings</a></p>
-  {% include "components/_htmx_action_modal.html" with modal_container_id="station-access-dialog" %}
 {% endif %}
 {% if is_station_library_admin %}
   <section class="border-top pt-3 mt-3" aria-labelledby="station-publish-heading">
@@ -42,5 +45,8 @@
     <p class="form-text">Publication does not confirm delivery to any tablet.</p>
   </section>
 {% endif %}
+{% if station_selector_url %}
+  {% include "components/_htmx_action_modal.html" with modal_container_id="station-selection-dialog" %}
+{% endif %}
 {% endblock %}
-{% block scripts %}{% if is_department_library_admin %}<script src="{% static 'file_library/station_access.js' %}" defer></script>{% endif %}{% endblock %}
+{% block scripts %}{% if station_selector_url %}<script src="{% static 'file_library/station_access.js' %}" defer></script>{% endif %}{% endblock %}

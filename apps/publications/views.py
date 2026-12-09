@@ -518,8 +518,7 @@ def department_files_publish(request: HttpRequest, department_id) -> HttpRespons
     department = _department_or_403(request, department_id)
     return_url = reverse("publications-list", args=(department.id,))
     require_recent_reauthentication(request, return_url=return_url)
-    # Keep expired-grant audit cleanup outside the publication rollback boundary,
-    # as publish_now does for the existing File Management entry point.
+    # Keep legacy grant expiry auditing outside the publication rollback boundary.
     active_temporary_access(request.user)
     try:
         with transaction.atomic():
