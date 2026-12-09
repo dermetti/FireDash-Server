@@ -20,13 +20,21 @@ Use **Import Stations and Vehicles** to stage a Department-scoped CSV for review
 | `vehicle_name` | leave blank | required |
 | `vehicle_call_sign`, `vehicle_asset_identifier` | leave blank | optional |
 
-Vehicle Station references resolve in the importing Department by Short Code first, then by exact full Station name if there is no active Short Code match. Multiple matches require an explicit review choice. A missing Station is staged for reviewer confirmation and is only created with the dependent Vehicle during final Apply. A Station row in the same CSV can satisfy a later Vehicle reference.
+Station references match active Stations in the importing Department by Short
+Code first, then by exact full Station name, ignoring case and normalizing
+whitespace. A unique active match resolves automatically, even if a retired
+Station shares its Short Code or name. If several active Stations match, a
+Vehicle row requires an explicit review choice and an ambiguous Station row
+invalidates the preview.
 
-When a reference matches a retired Station and an active Station, explicitly
-select the active Station during review. A reference with only retired matches
-invalidates the preview. If you skip a Station row in review, the import also
-skips the Vehicle rows that reference it. Apply checks the selected Station is
-still active before creating any dependent Vehicles.
+If no active Station matches but a retired Station matches either identifier,
+the preview is invalid and no replacement Station is staged. A genuinely
+unknown Vehicle Station reference is staged for reviewer confirmation and the
+Station is only created with the dependent Vehicle during final Apply. A
+Station row in the same CSV can satisfy a later Vehicle reference. If you skip
+a Station row in review, the import also skips the Vehicle rows that reference
+it. Apply checks the selected Station is still active before creating any
+dependent Vehicles.
 
 Final Apply is atomic for the accepted batch: an unresolved reference, invalid
 review decision, stale preview, or apply failure leaves canonical Stations and

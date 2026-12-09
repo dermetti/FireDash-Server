@@ -10,7 +10,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import traceback
 from pathlib import Path
 from unittest.mock import patch
@@ -128,7 +127,8 @@ def _check_native_permissions(scratch: Path) -> None:
 
     def leave_intermediate():
         # Simulate the worker dying before the context manager can unlink its file.
-        fd, _ = tempfile.mkstemp(dir=output.parent, prefix="links-removed-", suffix=".pdf")
+        path = output.parent / "links-removed-synthetic.pdf"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as stream:
             stream.write(b"synthetic partial rewrite")
 
