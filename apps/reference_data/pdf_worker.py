@@ -80,7 +80,8 @@ def _is_ordinary_uri_link(annotation: pikepdf.Object) -> bool:
         parsed = urlsplit(target)
         port = parsed.port
         return (
-            parsed.scheme in {"http", "https"}
+            # File URI actions are eligible only for removal. Never access their targets.
+            parsed.scheme in {"http", "https", "file"}
             and bool(parsed.hostname)
             and "@" not in parsed.netloc
             and (port is None or port > 0)

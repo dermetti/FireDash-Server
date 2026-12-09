@@ -181,6 +181,12 @@ def _web_action():
     return pikepdf.Dictionary(S=pikepdf.Name.URI, URI="https://example.test/plan?q=1#where")
 
 
+def _file_action():
+    return pikepdf.Dictionary(
+        S=pikepdf.Name.URI, URI="file://files.example.invalid/templates/www.example.test"
+    )
+
+
 def _link(**entries):
     return pikepdf.Dictionary(
         Type=pikepdf.Name.Annot,
@@ -222,7 +228,9 @@ def test_native_qpdf_removes_multiple_uri_links_and_preserves_page_content(job, 
         web = _web_action()
         web["/Type"] = pikepdf.Name.Action
         web["/IsMap"] = False
-        target.obj["/Annots"] = pikepdf.Array([_link(A=_web_action())])
+        target.obj["/Annots"] = pikepdf.Array(
+            [_link(A=pikepdf.Dictionary(S=pikepdf.Name.URI, URI="http://example.test/plan"))]
+        )
         destination = pikepdf.Array([target.obj, pikepdf.Name.Fit])
         page.obj["/Annots"] = document.make_indirect(
             pikepdf.Array(
@@ -233,6 +241,7 @@ def test_native_qpdf_removes_multiple_uri_links_and_preserves_page_content(job, 
                             AP=pikepdf.Dictionary(N=normal_appearance),
                         )
                     ),
+                    _link(A=_file_action(), AP=pikepdf.Dictionary(N=normal_appearance)),
                     _link(Dest=destination),
                     _link(A=pikepdf.Dictionary(S=pikepdf.Name.GoTo, D=destination)),
                 ]
@@ -244,7 +253,9 @@ def test_native_qpdf_removes_multiple_uri_links_and_preserves_page_content(job, 
         validate_pdf(source, strict=True)
     assert rejected.value.code == "prohibited_pdf_content"
 
-    size, pages, digest = pdf_worker.process(source, output).split()[1:]
+    status, size, pages, digest = pdf_worker.process(source, output).split()
+    assert status == "OK"
+    assert int(size) == output.stat().st_size
     assert (int(size), int(pages), digest) == validate_pdf(output, strict=True)
     assert pages == "2"
     assert source.read_bytes() == original
@@ -260,16 +271,21 @@ def test_native_qpdf_removes_multiple_uri_links_and_preserves_page_content(job, 
         assert page.obj.Contents.read_bytes() == drawing
         assert page.obj.Resources.Font.F1.BaseFont == pikepdf.Name.Helvetica
         annotations = page.obj.Annots
-        assert len(annotations) == 3
-        web, direct_destination, internal_action = annotations[0], annotations[1], annotations[2]
-        assert "/A" not in web and "/A" not in target.obj.Annots[0]
-        assert web.Rect == pikepdf.Array([12, 24, 132, 48])
-        assert web.AP.N.read_bytes() == appearance
-        assert direct_destination.Dest[0].objgen == target.obj.objgen
+        assert len(annotations) == 4
+        assert "/A" not in target.obj.Annots[0]
+        for link in (annotations[0], annotations[1]):
+            assert "/A" not in link
+            assert link.Type == pikepdf.Name.Annot
+            assert link.Subtype == pikepdf.Name.Link
+            assert link.Rect == pikepdf.Array([12, 24, 132, 48])
+            assert link.AP.N.read_bytes() == appearance
+        assert annotations[2].Dest[0].objgen == target.obj.objgen
+        internal_action = annotations[3]
         assert internal_action.A.S == pikepdf.Name.GoTo
         assert internal_action.A.D[0].objgen == target.obj.objgen
 
 
+@pytest.mark.parametrize("make_action", [_web_action, _file_action], ids=["https", "file"])
 @pytest.mark.parametrize(
     "case",
     [
@@ -282,10 +298,18 @@ def test_native_qpdf_removes_multiple_uri_links_and_preserves_page_content(job, 
         "cyclic-chain",
         "non-string-target",
         "relative-target",
-        "non-web-target",
+        "hostless-file-target",
+        "unsupported-scheme",
+        "invalid-port",
+        "space-in-target",
+        "user-information",
+        "unexpected-action-key",
+        "invalid-action-type",
         "image-map",
         "open-action",
+        "catalog-uri",
         "additional-action",
+        "also-has-additional-action",
         "also-has-destination",
         "wrong-subtype",
         "shared-action",
@@ -293,11 +317,13 @@ def test_native_qpdf_removes_multiple_uri_links_and_preserves_page_content(job, 
         "shared-annotation-array",
     ],
 )
-def test_unsupported_uri_and_other_prohibited_content_are_rejected(job, monkeypatch, case):
+def test_unsupported_uri_and_other_prohibited_content_are_rejected(
+    job, monkeypatch, case, make_action
+):
     source, output = job
     with pikepdf.new() as document:
         page = document.add_blank_page()
-        action = document.make_indirect(_web_action())
+        action = document.make_indirect(make_action())
         link = document.make_indirect(_link(A=action))
         page.obj["/Annots"] = document.make_indirect(pikepdf.Array([link]))
         match case:
@@ -318,19 +344,39 @@ def test_unsupported_uri_and_other_prohibited_content_are_rejected(job, monkeypa
             case "cyclic-chain":
                 action["/Next"] = action
             case "non-string-target":
-                action["/URI"] = pikepdf.Array([pikepdf.String("https://example.test")])
+                action["/URI"] = pikepdf.Array([action.URI])
             case "relative-target":
                 action["/URI"] = "relative.pdf"
-            case "non-web-target":
+            case "hostless-file-target":
                 action["/URI"] = "file:///synthetic.pdf"
+            case "unsupported-scheme":
+                action["/URI"] = "ftp://example.test/plan"
+            case "invalid-port":
+                action["/URI"] = str(action.URI).replace("://", "://example.invalid:bad/", 1)
+            case "space-in-target":
+                action["/URI"] = str(action.URI) + " invalid"
+            case "user-information":
+                action["/URI"] = str(action.URI).replace("://", "://synthetic@", 1)
+            case "unexpected-action-key":
+                action["/Other"] = True
+            case "invalid-action-type":
+                link["/A"] = pikepdf.Array([action])
             case "image-map":
                 action["/IsMap"] = True
             case "open-action":
                 del page.obj["/Annots"]
                 document.Root["/OpenAction"] = action
+            case "catalog-uri":
+                document.Root["/URI"] = pikepdf.Dictionary(Base=action.URI)
             case "additional-action":
                 del link["/A"]
                 link["/AA"] = pikepdf.Dictionary(E=action)
+            case "also-has-additional-action":
+                link["/AA"] = pikepdf.Dictionary(
+                    E=pikepdf.Dictionary(
+                        S=pikepdf.Name.GoTo, D=pikepdf.Array([page.obj, pikepdf.Name.Fit])
+                    )
+                )
             case "also-has-destination":
                 link["/Dest"] = pikepdf.Array([page.obj, pikepdf.Name.Fit])
             case "wrong-subtype":
