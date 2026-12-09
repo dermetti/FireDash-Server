@@ -123,6 +123,14 @@ def test_station_and_overall_resets_preserve_their_distinct_scope(
         },
     )
     assert initial.context["station_invalid"] == (station_value == "invalid")
+    assert b'x-data="stationCombobox" data-mode="filter"' in initial.content
+    assert b'<select id="station-select-fallback" name="station_id"' in initial.content
+    assert b'hx-push-url="true"' in initial.content
+    assert b'hx-push-url="false" hx-params="q"' in initial.content
+    if station_value == "selected":
+        station_label = f"{station.name} ({station.short_code})"
+        assert f'data-station-label="{station_label}"'.encode() in initial.content
+        assert f'value="{station_label}" disabled'.encode() in initial.content
     headers = {"HTTP_HX_REQUEST": "true"} if htmx else {}
     cleared = client.get(url, {"scope": "station", "state": "scheduled"}, **headers)
     assert cleared.context["scope_mode"] == "station"

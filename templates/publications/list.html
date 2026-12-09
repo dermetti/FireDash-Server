@@ -1,5 +1,6 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "base.html" %}
 {% load static %}
+{% block head %}<script src="{% static 'components/station_combobox.js' %}"></script>{% endblock %}
 {% block title %}Publications — {{ department.name }}{% endblock %}
 {% block content %}
 <p class="text-body-secondary small mb-0">Distributed Data / Publications</p>
@@ -11,7 +12,6 @@
   <form method="post" action="{% url 'publications-bulk-rebuild' department.id %}">{% csrf_token %}<button type="submit" class="btn btn-primary">Build affected datasets</button></form>
 </section>
 {% include "publications/_publication_browser.html" %}
-<script src="{% static 'file_library/station_access.js' %}" defer></script>
 {% if system_scope_rows %}
 <section class="mt-5" aria-labelledby="system-provided-publications-heading">
   <h2 id="system-provided-publications-heading" class="h4">System-provided publications</h2>

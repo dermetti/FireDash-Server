@@ -1,33 +1,24 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
 {% url 'file-library-choose-station' library.id as selection_url %}
-<div data-station-selector>
-  <div data-station-fallback class="px-3 pt-3">
-    <form method="get" action="{{ selection_url }}" class="d-flex gap-2 mb-3">
-      <label class="visually-hidden" for="station-search-fallback">Search stations</label>
-      <input id="station-search-fallback" type="search" name="station_q" value="{{ station_query }}" class="form-control" placeholder="Search station name or short code" maxlength="255">
-      <button type="submit" class="btn btn-outline-secondary">Search</button>
+<div x-data="stationCombobox" data-mode="navigate" data-station-id="{{ selected_station }}"
+     data-station-label="{{ selected_label }}" data-station-query="{{ station_query }}">
+  <div x-bind:hidden="enhanced" class="px-3 pt-3">
+    <form method="get" action="{{ selection_url }}" class="mb-3">
+      <fieldset class="d-flex gap-2" x-bind:disabled="enhanced">
+        <label class="visually-hidden" for="station-search-fallback">Search stations</label>
+        <input id="station-search-fallback" type="search" name="station_q" value="{{ station_query }}" class="form-control" placeholder="Search station name or short code" maxlength="255">
+        <button type="submit" class="btn btn-outline-secondary">Search</button>
+      </fieldset>
     </form>
   </div>
-  <form method="post" action="{{ selection_url }}"{% if is_modal %} hx-post="{{ selection_url }}" hx-target="#station-selection-dialog" hx-swap="innerHTML" hx-sync="this:drop"{% endif %}>
+  <form method="post" action="{{ selection_url }}" x-on:submit.capture="submitNavigation"{% if is_modal %} x-on:htmx:after-request.self="finishNavigation" hx-post="{{ selection_url }}" hx-target="#station-selection-dialog" hx-swap="innerHTML" hx-sync="this:drop"{% endif %}>
     {% csrf_token %}
     <input type="hidden" name="station_q" value="{{ station_query }}">
-    <input type="hidden" name="station_id" id="chosen-station-id" value="{{ selected_station }}" disabled>
     <div class="modal-body">
       {% if is_modal %}<p class="text-body-secondary small">Select an active station in your department.</p>{% endif %}
-      <div data-station-enhanced hidden>
-        <label class="form-label" for="station-combobox">Station</label>
-        <input id="station-combobox" type="search" class="form-control" placeholder="Search station name or short code"
-               role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="station-listbox"
-               aria-describedby="station-selection-status station-choice-errors"{% if station_form.station_id.errors %} aria-invalid="true"{% endif %}
-               autocomplete="off" name="q" maxlength="255"
-               hx-get="{% url 'file-library-station-search' department_id %}" hx-trigger="input changed delay:250ms, focus"
-               hx-sync="this:replace" hx-target="#station-search-results" hx-swap="innerHTML" hx-params="q" disabled>
-        <div id="station-search-results" class="mt-1">
-          <ul id="station-listbox" role="listbox" class="list-group" aria-label="Matching stations"></ul>
-        </div>
-        <p id="station-selection-status" role="status" aria-live="polite" class="small text-body-secondary mt-2">{% if selected_label %}Selected: {{ selected_label }}{% else %}Type to search for an active station.{% endif %}</p>
-      </div>
-      <div data-station-fallback class="mb-3">
+      {% url 'file-library-station-search' department_id as station_search_url %}
+      {% include "file_library/_station_combobox.html" with initial_station=selected_station initial_label=selected_label choice_errors=station_form.station_id.errors %}
+      <fieldset class="mb-3" x-bind:hidden="enhanced" x-bind:disabled="enhanced">
         <label class="form-label" for="station-select-fallback">Station</label>
         <select id="station-select-fallback" name="station_id" class="form-select" required aria-describedby="station-choice-errors"{% if station_form.station_id.errors %} aria-invalid="true"{% endif %}>
           <option value="">Choose a station</option>
@@ -36,7 +27,7 @@
           {% endfor %}
         </select>
         <div class="form-text">Search by name or short code to find more stations.</div>
-      </div>
+      </fieldset>
       <div id="station-choice-errors">
         {% for error in station_form.station_id.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
       </div>
@@ -47,7 +38,7 @@
       {% else %}
         <a class="btn btn-outline-secondary" href="{% url 'file-library' library.id %}">Cancel</a>
       {% endif %}
-      <button type="submit" class="btn btn-primary" id="open-station-library">Open station library</button>
+      <button type="submit" class="btn btn-primary" id="open-station-library" x-bind:disabled="enhanced && (!stationId || submitting)">Open station library</button>
     </div>
   </form>
 </div>

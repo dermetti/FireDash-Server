@@ -8,7 +8,7 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 **Purpose:** A practical design and implementation guide for future FireDash Server UI additions, especially new Data Hub modules and administration pages.
 
-**Primary UI stack:** Django templates → Bootstrap → HTMX → Alpine.js for small local visual state → minimal custom JavaScript only when unavoidable.
+**Primary UI stack:** Django templates for rendering, Bootstrap for presentation, HTMX for server communication and dynamic fragments, and Alpine.js for local interaction state.
 
 ---
 
@@ -556,7 +556,7 @@ Do not include a redundant `View details` item in Actions when the primary recor
 
 Filtering happens server-side.
 
-HTMX is preferred for fast result refresh.
+Use HTMX to refresh server-rendered results. Preserve ordinary GET form submission as a fallback.
 
 Canonical Personnel pattern:
 
@@ -1025,17 +1025,23 @@ HTMX is transport/progressive enhancement—not a client-side domain state store
 
 ---
 
-# 22. Alpine.js and JavaScript
+# 22. Frontend Architecture
 
-Use Alpine.js only for small local visual state:
+Prefer native HTML wherever it meets the interaction requirements. Use Django
+templates and Bootstrap for rendering and presentation, HTMX for server
+communication and dynamic content, and Alpine directives and components for
+local UI state and interactions.
 
-- sidebar collapse;
-- disclosure controls;
-- simple toggles.
+Do not introduce custom JavaScript when native HTML, Bootstrap, HTMX or
+Alpine.js can provide the required behavior. A custom JavaScript exception
+must be technically necessary, narrowly scoped, explicitly justified and
+approved during architecture review. This applies to application code,
+including inline scripts and HTML event handlers. Approved third-party
+libraries and browser test instrumentation are excluded.
 
-Do not encode FireDash business rules in Alpine or custom JavaScript.
-
-JavaScript should never determine authorization, lifecycle validity or publication semantics.
+Keep business logic, authorization and lifecycle decisions on the server.
+Preserve existing security-sensitive browser behavior. Remediation of
+unrelated existing scripts is tracked separately in post-Beta F13.
 
 ---
 
@@ -1164,11 +1170,19 @@ station-only presentation and historical **Back to Station** navigation.
 
 The shared chooser uses a Bootstrap modal and a bounded combobox (20 active
 same-department search results), Arrow/Enter/Escape/Tab and pointer behavior,
-selection announcements and valid ARIA relationships. Editing search text
-clears the previous choice. Ignore stale results and require a selected station
-before enabling **Open station library**. Standalone search and native select
-remain available without JavaScript. Selection opens the station's canonical
-File Management URL. Each browser tab retains its own station context.
+selection announcements and valid ARIA relationships. HTMX debounces search,
+replaces in-flight requests and renders result fragments. The shared Alpine
+component manages selection, focus and highlighting, and rejects responses
+for superseded searches. Keep standalone search and a native select available
+without JavaScript.
+
+In File Management, show the current station's label when switching from a
+station library. Editing the label clears the pending choice. **Open station
+library** confirms the choice and opens its canonical File Management URL.
+Each browser tab retains its own station context. In Publications, choosing a
+result applies the station filter immediately through HTMX and updates browser
+history. Typing a new search leaves the applied filter in place until the user
+chooses another station or clears the filter.
 
 Both roles use the same station publication panel on the File Management
 parent, with the existing **Publish Now** status and lifecycle rules. Department

@@ -13,7 +13,7 @@
     return new Promise((resolve, reject) => {
       const deadline = Date.now() + 3000;
       function checkReady() {
-        if (condition()) return resolve();
+        if (condition() && !find('#publication-browser.htmx-settling')) return resolve();
         if (Date.now() >= deadline) return reject(Error('Timed out waiting for publication UI'));
         setTimeout(checkReady, 20);
       }
@@ -26,6 +26,7 @@
   try {
     await waitFor(() => find('#station-combobox') && !find('#station-combobox').disabled);
     check(rows() === 2 && query().get('scope') === 'station', 'all-stations initial results');
+    const allStationsUrl = location.href;
     const scopeHeading = find('#publication-browser nav h2');
     const reset = find('#publication-reset');
     check(scopeHeading.textContent === 'Publication scope' && reset.textContent === 'Reset all filters', 'scope heading and global reset label');
@@ -39,13 +40,23 @@
     const input = find('#station-combobox');
     input.value = 'North'; input.dispatchEvent(new Event('input', {bubbles:true}));
     await waitFor(() => find('#station-option-0') && find('#station-option-0').textContent.includes('North'));
-    check(rows() === 2 && !query().has('station_id'), 'typing does not filter publications');
+    check(rows() === 2 && location.href === allStationsUrl, 'typing does not change publication results or URL');
     check(input.getAttribute('aria-expanded') === 'true', 'live search expands listbox');
-    key('ArrowDown'); check(input.getAttribute('aria-activedescendant') === 'station-option-0', 'keyboard highlight');
-    key('Escape'); check(input.getAttribute('aria-expanded') === 'false', 'escape closes results');
+    key('ArrowDown');
+    await waitFor(() => input.getAttribute('aria-activedescendant') === 'station-option-0');
+    key('Escape');
+    await waitFor(() => input.getAttribute('aria-expanded') === 'false');
     key('ArrowDown'); key('Enter');
     await waitFor(() => rows() === 1 && query().has('station_id') && find('[data-station-clear]') && !find('[data-station-clear]').hidden);
     check(find('#station-selection-status').textContent.includes('North (N)'), 'selected station confirmation');
+    const appliedUrl = location.href;
+    const appliedInput = find('#station-combobox');
+    appliedInput.value = 'no station matches this';
+    appliedInput.dispatchEvent(new Event('input', {bubbles:true}));
+    await waitFor(() => find('#station-search-results').textContent.includes('No matching active stations.'));
+    check(location.href === appliedUrl && rows() === 1, 'unsuccessful search keeps the active publication filter');
+    check(find('#station-selection-status').textContent.includes('North (N)'), 'applied selection remains announced while searching');
+
     // A status change must transmit the selected UUID exactly once and omit search text.
     find('#publication-state-filter').value = 'scheduled';
     find('#publication-state-filter').dispatchEvent(new Event('change', {bubbles:true}));

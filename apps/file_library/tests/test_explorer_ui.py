@@ -410,6 +410,16 @@ def test_station_dialog_full_navigation_and_independent_contexts(client, scope):
     fallback = client.get(switch)
     assert fallback.templates[0].name == "file_library/station_access.html"
     assert fallback.context["selected_station"] == station.id
+    station_label = f"{station.name} ({station.short_code})"
+    assert fallback.context["selected_label"] == station_label
+    assert f'data-station-label="{station_label}"'.encode() in fallback.content
+    assert f'value="{station_label}" disabled'.encode() in fallback.content
+    assert f"Selected: {station_label}".encode() in fallback.content
+    assert b'<select id="station-select-fallback" name="station_id"' in fallback.content
+    assert any(
+        template.name == "file_library/_station_combobox.html" for template in modal.templates
+    )
+    assert b"components/station_combobox.js" in department_page.content
     assert first_parent.encode() in fallback.content
     assert client.post(switch, {"station_id": second.id}).url == second_parent
     for target, expected in ((second_library, second), (first, station), (second_library, second)):

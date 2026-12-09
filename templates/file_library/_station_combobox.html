@@ -1,0 +1,25 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<input type="hidden" name="station_id" id="chosen-station-id" value="{{ initial_station }}" disabled
+       x-bind:value="stationId" x-bind:disabled="!enhanced">
+<div hidden x-bind:hidden="!enhanced">
+  <label class="form-label" for="station-combobox">Station</label>
+  <input id="station-combobox" type="search" class="form-control" placeholder="Search station name or short code"
+         role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="station-listbox"
+         aria-describedby="station-selection-status{% if choice_errors %} station-choice-errors{% endif %}"{% if choice_errors %} aria-invalid="true"{% endif %}
+         autocomplete="off" name="q" maxlength="255" value="{% if is_filter and selected_station %}{{ selected_station.name }} ({{ selected_station.short_code }}){% else %}{{ initial_label }}{% endif %}" disabled
+         x-bind:value="query" x-bind:disabled="!enhanced || submitting"
+         x-bind:aria-expanded="String(expanded)" x-bind:aria-activedescendant="activeOption"
+         x-on:focus="focusSearch" x-on:input="editQuery($event.target.value)"
+         x-on:keydown.arrow-down.prevent="highlight(1)" x-on:keydown.arrow-up.prevent="highlight(-1)"
+         x-on:keydown.enter.prevent="pickHighlighted" x-on:keydown.escape="escapeSearch" x-on:keydown.tab="closeResults"
+         hx-get="{{ station_search_url }}" hx-trigger="input delay:250ms, station-search-focus"
+         hx-sync="this:replace" hx-target="#station-search-results" hx-swap="innerHTML" hx-push-url="false" hx-params="q"
+         x-on:htmx:before-request="startSearch">
+  <div id="station-search-results" class="mt-1" hidden x-bind:hidden="!resultsVisible || (!filter && !expanded)"
+       x-on:htmx:before-swap.self="checkResponse" x-on:htmx:after-swap.self="showResults">
+    <ul id="station-listbox" role="listbox" class="list-group" aria-label="Matching stations"></ul>
+  </div>
+  <p id="station-selection-status" role="status" aria-live="polite"
+     class="{% if is_filter %}visually-hidden{% else %}small text-body-secondary mt-2{% endif %}" x-text="selectionStatus">{% if initial_label %}Selected: {{ initial_label }}{% elif is_filter %}{% if selected_station %}Selected: {{ selected_station.name }} ({{ selected_station.short_code }}){% elif station_invalid %}Station unavailable.{% else %}Showing all stations{% endif %}{% else %}Type to search for an active station.{% endif %}</p>
+  {% if is_filter %}<p role="status" class="visually-hidden" x-text="resultStatus"></p>{% endif %}
+</div>
