@@ -171,14 +171,20 @@ conflict 409, size 413, compatibility 426, rate limit 429, unavailable services 
 
 ## Recipient and portal access
 
-The recipient must be an active, lifecycle-ACTIVE, incident-commander-eligible
-person in the installation's department, with a verified valid commander email.
-If department domain restriction is enabled, the normalized exact domain must
-be approved; subdomains are not implicitly approved. Foreign, absent and
-ineligible personnel IDs receive sanitized rejection. The server resolves this
-state afresh; client mailbox values have no authority. A keyed HMAC fingerprint
-binds the grant to the verified normalized mailbox without storing an address
-snapshot. Changing the mailbox blocks that grant.
+Commander eligibility is the report recipient authorization decision. The
+recipient must be active with an ACTIVE lifecycle, commander eligible, and in
+the installation's department. The optional personnel contact email must be
+valid. If the department restricts recipient domains, it must approve the exact
+normalized domain. Subdomains require their own approval. Separate personnel
+email approval and verification have been removed. Previously unverified
+addresses qualify when they meet these conditions.
+
+The server checks current recipient state at submission, grant issuance,
+dispatch, and portal access. Foreign, absent and ineligible personnel IDs
+receive sanitized rejection. The server uses persisted contact data even when
+the tablet has a cached personnel dataset. A keyed HMAC fingerprint binds the
+grant to the normalized address at issuance without storing an address snapshot.
+Changing or clearing the address blocks that grant.
 
 After committing the grant, the server rechecks authorization and uses the
 verified department provider for one send attempt. Neutral mail contains only
@@ -215,6 +221,26 @@ INACTIVE/LOST/RETIRED tablet state or inactive department still deny access.
 Historical scope is also checked against the authenticated JWE on payload load.
 UUID knowledge alone never authorizes access. Expired reports disappear from
 lists and direct access fails; remaining available members can still be used.
+
+## Personnel email migration
+
+Migration `personnel.0003_remove_person_email_verification` drops the nullable
+verification timestamp and administrator reference. Personnel UUIDs, addresses,
+eligibility, assignments, lifecycle state, and historical audit events are
+preserved. Existing eligible addresses can authorize delivery under the new
+policy immediately after upgrade. Review existing eligible contacts and the
+department's domain policy before enabling the upgraded application.
+
+Coordinate the schema migration with the web and worker release. The previous
+binaries expect the removed columns. Reversing the schema operation recreates
+empty verification columns and cannot recover their values. Recovery to the
+previous application and verification state requires a coordinated database
+backup restore or a forward fix.
+
+Use the existing **Rebuild** action for active station personnel scopes during
+rollout so current tablet datasets reflect the new address rules. Existing
+signed artifacts remain immutable, and cached or previously published datasets
+cannot authorize Report Transfer on the server.
 
 ## Current portal and downloads
 

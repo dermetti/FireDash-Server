@@ -426,13 +426,13 @@ def test_invalid_credential_and_nondisclosing_foreign_status(context, report_key
     assert client.get(f"{URL}/{uuid4()}/status").status_code == 404
 
 
-@pytest.mark.parametrize("change", ["missing", "unverified", "ineligible", "foreign", "policy"])
+@pytest.mark.parametrize("change", ["missing", "invalid_email", "ineligible", "foreign", "policy"])
 def test_recipient_authorization(context, report_key, change):
     installation, person, client, header = context
     if change == "missing":
         person.incident_commander_email = None
-    elif change == "unverified":
-        person.email_verified_at = None
+    elif change == "invalid_email":
+        person.incident_commander_email = "invalid-address"
     elif change == "ineligible":
         person.incident_commander_eligible = False
     elif change == "foreign":
@@ -701,7 +701,7 @@ def test_recipient_revocation_also_blocks_replay(context, report_key):
     _, person, client, header = context
     envelope = encrypt(report_key, header, package(header))
     assert post(client, envelope).status_code == 201
-    person.email_verified_at = None
+    person.incident_commander_eligible = False
     person.save()
     assert post(client, envelope).status_code == 403
     assert ReportSubmission.objects.count() == 1

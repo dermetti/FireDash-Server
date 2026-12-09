@@ -13,6 +13,9 @@ from django.utils import timezone
 from apps.accounts.models import User
 from apps.authorization.models import DepartmentMembership
 from apps.organizations.models import Department, Station
+from apps.outbound_mail.services import set_department_recipient_policy
+from apps.personnel.services import create_person
+from apps.publications.builders import summarize_personnel_snapshot
 from apps.publications.models import DatasetPublication, DatasetScopeState, PublicationJob
 from apps.publications.services import (
     PublicationError,
@@ -365,3 +368,48 @@ def test_multiple_changes_during_running_failure_coalesce_into_one_follow_up(deb
     )
     assert follow_ups.count() == 1
     assert follow_ups.get().source_revision == 4
+
+
+@pytest.mark.django_db(transaction=True)
+def test_domain_policy_tightening_obsoletes_running_personnel_artifact(debounce_context):
+    actor, department, station, _ = debounce_context
+    create_person(
+        actor=actor,
+        department=department,
+        home_station=station,
+        personnel_number="1",
+        first_name="Ada",
+        last_name="Example",
+        incident_commander_eligible=True,
+        incident_commander_email="person@example.test",
+    )
+    PublicationJob.objects.filter(department=department).update(
+        not_before=timezone.now() - timedelta(seconds=1)
+    )
+    job = claim_next_job()
+    assert job is not None and job.build_publication is not None
+    snapshot = job.build_publication.source_snapshot
+    assert (
+        snapshot is not None and snapshot["people"][0]["commander_email"] == "person@example.test"
+    )
+    summary = summarize_personnel_snapshot(snapshot=snapshot, source_revision=job.source_revision)
+    assert summary["verified_commander_email_count"] == 1
+
+    set_department_recipient_policy(
+        actor=actor,
+        department=department,
+        restriction_enabled=True,
+        approved_domains=["other.test"],
+    )
+    finalized = finalize_publication_job(
+        job_id=job.id,
+        summary=summary,
+        artifact=_artifact_metadata(department.id, job.build_publication_id),
+    )
+    assert finalized.status == PublicationJob.Status.OBSOLETE
+    scope = DatasetScopeState.objects.get(department=department, station=station)
+    assert scope.current_published_publication is None
+    successor = PublicationJob.objects.get(scope_state=scope, status=PublicationJob.Status.PENDING)
+    assert successor.build_publication is not None
+    assert successor.build_publication.source_snapshot is not None
+    assert successor.build_publication.source_snapshot["people"][0]["commander_email"] is None

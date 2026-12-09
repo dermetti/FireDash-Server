@@ -3,7 +3,7 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 from datetime import datetime
-from typing import Any, cast
+from typing import cast
 from zoneinfo import ZoneInfo
 
 from django import forms
@@ -25,6 +25,14 @@ class PersonForm(forms.Form):
         max_length=128, widget=forms.TextInput(attrs={"class": "form-control"})
     )
 
+    incident_commander_email = forms.EmailField(
+        required=False,
+        max_length=254,
+        label="Email address",
+        widget=forms.EmailInput(attrs={"class": "form-control", "placeholder": "name@example.com"}),
+        help_text="Optional. Used for report delivery when commander eligible.",
+    )
+
 
 class PersonCreateForm(PersonForm):
     home_station = forms.ModelChoiceField(
@@ -37,12 +45,6 @@ class PersonCreateForm(PersonForm):
         label="Commander eligible",
         widget=forms.CheckboxInput(attrs={"class": "form-check-input"}),
     )
-    incident_commander_email = forms.EmailField(
-        required=False,
-        label="Commander email",
-        widget=forms.EmailInput(attrs={"class": "form-control"}),
-        help_text="Optional. An email address may be set only for commander-eligible personnel.",
-    )
 
     def __init__(self, *args, department, **kwargs):
         super().__init__(*args, **kwargs)
@@ -51,17 +53,6 @@ class PersonCreateForm(PersonForm):
         ).queryset = Station.objects.filter(department=department, active=True).order_by(
             "name", "short_code", "id"
         )
-
-    def clean(self):
-        cleaned = cast(dict[str, Any], super().clean())
-        if cleaned.get("incident_commander_email") and not cleaned.get(
-            "incident_commander_eligible"
-        ):
-            self.add_error(
-                "incident_commander_email",
-                "Commander eligibility is required before adding a commander email.",
-            )
-        return cleaned
 
 
 class PersonnelFilterForm(forms.Form):
@@ -85,14 +76,6 @@ class PersonnelFilterForm(forms.Form):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["status"].widget.attrs["class"] = "form-select"
-
-
-class CommanderEligibilityForm(forms.Form):
-    eligible = forms.BooleanField(required=False)
-
-
-class CommanderEmailForm(forms.Form):
-    email = forms.EmailField(max_length=254)
 
 
 class RetentionPolicyForm(forms.Form):

@@ -821,6 +821,22 @@ class DepartmentRecipientPolicyState:
     restriction_enabled: bool
     approved_domains: tuple[str, ...]
 
+    def allows(self, recipient_email: str) -> bool:
+        if not self.restriction_enabled:
+            return True
+        if (
+            not isinstance(recipient_email, str)
+            or recipient_email != recipient_email.strip()
+            or recipient_email.count("@") != 1
+        ):
+            return False
+        _, domain = recipient_email.rsplit("@", 1)
+        try:
+            normalized = normalize_recipient_domain(domain)
+        except ValidationError:
+            return False
+        return normalized in self.approved_domains
+
 
 def get_department_recipient_policy(*, department: Department) -> DepartmentRecipientPolicyState:
     policy = DepartmentRecipientPolicy.objects.filter(department=department).first()
@@ -842,7 +858,12 @@ def set_department_recipient_policy(
     restriction_enabled: bool,
     approved_domains: list[str] | tuple[str, ...],
 ) -> DepartmentRecipientPolicy:
+    from apps.file_library.locking import lock_department_sources
+    from apps.organizations.models import Station
+    from apps.publications.services import mark_dirty
+
     _require_department_mail_manager(actor=actor, department=department)
+    lock_department_sources(department.pk)
     normalized_domains = tuple(
         sorted({normalize_recipient_domain(domain) for domain in approved_domains})
     )
@@ -860,6 +881,7 @@ def set_department_recipient_policy(
     )
     if policy.restriction_enabled == restriction_enabled and existing_domains == normalized_domains:
         return policy
+    policy_restriction_before = policy.restriction_enabled
     policy.restriction_enabled = restriction_enabled
     policy.updated_by = actor
     policy.save(update_fields=("restriction_enabled", "updated_by", "updated_at"))
@@ -878,6 +900,21 @@ def set_department_recipient_policy(
             "approved_domain_count": len(normalized_domains),
         },
     )
+    if restriction_enabled != policy_restriction_before or restriction_enabled:
+        # Only existing station scopes can have a snapshot affected by this change.
+        stations = Station.objects.filter(
+            department=department,
+            active=True,
+            dataset_scopes__department=department,
+            dataset_scopes__dataset_type_code="station_personnel",
+        ).order_by("pk")
+        for station in stations:
+            mark_dirty(
+                department=department,
+                station=station,
+                dataset_type_code="station_personnel",
+                actor=actor,
+            )
     from apps.file_library.services import revoke_temporary_access
 
     revoke_temporary_access(actor=actor, reason="department_mutation")
@@ -886,20 +923,4 @@ def set_department_recipient_policy(
 
 def is_department_recipient_allowed(*, department: Department, recipient_email: str) -> bool:
     """Exact-domain policy query for later delivery enforcement; malformed inputs fail closed."""
-    policy = DepartmentRecipientPolicy.objects.filter(
-        department=department, restriction_enabled=True
-    ).first()
-    if policy is None:
-        return True
-    if (
-        not isinstance(recipient_email, str)
-        or recipient_email != recipient_email.strip()
-        or recipient_email.count("@") != 1
-    ):
-        return False
-    _, domain = recipient_email.rsplit("@", 1)
-    try:
-        normalized = normalize_recipient_domain(domain)
-    except ValidationError:
-        return False
-    return policy.approved_domains.filter(domain=normalized).exists()
+    return get_department_recipient_policy(department=department).allows(recipient_email)

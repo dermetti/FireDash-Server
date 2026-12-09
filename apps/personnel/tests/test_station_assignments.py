@@ -30,7 +30,7 @@ from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership, StationAdminAssignment, SystemRole
 from apps.organizations.models import Department, Station
 from apps.personnel.models import Person
-from apps.personnel.services import create_person, verify_commander_email
+from apps.personnel.services import create_person, set_commander_eligibility, update_person
 from apps.publications.builders import build_artifact, build_summary
 from apps.publications.models import DatasetScopeState, PublicationJob
 from apps.publications.registry import get_dataset_definition
@@ -72,7 +72,6 @@ def scope(db):
         incident_commander_eligible=True,
         incident_commander_email="commander@example.test",
     )
-    person = verify_commander_email(actor=actor, person=person)
     return AssignmentScope(
         actor, department, person, person.station_assignments.get(), receiving, third
     )
@@ -249,11 +248,13 @@ def test_legacy_overlaps_publish_unique_ordered_people_and_keep_remaining_member
         last_name="Hopper",
         personnel_number="10043",
         incident_commander_eligible=True,
-        incident_commander_email="unverified@example.test",
+        incident_commander_email="another@example.test",
     )
     people = _published_people(scope, scope.receiving)
     assert [row["id"] for row in people] == sorted((str(scope.person.pk), str(second.pk)))
-    assert next(row for row in people if row["id"] == str(second.pk))["commander_email"] is None
+    assert next(row for row in people if row["id"] == str(second.pk))["commander_email"] == (
+        "another@example.test"
+    )
     summary = build_summary(
         definition=get_dataset_definition("station_personnel"),
         department=scope.department,
@@ -262,7 +263,7 @@ def test_legacy_overlaps_publish_unique_ordered_people_and_keep_remaining_member
     )
     assert summary["person_count"] == 2
     assert summary["commander_eligible_count"] == 2
-    assert summary["verified_commander_email_count"] == 1
+    assert summary["verified_commander_email_count"] == 2
 
     assert end_temporary_assignment(assignment=temporary, actor=scope.actor)
     assert _published_people(scope, scope.receiving) == people
@@ -363,8 +364,9 @@ def test_portal_transfer_stale_form_choices_and_home_filter(client, scope):
     assert response.status_code == 204 and response["HX-Redirect"] == detail_url
     detail = client.get(detail_url)
     assert detail.context["current_home"].station == scope.receiving
-    assert detail.context["assignment_history"][0]["assignment"] == scope.home
-    assert detail.context["assignment_history"][0]["status"] == "Ended"
+    scope.home.refresh_from_db()
+    assert scope.home.ended_at is not None
+    assert b"Assignment history" not in detail.content
     list_url = reverse("personnel-list", args=[scope.department.id])
     people = client.get(list_url, {"home_station": scope.receiving.id}, HTTP_HX_REQUEST="true")
     assert people.context["people"][0].current_home == scope.receiving
@@ -480,7 +482,9 @@ def test_portal_temporary_expiry_validation_detail_and_fallback(client, scope):
     detail = client.get(detail_url)
     assert detail.context["current_home"] == scope.home
     assert detail.context["temporary_assignments"].get().station == scope.third
-    assert detail.context["assignment_history"][0]["status"] == "Ended"
+    temporary.refresh_from_db()
+    assert temporary.ended_at is not None
+    assert b"Assignment history" not in detail.content
     state = _mutation_state(scope)
     assert client.post(end_url).context["error"]
     assert _mutation_state(scope) == state
@@ -665,23 +669,53 @@ def test_filtered_list_paginates_with_assignment_context(client, scope, monkeypa
     assert response.context["people"][0].temporary_assignment_count == 0
 
 
-def test_history_is_bounded_and_expired_rows_stay_historical_after_cleanup(client, scope):
+def test_expired_history_stays_in_database_but_off_detail_page(client, scope):
     now = timezone.now()
     for hours in range(1, 23):
         _legacy_temporary(
             scope, scope.receiving, now - timedelta(hours=hours + 1), now - timedelta(hours=hours)
         )
+    history = scope.person.station_assignments.filter(assignment_type=TEMPORARY)
+    expiries = dict(history.values_list("pk", "valid_until"))
+    assert len(expiries) == 22
     client.force_login(scope.actor)
-    detail_url = scope.url("detail")
-    detail = client.get(detail_url)
-    rows = detail.context["assignment_history"]
-    assert len(rows) == detail.context["assignment_history_limit"] == 20
-    assert all(row["status"] == "Expired" for row in rows)
-    assert all(row["end"] == row["assignment"].valid_until for row in rows)
-    assert list(detail.context["temporary_assignments"]) == []
-    call_command("expire_temporary_assignments", stdout=StringIO())
-    after = client.get(detail_url)
-    assert [row["status"] for row in after.context["assignment_history"]] == ["Expired"] * 20
-    assert [row["end"] for row in after.context["assignment_history"]] == [
-        row["end"] for row in rows
-    ]
+    for after_cleanup in (False, True):
+        if after_cleanup:
+            call_command("expire_temporary_assignments", stdout=StringIO())
+            assert history.filter(ended_at__isnull=False).count() == len(expiries)
+            assert all(
+                ended_at >= expiries[pk] for pk, ended_at in history.values_list("pk", "ended_at")
+            )
+        detail = client.get(scope.url("detail"))
+        assert b"Assignment history" not in detail.content
+        assert "assignment_history" not in detail.context
+        assert list(detail.context["temporary_assignments"]) == []
+        assert dict(history.values_list("pk", "valid_until")) == expiries
+
+
+def test_contact_and_commander_changes_refresh_home_and_temporary_publications(scope):
+    _temporary(scope)
+    before = _revisions(scope)
+    stations = (scope.home.station, scope.receiving)
+    person = update_person(
+        actor=scope.actor,
+        person=scope.person,
+        personnel_number=scope.person.personnel_number,
+        first_name=scope.person.first_name or "",
+        last_name=scope.person.last_name or "",
+        incident_commander_email="changed@example.test",
+    )
+    after_email = _revisions(scope)
+    assert after_email == {station_id: revision + 1 for station_id, revision in before.items()}
+    for station in stations:
+        assert _published_people(scope, station)[0]["commander_email"] == "changed@example.test"
+
+    person = set_commander_eligibility(actor=scope.actor, person=person, eligible=False)
+    assert person.incident_commander_email == "changed@example.test"
+    assert _revisions(scope) == {
+        station_id: revision + 1 for station_id, revision in after_email.items()
+    }
+    for station in stations:
+        row = _published_people(scope, station)[0]
+        assert row["incident_commander_eligible"] is False
+        assert row["commander_email"] is None

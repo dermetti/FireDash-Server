@@ -6,7 +6,7 @@
     <h3 class="h6 text-body-secondary">Home station</h3>
     <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
       {% if current_home %}
-        <div>
+        <div class="text-break">
           <strong>{{ current_home.station.name }}</strong>
           <div class="small text-body-secondary">{{ current_home.station.short_code }} &middot; Since {{ current_home.valid_from|department_datetime:department }}</div>
         </div>
@@ -32,7 +32,7 @@
       <ul class="list-group list-group-flush">
         {% for assignment in temporary_assignments %}
           <li class="list-group-item px-0 d-flex flex-wrap align-items-center justify-content-between gap-2">
-            <div>
+            <div class="text-break">
               <strong>{{ assignment.station.name }}</strong>
               <span class="small text-body-secondary">({{ assignment.station.short_code }})</span>
               <div class="small text-body-secondary">
@@ -52,36 +52,5 @@
     {% else %}
       <p class="text-body-secondary mb-0">No active temporary assignments.</p>
     {% endif %}
-    <hr>
-    <details>
-      <summary class="fw-semibold">Assignment history</summary>
-      {% if assignment_history %}
-        <p class="small text-body-secondary mt-2">Showing up to {{ assignment_history_limit }} recent records. Times are shown in {{ department.timezone }}.</p>
-        <div class="table-responsive">
-          <table class="table table-sm align-middle mb-0">
-            <thead><tr>
-              <th scope="col">Station</th>
-              <th scope="col">Type</th>
-              <th scope="col">Start</th>
-              <th scope="col">End</th>
-              <th scope="col">Status</th>
-            </tr></thead>
-            <tbody>
-              {% for row in assignment_history %}
-                <tr>
-                  <td>{{ row.assignment.station.name }} ({{ row.assignment.station.short_code }})</td>
-                  <td>{{ row.assignment.get_assignment_type_display }}</td>
-                  <td>{{ row.assignment.valid_from|department_datetime:department }}</td>
-                  <td>{{ row.end|department_datetime:department }}</td>
-                  <td>{{ row.status }}</td>
-                </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
-      {% else %}
-        <p class="text-body-secondary mt-2 mb-0">No previous assignments.</p>
-      {% endif %}
-    </details>
   </div>
 </section>

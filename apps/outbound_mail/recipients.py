@@ -11,7 +11,10 @@ from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 
 from apps.organizations.models import Department
-from apps.outbound_mail.services import is_department_recipient_allowed
+from apps.outbound_mail.services import (
+    DepartmentRecipientPolicyState,
+    get_department_recipient_policy,
+)
 from apps.personnel.models import Person
 
 
@@ -36,43 +39,45 @@ class AdmittedReportRecipient:
     __str__ = __repr__
 
 
-def _resolve_recipient(*, department: Department, personnel_id: UUID) -> AdmittedReportRecipient:
+def resolve_report_recipient(
+    *, department: Department, recipient_personnel_id: UUID
+) -> AdmittedReportRecipient:
+    """Fresh server-side recipient/policy authorization for report delivery."""
     # Scope in the lookup itself so a foreign UUID and an absent UUID have the
     # same public outcome.
     person = (
-        Person.objects.filter(pk=personnel_id, department_id=department.id)
+        Person.objects.filter(pk=recipient_personnel_id, department_id=department.id)
         .only(
             "id",
             "active",
             "lifecycle_status",
             "incident_commander_eligible",
             "incident_commander_email",
-            "email_verified_at",
         )
         .first()
     )
     if person is None:
         raise ReportRecipientError("recipient_not_authorized")
+    email = report_recipient_email(
+        person=person, policy=get_department_recipient_policy(department=department)
+    )
+    return AdmittedReportRecipient(personnel_id=person.id, email=email)
+
+
+def report_recipient_email(*, person: Person, policy: DepartmentRecipientPolicyState) -> str:
+    """Check a personnel record already loaded within the policy's department scope."""
     if (
         not person.active
         or person.lifecycle_status != Person.LifecycleStatus.ACTIVE
         or not person.incident_commander_eligible
-        or person.email_verified_at is None
     ):
         raise ReportRecipientError("recipient_not_authorized")
     email = _normalized_valid_email(person.incident_commander_email)
     if email is None:
         raise ReportRecipientError("recipient_email_unavailable")
-    if not is_department_recipient_allowed(department=department, recipient_email=email):
+    if not policy.allows(email):
         raise ReportRecipientError("recipient_domain_not_allowed")
-    return AdmittedReportRecipient(personnel_id=person.id, email=email)
-
-
-def resolve_report_recipient(
-    *, department: Department, recipient_personnel_id: UUID
-) -> AdmittedReportRecipient:
-    """Fresh server-side recipient/policy authorization for report delivery."""
-    return _resolve_recipient(department=department, personnel_id=recipient_personnel_id)
+    return email
 
 
 def _normalized_valid_email(value: str | None) -> str | None:

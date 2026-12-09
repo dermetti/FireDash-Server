@@ -26,15 +26,21 @@ def personnel_ui_context(db):
     return actor, department, station, foreign_station
 
 
-@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "eligible,email",
+    [(True, "commander@example.test"), (False, "commander@example.test"), (False, "")],
+)
 def test_create_person_modal_has_bootstrap_fields_and_bound_validation(
-    client, personnel_ui_context
+    client, personnel_ui_context, eligible, email
 ):
     actor, department, station, foreign_station = personnel_ui_context
     client.force_login(actor)
     url = reverse("personnel-create", args=(department.id,))
     response = client.get(url, HTTP_HX_REQUEST="true")
     assert response.status_code == 200
+    assert b'type="email"' in response.content
+    assert b'placeholder="name@example.com"' in response.content
+    assert b"Optional. Used for report delivery when commander eligible." in response.content
 
     response = client.post(
         url,
@@ -59,12 +65,12 @@ def test_create_person_modal_has_bootstrap_fields_and_bound_validation(
             "first_name": "Ada",
             "last_name": "Lovelace",
             "home_station": str(station.id),
-            "incident_commander_eligible": "on",
-            "incident_commander_email": "commander@example.test",
+            "incident_commander_eligible": "on" if eligible else "",
+            "incident_commander_email": email,
         },
         HTTP_HX_REQUEST="true",
     )
     assert response.status_code == 204
     person = Person.objects.get(department=department, personnel_number="P-1")
-    assert person.incident_commander_eligible is True
-    assert person.incident_commander_email == "commander@example.test"
+    assert person.incident_commander_eligible is eligible
+    assert person.incident_commander_email == (email or None)

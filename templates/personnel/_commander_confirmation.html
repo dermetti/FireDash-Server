@@ -1,0 +1,9 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% if error %}
+  <div class="alert alert-warning" role="alert">{{ error }}</div>
+{% elif grant %}
+  <p>Grant commander eligibility to this person?</p>
+  <p class="mb-0">If a permitted email address is configured, this person will become eligible to receive incident reports.</p>
+{% else %}
+  <p class="mb-0">This person will no longer be eligible to receive incident reports.</p>
+{% endif %}

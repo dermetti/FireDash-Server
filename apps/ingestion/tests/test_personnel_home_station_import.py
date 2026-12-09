@@ -9,6 +9,7 @@ from django.urls import reverse
 
 from apps.accounts.models import User
 from apps.assignments.models import PersonnelStationAssignment
+from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership
 from apps.ingestion.models import ImportBatch
 from apps.ingestion.services import ImportError, apply_preview, create_preview
@@ -244,3 +245,98 @@ def test_new_and_changed_personnel_dirty_only_affected_home_scopes(personnel_imp
     person.refresh_from_db()
     assert person.display_name == "Ada Byron"
     assert person.incident_commander_eligible is True
+
+
+def personnel_csv_with_email(*rows: str) -> bytes:
+    return (HEADER.rstrip("\n") + ",incident_commander_email\n" + "\n".join(rows) + "\n").encode()
+
+
+def test_import_contact_email_preview_apply_and_noops(personnel_import_context):
+    actor, department, _ = personnel_import_context
+    station = Station.objects.create(department=department, short_code="F25", name="Station 25")
+    batch = preview(
+        actor, department, personnel_csv_with_email("P-1,Ada,Lovelace,F25,false, Ada@Example.TEST ")
+    )
+    assert batch.add_count == 1
+    assert not Person.objects.filter(department=department).exists()
+    apply_preview(actor=actor, batch_id=batch.id)
+    person = Person.objects.get(department=department, personnel_number="P-1")
+    assert person.incident_commander_email == "ada@example.test"
+    assert not person.incident_commander_eligible
+    home = person.station_assignments.get()
+
+    batch = preview(
+        actor, department, personnel_csv_with_email("P-1,Ada,Lovelace,,true,updated@other.test")
+    )
+    assert batch.update_count == 1
+    person.refresh_from_db()
+    assert person.incident_commander_email == "ada@example.test"
+    assert not person.incident_commander_eligible
+    apply_preview(actor=actor, batch_id=batch.id)
+    person.refresh_from_db()
+    assert person.incident_commander_email == "updated@other.test"
+    assert person.incident_commander_eligible
+    assert person.station_assignments.get() == home
+    scope = DatasetScopeState.objects.get(department=department, station=station)
+    revision = scope.source_revision
+    updated_at = person.updated_at
+    events = AuditEvent.objects.filter(target_type="person", target_uuid=person.id)
+    audit_count = events.count()
+    for payload in (
+        personnel_csv_with_email("P-1,Ada,Lovelace,,true, Updated@OTHER.test "),
+        personnel_csv_with_email("P-1,Ada,Lovelace,,true,"),
+        personnel_csv("P-1,Ada,Lovelace,,true"),
+    ):
+        batch = preview(actor, department, payload)
+        assert batch.unchanged_count == 1
+        assert apply_preview(actor=actor, batch_id=batch.id).unchanged_count == 1
+    person.refresh_from_db()
+    scope.refresh_from_db()
+    assert person.incident_commander_email == "updated@other.test"
+    assert person.updated_at == updated_at
+    assert scope.source_revision == revision and events.count() == audit_count
+
+    invalid = preview(
+        actor, department, personnel_csv_with_email("P-1,Ada,Lovelace,,false,invalid-address")
+    )
+    assert invalid.status == ImportBatch.Status.INVALID
+    assert "incident_commander_email is invalid" in invalid.validation_errors[0]["message"]
+    with pytest.raises(ImportError, match="not confirmable"):
+        apply_preview(actor=actor, batch_id=invalid.id)
+    person.refresh_from_db()
+    assert (
+        person.incident_commander_eligible
+        and person.incident_commander_email == "updated@other.test"
+    )
+
+
+def test_failed_personnel_apply_rolls_back_contact_changes(personnel_import_context):
+    actor, department, _ = personnel_import_context
+    first = Station.objects.create(department=department, short_code="F1", name="First")
+    second = Station.objects.create(department=department, short_code="F2", name="Second")
+    initial = preview(
+        actor,
+        department,
+        personnel_csv_with_email("P-1,Ada,Lovelace,F1,false,ada@example.test"),
+    )
+    apply_preview(actor=actor, batch_id=initial.id)
+    person = Person.objects.get(department=department)
+    batch = preview(
+        actor,
+        department,
+        personnel_csv_with_email(
+            "P-1,Ada,Lovelace,,true,changed@example.test",
+            "P-2,Grace,Hopper,F2,false,grace@example.test",
+        ),
+    )
+    # The second row's reviewed station disappears after preview. The first
+    # row would already have updated the email and eligibility at apply time.
+    second.delete()
+    with pytest.raises(ImportError, match="Home Station is no longer active"):
+        apply_preview(actor=actor, batch_id=batch.id)
+    person.refresh_from_db()
+    assert person.incident_commander_email == "ada@example.test"
+    assert not person.incident_commander_eligible
+    assert DatasetScopeState.objects.get(station=first).source_revision == 1
+    assert not AuditEvent.objects.filter(target_uuid=person.id, action="personnel.updated").exists()
+    assert Person.objects.filter(department=department).count() == 1

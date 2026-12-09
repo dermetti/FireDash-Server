@@ -316,6 +316,7 @@ def create_single_preview(
                 "last_name",
                 "home_station",
                 "incident_commander_eligible",
+                "incident_commander_email",
             ),
             values
             | {
@@ -1175,11 +1176,17 @@ def _preview_hydrants(*, intent, department):
     return (add, update, 0, unchanged), details, update > len(details)
 
 
-def _personnel_changed(*, current: Person, proposed: dict[str, object]) -> bool:
-    return any(
-        getattr(current, field) != proposed[field]
-        for field in ("personnel_number", "first_name", "last_name", "incident_commander_eligible")
-    )
+def _personnel_changed_fields(*, current: Person, proposed: dict[str, object]) -> list[str]:
+    return [
+        field
+        for field in (
+            "first_name",
+            "last_name",
+            "incident_commander_eligible",
+            "incident_commander_email",
+        )
+        if field in proposed and getattr(current, field) != proposed[field]
+    ]
 
 
 def _preview_personnel(*, intent, department):
@@ -1197,14 +1204,9 @@ def _preview_personnel(*, intent, department):
         current = existing.get(row["personnel_number"])
         if current is None:
             add += 1
-        elif _personnel_changed(current=current, proposed=row):
+        elif fields := _personnel_changed_fields(current=current, proposed=row):
             update += 1
             if len(details) < settings.MAX_IMPORT_VALIDATION_ERRORS:
-                fields = [
-                    field
-                    for field in ("first_name", "last_name", "incident_commander_eligible")
-                    if getattr(current, field) != row[field]
-                ]
                 details.append(
                     {
                         "external_identifier": row["personnel_number"],
@@ -1272,7 +1274,7 @@ def apply_preview(*, actor, batch_id) -> ImportBatch:
             if _personnel_baseline(department=batch.department) != batch.baseline:
                 raise ImportError("Canonical personnel changed; re-preview is required.")
             scopes, counts = _apply_personnel(
-                batch=batch, rows=batch.normalized_intent.get("rows", [])
+                batch=batch, actor=actor, rows=batch.normalized_intent.get("rows", [])
             )
         elif batch.domain == ImportBatch.Domain.STATION_VEHICLES:
             # Re-parse the staged source to prove it is still a valid instance
@@ -1524,7 +1526,7 @@ def _apply_hydrants(*, batch, rows):
     return scopes, (add, update, 0, unchanged)
 
 
-def _apply_personnel(*, batch, rows):
+def _apply_personnel(*, batch, actor, rows):
     existing = {
         person.personnel_number: person
         for person in Person.objects.select_for_update().filter(
@@ -1561,32 +1563,34 @@ def _apply_personnel(*, batch, rows):
             if home_station is None:
                 raise ImportError("New personnel require an active Home Station.")
             person = create_person(
-                actor=batch.actor,
+                actor=actor,
                 department=batch.department,
                 home_station=home_station,
                 personnel_number=str(row["personnel_number"]),
                 first_name=str(row["first_name"]),
                 last_name=str(row["last_name"]),
                 incident_commander_eligible=bool(row["incident_commander_eligible"]),
+                incident_commander_email=row.get("incident_commander_email", ""),
             )
             add += 1
         else:
             changed = False
             if (
-                _personnel_changed(current=person, proposed=row)
+                _personnel_changed_fields(current=person, proposed=row)
                 or person.display_name != display_name
             ):
                 person = update_person(
-                    actor=batch.actor,
+                    actor=actor,
                     person=person,
                     personnel_number=str(row["personnel_number"]),
                     first_name=str(row["first_name"]),
                     last_name=str(row["last_name"]),
+                    incident_commander_email=row.get("incident_commander_email"),
                 )
                 changed = True
             if person.incident_commander_eligible != bool(row["incident_commander_eligible"]):
                 person = set_commander_eligibility(
-                    actor=batch.actor,
+                    actor=actor,
                     person=person,
                     eligible=bool(row["incident_commander_eligible"]),
                 )
@@ -1604,7 +1608,7 @@ def _apply_personnel(*, batch, rows):
                 )
                 if current_home_id != home_station.id:
                     try:
-                        transfer_home(person=person, station=home_station, actor=batch.actor)
+                        transfer_home(person=person, station=home_station, actor=actor)
                     except AssignmentError as error:
                         raise ImportError(str(error)) from error
                     changed = True

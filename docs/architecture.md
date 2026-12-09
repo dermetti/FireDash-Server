@@ -227,7 +227,7 @@ PDFs are generated on the server for portal downloads.
 
 `apps/outbound_mail/recipients.py` resolves recipients afresh from the authenticated
 installation's department and persisted personnel state. Recipients must be
-active and commander-eligible, have a verified valid commander email, and satisfy
+active and commander-eligible, have a valid personnel email address, and satisfy
 the department's exact recipient-domain policy. Foreign and ineligible IDs have
 the same sanitized rejection. Address construction lives in `addresses.py`;
 provider configuration, transport, throttling and audit infrastructure remain shared.

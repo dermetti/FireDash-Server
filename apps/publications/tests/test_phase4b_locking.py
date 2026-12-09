@@ -13,7 +13,8 @@ from django.utils import timezone
 from apps.accounts.models import User
 from apps.authorization.models import DepartmentMembership
 from apps.organizations.models import Department, Station
-from apps.personnel.services import create_person, update_person
+from apps.outbound_mail.services import set_department_recipient_policy
+from apps.personnel.services import create_person, set_commander_eligibility, update_person
 from apps.publications.builders import build_source_payload, source_fingerprint_for_payload
 from apps.publications.models import DatasetPublication, DatasetScopeState, PublicationJob
 from apps.publications.registry import get_dataset_definition
@@ -38,7 +39,7 @@ def _ready_artifact_fields(*, department_id, publication_id):
 
 
 @pytest.fixture
-def personnel_publication_context(db):
+def personnel_publication_context(db, request):
     admin = User.objects.create_user("phase4-locking@example.test", "Phase 4 Admin", "password")
     department = Department.objects.create(
         name="Phase 4 locking", short_code="P4L", created_by=admin
@@ -47,6 +48,7 @@ def personnel_publication_context(db):
     station = Station.objects.create(
         department=department, name="Locking station", short_code="LCK"
     )
+    email = getattr(request, "param", "")
     person = create_person(
         actor=admin,
         department=department,
@@ -54,6 +56,8 @@ def personnel_publication_context(db):
         personnel_number="FB-002",
         first_name="André",
         last_name="Example",
+        incident_commander_eligible=bool(email),
+        incident_commander_email=email,
     )
     scope = DatasetScopeState.objects.get(
         department=department,
@@ -244,3 +248,63 @@ def test_person_noop_does_not_recompute_or_change_persisted_scope_fingerprint(
     assert not DatasetPublication.objects.filter(
         scope_state=scope, status=DatasetPublication.Status.STAGED
     ).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("personnel_publication_context", ["person@example.test"], indirect=True)
+def test_domain_policy_invalidates_personnel_snapshot_without_rewriting_published_artifact(
+    personnel_publication_context,
+):
+    actor, department, station, person, scope, current = personnel_publication_context
+    revision = scope.source_revision
+    original = DatasetPublication.objects.values().get(pk=current.pk)
+    assert current.source_snapshot is not None
+    assert current.source_snapshot["people"] == [
+        {
+            "id": str(person.pk),
+            "display_name": person.display_name,
+            "incident_commander_eligible": True,
+            "commander_email": "person@example.test",
+        }
+    ]
+    set_department_recipient_policy(
+        actor=actor,
+        department=department,
+        restriction_enabled=True,
+        approved_domains=["other.test"],
+    )
+    scope.refresh_from_db()
+    staged = DatasetPublication.objects.get(
+        scope_state=scope, status=DatasetPublication.Status.STAGED
+    )
+    assert scope.source_revision == revision + 1
+    assert staged.source_snapshot is not None
+    assert staged.source_snapshot["people"][0]["commander_email"] is None
+    assert staged.source_snapshot["people"][0]["incident_commander_eligible"] is True
+    assert DatasetPublication.objects.values().get(pk=current.pk) == original
+
+    set_department_recipient_policy(
+        actor=actor,
+        department=department,
+        restriction_enabled=True,
+        approved_domains=["example.test", "other.test"],
+    )
+    scope.refresh_from_db()
+    assert scope.source_revision == revision + 2
+    assert scope.current_source_fingerprint == current.source_fingerprint
+    assert not PublicationJob.objects.filter(
+        scope_state=scope, status=PublicationJob.Status.PENDING
+    ).exists()
+
+    set_commander_eligibility(actor=actor, person=person, eligible=False)
+    scope.refresh_from_db()
+    staged = DatasetPublication.objects.get(
+        scope_state=scope, status=DatasetPublication.Status.STAGED
+    )
+    assert scope.source_revision == revision + 3
+    assert staged.source_snapshot is not None
+    assert staged.source_snapshot["people"][0]["commander_email"] is None
+    assert staged.source_snapshot["people"][0]["incident_commander_eligible"] is False
+    person.refresh_from_db()
+    assert person.incident_commander_email == "person@example.test"
+    assert DatasetPublication.objects.values().get(pk=current.pk) == original

@@ -97,7 +97,7 @@ The server snapshots available, unexpired submissions belonging to this
 installation and recipient. It verifies their stored payloads, enforces report
 count and mail-rate limits, revokes prior grants for that installation/recipient,
 and attempts one Magic-Link email through the configured provider. Recipient
-eligibility, verified mailbox and exact department domain policy are rechecked.
+eligibility, a valid personnel email address and exact department domain policy are rechecked.
 
 A new transfer returns HTTP 201; an authorized replay with the same UUID and
 recipient returns HTTP 200 without another send. Both return only
@@ -1185,11 +1185,21 @@ never bypass current entitlement. Respect revocation/replacement purge rules.
 The plaintext is:
 
 ```json
-{"station_id":"station UUID","source_revision":42,"people":[{"id":"person UUID","display_name":"Name","incident_commander_eligible":true,"commander_email":"verified@example.invalid"}]}
+{"station_id":"station UUID","source_revision":42,"people":[{"id":"person UUID","display_name":"Name","incident_commander_eligible":true,"commander_email":"commander@example.invalid"}]}
 ```
 
-`commander_email` may be `null`; it is populated only when verified. Require
-the plaintext `station_id` to equal the manifest/configuration station scope.
+`commander_email` is populated for active, lifecycle-ACTIVE commander-eligible
+personnel with a valid address permitted by the department's recipient-domain
+policy. Otherwise its value is `null`. Address, eligibility, lifecycle and
+effective domain-policy changes trigger source reconciliation through the
+station personnel publication workflow. The server rechecks current recipient
+authorization independently of this payload. Require the plaintext `station_id`
+to equal the manifest/configuration station scope.
+
+Persisted publication summaries retain the compatibility key
+`verified_commander_email_count` and its change-summary delta. New summaries
+count personnel whose `commander_email` is populated under the current policy.
+Existing signed artifacts and historical summaries are preserved.
 
 ## Swift compatibility / acceptance checklist
 

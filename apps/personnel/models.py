@@ -32,14 +32,6 @@ class Person(models.Model):
     active = models.BooleanField(default=True)
     incident_commander_eligible = models.BooleanField(default=False)
     incident_commander_email = models.EmailField(null=True, blank=True)
-    email_verified_at = models.DateTimeField(null=True, blank=True)
-    email_verified_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        null=True,
-        blank=True,
-        on_delete=models.PROTECT,
-        related_name="verified_commander_emails",
-    )
     departed_at = models.DateTimeField(null=True, blank=True)
     retention_until = models.DateTimeField(null=True, blank=True)
     anonymized_at = models.DateTimeField(null=True, blank=True)

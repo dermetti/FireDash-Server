@@ -190,7 +190,7 @@ def test_unconsumed_token_cannot_revoke(submitted, mail):
     "mutation",
     [
         "inactive",
-        "unverified",
+        "invalid_email",
         "ineligible",
         "mailbox",
         "revoked_installation",
@@ -208,8 +208,8 @@ def test_live_authorization_on_each_portal_access(submitted, mail, mutation):
         person.active = False
         person.lifecycle_status = "DEPARTED"
         person.departed_at = timezone.now()
-    elif mutation == "unverified":
-        person.email_verified_at = None
+    elif mutation == "invalid_email":
+        person.incident_commander_email = "invalid-address"
     elif mutation == "ineligible":
         person.incident_commander_eligible = False
     elif mutation == "mailbox":
@@ -359,7 +359,15 @@ def test_invalid_transfer_contract(submitted, mail, bad):
 
 @pytest.mark.parametrize(
     "invalid",
-    ["inactive", "unverified", "ineligible", "missing_email", "expired", "lease", "wrong_station"],
+    [
+        "inactive",
+        "invalid_email",
+        "ineligible",
+        "missing_email",
+        "expired",
+        "lease",
+        "wrong_station",
+    ],
 )
 def test_issue_rechecks_authorization(submitted, mail, invalid):
     installation, person, _, row, _ = submitted
@@ -367,8 +375,8 @@ def test_issue_rechecks_authorization(submitted, mail, invalid):
         person.active = False
         person.lifecycle_status = "DEPARTED"
         person.departed_at = timezone.now()
-    elif invalid == "unverified":
-        person.email_verified_at = None
+    elif invalid == "invalid_email":
+        person.incident_commander_email = "invalid-address"
     elif invalid == "ineligible":
         person.incident_commander_eligible = False
     elif invalid == "missing_email":
@@ -784,7 +792,6 @@ def test_distinct_recipients_isolated_and_mixed_request_rejected(submitted, mail
         display_name="Other commander",
         incident_commander_eligible=True,
         incident_commander_email="other@example.test",
-        email_verified_at=timezone.now(),
     )
     second = add_submission(submitted, report_key, recipient=other)
     _, first_url = issue(submitted, mail)
@@ -1055,7 +1062,7 @@ def test_used_token_revoke_does_not_depend_on_remaining_recipient_eligibility(su
     _, url = issue(submitted, mail)
     browser, path, _ = browser_login(url)
     person = submitted[1]
-    person.email_verified_at = None
+    person.incident_commander_eligible = False
     person.save()
     assert Client().get(path).context["token_state"] == "used"
     assert Client().post(path + "revoke/", {"confirm": "yes"}).status_code == 302

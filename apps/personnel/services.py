@@ -5,7 +5,8 @@
 from datetime import timedelta
 from uuid import UUID
 
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.validators import validate_email
 from django.db import transaction
 from django.db.models import Q
 from django.db.models.deletion import ProtectedError
@@ -14,7 +15,12 @@ from django.utils import timezone
 from apps.assignments.models import PersonnelStationAssignment
 from apps.assignments.services import ensure_current_home
 from apps.audit.services import record_event
-from apps.authorization.scopes import active_department_ids, active_station_ids
+from apps.authorization.scopes import (
+    StationAdminContextError,
+    active_department_ids,
+    active_station_ids,
+    station_admin_station,
+)
 from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department, Station
 from apps.personnel.models import Person, PersonnelRetentionPolicy
@@ -90,10 +96,14 @@ def _require_department_person_admin(user, person: Person) -> None:
 
 
 def _station_can_manage_visible_person(*, user, person: Person, station: Station) -> bool:
+    try:
+        if station_admin_station(user) != station:
+            return False
+    except StationAdminContextError:
+        return False
     now = timezone.now()
     return (
-        station.id in active_station_ids(user)
-        and PersonnelStationAssignment.objects.filter(
+        PersonnelStationAssignment.objects.filter(
             person=person,
             station=station,
             valid_from__lte=now,
@@ -104,8 +114,17 @@ def _station_can_manage_visible_person(*, user, person: Person, station: Station
     )
 
 
-def _normalize_email(value: str) -> str:
-    return value.strip().casefold()
+def _normalize_email(value: str) -> str | None:
+    normalized = value.strip().casefold()
+    if not normalized:
+        return None
+    try:
+        validate_email(normalized)
+    except ValidationError as error:
+        raise PersonnelError("Enter a valid email address.") from error
+    if len(normalized) > 254:
+        raise PersonnelError("Enter a valid email address.")
+    return normalized
 
 
 @transaction.atomic
@@ -129,11 +148,6 @@ def create_person(
     display_name = f"{first_name.strip()} {last_name.strip()}".strip()
     if not display_name:
         raise PersonnelError("Personnel display name is required.")
-    normalized_email = (
-        _normalize_email(incident_commander_email) if incident_commander_email else None
-    )
-    if normalized_email and not incident_commander_eligible:
-        raise PersonnelError("Commander eligibility is required before setting commander email.")
     person = Person.objects.create(
         department=department,
         personnel_number=personnel_number or None,
@@ -141,7 +155,7 @@ def create_person(
         last_name=last_name.strip(),
         display_name=display_name,
         incident_commander_eligible=incident_commander_eligible,
-        incident_commander_email=normalized_email,
+        incident_commander_email=_normalize_email(incident_commander_email),
     )
     PersonnelStationAssignment.objects.create(
         person=person,
@@ -170,32 +184,38 @@ def create_person(
 
 @transaction.atomic
 def update_person(
-    *, actor, person: Person, personnel_number: str | None, first_name: str, last_name: str
+    *,
+    actor,
+    person: Person,
+    personnel_number: str | None,
+    first_name: str,
+    last_name: str,
+    incident_commander_email: str | None = None,
 ) -> Person:
     lock_department_sources(
         Person.objects.values_list("department_id", flat=True).get(pk=person.pk)
     )
     person = Person.objects.select_for_update().get(pk=person.pk)
     _require_department_person_admin(actor, person)
-    if person.lifecycle_status != Person.LifecycleStatus.ACTIVE:
+    if not person.active or person.lifecycle_status != Person.LifecycleStatus.ACTIVE:
         raise PersonnelError("Only active personnel can be edited.")
-    previous = (person.personnel_number, person.first_name, person.last_name, person.display_name)
-    person.personnel_number = personnel_number or None
-    person.first_name = first_name.strip()
-    person.last_name = last_name.strip()
-    person.display_name = f"{person.first_name} {person.last_name}".strip()
-    if not person.display_name:
+    changes = {
+        "personnel_number": personnel_number or None,
+        "first_name": first_name.strip(),
+        "last_name": last_name.strip(),
+        "display_name": f"{first_name.strip()} {last_name.strip()}".strip(),
+    }
+    if not changes["display_name"]:
         raise PersonnelError("Personnel display name is required.")
-    if (
-        person.personnel_number,
-        person.first_name,
-        person.last_name,
-        person.display_name,
-    ) == previous:
+    # Omitted values preserve contact data; an explicitly empty form value clears it.
+    if incident_commander_email is not None:
+        changes["incident_commander_email"] = _normalize_email(incident_commander_email)
+    changed_fields = [field for field, value in changes.items() if getattr(person, field) != value]
+    if not changed_fields:
         return person
-    person.save(
-        update_fields=("personnel_number", "first_name", "last_name", "display_name", "updated_at")
-    )
+    for field in changed_fields:
+        setattr(person, field, changes[field])
+    person.save(update_fields=(*changed_fields, "updated_at"))
     record_event(
         action="personnel.updated",
         actor_user=actor,
@@ -259,85 +279,14 @@ def set_commander_eligibility(
         and _station_can_manage_visible_person(user=actor, person=person, station=station)
     ):
         raise PermissionDenied("Personnel is outside the administrator's scope.")
-    if person.lifecycle_status != Person.LifecycleStatus.ACTIVE:
+    if not person.active or person.lifecycle_status != Person.LifecycleStatus.ACTIVE:
         raise PersonnelError("Only active personnel can be commander eligible.")
     if person.incident_commander_eligible == eligible:
         return person
     person.incident_commander_eligible = eligible
-    if not eligible:
-        person.email_verified_at = None
-        person.email_verified_by = None
-    person.save(
-        update_fields=(
-            "incident_commander_eligible",
-            "email_verified_at",
-            "email_verified_by",
-            "updated_at",
-        )
-    )
+    person.save(update_fields=("incident_commander_eligible", "updated_at"))
     record_event(
         action="personnel.commander_eligibility_changed",
-        actor_user=actor,
-        department=person.department,
-        target_type="person",
-        target_uuid=person.id,
-    )
-    _mark_visible_station_scopes(person=person, actor=actor)
-    return person
-
-
-@transaction.atomic
-def set_commander_email(*, actor, person: Person, email: str) -> Person:
-    lock_department_sources(
-        Person.objects.values_list("department_id", flat=True).get(pk=person.pk)
-    )
-    person = Person.objects.select_for_update().get(pk=person.pk)
-    _require_department_person_admin(actor, person)
-    if not person.incident_commander_eligible:
-        raise PersonnelError("Commander eligibility is required before setting commander email.")
-    normalized_email = _normalize_email(email)
-    if person.incident_commander_email == normalized_email and person.email_verified_at is None:
-        return person
-    person.incident_commander_email = normalized_email
-    person.email_verified_at = None
-    person.email_verified_by = None
-    person.save(
-        update_fields=(
-            "incident_commander_email",
-            "email_verified_at",
-            "email_verified_by",
-            "updated_at",
-        )
-    )
-    record_event(
-        action="personnel.commander_email_changed",
-        actor_user=actor,
-        department=person.department,
-        target_type="person",
-        target_uuid=person.id,
-    )
-    _mark_visible_station_scopes(person=person, actor=actor)
-    return person
-
-
-@transaction.atomic
-def verify_commander_email(*, actor, person: Person) -> Person:
-    lock_department_sources(
-        Person.objects.values_list("department_id", flat=True).get(pk=person.pk)
-    )
-    person = Person.objects.select_for_update().get(pk=person.pk)
-    _require_department_person_admin(actor, person)
-    if not person.incident_commander_eligible or not person.incident_commander_email:
-        raise PersonnelError(
-            "Eligible personnel with an email address are required for verification."
-        )
-    if person.email_verified_at is not None:
-        return person
-    person.email_verified_at = timezone.now()
-    person.email_verified_by = actor
-    person.save(update_fields=("email_verified_at", "email_verified_by", "updated_at"))
-    record_event(
-        action="personnel.commander_email_verified",
         actor_user=actor,
         department=person.department,
         target_type="person",
@@ -405,8 +354,6 @@ def offboard_person(*, actor, person: Person) -> Person:
     person.retention_until = now + policy.retention_period
     person.incident_commander_eligible = False
     person.incident_commander_email = None
-    person.email_verified_at = None
-    person.email_verified_by = None
     person.save()
     record_event(
         action="personnel.offboarded",
@@ -445,8 +392,6 @@ def anonymize_person(*, actor, person: Person) -> Person:
     person.display_name = "Former member"
     person.incident_commander_eligible = False
     person.incident_commander_email = None
-    person.email_verified_at = None
-    person.email_verified_by = None
     person.lifecycle_status = Person.LifecycleStatus.ANONYMIZED
     person.active = False
     person.anonymized_at = timezone.now()

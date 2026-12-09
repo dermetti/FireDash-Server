@@ -111,14 +111,17 @@ signed authorization and expiry still apply while they are offline.
 
 ### Personnel station assignments
 
-Department Administrators can open a person from **Personnel** and manage
-station assignments under **Station Assignments**. The Personnel list shows
+Department Administrators can open a person from **Personnel**. The detail
+page stacks four full-width cards in order: **Data**, **Station Assignments**,
+**Commander**, and **Lifecycle**. **Add person** and **Edit Data** accept an
+optional email address regardless of commander status. To clear an address,
+empty the field in **Edit Data** and save. The Personnel list shows
 the current home station and the number of active temporary assignments.
 The **Home station** filter follows the current home assignment.
 
 - **Transfer** immediately ends the old home assignment and starts the new
   one. The person keeps their personnel number, personal data, commander
-  eligibility, verified email and unrelated temporary assignments. If the
+  eligibility, email address and unrelated temporary assignments. If the
   destination already has a conflicting temporary assignment, resolve it
   before transferring.
 - **Add assignment** immediately adds the person to another active station
@@ -128,17 +131,25 @@ The **Home station** filter follows the current home assignment.
   valid local time. An optional reason can contain up to 512 characters.
 - **End assignment** removes only the selected temporary assignment early.
   At its expiry, a temporary assignment stops being current even if automatic
-  cleanup has yet to run. Expand **Assignment history** to see up to 20
-  recent records, including expired and manually ended assignments.
+  cleanup has yet to run. Historical assignments remain in the database.
 
-Station Administrators retain their own-station Personnel view. The assignment
-management section and its history are available to Department Administrators.
-Assignment changes schedule station personnel publication work. The portal
-shows the new assignment immediately after saving. Tablets receive changes
-through the existing asynchronous publication and delivery workflow.
+Station Administrators retain their own-station Personnel view. Only Department
+Administrators see the station assignment management card and report delivery
+configuration. Current assignments appear on the detail page. Assignment changes
+schedule station personnel publication work, and tablets receive them
+asynchronously.
+
+The **Commander** card shows persisted eligibility. Department Administrators
+and scoped Station Administrators can confirm **Grant eligibility** or
+**Remove eligibility**. Active, commander-eligible personnel can receive
+incident reports when they have a valid address permitted by the department's
+recipient-domain policy. Existing addresses that had no separate verification
+are included when they meet these conditions. Removing eligibility retains the
+email address. Department Administrators manage personnel contact data and can
+review the **Report delivery** status in the Commander card.
 
 Offboarding closes active assignments, removes commander eligibility and
-verified-email access, and retains the historical person record. After the
+clears the email address, and retains the historical person record. After the
 department retention period, authorised anonymisation replaces personal
 identifiers while retaining a stable historical record. Do not delete history
 to work around retention.
@@ -171,7 +182,10 @@ authoritative-snapshot import mode is offered.
 
 Personnel accepts a manual person or UTF-8 CSV batch. It is add/update
 only: absence never offboards a person or ends an assignment. A new manual or
-batch person requires an explicit active home station. If a Station identifier
+batch person requires an explicit active home station. The optional
+`incident_commander_email` CSV column can add or update valid contact data.
+Omitting the column or leaving it blank preserves existing addresses.
+If a Station identifier
 also matches a retired Station, correct the source and create a new preview.
 Imports cannot reactivate a retired Station or update its historical identity.
 

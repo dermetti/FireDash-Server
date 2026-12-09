@@ -19,6 +19,7 @@ from django.core.management import call_command
 from django.db import DatabaseError, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.loader import MigrationLoader
+from django.db.migrations.operations.fields import RemoveField
 from django.db.migrations.operations.models import CreateModel
 from django.db.migrations.recorder import MigrationRecorder
 from django.test.utils import CaptureQueriesContext
@@ -59,7 +60,36 @@ LICENSING_ACKNOWLEDGMENT_MIGRATION = (
 SYSTEM_PRESENTATION_MIGRATION = ("organizations", "0011_system_presentation_policy")
 SYSTEM_IMPRESSUM_MIGRATION = ("organizations", "0012_system_impressum")
 STATION_LIFECYCLE_MIGRATION = ("organizations", "0013_station_lifecycle")
+PERSONNEL_EMAIL_MIGRATION = ("personnel", "0003_remove_person_email_verification")
+PERSONNEL_EMAIL_FK_INDEX = "personnel_person_email_verified_by_id_0e2cf218"
+PERSONNEL_EMAIL_REMOVALS: dict[str, Set[tuple[object, ...]]] = {
+    "columns": {
+        ("personnel_person", "email_verified_at", "timestamp with time zone", False, "", None),
+        ("personnel_person", "email_verified_by_id", "uuid", False, "", None),
+    },
+    "constraints": {
+        (
+            "personnel_person",
+            PERSONNEL_EMAIL_FK_INDEX + "_fk_accounts_",
+            "f",
+            "FOREIGN KEY (email_verified_by_id) REFERENCES accounts_user(id) "
+            "DEFERRABLE INITIALLY DEFERRED",
+            True,
+            True,
+            True,
+        )
+    },
+    "indexes": {
+        (
+            "personnel_person",
+            PERSONNEL_EMAIL_FK_INDEX,
+            f"CREATE INDEX {PERSONNEL_EMAIL_FK_INDEX} ON public.personnel_person "
+            "USING btree (email_verified_by_id)",
+        )
+    },
+}
 APPROVED_FORWARD_MIGRATIONS = {
+    PERSONNEL_EMAIL_MIGRATION,
     ("tablets", "0010_installation_credential_index"),
     ("organizations", "0008_infrastructure_department_association"),
     ("organizations", "0009_departmental_legal_evidence"),
@@ -234,7 +264,7 @@ def historical_targets(loader):
     ]
 
 
-def assert_only_approved_forward_additions(before, after, *, pg_version):
+def assert_only_approved_forward_changes(before, after, *, pg_version):
     department_owner, department_acl = next(
         (owner, acl)
         for name, kind, owner, acl in before["ownership"]
@@ -263,8 +293,11 @@ def assert_only_approved_forward_additions(before, after, *, pg_version):
     for category, previous in before.items():
         expected = additions.get(category, set())
         assert set(after[category]) - set(previous) == expected, category
-        # Preserve every historical row and its ordering; allow only pinned additions.
-        assert [row for row in after[category] if row not in expected] == previous, category
+        removed = PERSONNEL_EMAIL_REMOVALS.get(category, set())
+        assert set(previous) - set(after[category]) == removed, category
+        assert [row for row in after[category] if row not in expected] == [
+            row for row in previous if row not in removed
+        ], category
 
 
 def departmental_forward_additions(owner, *, pg_version=160000):
@@ -542,6 +575,14 @@ def test_permanent_graph_and_accepted_source_are_unchanged():
     assert impressum.operations[0].name == "SystemImpressum"
     lifecycle = loader.disk_migrations[STATION_LIFECYCLE_MIGRATION]
     assert lifecycle.dependencies == [SYSTEM_IMPRESSUM_MIGRATION]
+    personnel_email = loader.disk_migrations[PERSONNEL_EMAIL_MIGRATION]
+    assert personnel_email.dependencies == [("personnel", "0001_squashed_0002_beta")]
+    assert len(personnel_email.operations) == 2
+    for operation, name in zip(
+        personnel_email.operations, ("email_verified_at", "email_verified_by"), strict=True
+    ):
+        assert isinstance(operation, RemoveField)
+        assert (operation.model_name, operation.name) == ("person", name)
     hashes = json.loads((HISTORY_DIR / "beta-phase1-source-hashes.json").read_text())
     assert set(hashes) == set(PHASE1_MAPPING)
     for app, name in HISTORICAL_MIGRATIONS:
@@ -573,7 +614,7 @@ def test_fresh_baseline_matches_accepted_phase_one_schema():
         evidence = json.loads((HISTORY_DIR / "beta-postgresql16-reference.json").read_text())
         assert {key: len(rows) for key, rows in fresh.items()} == evidence["catalog_counts"]
         state = migrate_all(db)
-        assert_only_approved_forward_additions(fresh, catalog(db), pg_version=db.pg_version)
+        assert_only_approved_forward_changes(fresh, catalog(db), pg_version=db.pg_version)
         tables = set(db.introspection.table_names())
         assert "reference_data_hydrantimportpreview" not in tables
         assert not any("fireplan" in t for t in tables if t.startswith("publications_"))
@@ -643,10 +684,13 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
         assert set(plan) == {(*key, False) for key in APPROVED_FORWARD_MIGRATIONS}
         executor.migrate(targets)
         upgraded = catalog(db)
-        assert_only_approved_forward_additions(schema, upgraded, pg_version=db.pg_version)
+        assert_only_approved_forward_changes(schema, upgraded, pg_version=db.pg_version)
         assert upgraded == fresh_current
         current_owners = index_ownership(db)
-        assert {name: current_owners[name] for name in owners} == owners
+        assert owners.keys() - current_owners.keys() == {PERSONNEL_EMAIL_FK_INDEX}
+        assert {name: current_owners[name] for name in owners.keys() & current_owners.keys()} == {
+            name: value for name, value in owners.items() if name != PERSONNEL_EMAIL_FK_INDEX
+        }
         assert current_owners.keys() - owners.keys() == {
             row[1]
             for row in TABLET_INDEXES

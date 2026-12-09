@@ -33,7 +33,7 @@ def digest(value):
 
 
 def email_digest(value):
-    # A keyed fingerprint binds the grant to the verified mailbox at issuance.
+    # A keyed fingerprint binds the grant to the recipient address at issuance.
     return hmac.new(
         settings.SECRET_KEY.encode(), ("report-recipient:" + value).encode(), hashlib.sha256
     ).hexdigest()

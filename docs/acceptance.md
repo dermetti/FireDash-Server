@@ -152,8 +152,9 @@ candidate SHA, environment, operator, time and outcome for each release check.
   unconfirmed reports block access issuance. Confirm READY, request access for
   the app-authenticated IC, and recover a lost transfer response with the saved
   UUID without another send. Later reports enter only a new intentional snapshot.
-- [ ] Verified test mailbox: same-department active IC/domain policy accepts;
-  foreign/ineligible/unverified recipients fail. One neutral mail arrives without
+- [ ] Synthetic test mailbox: same-department active commander eligibility and a
+  valid, permitted address allow delivery. Foreign, inactive and ineligible
+  personnel, missing or invalid addresses, and disallowed domains fail. One neutral mail arrives without
   report attachments. Scanner GET leaves the token unused; explicit CSRF POST
   redeems once. Reuse/60-minute expiry fails; active sessions honor 30-minute idle.
 - [ ] Browser: confirm current compact ordered overview, separate detail action
@@ -312,9 +313,9 @@ Administrator for one station. Sign in as a Department Administrator first.
 8. Open **End assignment**, verify the station and expiry, and confirm.
    Check that the selected temporary assignment disappears from the current
    list while the home remains current.
-9. Expand **Assignment history** and verify the old home and ended temporary
-   record with their dates and statuses. With an expired fixture, verify it
-   displays **Expired** before and after the expiry command runs.
+9. Verify detail shows current assignments and omits the assignment history
+   section. Confirm the old home, ended temporary record and expired fixture
+   are retained in the disposable database.
 10. Sign in as a Station Administrator. Verify their Personnel list retains
     its scoped columns and detail omits assignment management/history.
     Open each copied dialog URL directly and verify access is denied.
@@ -324,6 +325,32 @@ Administrator for one station. Sign in as a Department Administrator first.
     dialog and keyboard-select a station. Repeat in light and dark themes.
 12. Disable JavaScript and repeat opening, validating, cancelling, and
     submitting the standalone assignment forms.
+
+### Personnel detail and report recipients (E.12.1-F11.1)
+
+Use synthetic personnel and addresses. Keep this browser check local to the
+administrative UI with no report submission or mail send.
+
+1. As a Department Administrator, verify **Data**, **Station Assignments**,
+   **Commander**, and **Lifecycle** share the same width, with no horizontal
+   overflow at a narrow viewport. Check both light and dark themes.
+2. Open **Grant eligibility**. Cancel and verify the badge stays unchanged.
+   Confirm the action, reload and verify the **Commander eligible** badge.
+   Repeat for **Remove eligibility** and verify the saved ineligible state.
+3. In **Edit Data**, add, change and clear an address. Verify the form prefills
+   a saved address and preserves entered values when validation fails. Create
+   a person with email and leave their initial eligibility unchecked.
+4. Check report delivery statuses for configured, missing, invalid stored
+   and disallowed addresses, as well as ineligible and offboarded personnel.
+   Confirm grant, remove and regrant update delivery status while retaining
+   the stored email address.
+5. Sign in as a Station Administrator. Verify their scoped eligibility badge
+   and permitted grant/remove actions. Confirm the detail and dialog omit
+   email data, contact editing and domain configuration.
+6. Verify assignment history is absent and current assignment and lifecycle
+   actions still behave as documented. Exercise keyboard operation, cancelling,
+   and opening and submitting the standalone edit and eligibility forms with
+   JavaScript disabled.
 
 ### Station Administrator Tablet Management (E.12.1-F12)
 

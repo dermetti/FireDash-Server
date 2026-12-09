@@ -11,7 +11,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db.models import Prefetch, Q
-from django.http import HttpRequest, HttpResponse, HttpResponseNotAllowed
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseNotAllowed
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -32,7 +32,6 @@ from apps.assignments.services import (
 from apps.authorization.scopes import (
     StationAdminContextError,
     active_department_ids,
-    active_station_ids,
     station_admin_station,
     visible_departments,
 )
@@ -40,9 +39,9 @@ from apps.authorization.services import record_ambiguous_station_scope, require_
 from apps.ingestion.models import ImportBatch
 from apps.ingestion.services import ImportError, create_single_preview
 from apps.organizations.models import Department, Station
+from apps.outbound_mail.recipients import ReportRecipientError, report_recipient_email
+from apps.outbound_mail.services import get_department_recipient_policy
 from apps.personnel.forms import (
-    CommanderEligibilityForm,
-    CommanderEmailForm,
     PersonCreateForm,
     PersonForm,
     PersonnelFilterForm,
@@ -58,10 +57,8 @@ from apps.personnel.services import (
     delete_person,
     offboard_person,
     set_commander_eligibility,
-    set_commander_email,
     set_retention_policy,
     update_person,
-    verify_commander_email,
     visible_to_user,
 )
 
@@ -75,7 +72,6 @@ def _modal_redirect(request: HttpRequest, url: str) -> HttpResponse:
 
 
 PERSONNEL_LIST_PAGE_SIZE = 100
-ASSIGNMENT_HISTORY_LIMIT = 20
 HOME = PersonnelStationAssignment.AssignmentType.HOME
 TEMPORARY = PersonnelStationAssignment.AssignmentType.TEMPORARY
 
@@ -237,7 +233,9 @@ def person_create_modal(request: HttpRequest, department_id) -> HttpResponse:
     department = get_object_or_404(visible_departments(request.user), pk=department_id)
     if department.id not in active_department_ids(request.user):
         raise PermissionDenied("Department administrator scope is required.")
-    form = PersonCreateForm(request.POST or None, department=department)
+    form = PersonCreateForm(
+        request.POST if request.method == "POST" else None, department=department
+    )
     if request.method == "POST" and form.is_valid():
         try:
             create_person(
@@ -254,10 +252,12 @@ def person_create_modal(request: HttpRequest, department_id) -> HttpResponse:
             form.add_error(None, str(error))
         else:
             return _modal_redirect(request, reverse("personnel-list", args=[department.id]))
-    return render(
+    return _person_data_dialog(
         request,
-        "personnel/_person_create_modal.html",
-        {"form": form, "department": department},
+        form=form,
+        title="Create Person",
+        submit_label="Create Person",
+        cancel_url=reverse("personnel-list", args=(department.id,)),
     )
 
 
@@ -266,34 +266,46 @@ def person_create_modal(request: HttpRequest, department_id) -> HttpResponse:
 def person_detail(request: HttpRequest, department_id, person_id) -> HttpResponse:
     person = _person_or_404(request, department_id, person_id)
     department_admin = person.department_id in active_department_ids(request.user)
-    form = PersonForm(
-        request.POST or None,
-        initial={
-            "personnel_number": person.personnel_number,
-            "first_name": person.first_name,
-            "last_name": person.last_name,
-        },
-    )
-    if request.method == "POST" and not department_admin:
-        return HttpResponse(status=403)
-    if request.method == "POST" and form.is_valid():
-        try:
-            batch = create_single_preview(
-                actor=request.user,
-                department=person.department,
-                domain=ImportBatch.Domain.PERSONNEL,
-                values={
-                    **form.cleaned_data,
-                    "incident_commander_eligible": person.incident_commander_eligible,
-                },
-                original_filename="manual-personnel-v1.csv",
-            )
-            return redirect("ingestion-preview", department_id=department_id, batch_id=batch.id)
-        except (PersonnelError, ImportError) as error:
-            form.add_error(None, str(error))
-    context = {"person": person, "form": form, "department_admin": department_admin}
+    if request.method == "POST":
+        if not department_admin:
+            return HttpResponse(status=403)
+        form = PersonForm(request.POST)
+        if form.is_valid():
+            try:
+                batch = create_single_preview(
+                    actor=request.user,
+                    department=person.department,
+                    domain=ImportBatch.Domain.PERSONNEL,
+                    values={
+                        **form.cleaned_data,
+                        "incident_commander_eligible": person.incident_commander_eligible,
+                    },
+                    original_filename="manual-personnel-v1.csv",
+                )
+                return redirect("ingestion-preview", department_id=department_id, batch_id=batch.id)
+            except ImportError as error:
+                form.add_error(None, str(error))
+    else:
+        form = None
+    if not department_admin:
+        _station_admin_station_or_403(request, person.department)
+    context: dict[str, object] = {
+        "person": person,
+        "form": form,
+        "department_admin": department_admin,
+        "operational": person.active and person.lifecycle_status == Person.LifecycleStatus.ACTIVE,
+    }
     if department_admin:
         context.update(_assignment_overview(person))
+        try:
+            report_recipient_email(
+                person=person,
+                policy=get_department_recipient_policy(department=person.department),
+            )
+        except ReportRecipientError as error:
+            context["delivery_status"] = error.code
+        else:
+            context["delivery_status"] = "configured"
     return render(request, "personnel/detail.html", context)
 
 
@@ -316,36 +328,10 @@ def _assignment_overview(person: Person) -> dict[str, object]:
     temporary_assignments = assignments.filter(current, assignment_type=TEMPORARY).order_by(
         "station__name", "station__short_code", "valid_from", "id"
     )
-    historical = assignments.exclude(current).order_by("-valid_from", "-id")[
-        :ASSIGNMENT_HISTORY_LIMIT
-    ]
-    history = []
-    for assignment in historical:
-        end = min(
-            (value for value in (assignment.valid_until, assignment.ended_at) if value is not None),
-            default=None,
-        )
-        if end is not None and end <= now:
-            expired = assignment.assignment_type == TEMPORARY and (
-                assignment.ended_at is None
-                or (
-                    assignment.valid_until is not None
-                    and assignment.valid_until < assignment.ended_at
-                )
-                or (
-                    assignment.ended_by_id is None and assignment.valid_until == assignment.ended_at
-                )
-            )
-            status = "Expired" if expired else "Ended"
-        else:
-            status = "Scheduled"
-        history.append({"assignment": assignment, "end": end, "status": status})
     return {
         "current_home": home,
         "home_error": home_error,
         "temporary_assignments": temporary_assignments,
-        "assignment_history": history,
-        "assignment_history_limit": ASSIGNMENT_HISTORY_LIMIT,
     }
 
 
@@ -510,6 +496,17 @@ def person_end_temporary_assignment(
     )
 
 
+def _person_data_dialog(
+    request: HttpRequest, *, form: PersonForm, title: str, submit_label: str, cancel_url: str
+) -> HttpResponse:
+    fragment = request.headers.get("HX-Request") == "true"
+    return render(
+        request,
+        "personnel/_person_form_modal.html" if fragment else "personnel/person_form.html",
+        {"form": form, "title": title, "submit_label": submit_label, "cancel_url": cancel_url},
+    )
+
+
 @require_http_methods(["GET", "POST"])
 @login_required
 def person_edit_modal(request: HttpRequest, department_id, person_id) -> HttpResponse:
@@ -517,20 +514,28 @@ def person_edit_modal(request: HttpRequest, department_id, person_id) -> HttpRes
     if person.department_id not in active_department_ids(request.user):
         raise PermissionDenied("Department administrator scope is required.")
     form = PersonForm(
-        request.POST or None,
+        request.POST if request.method == "POST" else None,
         initial={
             "personnel_number": person.personnel_number,
             "first_name": person.first_name,
             "last_name": person.last_name,
+            "incident_commander_email": person.incident_commander_email,
         },
     )
+    detail_url = reverse("personnel-detail", args=(department_id, person_id))
     if request.method == "POST" and form.is_valid():
-        update_person(actor=request.user, person=person, **form.cleaned_data)
-        return _modal_redirect(
-            request,
-            reverse("personnel-detail", args=[person.department_id, person.id]),
-        )
-    return render(request, "personnel/_person_form_modal.html", {"form": form})
+        try:
+            values = form.cleaned_data.copy()
+            if "incident_commander_email" not in request.POST:
+                del values["incident_commander_email"]
+            update_person(actor=request.user, person=person, **values)
+        except PersonnelError as error:
+            form.add_error(None, str(error))
+        else:
+            return _modal_redirect(request, detail_url)
+    return _person_data_dialog(
+        request, form=form, title="Edit Data", submit_label="Save", cancel_url=detail_url
+    )
 
 
 @require_http_methods(["GET", "POST"])
@@ -539,84 +544,72 @@ def person_delete_modal(request: HttpRequest, department_id, person_id) -> HttpR
     person = _person_or_404(request, department_id, person_id)
     if person.department_id not in active_department_ids(request.user):
         raise PermissionDenied("Department administrator scope is required.")
+    error_message = ""
     if request.method == "POST":
         try:
             delete_person(actor=request.user, person=person)
         except PersonnelError as error:
-            return render(
-                request,
-                "portal/_delete_modal.html",
-                {
-                    "object": person,
-                    "error": str(error),
-                    "action_url": request.path,
-                    "modal_container_id": "person-action-modal-container",
-                },
-            )
-        return _modal_redirect(request, reverse("personnel-list", args=[person.department_id]))
+            error_message = str(error)
+        else:
+            return _modal_redirect(request, reverse("personnel-list", args=[person.department_id]))
+    if request.headers.get("HX-Request") != "true":
+        return _assignment_dialog(
+            request,
+            person=person,
+            title="Delete Data",
+            submit_label="Delete Data",
+            body_template="personnel/_person_delete_confirmation.html",
+            danger=True,
+            error=error_message,
+        )
     return render(
         request,
         "portal/_delete_modal.html",
         {
             "object": person,
+            "error": error_message,
             "action_url": request.path,
             "modal_container_id": "person-action-modal-container",
         },
     )
 
 
-@require_http_methods(["POST"])
+@require_http_methods(["GET", "POST"])
 @login_required
-def commander_eligibility(request: HttpRequest, department_id, person_id) -> HttpResponse:
+def commander_eligibility(
+    request: HttpRequest, department_id, person_id, intent: str
+) -> HttpResponse:
+    if intent not in {"grant", "remove"}:
+        raise Http404
     person = _person_or_404(request, department_id, person_id)
-    form = CommanderEligibilityForm(request.POST)
-    if form.is_valid():
+    station = None
+    if person.department_id not in active_department_ids(request.user):
+        station = _station_admin_station_or_403(request, person.department)
+    grant = intent == "grant"
+    error_message = ""
+    if request.method == "POST":
         try:
-            station = None
-            if person.department_id not in active_department_ids(request.user):
-                station = get_object_or_404(
-                    Station,
-                    pk=request.POST.get("station_id"),
-                    department_id=department_id,
-                    id__in=active_station_ids(request.user),
-                )
             set_commander_eligibility(
-                actor=request.user,
-                person=person,
-                eligible=form.cleaned_data["eligible"],
-                station=station,
+                actor=request.user, person=person, eligible=grant, station=station
             )
         except PersonnelError as error:
-            messages.error(request, str(error))
-    return redirect("personnel-detail", department_id=department_id, person_id=person.id)
-
-
-@require_http_methods(["POST"])
-@login_required
-def commander_email(request: HttpRequest, department_id, person_id) -> HttpResponse:
-    person = _person_or_404(request, department_id, person_id)
-    form = CommanderEmailForm(request.POST)
-    if form.is_valid():
-        try:
-            set_commander_email(actor=request.user, person=person, email=form.cleaned_data["email"])
-        except PersonnelError as error:
-            messages.error(request, str(error))
-    return redirect("personnel-detail", department_id=department_id, person_id=person.id)
-
-
-@require_http_methods(["POST"])
-@login_required
-def verify_email(request: HttpRequest, department_id, person_id) -> HttpResponse:
-    require_recent_reauthentication(
+            error_message = str(error)
+        else:
+            return _modal_redirect(
+                request, reverse("personnel-detail", args=(department_id, person_id))
+            )
+    elif not person.active or person.lifecycle_status != Person.LifecycleStatus.ACTIVE:
+        error_message = "Only active personnel can be commander eligible."
+    return _assignment_dialog(
         request,
-        return_url=reverse("personnel-detail", args=(department_id, person_id)),
+        person=person,
+        title="Grant commander eligibility" if grant else "Remove commander eligibility",
+        submit_label="Grant eligibility" if grant else "Remove eligibility",
+        body_template="personnel/_commander_confirmation.html",
+        grant=grant,
+        danger=not grant,
+        error=error_message,
     )
-    person = _person_or_404(request, department_id, person_id)
-    try:
-        verify_commander_email(actor=request.user, person=person)
-    except PersonnelError as error:
-        messages.error(request, str(error))
-    return redirect("personnel-detail", department_id=department_id, person_id=person.id)
 
 
 @require_http_methods(["POST"])

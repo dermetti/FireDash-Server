@@ -776,16 +776,25 @@ as secondary text. Keep search, filters and pagination in the shared HTMX
 results region. Station Administrators keep their scoped Person and Status
 columns.
 
-On the person detail page, use one full-width **Station Assignments** card
-between **Data** and **Commander**, with a compact temporary assignment list
-and a collapsed, read-only recent history. Show effective start and end times
-in the department presentation policy and label expired and manually ended
-records explicitly. Assignment actions open the shared person action modal
-and have ordinary GET and POST fallbacks. Use a scoped native station select
+For Department Administrators, stack four full-width personnel detail cards
+in order: **Data**, **Station Assignments**, **Commander**, and **Lifecycle**.
+Use consistent card padding, semantic headings and vertical spacing. Show the home
+start date and active temporary assignment expiries using the department
+presentation policy. Historical assignments are retained in the database.
+Assignment actions open the shared person action modal and have ordinary GET
+and POST fallbacks. Use a scoped native station select
 with an empty first choice, visible field errors, and a local date and time
 control labelled with the department timezone for temporary expiry.
 Use publication feedback such as **Personnel update scheduled**. Tablet
 delivery follows the asynchronous publication workflow.
+
+Use a persisted text badge in **Commander**, with a confirmation link for the
+applicable eligibility action. Use responsive action rows with the status or
+description on the left and the action aligned to the right when space permits.
+**Report delivery** is visible to Department Administrators and uses the
+recipient policy to show neutral, success or warning text. The optional contact
+field is in **Edit Data**. Use two wrapping rows separated by a divider for
+**Offboard** and **Anonymize**, retaining their explanations.
 
 ## Station Administrator tablet management
 

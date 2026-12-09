@@ -44,6 +44,7 @@ def station_admin_scope(db):
         personnel_number="1",
         first_name="One",
         last_name="Person",
+        incident_commander_email="contact@example.test",
     )
     person_two = create_person(
         actor=department_admin,
@@ -112,19 +113,28 @@ def test_station_admin_eligibility_is_station_scoped(client, station_admin_scope
     )
     client.force_login(station_admin)
 
-    response = client.post(
-        reverse("personnel-eligibility", args=(department.id, person_one.id)),
-        {"eligible": "on", "station_id": station_one.id},
-    )
-    assert response.status_code == 302
-    person_one.refresh_from_db()
-    assert person_one.incident_commander_eligible is True
+    detail = client.get(reverse("personnel-detail", args=(department.id, person_one.id)))
+    assert b"Not commander eligible" in detail.content
+    assert b"Grant eligibility" in detail.content
+    assert b"contact@example.test" not in detail.content
+    assert b"Report delivery" not in detail.content
+    assert b"Edit Data" not in detail.content
 
-    # The other station's person is not visible at all.
-    assert (
-        client.get(reverse("personnel-detail", args=(department.id, person_two.id))).status_code
-        == 404
-    )
+    for intent, eligible in (("grant", True), ("remove", False)):
+        url = reverse("personnel-eligibility", args=(department.id, person_one.id, intent))
+        assert client.get(url).status_code == 200
+        person_one.refresh_from_db()
+        assert person_one.incident_commander_eligible is not eligible
+        response = client.post(url, {"station_id": station_two.id, "eligible": ""})
+        assert response.status_code == 302
+        person_one.refresh_from_db()
+        assert person_one.incident_commander_eligible is eligible
+        assert person_one.incident_commander_email == "contact@example.test"
+    foreign = reverse("personnel-eligibility", args=(department.id, person_two.id, "grant"))
+    assert client.get(foreign).status_code == 404
+    assert client.post(foreign, {"station_id": station_one.id}).status_code == 404
+    person_two.refresh_from_db()
+    assert not person_two.incident_commander_eligible
 
 
 @pytest.mark.django_db
@@ -173,8 +183,8 @@ def test_station_admin_is_denied_department_wide_routes_and_personnel_mutations(
     )
     assert (
         client.post(
-            reverse("personnel-email", args=(department.id, person.id)),
-            {"email": "person@example.test"},
+            reverse("personnel-edit", args=(department.id, person.id)),
+            {"incident_commander_email": "person@example.test"},
         ).status_code
         == 403
     )

@@ -5,7 +5,7 @@
   <h1>{{ title }}</h1>
   <form method="post" action="{{ request.path }}">
     {% csrf_token %}
-    {% include "personnel/_assignment_form_body.html" %}
+    {% include body_template|default:"personnel/_assignment_form_body.html" %}
     <div class="d-flex flex-wrap gap-2">{% include "personnel/_assignment_form_buttons.html" %}</div>
   </form>
 {% endblock %}

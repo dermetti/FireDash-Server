@@ -12,6 +12,8 @@ from collections.abc import Mapping
 from typing import cast
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 
 
 class ImportValidationError(ValueError):
@@ -91,7 +93,9 @@ def parse_hydrants(*, payload: bytes, import_format: str) -> list[dict[str, obje
 def parse_personnel(*, payload: bytes, import_format: str) -> list[dict[str, object]]:
     if import_format != "csv":
         raise ImportValidationError("Personnel imports use CSV only.")
-    rows = _rows(payload, import_format, PERSONNEL_FIELDS)
+    rows = _rows(
+        payload, import_format, (PERSONNEL_FIELDS, PERSONNEL_FIELDS | {"incident_commander_email"})
+    )
     result = []
     for number, row in enumerate(rows, 2):
         eligible = row.get("incident_commander_eligible", False)
@@ -101,6 +105,16 @@ def parse_personnel(*, payload: bytes, import_format: str) -> list[dict[str, obj
             eligible = eligible == "true"
         if type(eligible) is not bool:
             raise ImportValidationError(f"Row {number}: invalid incident_commander_eligible.")
+        email = _optional_text(row.get("incident_commander_email", ""), 254, number).casefold()
+        if email:
+            try:
+                validate_email(email)
+            except ValidationError as error:
+                raise ImportValidationError(
+                    f"Row {number}: incident_commander_email is invalid."
+                ) from error
+            if len(email) > 254:
+                raise ImportValidationError(f"Row {number}: incident_commander_email is invalid.")
         result.append(
             {
                 "personnel_number": _required(row, "personnel_number", number),
@@ -108,6 +122,7 @@ def parse_personnel(*, payload: bytes, import_format: str) -> list[dict[str, obj
                 "last_name": _required(row, "last_name", number),
                 "home_station": _optional_text(row.get("home_station", ""), 255, number),
                 "incident_commander_eligible": eligible,
+                **({"incident_commander_email": email} if email else {}),
             }
         )
     _unique(result, "personnel_number")

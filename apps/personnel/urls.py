@@ -44,19 +44,9 @@ urlpatterns = [
         name="personnel-delete",
     ),
     path(
-        "departments/<uuid:department_id>/people/<uuid:person_id>/eligibility/",
+        "departments/<uuid:department_id>/people/<uuid:person_id>/eligibility/<str:intent>/",
         views.commander_eligibility,
         name="personnel-eligibility",
-    ),
-    path(
-        "departments/<uuid:department_id>/people/<uuid:person_id>/email/",
-        views.commander_email,
-        name="personnel-email",
-    ),
-    path(
-        "departments/<uuid:department_id>/people/<uuid:person_id>/verify-email/",
-        views.verify_email,
-        name="personnel-verify-email",
     ),
     path(
         "departments/<uuid:department_id>/people/<uuid:person_id>/offboard/",

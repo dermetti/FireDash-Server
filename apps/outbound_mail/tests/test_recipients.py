@@ -24,7 +24,6 @@ def report_scope(db):
         display_name="Commander",
         incident_commander_eligible=True,
         incident_commander_email="commander@example.test",
-        email_verified_at=timezone.now(),
     )
     return admin, department, other_department, person
 
@@ -39,7 +38,6 @@ def test_recipient_policy_resolves_only_current_eligible_scoped_personnel(report
         display_name="Other commander",
         incident_commander_eligible=True,
         incident_commander_email="other@example.test",
-        email_verified_at=timezone.now(),
     )
     for personnel_id in (foreign.id, person.id):
         if personnel_id == person.id:
@@ -76,7 +74,7 @@ def test_recipient_policy_uses_persisted_email_and_exact_domain_policy(report_sc
     "mutation,code",
     [
         ({"lifecycle_status": Person.LifecycleStatus.DEPARTED}, "recipient_not_authorized"),
-        ({"email_verified_at": None}, "recipient_not_authorized"),
+        ({"incident_commander_eligible": False}, "recipient_not_authorized"),
         ({"incident_commander_email": ""}, "recipient_email_unavailable"),
         ({"incident_commander_email": "private invalid email"}, "recipient_email_unavailable"),
     ],

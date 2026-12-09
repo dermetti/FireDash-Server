@@ -29,7 +29,8 @@ current metadata contract is `external_identifier,filename,object_name,address,p
 Object name, address, postal code, and city are required; coordinates are optional.
 PDF hash, page count, canonical UUID, and `plans/{uuid}.pdf` storage path are
 derived only after FireDash validates the accepted PDF. Personnel imports use
-the five-column CSV contract documented below; older four-column input is rejected.
+the five required CSV columns documented below and accept the optional
+`incident_commander_email` column. Older four-column input is rejected.
 
 Format references:
 

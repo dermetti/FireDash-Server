@@ -9,13 +9,15 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from django.conf import settings
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, Sum
 from django.utils import timezone
 
 from apps.assignments.models import (
     PersonnelStationAssignment,
     effective_personnel_assignment_at,
 )
+from apps.outbound_mail.recipients import ReportRecipientError, report_recipient_email
+from apps.outbound_mail.services import get_department_recipient_policy
 from apps.personnel.models import Person
 from apps.publications.models import DatasetSourceRevision
 from apps.publications.registry import DatasetTypeDefinition
@@ -203,16 +205,22 @@ def _station_personnel(*, department, station):
 
 
 def _build_personnel(*, department, station, source_revision: int) -> dict[str, Any]:
-    aggregates = _station_personnel(department=department, station=station).aggregate(
-        person_count=Count("id"),
-        commander_eligible_count=Count("id", filter=Q(incident_commander_eligible=True)),
-        verified_commander_email_count=Count("id", filter=Q(email_verified_at__isnull=False)),
+    return summarize_personnel_snapshot(
+        snapshot=_personnel_source_payload(department=department, station=station),
+        source_revision=source_revision,
     )
+
+
+def summarize_personnel_snapshot(
+    *, snapshot: dict[str, Any], source_revision: int
+) -> dict[str, Any]:
+    people = snapshot["people"]
     return {
-        "person_count": aggregates["person_count"],
-        "station_id": str(station.id),
-        "commander_eligible_count": aggregates["commander_eligible_count"],
-        "verified_commander_email_count": aggregates["verified_commander_email_count"],
+        "person_count": len(people),
+        "station_id": snapshot["station_id"],
+        "commander_eligible_count": sum(row["incident_commander_eligible"] for row in people),
+        # Historical persisted summary key, now counting usable recipient addresses.
+        "verified_commander_email_count": sum(row["commander_email"] is not None for row in people),
         "source_revision": source_revision,
     }
 
@@ -373,20 +381,22 @@ def _hydrant_source_payload(*, department, station) -> dict[str, Any]:
 
 def _personnel_source_payload(*, department, station) -> dict[str, Any]:
     people = _station_personnel(department=department, station=station).order_by("id")
-    return {
-        "station_id": str(station.id),
-        "people": [
+    policy = get_department_recipient_policy(department=department)
+    rows = []
+    for person in people:
+        try:
+            email = report_recipient_email(person=person, policy=policy)
+        except ReportRecipientError:
+            email = None
+        rows.append(
             {
                 "id": str(person.id),
                 "display_name": person.display_name,
                 "incident_commander_eligible": person.incident_commander_eligible,
-                "commander_email": (
-                    person.incident_commander_email if person.email_verified_at else None
-                ),
+                "commander_email": email,
             }
-            for person in people
-        ],
-    }
+        )
+    return {"station_id": str(station.id), "people": rows}
 
 
 def _fire_plan_source_manifest(*, department, station) -> list[dict[str, Any]]:

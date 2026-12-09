@@ -152,7 +152,7 @@ in memory. Claimed author/finalization/signature metadata does not authenticate
 a person; the app is responsible for its operator login.
 
 Recipient authority comes from current persisted same-department active personnel,
-incident-commander eligibility, verified valid email and exact approved-domain
+incident-commander eligibility, a valid personnel email address and exact approved-domain
 policy when enabled. Requests cannot supply a mailbox or arbitrary report list.
 A mailbox HMAC binds each immutable grant snapshot; mailbox/policy changes deny
 access. Transfer/request/submission identities are scoped to their installation.
