@@ -21,6 +21,8 @@ source "$SELF_DIR/lib/postgresql.sh"
 source "$SELF_DIR/lib/systemd.sh"
 # shellcheck source=lib/admin.sh
 source "$SELF_DIR/lib/admin.sh"
+# shellcheck source=lib/ssh-security.sh
+source "$SELF_DIR/lib/ssh-security.sh"
 
 FIREDASH_PHASE=startup
 FIREDASH_MAINTENANCE=0
@@ -168,6 +170,9 @@ if [[ $PREPARE_SAFETY == 1 ]]; then
     legal_preflight prepare-safety
     exit 0
 fi
+
+# Advisory only. The conditional also suppresses the installer ERR trap in the check.
+check_ssh_security /etc/default/ssh /usr/sbin/sshd || true
 
 # Validate protected configuration before reading it or changing installation state.
 FIREDASH_PHASE=configuration

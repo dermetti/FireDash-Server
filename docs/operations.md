@@ -19,6 +19,15 @@ for first-install bootstrap and interrupted-upgrade recovery.
 Use this guide after deployment. Installation and account creation belong in
 [deployment.md](deployment.md); settings are in [configuration.md](configuration.md).
 
+## Administrative SSH access
+
+Manage SSH policy on the host. If an install or upgrade reports an SSH policy
+warning, review the effective configuration for the service that handles your
+administrative connections. Keep an existing session and independent console
+access through validation, manual activation and a fresh login. The
+[SSH hardening procedure](security.md#administrative-ssh-and-hybrid-post-quantum-key-exchange)
+covers client compatibility, live negotiation tests and rollback.
+
 ## Operational safety and fallbacks
 
 Operating organizations should distribute the complete notices from Legal to

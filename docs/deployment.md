@@ -40,6 +40,13 @@ to stderr; retain relevant sanitized output and service journals.
 
 ## Standard installation and updates
 
+Establish working, securely configured administrative access before installing
+FireDash. SSH configuration and activation are operator-managed. The installer
+checks the on-disk OpenSSH key exchange policy during installations, upgrades,
+and same-release convergence. Legal preview and safety acknowledgment
+preparation exit before this check. SSH warnings are advisory and remain visible
+with `--quiet`. See the [SSH hardening procedure](security.md#administrative-ssh-and-hybrid-post-quantum-key-exchange).
+
 For existing installations, use the installed bootstrap script:
 
 ```bash

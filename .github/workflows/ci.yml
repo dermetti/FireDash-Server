@@ -445,11 +445,13 @@ jobs:
           bash -n deploy/scripts/create-service-users.sh
           bash -n deploy/scripts/fire-backup
           bash -n deploy/scripts/fire-restore
+          bash -n deploy/tests/test_ssh_security.sh
           python -m py_compile deploy/scripts/fire-pdf-sanitizer-broker
           python -m py_compile deploy/scripts/report-transfer-credential.py
 
       - name: Run deployment helper tests
         run: |
+          bash deploy/tests/test_ssh_security.sh
           bash deploy/tests/test_application_secret_keyring.sh
           bash deploy/tests/test_report_transfer_deployment.sh
           bash deploy/tests/test_report_transfer_installer.sh

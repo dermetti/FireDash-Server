@@ -22,6 +22,73 @@ an internal protected location after Django issues `X-Accel-Redirect`.
 PostgreSQL roles separate schema ownership, runtime access, and backup work.
 Audit events are append-only and database protections must remain enabled.
 
+## Administrative SSH and hybrid post-quantum key exchange
+
+Host SSH security is the operator's responsibility. Establish working, securely
+configured administrative access before installing FireDash. For SSH, use
+public-key authentication with a protected private key. FireDash recommends
+hybrid post-quantum key exchange for SSH, SCP, and SFTP. This protects session
+key establishment. Host authentication, user authentication, and their
+signatures have separate algorithm requirements. The recommendation applies
+to the SSH transport.
+
+The operator validated the [reference configuration](../deploy/examples/ssh/01-post-quantum.conf)
+on the Debian 13 FireDash Beta VPS on 10 December 2026. Its intended destination
+is `/etc/ssh/sshd_config.d/01-post-quantum.conf` when the host includes that
+directory. It permits three recognized hybrid algorithms and disables GSSAPI
+key exchange. An existing policy allowing a nonempty subset of those algorithms
+with GSSAPI key exchange disabled also meets the recommendation.
+
+1. Keep your current administrative SSH session open and verify independent
+   console access before making changes. Save a copy of the active configuration
+   files you intend to change and record how to restore them.
+2. Run `ssh -Q kex` on each administrative or automation client. Each client,
+   including those used for SCP and SFTP, must support and offer at least one
+   hybrid algorithm permitted by the server. Check jump hosts and older clients
+   before removing classical fallback. [Debian OpenSSH client configuration](https://manpages.debian.org/trixie/openssh-client/ssh_config.5.en.html)
+3. Review the existing administrator policy and service startup options. For
+   these directives OpenSSH uses the first value it obtains. An `Include` is
+   processed at its position in `sshd_config` and matching files are read in
+   lexical order. A value set earlier can take precedence over the reference
+   drop-in. Reconcile existing policy before deciding where to apply the two
+   directives. Check systemd drop-ins and `SSHD_OPTS` in `/etc/default/ssh` for an
+   alternate configuration file or command-line options. [Debian OpenSSH server configuration](https://manpages.debian.org/trixie/openssh-server/sshd_config.5.en.html)
+4. Apply the policy manually and run `sudo sshd -t`, then
+   `sudo sshd -T | grep -E '^(kexalgorithms|gssapikeyexchange) '`. Confirm the
+   effective list contains only the intended hybrid algorithms and the output
+   includes `gssapikeyexchange no`. For a custom service invocation, validate
+   with its applicable configuration path and options. [Debian sshd manual](https://manpages.debian.org/trixie/openssh-server/sshd.8.en.html)
+5. On the standard Debian service, activate the validated change with
+   `sudo systemctl reload ssh`. From a separate client terminal, run the tests
+   below against the actual administrative endpoint. Substitute the host and
+   account, use the appropriate port, and choose a hybrid algorithm common to
+   client and server. `-S none` forces a fresh connection instead of reusing an
+   existing multiplexed connection.
+
+   ```bash
+   ssh -v -S none -o KexAlgorithms=mlkem768x25519-sha256 admin@host
+   ssh -v -S none -o BatchMode=yes -o KexAlgorithms=curve25519-sha256 admin@host
+   ```
+
+   The first command should report the chosen hybrid algorithm and complete a
+   login. The second should fail during key exchange with `no matching key
+   exchange method found`. On clients with configurable GSSAPI key exchange,
+   set `-o GSSAPIKeyExchange=no` for these probes to isolate the specified
+   algorithms. Test the clients used by file transfers and automation before
+   closing the original session.
+6. To roll back, use the retained session or console to restore the previous
+   files and remove any newly added drop-in. Validate the restored configuration
+   with `sudo sshd -t`, reload it with `sudo systemctl reload ssh`, and confirm
+   a new administrative login succeeds.
+
+The installer issues a read-only advisory for the available OpenSSH server.
+It uses the configuration-only dump mode to avoid loading host keys. The dump
+describes the on-disk policy. The fresh connections above verify what the
+running endpoint actually negotiates. A service override, socket activation,
+an unsupported dump format, or unavailable network isolation can leave the
+policy unverified. In that case, inspect and validate the service and
+configuration in use directly.
+
 ## Publication and tablet cryptography
 
 Publication artifacts use a random AES-256-GCM CEK. The CEK is protected with
