@@ -667,7 +667,7 @@ def test_read_only_and_constant_query_count(
         "apps.report_transfer.transfers.send_link",
         "apps.report_transfer.transfers.resolve_department_mail_provider",
         "apps.report_transfer.contract.decrypt_and_validate",
-        "apps.report_transfer.services.cleanup",
+        "apps.report_transfer.deletion.cleanup",
         "apps.report_transfer.storage.payload_path",
     ]
     baseline = evaluate()

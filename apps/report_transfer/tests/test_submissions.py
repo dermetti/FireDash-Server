@@ -34,8 +34,8 @@ from apps.publications.manifests import canonical_manifest_payload
 from apps.publications.worker_grants import process_next_signed_manifest
 from apps.report_transfer import storage
 from apps.report_transfer.contract import canonical, configuration, public_key_pem
+from apps.report_transfer.deletion import cleanup
 from apps.report_transfer.models import ReportSubmission
-from apps.report_transfer.services import cleanup
 from apps.report_transfer.tests.fixtures import request_context  # noqa: F401
 from apps.tablets.models import AppInstallation, Tablet
 
@@ -571,6 +571,7 @@ def test_configuration_and_encryption_with_advertised_key(context, report_key, s
     response = client.get("/api/v1/tablet/configuration")
     config = response.json()["report_transfer"]
     assert config == configuration() and config["enabled"] and config["kid"] == "test-1"
+    assert config["retention_max_hours"] == 48 and "retention_after_download_hours" not in config
     assert "PRIVATE KEY" not in response.content.decode()
     assert (
         config["public_key_pem"]

@@ -5,22 +5,22 @@
 import uuid
 
 from django.db import models
+from django.utils import timezone
 
 
 class ReportSubmission(models.Model):
     installation = models.ForeignKey("tablets.AppInstallation", on_delete=models.PROTECT)
     submission_id = models.UUIDField()
     report_id = models.UUIDField()
-    recipient = models.ForeignKey("personnel.Person", on_delete=models.PROTECT)
-    department = models.ForeignKey("organizations.Department", on_delete=models.PROTECT)
-    station = models.ForeignKey("organizations.Station", on_delete=models.PROTECT)
+    recipient = models.ForeignKey("personnel.Person", on_delete=models.PROTECT, null=True)
+    department = models.ForeignKey("organizations.Department", on_delete=models.PROTECT, null=True)
+    station = models.ForeignKey("organizations.Station", on_delete=models.PROTECT, null=True)
     payload_digest = models.CharField(max_length=64)
     # Blank/null identifies pre-ReportDocument development packages; no invented backfill.
     document_digest = models.CharField(max_length=64, blank=True)
     document_schema_version = models.PositiveSmallIntegerField(null=True)
-    first_download_at = models.DateTimeField(null=True)
     payload_key = models.CharField(max_length=64, blank=True)
-    key_version = models.CharField(max_length=64)
+    key_version = models.CharField(max_length=64, blank=True)
     state = models.CharField(
         max_length=16,
         default="READY",
@@ -29,7 +29,8 @@ class ReportSubmission(models.Model):
             ("EXPIRED", "Expired"),
         ],
     )
-    created_at = models.DateTimeField(auto_now_add=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    deletion_reason = models.CharField(max_length=24, blank=True)
     expires_at = models.DateTimeField(db_index=True)
 
     class Meta:
@@ -42,8 +43,39 @@ class ReportSubmission(models.Model):
                 name="report_submission_installation_identity",
             ),
             models.CheckConstraint(
-                condition=models.Q(state__in=("READY", "EXPIRED")),
-                name="report_submission_state_valid",
+                condition=(
+                    models.Q(
+                        state="READY",
+                        deletion_reason="",
+                        recipient__isnull=False,
+                        department__isnull=False,
+                        station__isnull=False,
+                    )
+                    | models.Q(
+                        state="EXPIRED",
+                        recipient__isnull=True,
+                        document_digest="",
+                        document_schema_version__isnull=True,
+                        key_version="",
+                        deletion_reason__in=(
+                            "retention_expiry",
+                            "recipient_completed",
+                            "legacy_expired",
+                        ),
+                    )
+                    | models.Q(
+                        state="EXPIRED",
+                        deletion_reason="",
+                        payload_key="",
+                        key_version="",
+                        document_digest="",
+                        document_schema_version__isnull=True,
+                        recipient__isnull=True,
+                        department__isnull=True,
+                        station__isnull=True,
+                    )
+                ),
+                name="report_submission_lifecycle_valid",
             ),
         ]
 

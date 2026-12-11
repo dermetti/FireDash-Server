@@ -24,8 +24,11 @@ from apps.outbound_mail.resolution import resolve_department_mail_provider
 from apps.outbound_mail.runtime import MailSendResult, MessageRejectedError, OutboundMessage
 from apps.report_transfer.contract import TransferError, canonical, require
 from apps.report_transfer.models import ReportPortalSession, ReportSubmission, ReportTransfer
-from apps.report_transfer.services import authorize, effective_expiry
+from apps.report_transfer.retention import CONTENT_RETENTION, effective_expiry
+from apps.report_transfer.services import authorize
 from apps.tablets.models import AppInstallation
+
+PORTAL_IDLE_TIMEOUT = timedelta(minutes=30)
 
 
 def digest(value):
@@ -119,6 +122,15 @@ def request_transfer(*, installation, data):
             return transfer_result(prior), False
         recipient = recipient_for(installation, person_id)
         now = timezone.now()
+        eligible = ReportSubmission.objects.filter(
+            installation=installation,
+            recipient_id=person_id,
+            department_id=installation.tablet.department_id,
+            state="READY",
+            document_schema_version=1,
+            expires_at__gt=now,
+            created_at__gt=now - CONTENT_RETENTION,
+        )
         attempts = ReportTransfer.objects.filter(installation=installation)
         # Three immediate replacements remain possible; no cooldown on revocation.
         if (
@@ -129,21 +141,11 @@ def request_transfer(*, installation, data):
             ).count()
             >= settings.REPORT_TRANSFER_MAILS_PER_MINUTE
         ):
+            if not eligible.exists():
+                raise TransferError("no_reports_available", 409)
             raise TransferError("transfer_rate_limited", 429)
         rows = []
-        for row in (
-            ReportSubmission.objects.select_for_update()
-            .filter(
-                installation=installation,
-                recipient_id=person_id,
-                department_id=installation.tablet.department_id,
-                state="READY",
-                document_schema_version=1,
-                expires_at__gt=timezone.now(),
-            )
-            .order_by("pk")
-            .iterator()
-        ):
+        for row in eligible.select_for_update().order_by("pk").iterator():
             try:
                 check_report(row, row, installation)
             except TransferError:
@@ -158,6 +160,9 @@ def request_transfer(*, installation, data):
         for row in rows:
             load_verified_payload(row)
         now = timezone.now()
+        rows = [row for row in rows if effective_expiry(row) > now]
+        if not rows:
+            raise TransferError("no_reports_available", 409)
         from config.settings.base import validate_public_origin
 
         try:
@@ -304,7 +309,7 @@ def token_transfer(token):
 @sensitive_variables()
 def redeem(request, token):
     try:
-        _redeem(request, token)
+        return _redeem(request, token)
     except TransferError as error:
         # No attacker-chosen token, IP, UA or arbitrary text is retained. Known
         # generations get at most one failure; unknown tokens share a global
@@ -363,19 +368,19 @@ def _redeem(request, token):
             except TransferError:
                 continue
             available = True
-        if not available:
-            raise TransferError("access_unavailable", 403)
+            break
         # Flush also removes any administrator identity: portal grants never carry
         # general FireDash rights. Dedicated server-side session key is rotated.
         request.session.flush()
-        request.session.create()
-        portal = ReportPortalSession.objects.create(
-            transfer=row,
-            session_digest=digest(request.session.session_key),
-            last_seen_at=timezone.now(),
-        )
-        request.session["report_portal"] = str(portal.pk)
-        request.session.set_expiry(1800)
+        if available:
+            request.session.create()
+            portal = ReportPortalSession.objects.create(
+                transfer=row,
+                session_digest=digest(request.session.session_key),
+                last_seen_at=timezone.now(),
+            )
+            request.session["report_portal"] = str(portal.pk)
+            request.session.set_expiry(int(PORTAL_IDLE_TIMEOUT.total_seconds()))
         row.consumed_at = timezone.now()
         row.save(update_fields=("consumed_at",))
         record_event(
@@ -385,6 +390,7 @@ def _redeem(request, token):
             target_uuid=row.pk,
             metadata={"consumed_at": row.consumed_at.isoformat()},
         )
+        return available
 
 
 @sensitive_variables()
@@ -407,7 +413,7 @@ def revoke_token(token):
         )
 
 
-def portal_context(request, *, report_id=None):
+def portal_context(request, *, report_id=None, end_if_empty=False):
     """Reauthorize actual recipient grant; no tablet-export impersonation."""
     key = request.session.get("report_portal")
     try:
@@ -425,13 +431,16 @@ def portal_context(request, *, report_id=None):
         portal = (
             ReportPortalSession.objects.select_for_update(of=("self",))
             .select_related("transfer__installation__tablet__department")
-            .get(pk=pk)
+            .filter(pk=pk)
+            .first()
         )
+        if portal is None:
+            raise TransferError("access_unavailable", 403)
         transfer = portal.transfer
         now = timezone.now()
         if (
             portal.logged_out_at
-            or portal.last_seen_at + timedelta(minutes=30) <= now
+            or portal.last_seen_at + PORTAL_IDLE_TIMEOUT <= now
             or not hmac.compare_digest(portal.session_digest, digest(request.session.session_key))
         ):
             raise TransferError("access_unavailable", 403)
@@ -454,9 +463,12 @@ def portal_context(request, *, report_id=None):
                 available.append(row)
         if report_id and not available:
             raise TransferError("report_unavailable", 404)
-        portal.last_seen_at = now
-        portal.save(update_fields=("last_seen_at",))
-        request.session.set_expiry(1800)
+        if end_if_empty and not available:
+            logout(request)
+        else:
+            portal.last_seen_at = now
+            portal.save(update_fields=("last_seen_at",))
+            request.session.set_expiry(int(PORTAL_IDLE_TIMEOUT.total_seconds()))
         return transfer, available
 
 

@@ -66,14 +66,7 @@ def write_payload(raw):
             output.write(raw)
             output.flush()
             os.fsync(output.fileno())
-        if os.name == "posix":
-            if not hasattr(os, "O_DIRECTORY"):
-                raise OSError("POSIX report storage requires directory fsync support.")
-            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
+        sync_directory(path.parent)
     except BaseException:
         path.unlink(missing_ok=True)
         raise
@@ -105,6 +98,16 @@ def check_capacity(incoming_bytes):
         raise TransferError("report_storage_unavailable", 503) from None
 
 
+def sync_directory(path):
+    if not hasattr(os, "O_DIRECTORY"):
+        raise OSError("POSIX report storage requires directory fsync support.")
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def remove_payload(key):
     payload_path(key).unlink(missing_ok=True)
 
@@ -126,14 +129,7 @@ def write_download_receipt(submission_pk, completed_at, *, download_audit=None):
         output.flush()
         os.fsync(output.fileno())
     os.replace(temporary, path)
-    if os.name == "posix":
-        if not hasattr(os, "O_DIRECTORY"):
-            raise OSError("POSIX report storage requires directory fsync support.")
-        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+    sync_directory(path.parent)
     return path
 
 
@@ -166,16 +162,3 @@ def read_download_receipt(path, *, include_audit=False):
         return (pk, completed_at, audit) if include_audit else (pk, completed_at)
     except (ValueError, KeyError, TypeError, AttributeError, UnicodeError):
         raise TransferError("report_storage_unavailable", 503) from None
-
-
-def pending_downloads(submission_pk):
-    # A read must never provision storage, especially in status-only requests.
-    directory = Path(settings.REPORT_TRANSFER_ROOT)
-    timestamps = []
-    for path in directory.glob(f"{submission_pk}-*.receipt"):
-        try:
-            timestamps.append(read_download_receipt(path)[1])
-        except FileNotFoundError:
-            # A concurrent successful database reconciliation removed it.
-            continue
-    return timestamps

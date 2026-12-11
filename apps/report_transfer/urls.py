@@ -15,7 +15,7 @@ urlpatterns = [
     path("logout/", portal.logout, name="report-portal-logout"),
     path("revoke/", portal.revoke, name="report-portal-revoke"),
     path("<uuid:report_id>/", portal.detail, name="report-portal-detail"),
-    path("<uuid:report_id>/pdf/", portal.pdf, name="report-portal-pdf"),
+    path("<uuid:report_id>/complete/", portal.complete, name="report-portal-complete"),
     path("<uuid:report_id>/photos/<uuid:attachment_id>/", portal.jpeg, name="report-portal-jpeg"),
     path(
         "<uuid:report_id>/photos/<uuid:attachment_id>/preview/",

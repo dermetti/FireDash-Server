@@ -23,6 +23,8 @@ from django.conf import settings
 from django.views.decorators.debug import sensitive_variables
 from PIL import Image
 
+from apps.report_transfer.retention import RETENTION_HOURS
+
 
 class TransferError(Exception):
     def __init__(self, code="invalid_package", status=400):
@@ -168,8 +170,7 @@ def configuration():
         "max_attachments": settings.REPORT_TRANSFER_MAX_ATTACHMENTS,
         "max_image_pixels": settings.REPORT_TRANSFER_MAX_IMAGE_PIXELS,
         "document_schema_versions": [1],
-        "retention_max_hours": min(settings.REPORT_TRANSFER_RETENTION_HOURS, 168),
-        "retention_after_download_hours": 48,
+        "retention_max_hours": RETENTION_HOURS,
     }
 
 

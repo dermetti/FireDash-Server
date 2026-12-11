@@ -8,8 +8,9 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 This is the authoritative feature guide for the supported beta reporting workflow.
 Authenticated tablets submit encrypted ReportDocument JSON and JPEGs; recipients
-receive controlled Magic-Link access to the report portal. The server generates
-PDF downloads. Direct tablet PDF-mail is retired and unsupported.
+receive controlled Magic-Link access to the report portal for temporary HTML
+viewing and individual JPEG downloads. Recipients can confirm completion to
+delete a report early.
 
 [Tablet API](tablet-api.md#encrypted-report-transfer) is authoritative for tablet
 request/response contracts. [Configuration](configuration.md#report-transfer),
@@ -64,7 +65,7 @@ are escaped on display. Canonical document size is independently limited to
 The author, signature reference and `finalized_at` are client declarations.
 They neither authenticate a person nor prove a signature. Server acceptance
 (`ReportSubmission.created_at`) is a separate server-controlled time. Retention
-uses server acceptance/download times, never the claimed finalization time.
+starts at server acceptance. The app-declared finalization time is display data.
 The server records acceptance, not a `report_finalized` audit event.
 
 ## JWE and content integrity
@@ -151,7 +152,8 @@ historical stations. It verifies stored ciphertext/document integrity. Membershi
 is immutable: a concurrent upload falls wholly before or after the snapshot;
 later reports need a new intentional request. Default maximum is 20 (effective
 clamp 1 to 100); overflow is 409 `too_many_reports`, zero is 409
-`no_reports_available`. No silent truncation or damaged-report omission occurs.
+`no_reports_available`. A zero-report request creates no transfer, sends no mail
+and leaves prior grants intact. No silent truncation or damaged-report omission occurs.
 
 A transfer is an access generation, distinct from its reports. A new request UUID
 atomically revokes preceding generations for that installation/recipient, including
@@ -198,7 +200,9 @@ The link has 256 random bits; only SHA-256 of its token is stored. It is valid
 for exactly 60 minutes from issuance and permits one login. GET
 `/reports/access/<token>/` shows confirmation without consuming, revoking or
 sending anything. Redemption requires a CSRF-protected POST to `redeem/` and
-atomic consumption. At least one selected report must still be available.
+atomic consumption. If no selected reports remain, the otherwise authorized
+link is consumed and the neutral **Keine Berichte vorhanden** page opens without
+establishing a portal session.
 A used link cannot log in again; within its original validity it can explicitly
 revoke only its own generation via a two-step POST confirmation (`confirm=yes`).
 That containment action works even if recipient eligibility has since disappeared.
@@ -210,8 +214,8 @@ including any administrator sign-in in another tab. Previously opened
 administrator forms may need to be reloaded. If FireDash cannot verify the
 request, open a fresh administrator sign-in page from the error page.
 
-Login flushes any existing Django session, creates a new database session and
-rotates CSRF. `ReportPortalSession` binds a session-key hash to the grant with a
+Login flushes the current Django session and rotates CSRF. With available
+reports it creates a new database session. `ReportPortalSession` binds a session-key hash to the grant with a
 30-minute inactivity deadline. Active portal sessions can outlive the link's
 60 minutes while reports remain available. There are no general recipient
 accounts or administrative rights. Logout is POST `/reports/logout/`;
@@ -249,39 +253,40 @@ cannot authorize Report Transfer on the server.
 
 ## Current portal and downloads
 
-The German overview at `/reports/` shows compact report entries with title,
-app-declared finalization time, photo count and availability deadline. Each has
-a collapsed **Dateien herunterladen** list with one PDF and individual JPEG links,
-and a separate **Details ansehen** action. It has no report-type/header-field
-summary, receipt timestamp, thumbnails or automatic PDF generation. Entries sort
-ascending by parsed timezone-aware finalization instant, then report UUID.
-Displayed times follow the active Django timezone and include its zone label;
-client finalization is not server-authenticated chronology.
+The German overview at `/reports/` shows the title, app-declared finalization,
+photo count and absolute availability deadline. Entries sort by parsed
+timezone-aware finalization instant, then report UUID. Displayed times follow the
+active Django timezone. A collapsed **Dateien herunterladen** list appears only
+when individual JPEGs exist. Each card offers **Details ansehen** and
+**Bericht geschrieben**.
 
-The detail at `/reports/<report_id>/` dynamically renders ordered universal
-header fields and text/fields/table sections without report-type branches. It
-labels claimed author/finalization separately from server acceptance and shows
-report UUID/document digest. A PDF download panel precedes the photo gallery.
-Attachment-reference blocks are omitted from the display copy, with now-empty
-sections removed; all attachments appear once in the ordered gallery with title,
-caption, preview and JPEG download. The stored document remains unchanged.
+The detail at `/reports/<report_id>/` renders all ordered universal header fields
+and text, fields and table sections. It identifies the app-declared author and
+finalization separately from server acceptance and displays the report UUID and
+document digest. Attachment references are presented in the ordered photo gallery
+with title, caption, preview and download. The stored document remains unchanged.
+The completion card follows the gallery. The portal exposes HTML reports and
+individual image downloads.
 
-PDFs at `.../pdf/` are generated in memory as generic A4 documents with wrapping,
-splitting/repeated-heading tables, page/report footers, all finalized content,
-attachment list/hashes, signature reference and document digest. Client assertions
-and server receipt/export times are distinguished. Photos are separate JPEGs,
-not embedded in the PDF. Text is escaped; there are no remote resources or
-client PDF actions. Bundled Vera fonts support Western European text; unavailable
-glyphs become `[U+XXXX]`. Broader localization remains a separate decision.
+The **Bericht geschrieben** action requires an explicit CSRF-protected POST for
+one report, after confirming that the report and needed attachments have been
+taken into the fire department's own documentation system. The native dialog has
+a standalone confirmation page. Opening or cancelling either leaves the report
+available. Confirmation checks the current session, generation, installation,
+department, recipient and selected snapshot member. Success appears only after
+the stored package has been removed. Other selected reports remain available.
+If the snapshot has no available reports, the overview ends the session and
+renders the same neutral empty page used for an authorized empty redemption.
+Later uploads never join an earlier snapshot.
 
-`.../photos/<attachment_id>/` downloads original validated JPEG bytes (which may
-retain original metadata). `.../preview/` creates an in-memory thumbnail up to
-640 by 480, applying EXIF orientation and stripping metadata. There are no
-permanent PDF/preview files or public report-storage URLs. Download filenames are
-stable ASCII: `report-{title-slug}-{report-UUID}.pdf` and
+`.../photos/<attachment_id>/` downloads original validated JPEG bytes and may
+include their original image metadata. `.../preview/` creates an in-memory
+thumbnail up to 640 by 480, applying EXIF orientation and stripping metadata.
+There are no persistent preview files or public report-storage URLs. The stable
+ASCII download name is
 `report-{title-slug}-foto-{NN}-{photo-slug}-{report-UUID}-{attachment-UUID}.jpg`.
-Slugs are bounded to 48/40 characters with `bericht`/`bild` fallbacks; full UUIDs
-survive truncation. Photo numbers follow finalized attachment order.
+Slugs are bounded to 48/40 characters with `bericht`/`bild` fallbacks. Photo
+numbers follow finalized attachment order.
 
 Responses use private/no-store caching, `Referrer-Policy: strict-origin` (no bearer
 path), restrictive local-only CSP, frame denial, nosniff and noindex/nofollow/noarchive.
@@ -294,60 +299,72 @@ contents. Review the deployed proxy, not only repository templates.
 
 ## Retention and cleanup
 
-Effective content expiry is always the earliest of persisted acceptance expiry,
-server acceptance plus seven days, and earliest completed explicit download plus
-48 hours. Configured shorter retention remains shorter. Repeated downloads never
-extend it. Status and access enforce deadlines before scheduled deletion.
+A report and its attachments are available for at most 48 hours from initial
+successful server acceptance. An existing earlier deadline takes precedence.
+Viewing, previews, downloads, link issuance or redemption, and exact upload
+retries leave that deadline unchanged. At the deadline the server denies access,
+even before scheduled cleanup. Recipient confirmation can end availability
+earlier. The server checks authorization and expiry before each JPEG stream
+chunk. Normal WSGI/ASGI iterator exhaustion records server handoff. Interrupted,
+prefetched and revoked streams do not count as completed downloads. Bytes
+already handed to the transport or held by the recipient cannot be recalled.
 
-HTML/detail/thumbnail views never count as downloads. Recognized prefetch is
-rejected; HEAD does not complete a download. PDF/JPEG streams reauthorize before
-each 256 KiB chunk. Only normal complete WSGI/ASGI iterator exhaustion records
-server completion; interrupted/closed or revoked streams do not reach that hook.
-`X-Accel-Buffering: no` disables normal proxy buffering. Completion means handoff
-to server/proxy transport, not proof the browser received or saved the file.
-Already transmitted bytes cannot be recalled on revocation.
+The five-minute `fire-report-expiry.timer` runs `expire_report_submissions` with
+the runtime database role and without the report RSA credential. Expiry and
+recipient confirmation use the same deletion service. It commits EXPIRED and
+removes snapshot membership before attempting to remove the encrypted JWE,
+which contains both the report and every attachment. The cutoff clears recipient
+and document/key metadata. A pending row retains the spool reference and audit
+scope across failures. The service fsyncs the directory after removing
+the package and associated journal files. A separate database commit clears
+live metadata and records a single append-only `report_transfer.content_purged`
+event with the fixed reason `retention_expiry` or `recipient_completed`. Failed
+attempts are reported and retried. Missing files are expected on retry after an
+unlink followed by process or database failure.
 
-A private atomic `.receipt` journals actual completion before the database update,
-with internal submission PK/time and optional download/transfer UUID and file type,
-never content or tokens. Pending receipts already enforce the shorter deadline.
-Cleanup retries recording them; duplicate recovery does not duplicate audit or
-extend expiry. Old receipts without audit metadata remain usable for retention.
-A crash between final handoff and receipt, or simultaneous spool/database failure,
-cannot provide atomic delivery evidence; the original seven-day ceiling remains.
+Attachment download receipts are audit recovery journals. A receipt records an
+internal submission ID, completion time, download and transfer UUIDs, and file
+type. It carries no report data or bearer material and has no retention effect.
+Cleanup commits the deduplicated download audit before removing its journal.
+A crash before the receipt is durable, or simultaneous database and spool
+failure, can leave no reliable download evidence. Abandoned temporary receipts
+and unreferenced generated JWE files are swept under the corresponding writer
+locks. See [operations](operations.md#report-transfer-expiry-and-recovery).
 
-The canonical five-minute `fire-report-expiry.timer` runs
-`expire_report_submissions` as `fire_backend` without the RSA credential. Cleanup
-unlinks expired ciphertext before marking EXPIRED and clearing the reference;
-missing files succeed, failed unlink retains the reference for retry. Writers
-and orphan sweepers share a PostgreSQL advisory lock, protecting in-flight uploads.
-Unreferenced generated `.jwe` files and `.receipt-tmp` files older than one hour
-are swept. Failures produce a nonzero command result and safe counts. See
-[operations](operations.md#report-transfer-expiry-and-recovery).
+The completed deletion record is the minimized `ReportSubmission` row, with its
+database ID, authorized installation ID, submission/report UUIDs, canonical
+encrypted-envelope SHA-256, server acceptance time, effective `expires_at`,
+and terminal EXPIRED state. It has no document digest, key version, payload
+path, recipient, department or station reference. The same uniqueness constraints
+cover live and terminal rows. The cleanup timer removes terminal identities after
+96 hours from acceptance once physical deletion is complete. This covers the
+planned 72-hour tablet lifetime with a margin for retries. At that point status
+can return 404 and the server can no longer recognize reuse of those identities.
+An exact authorized replay during the window returns EXPIRED without writing
+content. Conflicting replay stays rejected. The deletion audit follows existing
+audit retention policy independently.
 
-The private spool is outside publication/media/import/accepted-source trees;
-overlap is rejected. Canonical deployment uses `fire_backend:fire_backend` mode
-0700 directories and 0600 files, exclusive writes and fsync. Encrypted JWE is
-stored on disk; database rows hold scope/identity, recipient FK, key version,
-digests, timestamps, state and opaque file reference. Plaintext and CEKs exist
-only during in-process validation/rendering, not in model fields/files. Python
-cannot promise physical zeroization; review core dumps, swap and telemetry.
+Cleanup can retire logged-out and idle portal bindings. Transfer rows still
+support revocation, token use detection, mail throttles, and request idempotency.
+Their metadata and retention, related contact/personnel policy, database backup
+retention, and audit anonymization remain part of the broader privacy work.
+Schedule Django `clearsessions` separately.
 
-Metadata tombstones preserve idempotency after content expiry; transfer/session
-metadata deletion horizons remain a privacy/operations decision. Schedule Django
-`clearsessions` separately. Exclude spool and receipts from backups, versioning
-and external volume/LXC snapshots. Protected credential backups must retain the
-report keyring. Do not regenerate missing keys, reuse a retired version for new
-material, or remove old keys while live encrypted reports need them. Exact replay
-uses the stored digest and can survive key retirement; rendering needs the key.
-Restoring a database alone cannot restore excluded report payloads or prove an
-older download receipt; never fabricate content or extend deadlines for recovery.
+The private spool stores ciphertext outside publication/media/import/accepted
+source trees. Exclude it and all report temporary files and receipts from
+application backups and infrastructure snapshots. Protected credential backups
+retain the report keyring. Rendering requires the original key, while exact
+replay uses the retained envelope fingerprint. Plaintext and keys exist
+temporarily in process memory. Host swap, core dumps, external telemetry,
+browser-held content, downloaded copies and image metadata are separate data
+protection concerns. See [upgrade and rollback](deployment.md#report-transfer-retention-upgrade).
 
 ## Compatibility and focused verification
 
 Pre-ReportDocument development rows keep blank document hashes/null versions;
 migration 0002 neither decrypts nor backfills invented documents/download events.
-Exact replay and status remain compatible; exports reject `legacy_report_document`
-(409), and new portal snapshots exclude those rows. Let old content expire and
+Exact replay and status use the same retention window, and new portal snapshots
+exclude pre-v1 documents. Let old content expire and
 submit fresh v1 content with fresh identities. Previously issued grants need no
 rewrite. Request IDs reserved under the earlier selection-based contract cannot
 be repurposed for recipient-based requests; use a fresh intentional request ID.
@@ -372,8 +389,11 @@ and datasets stay intact; the separate owner-protected `report-test/` directory
 holds encrypted packages and minimal request/delivery metadata, no plaintext,
 CEKs, private report keys, mailboxes, tokens or URLs. Protect Windows state with
 private ACLs. Report commands reject identity overrides and `--save-plaintext`.
-`link` accepts server-confirmed EXPIRED history but blocks missing, malformed,
-failed or uncertain checks; encrypted queue records are never automatically deleted.
+`retry` displays HTTP 200 and terminal EXPIRED for an exact retained replay.
+`link` accepts server-confirmed EXPIRED history and blocks missing, malformed,
+failed or uncertain checks. The Fake iPad keeps synthetic ciphertext for
+verification. Use a fresh disposable test state when the server's 96-hour
+window has passed and old status checks return 404.
 
 Functional coverage is in [Report Transfer tests](../apps/report_transfer/tests/),
 [recipient tests](../apps/outbound_mail/tests/test_recipients.py),
@@ -381,8 +401,9 @@ Functional coverage is in [Report Transfer tests](../apps/report_transfer/tests/
 [deployment probe tests](../tools/test_report_transfer_deployment.py).
 Principal scenarios include exact/lost-response replay, cryptographic tampering,
 cross-tenant denial, concurrent snapshot/upload, one-attempt mail, single-use
-redemption, replacement/consumed-token races, session revocation, PDF/JPEG and
-preview distinctions, interrupted streams, receipt recovery and cleanup retries.
+redemption, replacement and consumed-token races, session revocation, JPEG
+downloads and previews, authorized completion, neutral empty snapshots,
+interrupted streams, receipt recovery and cleanup retries.
 These automated scenarios do not establish real Swift/JWE compatibility, browser
 saving, mailbox delivery or native systemd isolation. Follow the concise
 [beta acceptance checklist](acceptance.md#report-transfer-beta-acceptance) and

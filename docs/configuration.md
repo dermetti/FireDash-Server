@@ -334,16 +334,19 @@ format/lifecycle; these settings do not enable direct PDF-mail.
 | `REPORT_TRANSFER_MAX_JPEG_BYTES` | 4 MiB (4194304) | Integer 1 to 8 MiB per decoded JPEG |
 | `REPORT_TRANSFER_MAX_ATTACHMENTS` | 12 | Integer 0 to 32 |
 | `REPORT_TRANSFER_MAX_IMAGE_PIXELS` | 16000000 | Integer 1 to 32000000 per JPEG |
-| `REPORT_TRANSFER_RETENTION_HOURS` | 168 | Integer 1 to 168; seven-day hard ceiling and fixed 48-hour post-download ceiling |
 | `REPORT_TRANSFER_MAILS_PER_MINUTE` | 3 | Integer 1 to 10 per installation/recipient, rolling minute |
 | `REPORT_TRANSFER_MAILS_PER_HOUR` | 10 | Integer 1 to 60 per installation, rolling hour |
 | `REPORT_TRANSFER_MAX_REPORTS` | 20 | Runtime clamps effective selection limit to 1 to 100; no silent truncation |
 
 The installer explicitly persists `REPORT_TRANSFER_ACTIVE_KEY` and canonical
 `REPORT_TRANSFER_ROOT` in the runtime environment. It preserves the active
-version and every existing valid key; it does not persist each size/rate/retention
+version and every existing valid key; it does not persist each size/rate
 default as a separate installer choice. Those values come from application
-defaults unless explicitly configured. Standard convergence rejects custom spool
+defaults unless explicitly configured. Content retention is fixed at 48 hours
+from server acceptance and has no department or environment setting. Remove
+obsolete `REPORT_TRANSFER_RETENTION_HOURS` entries during upgrade. Persisted
+earlier deadlines are preserved. Minimal terminal records expire after 96 hours
+from acceptance once physical deletion is complete. Standard convergence rejects custom spool
 paths and direct credential path overrides until reconciled. See
 [deployment](deployment.md#report-transfer-provisioning).
 

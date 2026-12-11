@@ -9,8 +9,6 @@ djangorestframework-stubs==3.16.5
 factory-boy==3.3.3
 mypy==1.17.1
 pip-audit==2.9.0
-pypdf==7.3.0
 pytest==9.0.3
 pytest-django==4.11.1
 ruff==0.12.8
-types-reportlab==4.5.1.20260827

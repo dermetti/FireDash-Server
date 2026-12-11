@@ -355,7 +355,7 @@ jobs:
             /tmp/production/bin/python -m pip install --require-hashes --only-binary=:all: \
               -r /source/requirements/production.lock
             /tmp/production/bin/python -m pip check
-            /tmp/production/bin/python -I -c "import sys; assert sys.version_info[:2] == (3, 13); import django, rest_framework, drf_spectacular, drf_spectacular_sidecar, django_otp, gunicorn, cryptography, pikepdf, psycopg, PIL, magic, qrcode, requests, reportlab; assert magic.from_buffer(bytes([37,80,68,70,45,49,46,55]), mime=True)"
+            /tmp/production/bin/python -I -c "import sys; assert sys.version_info[:2] == (3, 13); import django, rest_framework, drf_spectacular, drf_spectacular_sidecar, django_otp, gunicorn, cryptography, pikepdf, psycopg, PIL, magic, qrcode, requests; assert magic.from_buffer(bytes([37,80,68,70,45,49,46,55]), mime=True)"
           '
 
       - name: Verify minimal GIS runtime and coordinate data

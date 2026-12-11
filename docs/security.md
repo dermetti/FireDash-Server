@@ -164,8 +164,11 @@ encrypted spool and receipts out of infrastructure backups and snapshots, and
 review swap, dumps and external telemetry for exposure to decrypted content.
 Claimed report author and signature metadata is supplied by the app. Recipient
 authority and access derive from persisted server state as specified in
-[Report Transfer](report-transfer.md#recipient-and-portal-access). Metadata
-deletion horizons remain an open privacy decision.
+[Report Transfer](report-transfer.md#recipient-and-portal-access). Each JPEG
+stream rechecks persisted access before handing off each chunk. The deletion
+cutoff precedes retryable spool removal. Terminal records retain only bounded
+technical submission identity, with separate append-only audit. Transfer,
+mail/provider and audit metadata retention remain part of broader privacy work.
 
 ## Ingress, setup credentials and MFA
 

@@ -12,23 +12,21 @@ from functools import wraps
 from uuid import uuid4
 
 from asgiref.sync import sync_to_async
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.http import HttpResponse, StreamingHttpResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.text import slugify
 from django.views.decorators.debug import sensitive_variables
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 from PIL import Image, ImageOps
 
-from apps.audit.services import record_event
-from apps.report_transfer import storage, transfers
+from apps.report_transfer import deletion, storage, transfers
 from apps.report_transfer.contract import TransferError, decode
 from apps.report_transfer.exports import load_portal_submission
-from apps.report_transfer.models import ReportPortalSession
-from apps.report_transfer.pdf import render_pdf
-from apps.report_transfer.services import effective_expiry, record_successful_download
+from apps.report_transfer.models import ReportSubmission
+from apps.report_transfer.retention import RETENTION_HOURS, effective_expiry
 
 logger = logging.getLogger(__name__)
 
@@ -75,11 +73,13 @@ def access(request, token):
 @require_POST
 @boundary
 def redeem(request, token):
-    transfers.redeem(request, token)
+    available = transfers.redeem(request, token)
     # Session CSRF secret must also change at the authentication boundary.
     from django.middleware.csrf import rotate_token
 
     rotate_token(request)
+    if not available:
+        return empty_page(request)
     return redirect("report-portal-list")
 
 
@@ -111,13 +111,30 @@ def ended(request):
     )
 
 
+def empty_page(request, *, completed=False):
+    return render(
+        request,
+        "report_transfer/empty.html",
+        {"retention_hours": RETENTION_HOURS, "completed": completed},
+    )
+
+
 @require_GET
 @boundary
+@sensitive_variables()
 def report_list(request):
-    _, rows = transfers.portal_context(request)
+    completed = request.session.pop("report_completion_succeeded", False)
+    _, rows = transfers.portal_context(request, end_if_empty=True)
+    if not rows:
+        return empty_page(request, completed=completed)
     reports = []
     for row in rows:
-        current, document, _ = load_portal_submission(request, row.report_id)
+        try:
+            current, document, _ = load_portal_submission(request, row.report_id)
+        except TransferError as error:
+            if error.code not in ("report_unavailable", "submission_expired"):
+                raise
+            continue
         reports.append(
             {
                 "title": document["title"],
@@ -128,7 +145,7 @@ def report_list(request):
                 "report_id": str(row.report_id),
                 "expires_at": effective_expiry(current),
                 "detail_url": reverse("report-portal-detail", args=[row.report_id]),
-                "pdf_url": reverse("report-portal-pdf", args=[row.report_id]),
+                "completion_url": reverse("report-portal-complete", args=[row.report_id]),
                 "photos": [
                     {
                         "title": photo["title"],
@@ -140,9 +157,21 @@ def report_list(request):
                 ],
             }
         )
+    _, available = transfers.portal_context(request, end_if_empty=True)
+    if not available:
+        return empty_page(request, completed=completed)
+    available_ids = {str(row.report_id) for row in available}
+    reports = [report for report in reports if report["report_id"] in available_ids]
     reports.sort(key=lambda item: (item["finalized_at"], item["report_id"]))
     return render(
-        request, "report_transfer/list.html", {"reports": reports, "portal_authenticated": True}
+        request,
+        "report_transfer/list.html",
+        {
+            "reports": reports,
+            "portal_authenticated": True,
+            "retention_hours": RETENTION_HOURS,
+            "completed": completed,
+        },
     )
 
 
@@ -188,6 +217,7 @@ def detail(request, report_id):
                 block["display_rows"] = [
                     [display_value(cell) for cell in cells] for cells in block["rows"]
                 ]
+    transfers.portal_context(request, report_id=report_id)
     return render(
         request,
         "report_transfer/detail.html",
@@ -197,7 +227,7 @@ def detail(request, report_id):
             "header_fields": display_fields(document["header"]),
             "sections": sections,
             "photos": photos,
-            "pdf_url": reverse("report-portal-pdf", args=[report_id]),
+            "completion_url": reverse("report-portal-complete", args=[report_id]),
             "expires_at": effective_expiry(row),
             "received_at": row.created_at,
             "document_digest": row.document_digest,
@@ -205,46 +235,94 @@ def detail(request, report_id):
     )
 
 
-def complete_download(request, row, file_type, *, transfer_id):
+@require_http_methods(["GET", "POST"])
+@boundary
+@sensitive_variables()
+def complete(request, report_id):
+    if request.method == "POST" and request.POST.get("confirm") == "yes":
+        try:
+            # Authorization holds the installation and session locks through
+            # the effective cutoff. Purge runs only after that commit.
+            with transaction.atomic(durable=True):
+                _, rows = transfers.portal_context(request, report_id=report_id)
+                pk = rows[0].pk
+                deletion.mark_for_deletion(
+                    pk, reason=deletion.RECIPIENT_COMPLETED, now=timezone.now()
+                )
+        except DatabaseError:
+            logger.warning("Report completion cutoff could not be confirmed.")
+            return render(
+                request,
+                "report_transfer/message.html",
+                {"message": "Die Löschung konnte nicht bestätigt werden."},
+                status=503,
+            )
+        try:
+            deletion.purge(pk, now=timezone.now())
+        except (DatabaseError, OSError, TransferError):
+            logger.warning("Report completion purge will be retried.")
+            return render(
+                request,
+                "report_transfer/message.html",
+                {
+                    "message": "Der Bericht ist nicht mehr verfügbar. "
+                    "Die vollständige Löschung konnte noch nicht bestätigt werden.",
+                    "show_overview": True,
+                },
+                status=503,
+            )
+        request.session["report_completion_succeeded"] = True
+        return redirect("report-portal-list")
+
+    _, document, _ = load_portal_submission(request, report_id)
+    return render(
+        request,
+        "report_transfer/confirm_completion.html",
+        {
+            "portal_authenticated": True,
+            "report_title": document["title"],
+            "completion_url": reverse("report-portal-complete", args=[report_id]),
+        },
+    )
+
+
+def complete_download(request, row, *, transfer_id):
     receipt = None
-    completed_at = timezone.now()
-    # Created only on normal stream exhaustion. UUID deduplicates a recovered
-    # receipt after a crash between database commit and receipt removal.
-    download_audit = {
-        "download_id": str(uuid4()),
-        "transfer_id": str(transfer_id),
-        "file_type": file_type,
-    }
     try:
-        receipt = storage.write_download_receipt(
-            row.pk, completed_at, download_audit=download_audit
-        )
-    except (OSError, TransferError):
-        logger.warning("Report download receipt could not be journaled.")
-    try:
-        # Keep completion and generation checks serialized with revocation.
+        # Keep completion serialized with revocation and the deletion cutoff.
         with transaction.atomic():
             transfers.portal_context(request, report_id=row.report_id)
-            record_successful_download(
-                submission_pk=row.pk, completed_at=completed_at, download_audit=download_audit
-            )
+            current = ReportSubmission.objects.select_for_update().filter(pk=row.pk).first()
+            completed_at = timezone.now()
+            if (
+                current is None
+                or current.state != "READY"
+                or effective_expiry(current) <= completed_at
+            ):
+                return
+            audit = {
+                "download_id": str(uuid4()),
+                "transfer_id": str(transfer_id),
+                "file_type": "jpeg",
+            }
+            try:
+                receipt = storage.write_download_receipt(row.pk, completed_at, download_audit=audit)
+            except (OSError, TransferError):
+                logger.warning("Report download receipt could not be journaled.")
+            deletion.record_download(current, completed_at, audit)
         if receipt:
             receipt.unlink(missing_ok=True)
-    except Exception:
-        # Once journaled, status/access enforce its ceiling even before the
-        # scheduled cleanup reconciles the receipt into the database.
+    except (DatabaseError, OSError, TransferError):
         logger.warning("Report download completion could not be recorded.")
 
 
-def download_filename(document, *, attachment_id=None):
+def download_filename(document, *, attachment_id):
     """Stable ASCII basenames; user text never becomes a path or header syntax.
 
     The prefix avoids Windows device names, and fixed UUID suffixes survive
     truncation/transliteration collisions. JPEG order comes from the document.
     """
     title = slugify(document["title"])[:48].strip("-_") or "bericht"
-    if attachment_id is None:
-        return f"report-{title}-{document['report_id']}.pdf"
     for number, attachment in enumerate(document["attachments"], start=1):
         if attachment["id"] == str(attachment_id):
             photo = slugify(attachment["title"])[:40].strip("-_") or "bild"
@@ -255,7 +333,7 @@ def download_filename(document, *, attachment_id=None):
     raise TransferError("attachment_not_found", 404)
 
 
-def download_response(request, row, payload, media_type, extension, *, filename):
+def download_response(request, row, payload, *, filename):
     """Count only normal stream exhaustion, after each yielded chunk was sent.
 
     WSGI/ASGI can establish server handoff, never browser receipt/save. Closing
@@ -266,60 +344,27 @@ def download_response(request, row, payload, media_type, extension, *, filename)
         in (request.headers.get("Sec-Purpose", "") + request.headers.get("Purpose", "")).lower()
     ):
         raise TransferError("download_requires_explicit_request", 400)
-    transfer_id = ReportPortalSession.objects.values_list("transfer_id", flat=True).get(
-        pk=request.session["report_portal"]
-    )
+    transfer, _ = transfers.portal_context(request, report_id=row.report_id)
 
     def chunks():
         for offset in range(0, len(payload), 256 * 1024):
             transfers.portal_context(request, report_id=row.report_id)
             yield payload[offset : offset + 256 * 1024]
-        complete_download(
-            request, row, "pdf" if extension == "pdf" else "jpeg", transfer_id=transfer_id
-        )
+        complete_download(request, row, transfer_id=transfer.pk)
 
     async def async_chunks():
         for offset in range(0, len(payload), 256 * 1024):
             await sync_to_async(transfers.portal_context)(request, report_id=row.report_id)
             yield payload[offset : offset + 256 * 1024]
-        await sync_to_async(complete_download)(
-            request, row, "pdf" if extension == "pdf" else "jpeg", transfer_id=transfer_id
-        )
+        await sync_to_async(complete_download)(request, row, transfer_id=transfer.pk)
 
     response = StreamingHttpResponse(
-        async_chunks() if hasattr(request, "scope") else chunks(), content_type=media_type
+        async_chunks() if hasattr(request, "scope") else chunks(), content_type="image/jpeg"
     )
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
     response["Content-Length"] = str(len(payload))
     response["X-Accel-Buffering"] = "no"
     return response
-
-
-@require_GET
-@boundary
-@sensitive_variables()
-def pdf(request, report_id):
-    row, document, attachments = load_portal_submission(request, report_id)
-    payload = render_pdf(
-        document,
-        attachment_hashes={a["id"]: a["sha256"] for a in attachments},
-        received_at=row.created_at,
-    )
-    transfer, _ = transfers.portal_context(request, report_id=report_id)
-    record_event(
-        action="report_transfer.pdf_generated",
-        department=row.department,
-        target_type="report_submission",
-        target_uuid=row.submission_id,
-        metadata={
-            "file_type": "pdf",
-            "transfer_id": str(transfer.pk),
-            "installation_id": str(row.installation_id),
-        },
-    )
-    return download_response(
-        request, row, payload, "application/pdf", "pdf", filename=download_filename(document)
-    )
 
 
 @require_GET
@@ -344,8 +389,6 @@ def jpeg(request, report_id, attachment_id, *, preview=False):
         request,
         row,
         payload,
-        "image/jpeg",
-        "jpg",
         filename=download_filename(document, attachment_id=attachment_id),
     )
 

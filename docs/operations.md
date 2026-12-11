@@ -479,14 +479,17 @@ journalctl -u fire-report-expiry.service -u fire-backend --since '30 minutes ago
 stat -c '%U:%G:%a %n' /var/spool/firedash-reports
 ```
 
-Cleanup prints `expired`, `orphans` and `failed` counts; deletion failures return
-nonzero and preserve references for retry. Inspect disk capacity, directory access,
-database health and the timer's last result before an authorized rerun through
-the canonical service. Missing ciphertext is tolerated during purge. Durable
-completion receipts are reconciled before expiry and preserve the earliest
-48-hour deadline even when the original database update failed. Do not delete
-receipts, edit expiry timestamps or manually mark downloads successful to clear
-an alert. Preserve files on failed deletion. The command is retryable.
+Cleanup prints `expired`, `orphans` and `failed` counts. A cutoff commits before
+unlinking; a pending purge stays inaccessible and retains its spool reference.
+Unlink, directory sync, journal recovery or database failures produce a failed
+result and retry at the next run. Check disk health, directory access, database
+availability and the timer's last result before an authorized rerun of the
+canonical service. A missing file after a previous unlink is safe to retry.
+Receipt recovery records completed downloads independently of retention. An
+invalid receipt is logged and discarded without creating a download audit.
+Investigate repeated receipt or spool failures without copying sensitive spool
+material or inventing audit evidence.
+Do not edit report deadlines or mark downloads successful to clear an alert.
 
 Monitor the [configured spool budget and free-space reserve](configuration.md)
 along with host disk capacity. Admission counts regular spool files, including
@@ -501,8 +504,11 @@ as a static alias or recursively change modes/ownership. Monitor capacity and
 cleanup failures without dumping JWE, decrypted JSON/JPEG, keys or receipts.
 Use safe UUIDs/timestamps/fixed audit outcome codes for diagnosis. Relevant audit
 actions use `report_transfer.`: acceptance, grant creation/link outcome, bounded
-login failures, login success, revocation, PDF generation, completed download and
-content purge. PDF generation alone does not prove download completion.
+login failures, login success, revocation, JPEG download handoff and content
+purge. New purge audit events carry `retention_expiry` or `recipient_completed`.
+Historical PDF and other audit events remain under existing audit retention.
+The expiry service also removes completed technical records after the 96-hour
+window and retires logged-out or idle portal bindings.
 
 A FAILED/UNKNOWN/PROCESSING send must not be replayed by a worker or manually
 resent from stored internals. An authorized tablet can recover the same request

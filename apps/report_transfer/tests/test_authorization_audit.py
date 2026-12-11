@@ -23,14 +23,15 @@ from apps.assignments.models import TabletVehicleAssignment
 from apps.audit.models import AuditEvent
 from apps.organizations.models import Station, Vehicle
 from apps.report_transfer import storage
+from apps.report_transfer.deletion import cleanup
 from apps.report_transfer.models import ReportTransfer
-from apps.report_transfer.services import cleanup
 from apps.report_transfer.tests.fixtures import request_context  # noqa: F401
 from apps.report_transfer.tests.test_portal import (  # noqa: F401
     browser_login,
     issue,
     mail,
     submitted,
+    submitted_photo_url,
 )
 from apps.report_transfer.tests.test_submissions import (  # noqa: F401
     context,
@@ -96,13 +97,12 @@ def test_issued_portal_access_survives_operational_changes(
         assert response.status_code == 302
     root = f"/reports/{row.report_id}/"
     photo = payload["attachments"][0]["id"]
-    for path in ("/reports/", root, root + f"photos/{photo}/preview/"):
+    for path in ("/reports/", root, root + "complete/", root + f"photos/{photo}/preview/"):
         assert browser.get(path).status_code == 200
-    for path in (root + "pdf/", root + f"photos/{photo}/"):
-        response = browser.get(path)
-        assert response.status_code == 200
-        assert b"".join(response.streaming_content)
-        response.close()
+    response = browser.get(root + f"photos/{photo}/")
+    assert response.status_code == 200
+    assert b"".join(response.streaming_content)
+    response.close()
     # Only issuance continues to require today's operational authorization/scope.
     denied, _ = issue(submitted, mail)
     assert denied.status_code == (201 if change == "assignment" else 403)
@@ -140,7 +140,7 @@ def test_historical_scope_stays_bound_to_original_report(submitted, mail, report
     row.station = new_station
     row.save()
     assert browser.get(f"/reports/{row.report_id}/").status_code == 409
-    assert browser.get(f"/reports/{row.report_id}/pdf/").status_code == 409
+    assert browser.get(submitted_photo_url(submitted)).status_code == 409
 
 
 @pytest.mark.parametrize("already_logged_in", [False, True])
@@ -193,12 +193,11 @@ def test_explicit_security_revocations_still_block_access(
         for path in (
             "/reports/",
             root,
-            root + "pdf/",
+            root + "complete/",
             root + f"photos/{photo}/",
             root + f"photos/{photo}/preview/",
         ):
             assert browser.get(path).status_code in (403, 404)
-        assert events("pdf_generated").count() == 0
     assert events("download_completed").count() == 0
 
 
@@ -225,15 +224,13 @@ def test_observed_lifecycle_audit_and_safe_metadata(submitted, mail):
     assert browser.get(root).status_code == 200
     assert browser.get(root + f"photos/{photo}/preview/").status_code == 200
     assert events("download_completed").count() == 0
-    for path, file_type in ((root + "pdf/", "pdf"), (root + f"photos/{photo}/", "jpeg")):
-        response = browser.get(path)
-        assert events("download_completed").filter(metadata__file_type=file_type).count() == 0
-        assert b"".join(response.streaming_content)
-        response.close()
-        event = events("download_completed").get(metadata__file_type=file_type)
-        assert event.metadata["transfer_id"] == first.json()["transfer_id"]
-        assert event.actor_user_id is None and event.actor_installation_uuid is None
-    assert events("pdf_generated").count() == 1
+    response = browser.get(root + f"photos/{photo}/")
+    assert events("download_completed").count() == 0
+    assert b"".join(response.streaming_content)
+    response.close()
+    event = events("download_completed").get(metadata__file_type="jpeg")
+    assert event.metadata["transfer_id"] == first.json()["transfer_id"]
+    assert event.actor_user_id is None and event.actor_installation_uuid is None
     assert (
         Client()
         .post(url.removeprefix("https://firedash.test") + "revoke/", {"confirm": "yes"})
@@ -241,8 +238,7 @@ def test_observed_lifecycle_audit_and_safe_metadata(submitted, mail):
         == 302
     )
     assert events("revoked").get().metadata["source"] == "consumed_token"
-    assert browser.get(root + "pdf/").status_code == 403
-    assert events("pdf_generated").count() == 1
+    assert browser.get(root + "complete/").status_code == 403
     assert issue(submitted, mail)[0].status_code == 201
     row.expires_at = timezone.now() - timedelta(seconds=1)
     row.save()
@@ -255,6 +251,7 @@ def test_observed_lifecycle_audit_and_safe_metadata(submitted, mail):
         "installation_id",
         "accepted_at",
         "issued_at",
+        "reason",
         "result",
         "code",
         "consumed_at",
@@ -377,10 +374,9 @@ def test_interrupted_and_failed_actions_have_no_success_audit(submitted, mail, m
     _, url = issue(submitted, mail)
     browser, _, _ = browser_login(url)
     row = submitted[3]
-    response = browser.get(f"/reports/{row.report_id}/pdf/")
-    assert next(iter(response.streaming_content)).startswith(b"%PDF")
+    response = browser.get(submitted_photo_url(submitted))
+    assert next(iter(response.streaming_content)).startswith(b"\xff\xd8")
     response.close()
-    assert events("pdf_generated").count() == 1
     assert events("download_completed").count() == 0
     row.expires_at = timezone.now() - timedelta(seconds=1)
     row.save()
@@ -395,21 +391,21 @@ def test_interrupted_and_failed_actions_have_no_success_audit(submitted, mail, m
 
 @pytest.mark.django_db(transaction=True)
 def test_download_audit_recovery_is_exactly_once(submitted, mail, monkeypatch):
-    from apps.report_transfer import portal
+    from apps.report_transfer import deletion
 
     _, url = issue(submitted, mail)
     browser, _, _ = browser_login(url)
-    real_record = portal.record_successful_download
-    monkeypatch.setattr(portal, "record_successful_download", Mock(side_effect=OSError()))
-    response = browser.get(f"/reports/{submitted[3].report_id}/pdf/")
+    real_record = deletion.record_download
+    monkeypatch.setattr(deletion, "record_download", Mock(side_effect=OSError()))
+    response = browser.get(submitted_photo_url(submitted))
     assert b"".join(response.streaming_content)
     response.close()
     receipt = next(storage.root().glob("*.receipt"))
     original = receipt.read_bytes()
     assert events("download_completed").count() == 0
-    monkeypatch.setattr(portal, "record_successful_download", real_record)
+    monkeypatch.setattr(deletion, "record_download", real_record)
     assert cleanup()["failed"] == 0
-    assert events("download_completed").get().metadata["file_type"] == "pdf"
+    assert events("download_completed").get().metadata["file_type"] == "jpeg"
     receipt.write_bytes(original)  # committed completion, interrupted receipt removal
     assert cleanup()["failed"] == 0
     assert events("download_completed").count() == 1

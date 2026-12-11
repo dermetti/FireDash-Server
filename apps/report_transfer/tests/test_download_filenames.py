@@ -30,20 +30,17 @@ def test_download_names_are_portable_bounded_and_stable(title):
             {"id": str(uuid4()), "title": title},
         ],
     }
-    pdf = download_filename(document)
-    assert pdf.endswith(f"-{document['report_id']}.pdf")
-    names = [pdf]
+    names = []
     for number, attachment in enumerate(document["attachments"], start=1):
         name = download_filename(document, attachment_id=attachment["id"])
         assert f"-foto-{number:02d}-" in name
         assert name.endswith(f"-{document['report_id']}-{attachment['id']}.jpg")
         assert name == download_filename(document, attachment_id=attachment["id"])
         names.append(name)
-    assert len(set(names)) == 3
-    assert pdf == download_filename(document)
+    assert len(set(names)) == 2
     for name in names:
         assert len(name) <= 182
-        assert re.fullmatch(r"report-[a-z0-9_-]+\.(pdf|jpg)", name)
+        assert re.fullmatch(r"report-[a-z0-9_-]+\.jpg", name)
 
 
 def test_photo_number_uses_document_order_and_suffix_survives_title_collisions():

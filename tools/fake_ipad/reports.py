@@ -299,8 +299,6 @@ class ReportTest:
         status, data = self.call("POST", "/report-submissions", record["envelope"], (200, 201))
         self.validate_status(record, data)
         result = self.status(submission_id)
-        if result["state"] != "READY":
-            fail("Report is not READY; a link was not requested")
         return {**result, "http_status": status, "attachment_count": 3}
 
     def send(self, recipient, *, storm=False):
@@ -327,7 +325,11 @@ class ReportTest:
         uploaded, pending = [], []
         for submission_id in results:
             try:
-                uploaded.append(self.retry(submission_id))
+                result = self.retry(submission_id)
+                if result["state"] == "READY":
+                    uploaded.append(result)
+                else:
+                    pending.append(submission_id)
             except ClientError:
                 pending.append(submission_id)
         if pending:

@@ -61,6 +61,56 @@ SYSTEM_PRESENTATION_MIGRATION = ("organizations", "0011_system_presentation_poli
 SYSTEM_IMPRESSUM_MIGRATION = ("organizations", "0012_system_impressum")
 STATION_LIFECYCLE_MIGRATION = ("organizations", "0013_station_lifecycle")
 PERSONNEL_EMAIL_MIGRATION = ("personnel", "0003_remove_person_email_verification")
+REPORT_RETENTION_MIGRATION = ("report_transfer", "0004_report_deletion_lifecycle")
+REPORT_SUBMISSION_TABLE = "report_transfer_reportsubmission"
+REPORT_SCOPE_ID_COLUMNS = ("department_id", "recipient_id", "station_id")
+REPORT_RETENTION_COLUMNS = {
+    (REPORT_SUBMISSION_TABLE, "deletion_reason", "character varying(24)", True, "", None),
+    *((REPORT_SUBMISSION_TABLE, name, "uuid", False, "", None) for name in REPORT_SCOPE_ID_COLUMNS),
+}
+REPORT_RETENTION_CONSTRAINTS = {
+    (
+        REPORT_SUBMISSION_TABLE,
+        "report_submission_lifecycle_valid",
+        "c",
+        "CHECK (((((deletion_reason)::text = ''::text) AND (department_id IS NOT NULL) "
+        "AND (recipient_id IS NOT NULL) AND ((state)::text = 'READY'::text) "
+        "AND (station_id IS NOT NULL)) OR (((deletion_reason)::text = ANY "
+        "((ARRAY['retention_expiry'::character varying, 'recipient_completed'::character varying, "
+        "'legacy_expired'::character varying])::text[])) AND ((document_digest)::text = ''::text) "
+        "AND (document_schema_version IS NULL) AND ((key_version)::text = ''::text) "
+        "AND (recipient_id IS NULL) AND ((state)::text = 'EXPIRED'::text)) "
+        "OR (((deletion_reason)::text = ''::text) AND (department_id IS NULL) "
+        "AND ((document_digest)::text = ''::text) AND (document_schema_version IS NULL) "
+        "AND ((key_version)::text = ''::text) AND ((payload_key)::text = ''::text) "
+        "AND (recipient_id IS NULL) AND ((state)::text = 'EXPIRED'::text) "
+        "AND (station_id IS NULL))))",
+        False,
+        False,
+        True,
+    )
+}
+REPORT_RETENTION_REMOVALS: dict[str, Set[tuple[object, ...]]] = {
+    "columns": {
+        (REPORT_SUBMISSION_TABLE, "first_download_at", "timestamp with time zone", False, "", None),
+        *(
+            (REPORT_SUBMISSION_TABLE, name, "uuid", True, "", None)
+            for name in REPORT_SCOPE_ID_COLUMNS
+        ),
+    },
+    "constraints": {
+        (
+            REPORT_SUBMISSION_TABLE,
+            "report_submission_state_valid",
+            "c",
+            "CHECK (((state)::text = ANY "
+            "((ARRAY['READY'::character varying, 'EXPIRED'::character varying])::text[])))",
+            False,
+            False,
+            True,
+        )
+    },
+}
 PERSONNEL_EMAIL_FK_INDEX = "personnel_person_email_verified_by_id_0e2cf218"
 PERSONNEL_EMAIL_REMOVALS: dict[str, Set[tuple[object, ...]]] = {
     "columns": {
@@ -89,6 +139,7 @@ PERSONNEL_EMAIL_REMOVALS: dict[str, Set[tuple[object, ...]]] = {
     },
 }
 APPROVED_FORWARD_MIGRATIONS = {
+    REPORT_RETENTION_MIGRATION,
     PERSONNEL_EMAIL_MIGRATION,
     ("tablets", "0010_installation_credential_index"),
     ("organizations", "0008_infrastructure_department_association"),
@@ -275,11 +326,13 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
         | LEGAL_DECISION_COLUMNS
         | PRESENTATION_COLUMNS
         | IMPRESSUM_COLUMNS
-        | STATION_LIFECYCLE_COLUMNS,
+        | STATION_LIFECYCLE_COLUMNS
+        | REPORT_RETENTION_COLUMNS,
         "constraints": ASSOCIATION_CONSTRAINTS
         | PRESENTATION_CONSTRAINTS
         | IMPRESSUM_CONSTRAINTS
-        | STATION_LIFECYCLE_CONSTRAINTS,
+        | STATION_LIFECYCLE_CONSTRAINTS
+        | REPORT_RETENTION_CONSTRAINTS,
         "indexes": TABLET_INDEXES | ASSOCIATION_INDEXES | PRESENTATION_INDEXES | IMPRESSUM_INDEXES,
         "ownership": {
             (table, "r", department_owner, department_acl)
@@ -293,7 +346,9 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
     for category, previous in before.items():
         expected = additions.get(category, set())
         assert set(after[category]) - set(previous) == expected, category
-        removed = PERSONNEL_EMAIL_REMOVALS.get(category, set())
+        removed = PERSONNEL_EMAIL_REMOVALS.get(category, set()) | REPORT_RETENTION_REMOVALS.get(
+            category, set()
+        )
         assert set(previous) - set(after[category]) == removed, category
         assert [row for row in after[category] if row not in expected] == [
             row for row in previous if row not in removed
@@ -583,6 +638,9 @@ def test_permanent_graph_and_accepted_source_are_unchanged():
     ):
         assert isinstance(operation, RemoveField)
         assert (operation.model_name, operation.name) == ("person", name)
+    report_retention = loader.disk_migrations[REPORT_RETENTION_MIGRATION]
+    assert report_retention.dependencies == [("report_transfer", "0001_squashed_0003_beta")]
+    assert not all(operation.reversible for operation in report_retention.operations)
     hashes = json.loads((HISTORY_DIR / "beta-phase1-source-hashes.json").read_text())
     assert set(hashes) == set(PHASE1_MAPPING)
     for app, name in HISTORICAL_MIGRATIONS:

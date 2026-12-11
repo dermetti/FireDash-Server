@@ -16,7 +16,6 @@ def report_limits(app_configs, **kwargs):
         "MAX_JPEG_BYTES",
         "MAX_ATTACHMENTS",
         "MAX_IMAGE_PIXELS",
-        "RETENTION_HOURS",
     ):
         value = getattr(settings, f"REPORT_TRANSFER_{name}")
         minimum = 0 if name == "MAX_ATTACHMENTS" else 1
@@ -28,7 +27,6 @@ def report_limits(app_configs, **kwargs):
             "MAX_JPEG_BYTES": 8 * 1024 * 1024,
             "MAX_ATTACHMENTS": 32,
             "MAX_IMAGE_PIXELS": 32_000_000,
-            "RETENTION_HOURS": 168,
         }
         if type(value) is int and value > ceilings[name]:
             errors.append(

@@ -39,7 +39,7 @@ separately approved operator validation.
   [dependency review policy](production-dependencies.md#release-advisory-review).
 - [ ] Complete independent security assessment, intake of remaining installer
   issues, and EULA/privacy/legal review before beta approval. Resolve an
-  owner-approved report metadata, audit and personnel retention policy.
+  owner-approved retention policy for remaining transfer metadata, audit and personnel.
 
 ## Native deployment security
 
@@ -182,11 +182,18 @@ separately approved operator validation.
   verify the error page links to the report overview and gives instructions for
   regaining access when the portal session has ended. Check the page layout,
   keyboard focus, and response cache and security headers through the HTTPS proxy.
-- [ ] Browser: confirm current compact ordered overview, separate detail action
-  and collapsed PDF/JPEG list; detail shows dynamic fields, client/server times
-  and gallery. For five synthetic reports with three JPEGs each, inspect every
-  PDF and all 15 original JPEG downloads, stable distinct filenames and previews.
-  Confirm safe headers/cookies and no token paths in deployed logs/telemetry.
+- [ ] Browser: check compact ordered overview cards, the collapsed JPEG list only
+  for reports with photos, full dynamic detail, client/server times and the
+  gallery. Verify no Report Transfer PDF action or endpoint. For five synthetic
+  reports with three JPEGs each, inspect all 15 original downloads, stable
+  filenames and previews. Confirm CSP, no-store, secure cookies and redacted logs.
+- [ ] Browser: use current Chrome, Edge, Firefox, Safari and mobile Safari. Check
+  narrow layouts and long titles/filenames, visible focus, native dialog focus
+  containment, initial focus on Abbrechen, Escape and focus return. Use the
+  standalone confirmation with scripts disabled. Verify GET/cancel leave content
+  accessible, confirmed POST removes exactly one report, success appears only
+  after physical deletion, and Back cannot fetch the deleted report or images.
+  Record observed handling of already-rendered history separately.
 - [ ] Access denial: anonymous/foreign report and attachment UUIDs fail; mailbox,
   policy and explicit installation/tablet/department revocations stop access.
   Ordinary lease expiry/STALE and station reassignment preserve issued grants.
@@ -194,11 +201,20 @@ separately approved operator validation.
   sessions and an old token cannot revoke the replacement. Tablet revoke is safe
   to repeat. Expired members disappear and direct download fails while live
   members remain available.
-- [ ] Retention: HTML/previews and interrupted/prefetch requests do not mark a
-  download. Complete explicit PDF/JPEG handoff shortens to the earliest 48-hour
-  deadline within seven days; retries never extend it. In an isolated fixture,
-  verify receipt recovery, failed unlink retry, orphan sweep and effective denial
-  before deletion. Record actual five-minute timer execution and purge evidence.
+- [ ] Retention: deny access at 48 hours from acceptance and honor an earlier
+  legacy deadline. Views, JPEGs, transfers and retries leave both retention clocks
+  unchanged. Verify exact terminal replay, conflict, pruning after 96 hours,
+  retained audit, interruption/failure recovery, orphan sweep and the five-minute
+  production-unit purge in an isolated fixture.
+- [ ] Empty snapshots: last-report completion or expiry reaches the neutral page
+  and ends the session. A valid unconsumed link can reach the same page. Expired
+  and revoked links still fail. A new zero-report request returns 409
+  `no_reports_available`, sends no mail and leaves prior grants and request replay
+  intact. Later uploads never enter the old snapshot.
+- [ ] Swift: confirm the app accepts configuration without
+  `retention_after_download_hours`, deletes local content after confirmed
+  acceptance, enforces 72 hours from local creation start and handles terminal
+  EXPIRED and post-horizon 404. Verify this on supported devices.
 - [ ] Native Debian/LXC: isolated helper tests plus standard exact-SHA installer
   convergence/final verifier prove actual systemd credential mounts, namespace
   probe, private spool modes, denied worker/Nginx access, expiry unit schedule

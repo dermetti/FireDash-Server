@@ -11,9 +11,7 @@ the complete CPython 3.13, Debian 13 amd64 dependency closure and one reviewed
 binary-wheel SHA-256 per package. Use `requirements/dev.txt` in the
 repository-local Linux development environment, with
 `-c requirements/production-constraints.txt` to reproduce production versions.
-The generated constraints contain versions without wheel hashes. The pypdf
-reader used by the Report Transfer document tests is pinned in
-`requirements/dev.txt` and excluded from the production closure.
+The generated constraints contain versions without wheel hashes.
 
 ## Generate or update
 

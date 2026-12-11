@@ -245,9 +245,9 @@ timer, and maintenance timer. It also installs the PDF sanitizer broker and
 per-job sandbox units. Preserve the unit hardening directives rather than
 copying commands into a less restricted service.
 
-Report Transfer accepts encrypted JSON/JPEG packages and generates portal PDFs.
-Direct tablet PDF-mail admission is retired. The separate reference-data PDF
-sanitizer remains qpdf-based. See [Report Transfer](report-transfer.md).
+Report Transfer accepts encrypted JSON/JPEG packages for temporary HTML viewing
+and individual JPEG downloads. The separate reference-data PDF sanitizer remains
+qpdf-based. See [Report Transfer](report-transfer.md).
 
 ## Optional outbound-mail HTTPS egress proxy
 
@@ -468,6 +468,33 @@ Review the [Report Transfer backup and recovery boundary](operations.md#report-t
 before upgrading. Use the same approved SHA for a failed-install retry after
 repairing credentials or local configuration. Complete the separate
 [Report Transfer acceptance](acceptance.md#report-transfer-beta-acceptance).
+
+### Report Transfer retention upgrade
+
+Quiesce web workers and the expiry service/timer using the standard upgrade
+procedure. Apply migration `report_transfer.0004_report_deletion_lifecycle`
+with the existing database owner migration path. It clamps deadlines, preserves
+earlier persisted deadlines and detaches memberships of previously expired rows.
+Valid legacy receipt times are at or after acceptance, so applying 48 hours to
+such a receipt cannot produce a deadline earlier than the new acceptance-based
+ceiling. The migration itself does not access the spool or alter historical audit
+events. Existing credentials and key versions needed for live reports are preserved.
+
+Verify that the new release's expiry service runs promptly at cutover and
+completes successfully against the canonical spool. It purges overdue content,
+recovers old receipts, minimizes already expired submissions, and removes
+terminal records past their technical window. Investigate failures through the
+canonical service and [operations runbook](operations.md#report-transfer-expiry-and-recovery).
+Runtime expiry requires the existing report-table DML and audit SELECT/INSERT
+privileges. Keep the existing audit mutation protection and role separation.
+
+The migration is forward-only. A switch back to pre-migration application code
+is incompatible with the new schema. Use a reviewed forward repair if rollout
+fails after migration. Do not restore deleted report content or spool files to
+roll back a release. Continue excluding the report spool, receipts and temporary
+files from application backups and infrastructure snapshots. Check the Swift
+client's acceptance of the changed [configuration object](tablet-api.md#configuration-and-signing-keys)
+before coordinated rollout.
 
 ### Debian systemd property rendering
 

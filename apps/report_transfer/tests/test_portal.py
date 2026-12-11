@@ -26,8 +26,8 @@ from apps.accounts.models import User
 from apps.audit.models import AuditEvent
 from apps.authorization.models import SystemRole
 from apps.outbound_mail.runtime import MailAddress, MailSendResult, MessageRejectedError
-from apps.report_transfer import transfers
-from apps.report_transfer.contract import TransferError
+from apps.report_transfer import deletion, storage, transfers
+from apps.report_transfer.contract import TransferError, decode
 from apps.report_transfer.models import ReportPortalSession, ReportSubmission, ReportTransfer
 from apps.report_transfer.tests.fixtures import request_context  # noqa: F401
 from apps.report_transfer.tests.test_submissions import (  # noqa: F401
@@ -41,6 +41,15 @@ from apps.report_transfer.tests.test_submissions import (  # noqa: F401
 
 pytestmark = pytest.mark.django_db
 API = "/api/v1/tablet/report-transfers"
+
+
+def submitted_photo_url(submitted):
+    row, payload = submitted[3:]
+    return reverse("report-portal-jpeg", args=[row.report_id, payload["attachments"][0]["id"]])
+
+
+def download_events():
+    return AuditEvent.objects.filter(action="report_transfer.download_completed")
 
 
 @pytest.fixture
@@ -246,12 +255,17 @@ def test_live_authorization_on_each_portal_access(submitted, mail, mutation):
     person.save()
     root = f"/reports/{row.report_id}/"
     photo = payload["attachments"][0]["id"]
-    for path in (root, root + "pdf/", root + f"photos/{photo}/", root + f"photos/{photo}/preview/"):
+    for path in (
+        root,
+        root + "complete/",
+        root + f"photos/{photo}/",
+        root + f"photos/{photo}/preview/",
+    ):
         assert browser.get(path).status_code in (403, 404, 409, 410)
 
 
 @pytest.mark.django_db(transaction=True)
-def test_pdf_jpeg_preview_and_retention(submitted, mail):
+def test_jpeg_preview_and_retention(submitted, mail):
     _, url = issue(submitted, mail)
     browser, _, _ = browser_login(url)
     row, payload = submitted[3:]
@@ -264,37 +278,25 @@ def test_pdf_jpeg_preview_and_retention(submitted, mail):
     assert preview.status_code == 200 and preview["Content-Type"] == "image/jpeg"
     with Image.open(io.BytesIO(preview.content)) as image:
         assert image.width <= 640 and image.height <= 480
-    row.refresh_from_db()
-    assert row.first_download_at is None
-    response = browser.get(report["pdf_url"])
-    row.refresh_from_db()
-    assert row.first_download_at is None
-    pdf = b"".join(response.streaming_content)
-    response.close()
-    assert pdf.startswith(b"%PDF-") and response["Content-Disposition"].startswith("attachment;")
-    row.refresh_from_db()
-    first, expiry = row.first_download_at, row.expires_at
-    assert first and expiry <= first + timedelta(hours=48)
+    assert download_events().count() == 0
     jpeg = browser.get(report["photos"][0]["download_url"])
-    from apps.report_transfer.contract import decode
-
     assert b"".join(jpeg.streaming_content) == decode(payload["attachments"][0]["data"])
     jpeg.close()
-    row.refresh_from_db()
-    assert row.first_download_at == first and row.expires_at == expiry
+    assert download_events().count() == 1
+    assert browser.get(root + "pdf/").status_code == 404
+    assert ReportSubmission.objects.get(pk=row.pk).expires_at == row.expires_at
 
 
 @pytest.mark.django_db(transaction=True)
 def test_interrupted_stream_does_not_count(submitted, mail):
     _, url = issue(submitted, mail)
     browser, _, _ = browser_login(url)
-    row = submitted[3]
-    response = browser.get(f"/reports/{row.report_id}/pdf/")
+    submitted[3]
+    response = browser.get(submitted_photo_url(submitted))
     stream = iter(response.streaming_content)
-    assert next(stream).startswith(b"%PDF-")
-    response.close()  # no normal exhaustion, even though this small PDF fits one chunk
-    row.refresh_from_db()
-    assert row.first_download_at is None
+    assert next(stream).startswith(b"\xff\xd8")
+    response.close()  # No normal exhaustion, even though this image fits one chunk.
+    assert not download_events().exists()
 
 
 def test_csrf_headers_logout_and_idle_timeout(submitted, mail):
@@ -327,14 +329,14 @@ def test_tablet_revoke_and_anonymous_foreign_uuid_denied(submitted, mail):
     _, _, tablet, row, payload = submitted
     root = f"/reports/{row.report_id}/"
     photo_url = root + f"photos/{payload['attachments'][0]['id']}/"
-    assert Client().get(root + "pdf/").status_code == 403
+    assert Client().get(root + "complete/").status_code == 403
     assert Client().get(photo_url).status_code == 403
-    assert browser.get(f"/reports/{uuid4()}/pdf/").status_code == 404
+    assert browser.get(f"/reports/{uuid4()}/complete/").status_code == 404
     assert browser.get(root + f"photos/{uuid4()}/").status_code == 404
     assert tablet.post(f"{API}/{uuid4()}/revoke").status_code == 404
     revoked = tablet.post(f"{API}/{response.json()['transfer_id']}/revoke")
     assert revoked.status_code == 200 and revoked.json()["status"] == "REVOKED"
-    assert browser.get(root + "pdf/").status_code == 403
+    assert browser.get(root + "complete/").status_code == 403
     assert browser.get(photo_url).status_code == 403
     assert row.payload_key
 
@@ -636,9 +638,7 @@ def test_compact_overview_links_escaping_and_timezone(
     add_submission(submitted, report_key)
     _, url = issue(submitted, mail)
     browser, _, _ = browser_login(url)
-    pdf_renderer = Mock(side_effect=AssertionError("Overview must not generate PDFs"))
     jpeg_decoder = Mock(side_effect=AssertionError("Overview must not decode JPEGs"))
-    monkeypatch.setattr(portal, "render_pdf", pdf_renderer)
     monkeypatch.setattr(portal, "decode", jpeg_decoder)
     with timezone.override(zone):
         response = browser.get("/reports/")
@@ -651,51 +651,29 @@ def test_compact_overview_links_escaping_and_timezone(
     for report, card in zip(reports, cards, strict=True):
         report_id = report["report_id"]
         assert f"<h2>{escape(report['title'])}</h2>" in card
-        pdf_link = f'href="{reverse("report-portal-pdf", args=[report_id])}"'
-        detail_action = f'action="{reverse("report-portal-detail", args=[report_id])}"'
-        content_match = re.search(
-            r'<div class="report-card-content">(.*?)</details>\s*</div>', card, re.S
-        )
-        assert content_match is not None
-        content_html = content_match.group(1) + "</details>"
-        assert card.count("<details") == 1
-        downloads_match = re.search(
-            r'<details class="report-files">(.*?)</details>', content_html, re.S
-        )
-        assert downloads_match is not None
-        downloads_html = downloads_match.group(1)
-        summary_match = re.search(r"<summary>(.*?)</summary>", downloads_html, re.S)
-        assert summary_match is not None
-        summary = summary_match.group(1)
-        assert "Dateien herunterladen (PDF" in summary
-        assert "<a" not in summary and "<button" not in summary
-        assert card.count(pdf_link) == downloads_html.count(pdf_link) == 1
-        assert card.count(detail_action) == 1
-        assert "<form" not in content_html and "<button" not in downloads_html
-        assert re.search(
-            r'<div class="report-meta">.*?</div>\s*<details class="report-files">',
-            content_html,
-            re.S,
-        )
-        assert re.search(
-            r'</details>\s*</div>\s*<form method="get" '
-            + re.escape(detail_action)
-            + r' class="report-detail-action">\s*'
-            r'<button type="submit" class="btn btn-primary">Details ansehen</button>\s*</form>',
-            card,
-        )
-        assert card.count(">Details ansehen</button>") == 1
-        assert 'class="report-card-footer"' not in card
+        detail_link = f'href="{reverse("report-portal-detail", args=[report_id])}"'
+        completion_url = reverse("report-portal-complete", args=[report_id])
+        assert card.count(detail_link) == 1
+        assert f'commandfor="complete-{report_id}" command="show-modal"' in card
+        assert f'href="{completion_url}"' in card
+        assert f'<form method="post" action="{completion_url}">' in card
+        assert 'name="confirm" value="yes"' in card
+        assert 'method="dialog"' in card and "autofocus" in card
+        assert "PDF" not in card
         assert finalized in card
         assert "Verfügbar bis:" in card
         if report_id == str(no_photos.report_id):
             assert report["photos"] == [] and report["photo_count"] == 0
-            assert "JPEG" not in downloads_html
-            assert downloads_html.count("<li>") == 1
-            assert "Dateien herunterladen (PDF)" in summary
+            assert "<details" not in card
         else:
-            assert "+ 1 Fotos" in summary
-            assert downloads_html.count("<li>") == 1 + len(report["photos"])
+            assert card.count("<details") == 1
+            downloads_match = re.search(
+                r'<details class="report-files">(.*?)</details>', card, re.S
+            )
+            assert downloads_match is not None
+            downloads_html = downloads_match.group(1)
+            assert "Dateien herunterladen (1 Foto)" in downloads_html
+            assert downloads_html.count("<li>") == len(report["photos"])
             for photo in report["photos"]:
                 link = f'href="{photo["download_url"]}"'
                 assert card.count(link) == downloads_html.count(link) == 1
@@ -715,9 +693,7 @@ def test_compact_overview_links_escaping_and_timezone(
         "eyebrow",
     ):
         assert removed not in html
-    pdf_renderer.assert_not_called()
     jpeg_decoder.assert_not_called()
-    assert not ReportSubmission.objects.exclude(first_download_at=None).exists()
     assert not AuditEvent.objects.filter(action="report_transfer.download_completed").exists()
 
 
@@ -744,18 +720,17 @@ def test_detail_preserves_original_content_and_downloads(submitted, mail, report
         row.document_digest,
         "Serverannahme",
         "Verfügbar bis:",
-        "48 Stunden",
-        "insgesamt höchstens 7 Tage ab Bereitstellung.",
+        "Anschließend wird der Bericht automatisch gelöscht.",
+        "Bericht geschrieben",
     ):
         assert escape(text) in html
     assert "<aside" not in html and 'class="layout"' not in html
     assert "&amp;lt;script&amp;gt;alert(1)&amp;lt;/script&amp;gt;" in html
     assert '<div class="report-detail">' in html
-    download_position = html.index('<section class="card download-card">')
+    completion_position = html.index('<section class="card completion-card">')
     gallery_position = html.index('<section class="card photo-card">')
-    assert html.index(">Berichtsdaten</h2>") < html.index(">Summary</h2>") < download_position
-    assert download_position < gallery_position
-    assert '</section>\n  <section class="card photo-card">' in html
+    assert html.index(">Berichtsdaten</h2>") < html.index(">Summary</h2>") < gallery_position
+    assert gallery_position < completion_position
     gallery = html[gallery_position:]
     assert "Original attachment references" not in html
     assert document["sections"][-1]["blocks"][0]["kind"] == "attachment_refs"
@@ -769,21 +744,23 @@ def test_detail_preserves_original_content_and_downloads(submitted, mail, report
         assert html.count(f'href="{photo["download_url"]}"') == 1
         assert f'href="{photo["download_url"]}"' in gallery
         assert escape(photo["title"]) in html and escape(photo["caption"]) in html
-    assert html.count(f'href="{reverse("report-portal-pdf", args=[row.report_id])}"') == 1
+    assert "PDF" not in html
+    assert f'id="complete-{row.report_id}"' in html
     assert 'href="/reports/"' in html
     assert "SyBOS" not in html and "arbitrary.future-report" not in html
     assert "eyebrow" not in html
 
 
-def test_detail_without_photos_keeps_pdf_card(submitted, mail, report_key):  # noqa: F811
+def test_detail_without_photos_keeps_completion_card(submitted, mail, report_key):  # noqa: F811
     row = add_submission(submitted, report_key, jpeg=False)
     _, url = issue(submitted, mail)
     browser, _, _ = browser_login(url)
     response = browser.get(reverse("report-portal-detail", args=[row.report_id]))
     assert response.status_code == 200
     html = response.content.decode()
-    assert html.count(f'href="{reverse("report-portal-pdf", args=[row.report_id])}"') == 1
-    assert html.index('class="card download-card"') < html.index('class="card photo-card"')
+    assert "PDF" not in html
+    assert f'id="complete-{row.report_id}"' in html
+    assert html.index('class="card photo-card"') < html.index('class="card completion-card"')
     assert "Bilder (0)" in html and "Keine Bilder vorhanden." in html
     assert "JPEG herunterladen" not in html and "<img" not in html
 
@@ -806,7 +783,7 @@ def test_distinct_recipients_isolated_and_mixed_request_rejected(submitted, mail
     assert second_response.status_code == 201
     second_browser, _, _ = browser_login(second_url)
     assert first_browser.get("/reports/").status_code == 200
-    assert first_browser.get(f"/reports/{second.report_id}/pdf/").status_code == 404
+    assert first_browser.get(f"/reports/{second.report_id}/complete/").status_code == 404
     second_detail = second_browser.get(f"/reports/{second.report_id}/")
     assert second_detail.status_code == 200
     assert first_browser.get(second_detail.context["photos"][0]["download_url"]).status_code == 404
@@ -1022,16 +999,13 @@ def test_revoke_interrupts_an_inflight_download(submitted, mail):
     request = RequestFactory().get("/reports/")
     request.session = browser.session
     row = submitted[3]
-    stream_response = download_response(
-        request, row, b"x" * 600_000, "application/pdf", "pdf", filename="test-report.pdf"
-    )
+    stream_response = download_response(request, row, b"x" * 600_000, filename="test-report.jpg")
     stream = iter(stream_response.streaming_content)
     assert len(next(stream)) == 256 * 1024
     submitted[2].post(f"{API}/{response.json()['transfer_id']}/revoke")
     with pytest.raises(TransferError):
         next(stream)
-    row.refresh_from_db()
-    assert row.first_download_at is None
+    assert not download_events().exists()
 
 
 def test_unexpected_token_failure_is_sanitized(submitted, mail, monkeypatch, caplog):
@@ -1085,45 +1059,36 @@ def test_old_revoke_waiting_for_issue_cannot_revoke_new_generation(submitted, ma
 
 
 @pytest.mark.django_db(transaction=True)
-def test_completion_database_failure_journal_enforces_deadline_and_cleanup_retries(
+def test_download_database_failure_journal_preserves_deadline_and_cleanup_retries(
     submitted, mail, monkeypatch, caplog
 ):
     from django.db import OperationalError
 
-    from apps.report_transfer import portal, storage
-    from apps.report_transfer.services import cleanup, effective_expiry
-
     _, url = issue(submitted, mail)
     browser, _, _ = browser_login(url)
     row = submitted[3]
-    real_record = portal.record_successful_download
+    real_record = deletion.record_download
     monkeypatch.setattr(
-        portal,
-        "record_successful_download",
+        deletion,
+        "record_download",
         Mock(side_effect=OperationalError("secret-driver-diagnostic")),
     )
-    response = browser.get(f"/reports/{row.report_id}/pdf/")
-    assert b"".join(response.streaming_content).startswith(b"%PDF-")
-    row.refresh_from_db()
-    assert row.first_download_at is None
+    response = browser.get(submitted_photo_url(submitted))
+    assert b"".join(response.streaming_content).startswith(b"\xff\xd8")
+    assert not download_events().exists()
     receipts = list(storage.root().glob("*.receipt"))
     assert len(receipts) == 1 and "secret-driver-diagnostic" not in caplog.text
-    _, completed_at = storage.read_download_receipt(receipts[0])
-    assert effective_expiry(row) == completed_at + timedelta(hours=48)
-    monkeypatch.setattr(portal, "record_successful_download", real_record)
-    assert cleanup()["failed"] == 0
-    row.refresh_from_db()
-    assert row.first_download_at == completed_at
-    assert row.expires_at == completed_at + timedelta(hours=48)
+    assert ReportSubmission.objects.get(pk=row.pk).expires_at == row.expires_at
+    monkeypatch.setattr(deletion, "record_download", real_record)
+    assert deletion.cleanup()["failed"] == 0
+    assert download_events().count() == 1
+    assert ReportSubmission.objects.get(pk=row.pk).expires_at == row.expires_at
     assert not list(storage.root().glob("*.receipt"))
-    assert cleanup()["failed"] == 0
+    assert deletion.cleanup()["failed"] == 0
 
 
 def test_late_receipt_recovery_and_interrupted_receipt_file_cleanup(submitted):
     import os
-
-    from apps.report_transfer import storage
-    from apps.report_transfer.services import cleanup
 
     row = submitted[3]
     now = timezone.now()
@@ -1135,10 +1100,9 @@ def test_late_receipt_recovery_and_interrupted_receipt_file_cleanup(submitted):
     temporary.write_bytes(b"interrupted")
     old = (now - timedelta(hours=2)).timestamp()
     os.utime(temporary, (old, old))
-    result = cleanup()
-    row.refresh_from_db()
-    assert result == {"expired": 1, "failed": 0, "orphans": 1}
-    assert row.state == "EXPIRED" and row.first_download_at == now - timedelta(days=3)
+    result = deletion.cleanup()
+    assert result == {"expired": 1, "failed": 0, "orphans": 0}
+    assert not ReportSubmission.objects.filter(pk=row.pk).exists()
     assert not temporary.exists() and not list(storage.root().glob("*.receipt"))
 
 
@@ -1157,13 +1121,11 @@ def test_used_token_revoke_does_not_depend_on_remaining_recipient_eligibility(su
 def test_prefetch_never_counts_as_explicit_download(submitted, mail):
     _, url = issue(submitted, mail)
     browser, _, _ = browser_login(url)
-    row = submitted[3]
+    submitted[3]
     assert (
-        browser.get(f"/reports/{row.report_id}/pdf/", HTTP_SEC_PURPOSE="prefetch").status_code
-        == 400
+        browser.get(submitted_photo_url(submitted), HTTP_SEC_PURPOSE="prefetch").status_code == 400
     )
-    row.refresh_from_db()
-    assert row.first_download_at is None
+    assert not download_events().exists()
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1176,13 +1138,13 @@ def test_asgi_stream_records_only_after_full_iteration(submitted, mail):
 
     _, url = issue(submitted, mail)
     browser, _, _ = browser_login(url)
-    row = submitted[3]
+    submitted[3]
 
     async def consume():
         client = AsyncClient()
         client.cookies = browser.cookies
         try:
-            response = await client.get(f"/reports/{row.report_id}/pdf/", secure=True)
+            response = await client.get(submitted_photo_url(submitted), secure=True)
             from django.http import StreamingHttpResponse
 
             assert isinstance(response, StreamingHttpResponse)
@@ -1193,9 +1155,8 @@ def test_asgi_stream_records_only_after_full_iteration(submitted, mail):
             # release its test connection so PostgreSQL teardown stays isolated.
             await sync_to_async(connections.close_all)()
 
-    assert asyncio.run(consume()).startswith(b"%PDF-")
-    row.refresh_from_db()
-    assert row.first_download_at is not None
+    assert asyncio.run(consume()).startswith(b"\xff\xd8")
+    assert download_events().count() == 1
 
 
 def test_partial_expiry_does_not_hide_remaining_selected_reports(submitted, mail, report_key):  # noqa: F811

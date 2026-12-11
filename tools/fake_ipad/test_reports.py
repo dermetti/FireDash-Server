@@ -164,7 +164,7 @@ def test_fixed_five_snapshot_later_upload_replay_consumed_token_and_replacement(
     assert [row["report_id"] for row in cards.context["reports"]] == [
         item["report_id"] for item in first_batch["reports"]
     ]
-    pdf_names, jpeg_names = set(), set()
+    jpeg_names = set()
     for row in transfer.submissions.all():
         document, _, _ = decrypt_and_validate(
             runner.load(str(row.submission_id))["envelope"],
@@ -181,13 +181,8 @@ def test_fixed_five_snapshot_later_upload_replay_consumed_token_and_replacement(
         assert overview["finalized_at"] == datetime.fromisoformat(
             document["finalization"]["finalized_at"].replace("Z", "+00:00")
         )
-        pdf = browser.get(f"/reports/{row.report_id}/pdf/")
-        pdf_name = pdf["Content-Disposition"]
+        assert browser.get(f"/reports/{row.report_id}/pdf/").status_code == 404
         incident = document["header"][0]["value"]["value"].lower()
-        assert incident in pdf_name and str(row.report_id) in pdf_name
-        pdf_names.add(pdf_name)
-        assert b"".join(pdf.streaming_content).startswith(b"%PDF-")
-        pdf.close()
         for number, attachment in enumerate(document["attachments"], start=1):
             photo_url = f"/reports/{row.report_id}/photos/{attachment['id']}/"
             assert browser.get(photo_url + "preview/").status_code == 200
@@ -197,13 +192,10 @@ def test_fixed_five_snapshot_later_upload_replay_consumed_token_and_replacement(
             jpeg_names.add(name)
             assert b"".join(jpeg.streaming_content).startswith(b"\xff\xd8")
             jpeg.close()
-        repeated_pdf = browser.get(f"/reports/{row.report_id}/pdf/")
-        assert repeated_pdf["Content-Disposition"] == pdf_name
-        repeated_pdf.close()
         repeated_jpeg = browser.get(photo_url)
         assert repeated_jpeg["Content-Disposition"] == name
         repeated_jpeg.close()
-    assert len(pdf_names) == 5 and len(jpeg_names) == 15
+    assert len(jpeg_names) == 15
     later = runner.send(str(person.pk))["reports"][0]
     request_id = str(transfer.transfer_request_id)
     assert runner.link(str(person.pk), request_id=request_id) == outcome
@@ -276,6 +268,9 @@ def test_confirmed_expired_history_does_not_block_current_ready_reports(context,
     assert transfer.submissions.count() == 4
     assert not transfer.submissions.filter(submission_id=historical["submission_id"]).exists()
     assert runner.load(historical["submission_id"])["state"] == "EXPIRED"
+    replay = runner.retry(historical["submission_id"])
+    assert replay["http_status"] == 200 and replay["state"] == "EXPIRED"
+
     assert runner.load(current["submission_id"])["state"] == "READY"
     assert len(list(runner.root.glob("*.json"))) == 5
     assert runner.client.state.state == original_state

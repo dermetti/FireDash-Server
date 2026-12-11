@@ -15,19 +15,22 @@
     {% endfor %}
   </section>
   {% endfor %}
-  <section class="card download-card">
-    <h2>Bericht herunterladen</h2>
-    <div class="download-card-row">
-      <div class="download-card-info">
-        <p class="expiry">Verfügbar bis: {{ expires_at|date:"d.m.Y H:i T" }}</p>
-        <p class="muted small">Nach dem ersten Download noch maximal 48 Stunden, insgesamt höchstens 7 Tage ab Bereitstellung.</p>
-      </div>
-      <a class="btn btn-primary download-card-button" href="{{ pdf_url }}">PDF herunterladen</a>
-    </div>
-  </section>
   <section class="card photo-card"><h2>Bilder ({{ photos|length }})</h2><div class="photo-grid">
     {% for photo in photos %}<article class="photo"><img src="{{ photo.preview_url }}" alt="{{ photo.title }}" loading="lazy"><div class="photo-info"><h3>{{ photo.title }}</h3><p class="muted">{{ photo.caption }}</p><a href="{{ photo.download_url }}">JPEG herunterladen</a></div></article>
     {% empty %}<p class="muted">Keine Bilder vorhanden.</p>{% endfor %}
   </div></section>
+  <section class="card completion-card">
+    <h2>Bericht abschließen</h2>
+    <p class="muted">Übernehmen Sie den Bericht und alle benötigten Anlagen vollständig in das Dokumentationssystem Ihrer Feuerwehr.</p>
+    <div class="completion-card-row">
+      <div class="completion-card-info">
+        <p class="expiry">Verfügbar bis: {{ expires_at|date:"d.m.Y H:i T" }}</p>
+        <p class="muted small">Anschließend wird der Bericht automatisch gelöscht.</p>
+      </div>
+      <div class="report-actions">
+        {% include "report_transfer/_completion_action.html" with report_id=document.report_id report_title=document.title %}
+      </div>
+    </div>
+  </section>
 </div>
 {% endblock %}

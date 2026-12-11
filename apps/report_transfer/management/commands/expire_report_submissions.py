@@ -3,9 +3,10 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 from django.core.management.base import BaseCommand, CommandError
+from django.db import DatabaseError
 
 from apps.report_transfer.contract import TransferError
-from apps.report_transfer.services import cleanup
+from apps.report_transfer.deletion import cleanup
 
 
 class Command(BaseCommand):
@@ -14,7 +15,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         try:
             counts = cleanup()
-        except (OSError, TransferError):
+        except (DatabaseError, OSError, TransferError):
             raise CommandError("Report storage unavailable; retry cleanup.") from None
         self.stdout.write(" ".join(f"{key}={value}" for key, value in counts.items()))
         if counts["failed"]:

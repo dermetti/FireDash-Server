@@ -11,7 +11,7 @@
 <body>
   <header class="site-header"><div class="container header-inner">
     <div class="brand"><span class="brand-icon">F</span><div>FireDash <small>Berichtsportal</small></div></div>
-    {% if portal_authenticated %}<form method="post" action="{% url 'report-portal-logout' %}">{% csrf_token %}<button class="text-button">Abmelden</button></form>{% endif %}
+    {% if portal_authenticated %}<form method="post" action="{% url 'report-portal-logout' %}">{% csrf_token %}<button type="submit" class="text-button">Abmelden</button></form>{% endif %}
   </div></header>
   <main class="container main-content">{% block content %}{% endblock %}</main>
   <footer class="container footer">FireDash · Sichere temporäre Berichtsübermittlung</footer>

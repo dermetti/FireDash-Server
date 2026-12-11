@@ -227,5 +227,9 @@ Report Transfer is a separate application and storage boundary. Tablets submit
 encrypted reports and attachments. A transfer snapshots eligible reports for a
 recipient authorized from persisted same-department personnel state. The web
 process validates and renders content and mediates access through the report
-portal. Outbound mail delivers the one-use access link through the shared mail
+portal. Report content expires at most 48 hours after server acceptance.
+Recipient confirmation can end access earlier. The shared deletion service
+commits the cutoff, purges the spool, then records audit and minimizes the
+submission identity for bounded 96-hour replay protection.
+Outbound mail delivers the one-use access link through the shared mail
 infrastructure. See the [security boundary](security.md#report-transfer-trust-boundary).
