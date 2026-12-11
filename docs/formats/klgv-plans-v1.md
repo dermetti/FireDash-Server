@@ -6,7 +6,9 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # KLGV Plans v1
 
-KLGV Plans are imported as one ZIP containing `manifest.csv` and the referenced PDF files. The package is staged and reviewed before the explicit final Apply operation creates or updates canonical records.
+For one KLGV Plan, upload a PDF with its metadata form. To import a package,
+upload one ZIP containing `manifest.csv` and the referenced PDFs. Both routes
+stage a preview for explicit final Apply.
 
 `manifest.csv` columns are exactly:
 

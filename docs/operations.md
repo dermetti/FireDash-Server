@@ -6,18 +6,9 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # Operations runbook
 
-For routine updates, run `sudo bash /srv/firedash/current/deploy/install.sh`.
-It resolves latest `main` to an exact SHA; use `--ref <40-character-SHA>` to pin
-an approved release. Optional `--verbose` and `--quiet` are mutually exclusive.
-An unchanged release still applies validated configuration convergence. Completion
-prints resolved and successfully deployed SHAs; failed deployments preserve the
-previous successful SHA. Edit only allowlisted tuning in `overrides.env`, then
-rerun this command. See [deployment.md](deployment.md#standard-installation-and-updates)
-for first-install bootstrap and interrupted-upgrade recovery.
-
-
-Use this guide after deployment. Installation and account creation belong in
-[deployment.md](deployment.md); settings are in [configuration.md](configuration.md).
+For installation, routine updates and interrupted-upgrade recovery, use
+[Deployment](deployment.md). Apply host tuning through the allowlist in
+[Configuration](configuration.md), then converge the installation.
 
 ## Administrative SSH access
 
@@ -385,7 +376,10 @@ the retained public-ring entry merely because it is no longer active.
 Monitor backups under the backup role, verify completion and retention, and
 periodically run a restore drill into an isolated environment. A successful
 backup command is not proof of recoverability. Never restore over production
-as part of an investigation.
+as part of an investigation. `fire-restore` restores files only to an empty
+resolved child of `/var/lib/fire-backend/restore-tests`. It rejects traversal,
+symlink escapes and the restore root itself. Restore the matching database
+separately under the approved recovery plan.
 
 Routine application and TLS backups omit supplementary EULA evidence. Keep
 `/etc/fire-backend/eula/` out of routine diagnostics and support bundles.
@@ -393,6 +387,17 @@ Whole-host snapshots can include it and require separately authorized handling
 and restricted access. See [evidence retention and recovery](../deploy/EULA-evidence.md#audit-and-privacy).
 
 ## Canonical import staging
+
+The daily `fire-import-staging-maintenance` service also reconciles accepted file
+storage with a seven-day grace period as the accepted-root owner, prunes
+tablet API activity (90 days and 200 records per installation),
+clears expired Django sessions and cleans authentication counters whose seven-day
+inactivity, failure window and lockout thresholds have all elapsed. Monitor failed
+unit invocations. Report tombstones, transfer generations, audit and personnel
+records are outside these housekeeping commands. Inspect a reconciliation dry
+run before the first cleanup. If `REFERENCE_DATA_ACCEPTED_ROOT` differs from
+the default, limit the unit's write exception to that root and preserve the
+publication worker's read-only access.
 
 Import sources and temporary sanitized PDF outputs live under the private
 `INGESTION_STAGING_ROOT`, never under the release tree or an Nginx location.
@@ -481,7 +486,13 @@ the canonical service. Missing ciphertext is tolerated during purge. Durable
 completion receipts are reconciled before expiry and preserve the earliest
 48-hour deadline even when the original database update failed. Do not delete
 receipts, edit expiry timestamps or manually mark downloads successful to clear
-an alert. Preserve files on failed deletion; the command is retryable.
+an alert. Preserve files on failed deletion. The command is retryable.
+
+Monitor the [configured spool budget and free-space reserve](configuration.md)
+along with host disk capacity. Admission counts regular spool files, including
+orphans and receipts, and fails closed on uncertain storage state. Exact
+accepted retries bypass storage admission. The checks cannot reserve disk
+against writes from other host processes.
 
 The report spool must remain a real private `fire_backend:fire_backend` 0700
 directory with 0600 files, outside media/publication/import/accepted-source roots.
@@ -499,8 +510,14 @@ outcome, then intentionally request a fresh generation. A changed mailbox/domain
 policy or explicit security revocation can explain denial; ordinary lease expiry
 or reassignment alone does not invalidate an already issued portal grant.
 
-For deployment failures use the existing
-[read-only troubleshooting and redeployment procedure](deployment.md#read-only-troubleshooting).
+Read the installed unit's effective credential and spool properties privately
+with `systemctl show`. Examine `fire-backend.service`,
+`fire-publication-delivery.service` and `fire-report-expiry.service`.
+Use the [provisioning verifier](deployment.md#report-transfer-provisioning)
+if a property is opaque. With existing private adopted Fake iPad state, the
+`configuration` command can confirm Report Transfer is enabled with version 1,
+the preserved active `kid`, RSA-OAEP-256/A256GCM and a positive attachment limit.
+Inspect only these fields. The probe sends no mail.
 Restore missing/invalid report credentials from protected matching backups;
 never regenerate to bypass the initialized marker or historical report records.
 Keep every required key version. An interrupted installer may leave writers
@@ -512,8 +529,8 @@ restore cannot recover excluded report contents, recreate used tokens or prove
 missing download events. Do not fabricate packages or extend deadlines. Revoke
 unusable grants and let retained metadata/content follow their existing expiry;
 new reports require the normal tablet workflow. Metadata tombstone/transfer/session
-retention still needs an explicit privacy policy; schedule `clearsessions`
-separately from report cleanup. Review swap/core dumps/APM and token-path logging
+retention still needs an explicit privacy policy. The daily
+[staging maintenance service](#canonical-import-staging) clears expired Django sessions. Review swap/core dumps/APM and token-path logging
 at every ingress. Native filesystem, systemd credentials and real timer execution
 require [target acceptance](acceptance.md#report-transfer-beta-acceptance).
 
@@ -623,51 +640,10 @@ signed manifests and immutable historical rows must never be rewritten to fake
 readiness.
 
 
-## Installer B certificate operations
+## Certificates and TLS recovery
 
-Use the [TLS lifecycle runbook](installer-b-tls.md#renewal-monitoring-and-recovery)
-for `fire-tls-renew.timer`, journal checks, 30-day expiry warnings, failed-renewal
-recovery and private ACME backups. Both managed modes renew one selected lineage;
-manual mode reports external renewal responsibility. The existing CGNAT Netcup
-installation retains DNS-01 and its original certificate/account/credential paths.
-No public inbound access is needed for its ACME validation. Never run an
-unrestricted host renewal job alongside an adopted FireDash scheduler.
-
-## Provider-independent TLS operations (Installer B.1)
-
-Both DNS backends use the existing `fire-tls-renew.service`/timer and installer
-lock. Renewal remains limited to the selected lineage; adoption preserves the
-saved authenticator and native credential format. See [TLS operations and
-encrypted backup/restore manifest](installer-b-tls.md) before changing providers,
-restoring onto a new host or provisioning plugin dependencies. Backend/plugin
-changes require transition review. The application backup script alone does not
-establish TLS coverage; optionally configure the B.2 backup boundary below. A
-demonstrated encrypted isolated restore remains an optional-backup acceptance gate. Do not add
-report spools or prune backups for this task.
-
-Sanitized lifecycle failures distinguish provider authentication, DNS propagation,
-missing plugins, lineage mismatch and certificate validation where command output
-permits classification; ambiguous errors remain generic. Inspect protected logs
-privately, correct the cause and retry the existing renewal unit. Do not include
-plugin logs, credential contents or raw exception output in support artifacts.
-
-
-## Installer B.2 TLS recovery and optional backups
-
-Managed TLS works independently of backups. Operators may opt into the dedicated
-root-only encrypted TLS backup service/timer with a restricted HTTPS Restic
-repository and protected backup provenance. Missing or failed optional coverage
-is reported as a nonfatal warning, never a certificate deployment gate.
-Application backup sources, database grants and retention remain unchanged.
-See [TLS recovery and isolated restore](tls-recovery.md) for provisioning,
-protected inventory, journal behavior, retries and replacement-host instructions.
-Monitor failed renewal units. When backups are configured, separately monitor
-backup failures and the 48-hour coverage freshness warning.
-Keep repository access/encryption secrets in an independent recovery store.
-
-Never delete an unresolved recovery journal to bypass an error. Complete pair
-validation and successful Nginx reload are required before journal cleanup.
-Before certificate lifecycle acceptance, demonstrate real root metadata/symlinks,
-lock/reload interruption and staging renewal failure/retry on disposable Debian 13.
-Accept optional backups separately with an encrypted isolated restore drill.
-Unit-test success is not evidence of a real restore or staging renewal.
+Monitor failed `fire-tls-renew.service` runs and expiration warnings. Use
+[TLS management](tls-management.md#renewal-monitoring-and-recovery) for
+diagnosis, retry, durable rollback and hostname migration. If configured,
+monitor the [independent TLS backup](tls-management.md#backup-ownership-and-repository)
+service and its coverage freshness separately.

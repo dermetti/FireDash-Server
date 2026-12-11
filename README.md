@@ -21,6 +21,7 @@ Start here:
 
 - [Documentation index](docs/README.md)
 - [Architecture](docs/architecture.md)
+- [Cryptographic architecture and approval status](docs/FireDash_Cryptographic_Architecture.md)
 - [Report Transfer](docs/report-transfer.md)
 - [Development](docs/development.md)
 - [Deployment](docs/deployment.md)

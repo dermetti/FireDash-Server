@@ -15,13 +15,6 @@ The generated constraints contain versions without wheel hashes. The pypdf
 reader used by the Report Transfer document tests is pinned in
 `requirements/dev.txt` and excluded from the production closure.
 
-The initial lock preserved all 34 versions in CI artifact 15029872195 (run
-45628537680), added `drf-spectacular-sidecar==2026.10.1`, and explicitly included
-`packaging==26.4`, required by Gunicorn's actual wheel metadata but absent from
-that audit artifact. The initial result contained 36 packages. The artifact
-provides advisory evidence. Wheel metadata and a real resolver determine the
-complete install closure.
-
 ## Generate or update
 
 Use a disposable development environment with Python 3.13, pip and `packaging`
@@ -76,10 +69,9 @@ releases that have at least one unyanked distribution on PyPI. These are
 informational version comparisons. They do not establish security fixes,
 compatibility or availability of a FireDash production wheel.
 
-The S.4.1 review observed empty PyPI and OSV package-query results for packages
-with independently verified upstream advisories. Continue manual review of
-upstream security announcements and native libraries embedded in wheels even
-when the package advisory report is complete with zero entries.
+Review upstream security announcements and native libraries embedded in wheels
+even when the package advisory report is complete with zero entries. Package
+advisory feeds can omit independently verified upstream advisories.
 
 The installer creates the virtual environment at its final SHA-addressed path,
 uses hash verification/binary-only installation and checks dependencies before
@@ -106,6 +98,59 @@ advisory counts do not fully cover those embedded libraries.
 Inventory the installed Certbot environment for the selected TLS mode: FireDash's
 separate ACME lock when used, or the adopted operator-managed environment and its
 approved external DNS plugins. A clean application scan does not clear either.
-The existing development VM, previously installed local environment and future
-production host require their own evidence. No package-wide Debian pins or new
-host update mechanism are introduced.
+Record separate evidence for each installed environment.
+
+## Release advisory review
+
+Dependency advisories are tracked maintenance findings, not automatic CI failures.
+Every standard CI run has an independent, non-blocking `dependency-audit` job.
+It audits the complete production and ACME locks without re-resolution and the
+development requirements with dependency resolution, publishes
+`dependency-advisories` JSON/Markdown artifacts and a job summary, and reports
+advisory-entry and affected-package counts separately for each scan. Counts can
+overlap between scans and advisory aliases. Each scan has a four-minute limit.
+Timeouts, resolution/service errors and skipped dependencies are reported as
+**INCOMPLETE**, with unknown totals; they must never be interpreted as zero
+vulnerabilities. Tool-installation failures are also reported in the job summary.
+Raw resolver logs and environment values are not published.
+
+The independent mandatory jobs `static-checks`, `server-tests` and
+`deployment-security` retain deployment tests, Django checks, migration drift,
+Ruff, mypy, Bandit, the full PostgreSQL/PostGIS regression suite and OpenAPI
+validation. Their success does not mean the advisory scan is clean or that
+dependencies are secure. No blanket advisory ignores are applied.
+
+Review each advisory for severity (unknown severity is not harmless), affected
+functionality used by FireDash, reachability from untrusted inputs, patched-version
+availability, compatibility and regression results. Confirmed exploitable
+critical/high-severity vulnerabilities in reachable FireDash functionality must
+block production release approval through an explicit release decision. Require
+green quality checks independently of this review. This policy triggers no
+automatic deployment or credential operation.
+
+For local reproduction, run `python tools/dependency_audit.py`. It audits
+`requirements/production.lock` and `deploy/acme/requirements.lock` with
+`--no-deps --disable-pip` (every dependency is enumerated in these complete
+locks), and `requirements/dev.txt` with resolution. Separate JSON and summary
+sections retain each result. `pip-audit --local` separately audits an actual
+installed environment; it does not establish a fresh resolution or clear a
+host that was not inspected. Always record the scan mode and incomplete results.
+
+### Findings to reconcile against installed environments
+
+FD-SEC-004 concerned an installed development environment. The resolved
+application requirement sets superseded the open status for those resolutions
+only. Installed development hosts and the selected Certbot/plugin environment
+still require their own review. Use these advisory identifiers when evaluating
+hosts that may retain the affected versions. Verify current applicability and
+patched ranges before closing a finding.
+
+| Observed package | Observed version | Advisories to reconcile against installed versions |
+| --- | --- | --- |
+| certifi | 2026.7.22 | PYSEC-2026-4320 |
+| filelock | 3.32.2 | GHSA-v4x8-3wr5-3wq8, GHSA-9vhv-jxww-xfm5, GHSA-567q-5qvw-pf92, GHSA-m462-7rxw-wvpg, GHSA-j8f7-rjxc-mr56, GHSA-8mx5-7m5m-r77g, GHSA-69hj-f68j-2879, GHSA-9c4x-gm8v-wgc4, GHSA-rfpc-qcw5-3pc4, GHSA-cwqr-hh33-gh44, GHSA-fq56-3cx3-fjxp, GHSA-6627-m3xw-93mp |
+| msgpack | 1.2.1 | GHSA-j586-36cw-2gc2 |
+| sqlparse | 0.5.5 | PYSEC-2026-3698, PYSEC-2026-3697, PYSEC-2026-3699, PYSEC-2026-3696, PYSEC-2026-3923 |
+| urllib3 | 2.7.0 | PYSEC-2026-4177, PYSEC-2026-4176, PYSEC-2026-4175 |
+
+Also review the [bundled JavaScript findings](frontend-dependencies.md#advisory-review).

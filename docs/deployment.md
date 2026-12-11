@@ -30,13 +30,10 @@ until a system administrator provisions a token. See
 [monitoring operations](operations.md#application-health-api) for recovery
 and backup behavior.
 
-The installer is Bash (`deploy/install-local.sh` and shared `deploy/lib/`
-helpers). Installer B supports `manual`, `letsencrypt-http01` (fresh public VPS
-default) and `letsencrypt-dns01` (provider-independent, including explicit existing-lineage
-adoption behind CGNAT). Manual paths remain supported. See the
-[TLS installation and renewal workflow](installer-b-tls.md) before selecting a
-mode. Existing logging prints `firedash:` progress to stdout and warnings/errors
-to stderr; retain relevant sanitized output and service journals.
+The Bash installer emits `firedash:` progress to stdout and warnings/errors to
+stderr. Retain sanitized output and service journals. Choose the certificate
+mode in [TLS management](tls-management.md#modes-and-ownership) before running
+the installer.
 
 ## Standard installation and updates
 
@@ -282,14 +279,17 @@ If required sandbox properties are unavailable in the LXC, PDF uploads must
 fail rather than falling back to a direct converter invocation.
 
 Install compatible GEOS/GDAL libraries for GeoDjango/PostGIS and configure
-`GDAL_LIBRARY_PATH` where normal discovery cannot find GDAL. Nginx
-`client_max_body_size` (300m) is the outer request-size boundary and sits modestly
-above the application's precise aggregate file/archive ceiling
-`MAX_INGEST_UPLOAD_BYTES` (256 MiB) so multipart framing overhead cannot clip a
-near-limit upload; individual PDFs are bounded separately by `MAX_PDF_INPUT_BYTES`
-in the application. Accepted fire plans
-remain private under `/var/lib/fire-backend/fire-plans`; they are neither a
-static directory nor an Nginx media alias.
+`GDAL_LIBRARY_PATH` where normal discovery cannot find GDAL. Keep accepted
+PDFs under the private accepted root. See [Configuration](configuration.md#reference-data-and-pdf-sanitisation)
+for paths and upload bounds.
+
+Quarantine, sanitizer output and accepted storage must share a filesystem
+with hard-link support for exclusive promotion. Install the root-owned
+helpers, broker, service and application together. The sandbox uses
+Debian's native PDF packages independently of the application venv. Missing
+or incompatible worker results fail closed. Strict syntax validation supports
+Debian's legacy pikepdf API when the modern API is absent. A failing modern
+checker is an infrastructure error and cannot trigger legacy fallback.
 
 ## Installation and rollback
 
@@ -312,8 +312,8 @@ units and reloads systemd without restarting running application services. Befor
 migration, quiescing stops timers and activation sockets, then database workers
 and Gunicorn. A failed stop blocks migration. This includes the build wake socket
 and backup jobs, even if a running backup timer is not enabled at boot.
-Quiescing now precedes secret initialization as well as migrations: the missing
-Report Transfer keyring safety check must not race a report acceptance. A failed
+Quiesce before secret initialization and migrations so the missing Report
+Transfer keyring check cannot race report acceptance. A failed
 credential check leaves maintenance in effect; restore the credential and rerun
 the same installer, rather than manually restarting an old release.
 
@@ -326,6 +326,13 @@ services. After the switch, health, timers, administrator initialization, and th
 full deployment verifier must succeed before the last-successful SHA is recorded.
 Neither a completion marker nor a switched link alone means deployment succeeded.
 The verifier includes Django-check failures in its final exit status.
+
+For the intended HTTP/HTTPS listeners, the installer may retire the unchanged
+Debian-packaged Nginx default-site link after verifying its target and package
+conffile identity. Customized or conflicting defaults require operator review.
+Preserve unrelated sites and use `nginx -t` on the effective configuration.
+Site activation failure restores the previous site/link state and attempts a
+reload of the restored configuration when applicable.
 
 Before migrating an established installation, record and verify:
 
@@ -348,114 +355,31 @@ If compatibility or restore prerequisites cannot be established, do not switch
 back to old code or describe rollback as automatic/safe. Keep maintenance in
 place and converge forward or execute the reviewed restore plan. The installer
 does not reverse migrations or automatically restart old code on failure.
-`fire-restore` restores only files into an empty resolved child of
-`/var/lib/fire-backend/restore-tests`; it does not restore a database. Traversal,
-symlink escapes, and restoring onto the restore root itself are rejected.
+See [backup and restore](operations.md#backup-and-restore).
 
-### Deployment hardening audit (2026-10-19)
+### Established database compatibility
 
-The review covered `install.sh`, `install-local.sh`, `bootstrap-lxc.sh`, release,
-systemd, convergence and PostgreSQL helpers, unit definitions, the sanitizer
-broker/client/storage boundary, deployment verification, and backup/restore
-helpers. Owner-only schema changes, runtime grants/audit restrictions, root-owned
-non-writable release code, credential separation, and the existing service
-isolation directives were retained. They still require verification on Linux;
-local command fixtures do not establish actual service permissions or isolation.
+The permanent baseline uses 16 ordinary application migrations with immutable
+accepted filenames and source operations. A fresh database runs those migrations
+and normal forward extensions. The supported historical-to-permanent transition
+requires the complete accepted consolidated recorder state, including all 16
+names and the completed hydrant preview cleanup. Keep original recorder rows.
+Reconcile an incomplete or pre-consolidation database privately before upgrade.
+Do not use fake migrations, pruning, recorder edits or manual schema changes.
+The original permanent-baseline switch was a no-op on the accepted consolidated
+database; current releases can require normal forward migrations. See the
+[development verification requirements](development.md#ci-release-gates-and-isolation).
 
-Guarded failure scenarios and regression references:
-
-| Invariant / failure scenario | Correction and regression |
-| --- | --- |
-| Direct activation could run an unfinished release without a completion marker. | Check completion/building markers and the venv before mutable work; `test_release_activation.sh` also injects migration, grants, static collection and deployment-check failures and checks that `current` stays unchanged. |
-| A live build wake socket could restart a stopped worker during migrations; a running disabled backup or a failed timer stop could escape quiescing. | Stop activation sources before workers, stop backups regardless of enablement, and fail on stop errors; `test_systemd_quiesce.sh` checks ordering, repeated runs and failures. |
-| Legacy publication-worker retirement failures were ignored, allowing conflicting worker lanes. | Propagate disable/stop failures; covered by `test_systemd_quiesce.sh`. |
-| The verifier logged failed Django checks in a subshell but could still report overall success. | Propagate the subshell result to the parent failure counter; `test_verify_django_checks.sh` executes the actual block with failing check/migration fixtures. |
-| The broker followed symlinked output directories despite `O_NOFOLLOW` on the filename; a FIFO could block before `fstat`. | Open root/job directories without following links, then finalize relative to pinned descriptors; use a nonblocking file open and reject empty/multiply linked files. Broker tests cover descriptor cleanup and rejection, plus Linux kernel tests for symlinks, hard links, FIFO and directory replacement. |
-| A lexical restore prefix accepted `restore-tests/../outside` and symlink escapes. | Resolve the target before containment checks; `test_restore_target.sh` checks traversal, root/nonempty rejection and native symlink escapes. |
-| Activation reran the account helper, changing the mutable parent from tmpfiles' `root:root 0711` to application-owned `0710`, allowing sibling trees to be renamed by the web identity. | Match the existing root-owned tmpfiles contract in `create-service-users.sh`; a deployment-lane regression checks both definitions. Linux negative rename checks remain required. |
-
-Portable helper fixtures verify orchestration control flow, not installed-host
-systemd, credentials or sandbox behavior. Native filesystem/symlink branches and
-privileged rotation require their supported Linux environments; Windows results
-cannot certify them. The current mandatory CI jobs and environment limits are in
-[Development](development.md#quality-checks). Candidate CI and the installed-host
-checks below remain required; historical local results do not authorize rollout.
-
-Perform these checks later on the controlled Debian 13 testserver:
-
-1. In an isolated checkout with the test PostgreSQL settings configured, run
-   `DJANGO_SETTINGS_MODULE=config.settings.test .venv/bin/python -m pytest -p no:cacheprovider apps/reference_data/tests/test_pdf_sanitizer_broker.py apps/reference_data/tests/test_pdf_sandbox.py apps/publications/tests/test_deployment_lanes.py`.
-   All six native filesystem cases must execute. Run the four
-   `deploy/tests/test_{release_activation,systemd_quiesce,verify_django_checks,restore_target}.sh`
-   scripts with Bash; native activation and restore branches must execute.
-   The fixtures model systemctl calls; they are not systemd integration tests.
-2. On the installed host run `systemd-analyze verify /etc/systemd/system/fire-*.service /etc/systemd/system/fire-*.socket /etc/systemd/system/fire-*.timer`,
-   `nginx -t`, and the exact-SHA `deploy/verify-deployment.sh`. Confirm release
-   ownership/modes, socket modes, negative credential access, document-reader
-   access and the owner/runtime/backup SQL denials using the existing verifier.
-   Confirm `/var/lib/fire-backend` stays `root:root 0711` after activation and
-   reboot/tmpfiles; `fire_backend` and `fire_publication` must be unable to write
-   that parent or rename sibling trees, while their intended child trees remain
-   writable. Run native rename probes only against disposable fixture directories.
-3. Run the real sanitizer smoke command as the application identity with the
-   runtime environment, for example as root in this controlled installation:
-
-   ```sh
-   systemd-run --wait --pipe --collect --unit=fire-library-pdf-verification \
-     --property=User=fire_backend --property=Group=fire_backend \
-     --property=SupplementaryGroups=fire_document_readers \
-     --property=EnvironmentFile=/etc/fire-backend/fire-backend.env \
-     --setenv=DJANGO_SETTINGS_MODULE=config.settings.production \
-     --working-directory=/srv/firedash/current \
-     /srv/firedash/current/venv/bin/python manage.py verify_library_pdf_sanitizer
-   ```
-
-   Confirm benign output is accepted and malformed/password-protected inputs are
-   rejected. Inspect the real job's private network, bind mounts, timeout/failure
-   propagation, output ownership/mode and quarantine/output cleanup. Confirm the
-   broker receives no application environment/credentials. Unit text alone does
-   not prove that the LXC supports these sandbox directives.
-4. Use a disposable test installation and dedicated failing test releases to
-   exercise interrupted builds, migration/pre-switch failures, and a failed
-   post-switch health check. Confirm the previous link survives pre-switch
-   failures and maintenance remains in place where migrations may have run.
-   Rerun the exact-SHA installer to verify socket/timer/service convergence:
-   sanitizer socket, build wake socket/timer, delivery, maintenance, import
-   staging, assignment expiry and stale-installation jobs. Ensure the legacy
-   worker timer is disabled/inactive and the worker stopped, with no competing
-   database jobs during migration. Do not edit immutable deployed releases.
-5. Verify backup snapshot identifiers and rehearse the reviewed rollback/restore
-   plan against a separate database and isolated files. The privileged rotation
-   helper regression belongs in an isolated root-capable Linux fixture, not
-   against active credentials. Neither this audit nor a symlink switch certifies
-   schema rollback compatibility for a future release.
-
-## Tablet storage telemetry disabled
-
-Tablet storage telemetry is currently disabled. The iPad app manages device
-storage locally, checks available space before downloading and activating updates,
-and preserves previously verified data when an update cannot fit. Offline lease
-and authorization requirements still apply. The server receives no automatic
-device-capacity measurements or derived insufficient-storage reports. No diagnostic
-report API is provided by this change. Future MDM-based inventory or capacity
-monitoring is a separate project.
-
-Source-library quotas, department/station quota policies, PDF size restrictions,
-source usage accounting, and server filesystem safeguards still apply.
-
-Capacity review pages and approval controls have been removed. Historical database
-fields/tables and audit records are retained without active reads or writes; no
-cleanup migration or live data edit is required. Deploy the application and restart
-all publication workers together to avoid old workers continuing capacity checks.
-Previously capacity-blocked PENDING jobs proceed on their existing schedule using
-current source snapshots at claim time. Clean source is reconciled without forcing
-rebuilds; explicit rebuild requests and scope authorization remain enforced. Normal
-source-library quotas remain configurable in System Settings. See
-[file-libraries.md](file-libraries.md#device-storage-is-managed-locally).
+For upgrades from the old PDF-processing stack, schedule maintenance with no
+administrative PDF uploads. Bootstrap can replace internal helpers before the
+old application is quiesced (FD-SEC-026). An obsolete PDF sandbox path may be
+absent when the effective sandbox allows that optional mount. Require the
+[installed-host acceptance checks](acceptance.md#native-deployment-security)
+before reopening service.
 
 ### Combined Dangerous Goods deployment
 
-Deploy the SYSTEM ownership change together with Phase 2. Stop publication,
+For a legacy database with this ownership migration pending, stop publication,
 manifest, and ingestion workers and prevent writes during the migration. Before
 running `ingestion.0005_system_dangerous_goods`, capture the legacy paths from
 `publications_datasetpublication.artifact_path` for `scope_type = 'DEPARTMENT'`
@@ -475,12 +399,10 @@ The triggers are restored before commit. Do not grant the runtime role extra
 permissions. A verified backup and the captured inventory are needed before
 migration because the legacy data is not copied to SYSTEM.
 
-## Automatic Report Transfer infrastructure (Phase 3.6)
+## Report Transfer provisioning
 
-The standard `deploy/install.sh` command now provisions Report Transfer without
-an enablement flag or a separate installer. The previous failure scenarioâ€”a
-generally healthy installation advertising `report_transfer.enabled=false`
-because its dedicated infrastructure was absentâ€”is now a deployment failure.
+The standard installer provisions and verifies the required Report Transfer
+infrastructure. Preserve existing key versions and spool state on upgrade.
 
 - `/etc/fire-backend/credentials/report-transfer-keyring.json` is a durable,
   root-owned `0600` JSON credential. Its `keys` map contains immutable version
@@ -542,76 +464,10 @@ It does not use a tablet token, create a report or send mail. Failure to inspect
 the namespace (including missing Linux capabilities) is a verification failure,
 not permission to fall back to an insecure credential path.
 
-### Backup and restore boundary
-
-The existing protected backup covers the keyring and derived public credential
-through `/etc/fire-backend/credentials`. Back up the durable keyring and test
-its restoration together with the matching database. Never replace a lost keyring
-with freshly generated keys to make a retained report readable.
-
-Normal FireDash file backups explicitly select database dumps, accepted fire
-plans, publications and credentials. They do **not** select the report spool or
-its receipts. Database dumps still contain report metadata, not payload files.
-Hypervisor/LXC/volume snapshots and external backup agents are outside the
-installer's control: operators must exclude the spool, including receipts, from
-those retention paths. A full filesystem snapshot containing it does not satisfy
-the temporary-data boundary. The installer cannot guarantee infrastructure-level
-exclusions. Existing report retention and cleanup semantics remain unchanged.
-
-### Read-only troubleshooting
-
-On the host, these commands disclose metadata rather than private key contents:
-
-```bash
-sudo stat -c '%U:%G:%a %n' /etc/fire-backend/credentials/report-transfer-keyring.json /var/spool/firedash-reports
-sudo stat -c '%U:%G:%a %n' /etc/fire-backend/credentials/report-transfer-public-key.json
-sudo systemctl show fire-backend.service -p User -p Group -p LoadCredential -p ReadWritePaths -p MainPID
-sudo systemctl show fire-publication-delivery.service -p User -p Group -p LoadCredential -p ReadWritePaths -p MainPID
-sudo systemctl show fire-report-expiry.service -p User -p Group -p ExecStart -p EnvironmentFiles -p ReadWritePaths -p LoadCredential
-sudo systemctl show fire-report-expiry.timer -p Unit -p TimersMonotonic -p Persistent -p ActiveState -p UnitFileState
-sudo systemctl list-timers fire-report-expiry.timer --all
-sudo journalctl -u fire-report-expiry.service -n 20 --no-pager
-```
-
-Using an already-adopted Fake iPad, a configuration GET needs no re-adoption,
-dataset sync, report upload or email. Use its existing server and state directory:
-
-```powershell
-$config = .venv/Scripts/python.exe -m tools.fake_ipad configuration --server https://fire.example.org --state-dir C:\private\existing-ipad --json | ConvertFrom-Json
-$config.report_transfer | Select-Object enabled, version, kid, alg, enc, max_attachments
-```
-
-Expect `enabled=True`, `version=1`, the preserved active `kid`, `RSA-OAEP-256`,
-`A256GCM` and a positive attachment limit. Do not print the entire configuration
-unnecessarily. A working verified outbound-mail provider remains an existing
-application prerequisite; deployment verification sends no probe email.
-
-### Operator-controlled redeployment after review
-
-No deployment was performed during this local implementation. After the changes
-are reviewed and released at a committed, pushed exact SHA, an operator should:
-
-1. Verify the protected credential/database backups and external spool snapshot
-   exclusions; review existing custom Report Transfer overrides and paths.
-2. On the target host, run the normal installer for that approved SHA:
-
-   ```bash
-   sha='<approved-40-character-commit-SHA>'
-   sudo bash /srv/firedash/current/deploy/install.sh --ref "$sha" --wait
-   ```
-
-   Established installations reuse their saved hostname/TLS configuration. There
-   are no new setup flags, interactive key generation or manual unit installation.
-3. Require the installer's final verification success. If credentials are invalid
-   or missing, restore/repair the original material and rerun the same command.
-   Do not delete the spool, regenerate keys or manually bypass maintenance.
-4. Check the timer and adopted-tablet configuration above. A separate operator
-   acceptance may later exercise real email/report downloads; it is not performed
-   by the deployment verifier.
-
-Required Linux and real-email evidence is tracked in
-[acceptance.md](acceptance.md#report-transfer-beta-acceptance). Portable helper
-success does not establish native systemd/LXC isolation.
+Review the [Report Transfer backup and recovery boundary](operations.md#report-transfer-expiry-and-recovery)
+before upgrading. Use the same approved SHA for a failed-install retry after
+repairing credentials or local configuration. Complete the separate
+[Report Transfer acceptance](acceptance.md#report-transfer-beta-acceptance).
 
 ### Debian systemd property rendering
 
@@ -630,63 +486,14 @@ command/environment and five-minute timer configuration. Scalar runtime
 properties must be readable (plain or `Property=value`); missing/opaque values
 fail verification. Never print unit contents or credential values.
 
-The running web-process mount-namespace probe must derive the advertised active
-public key from the systemd-delivered keyring without tablet tokens, reports or
-email. Portable fixtures for printable, empty or `[unprintable]` properties do
-not certify native symlink, root/service-identity ownership/access or real
-systemd credential isolation. Require isolated native Debian/LXC acceptance
-before operational approval; Windows/Git Bash cannot establish those guarantees.
-
-### Dependency advisory review and release approval
-
-Dependency advisories are tracked maintenance findings, not automatic CI failures.
-Every standard CI run has an independent, non-blocking `dependency-audit` job.
-It audits the complete production and ACME locks without re-resolution and the
-development requirements with dependency resolution, publishes
-`dependency-advisories` JSON/Markdown artifacts and a job summary, and reports
-advisory-entry and affected-package counts separately for each scan. Counts can
-overlap between scans and advisory aliases. Each scan has a four-minute limit.
-Timeouts, resolution/service errors and skipped dependencies are reported as
-**INCOMPLETE**, with unknown totals; they must never be interpreted as zero
-vulnerabilities. Tool-installation failures are also reported in the job summary.
-Raw resolver logs and environment values are not published.
-
-The independent mandatory jobs `static-checks`, `server-tests` and
-`deployment-security` retain deployment tests, Django checks, migration drift,
-Ruff, mypy, Bandit, the full PostgreSQL/PostGIS regression suite and OpenAPI
-validation. Their success does not mean the advisory scan is clean or that
-dependencies are secure. No blanket advisory ignores are applied.
-
-Review each advisory for severity (unknown severity is not harmless), affected
-functionality used by FireDash, reachability from untrusted inputs, patched-version
-availability, compatibility and regression results. Confirmed exploitable
-critical/high-severity vulnerabilities in reachable FireDash functionality must
-block production release approval through an explicit release decision. Require
-green quality checks independently of this review. This policy triggers no
-automatic deployment or credential operation.
-
-For local reproduction, run `python tools/dependency_audit.py`. It audits
-`requirements/production.lock` and `deploy/acme/requirements.lock` with
-`--no-deps --disable-pip` (every dependency is enumerated in these complete
-locks), and `requirements/dev.txt` with resolution. Separate JSON and summary
-sections retain each result. `pip-audit --local` separately audits an actual
-installed environment; it does not establish a fresh resolution or clear a
-host that was not inspected. Always record the scan mode and incomplete results.
-
-Production release construction uses the binary-only, hash-verified
-[production lock](../requirements/production.lock), followed by `pip check`
-before its completion marker. Completed SHA-addressed releases are reused
-without modifying their environments. See the [lock update procedure](production-dependencies.md).
-
-See [historical unresolved dependency findings](security.md#historical-unresolved-dependency-findings-2026-11-02)
-for the dated local-environment observations and outstanding advisory review.
+The [native acceptance gate](acceptance.md#report-transfer-beta-acceptance)
+requires the running mount-namespace probe and actual root/service-identity
+ownership and access checks.
 
 ## Publication policy and document-schema upgrades
 
-Repository migration files establish compatibility requirements, not deployment
-state. Verify the target's recorded migration state through the approved release
-process; no statement here establishes that any production database has applied
-`publications.0029`, `0030`, `0032` or `0033`.
+Verify the target's recorded migration state before upgrade. These constraints
+apply when crossing the corresponding legacy transitions.
 
 `0029_publicationjob_allow_clean_rebuild` persists clean-rebuild intent.
 `0030_correct_legacy_bulk_rebuild_intent` corrects 0029's legacy bulk-job
@@ -736,17 +543,32 @@ references and backups. Next scheduled maintenance can retire previously
 protected invalid generations; disabling afterward cannot recover deleted
 ciphertext or references. See [Operations](operations.md#publication-retention-policy-and-audit).
 
-## Installer B.1 environment selection
 
-Use the unchanged exact-SHA entrypoint. Choose [workflow A](installer-b-tls.md)
-for a public VPS (HTTP-01, no DNS credentials), workflow B for a fresh CGNAT/private
-host (reviewed isolated dns-multi environment), or workflow C for explicit adoption
-of an existing Certbot DNS lineage. The Proxmox Netcup lineage stays DNS-01;
-no public-IP comparison or inbound-ACME requirement applies. Review privileged
-plugin provenance before approval. No DNS plugin is silently installed on upgrade.
+## Legacy file-library quotas
 
-Native Debian/systemd and actual staging issuance/renewal evidence, full CI after
-separate commit/push approval remain release gates; see
-[B.1 validation](installer-b-validation.md). Encrypted TLS backups are optional
-and independently configured; absent or failed coverage does not block certificate
-adoption, issuance, renewal or deployment. See [TLS recovery](tls-recovery.md).
+If the target migration plan includes file-library 0008, quiesce old application
+processes before removing the legacy per-library quota column. Resolve any
+over-quota usage before reversing the applicable quota constraint. Code that
+expects the removed column requires a compatible restored schema.
+
+### Decimal default transition (migration 0009)
+
+Migration 0009 establishes separate callable
+field defaults and evaluates each existing policy field independently. Only a
+1,073,741,824-byte field with no explicit quota-change evidence is converted.
+Recorded append-only audit installation must predate the initial file-library
+migration, and migration 0008 must be recorded. Missing or inconsistent history,
+unknown/unscoped quota audit records, explicit changes (including changing back
+to 1 GiB), or custom default configuration preserve the affected values. Legacy
+per-library audit targets protect the corresponding department or shared station
+policy, including station limits reconciled by 0008. A malformed event scoped to
+a department protects both fields; an unscoped event protects all policies.
+
+This inference relies on the supported audited configuration paths. Direct SQL
+writes are not identifiable from the available provenance. The migration locks
+existing policy rows before reading audit evidence, so in-flight supported quota
+changes commit before they are evaluated. It prints
+updated and preserved counts for each field, never changes source usage/revisions,
+publication jobs or audit rows, and does not backfill customized values. Its data
+conversion is not reversed automatically: doing so could undo later administrator
+intent. Schema rollback restores the old callable defaults only.

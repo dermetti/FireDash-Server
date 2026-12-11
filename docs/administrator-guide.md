@@ -163,60 +163,10 @@ publication. Do not place PDFs directly into server storage.
 
 ## Canonical data imports
 
-Imports use a deliberate **upload → preview → confirm** lifecycle. A preview
-stores an exact source-file SHA-256 and shows adds, updates, deactivations,
-unchanged rows, and bounded validation errors; it never changes canonical data
-or starts publication work. Confirming applies that exact private staged source
-once, atomically. If canonical data changed after preview, or staging is
-missing or hash-mismatched, create a new preview instead of overwriting newer
-work. **Import applied** means canonical data was committed; the existing
-publication pipeline subsequently coalesces and publishes the affected scope.
-
-Every data page provides **Add one** and **Import many**. Both create the same
-one- or many-record `ImportBatch`; neither form writes a canonical record
-directly. Hydrants accept a manual record or UTF-8 CSV and GeoJSON
-Point data in EPSG:4326 (`longitude`, then `latitude`). GeoJSON is preferred
-for exchange. Merge leaves absent hydrants unchanged. Deactivation requires an explicit
-`status=INACTIVE` for the stable department-scoped External ID; no administrator
-authoritative-snapshot import mode is offered.
-
-Personnel accepts a manual person or UTF-8 CSV batch. It is add/update
-only: absence never offboards a person or ends an assignment. A new manual or
-batch person requires an explicit active home station. The optional
-`incident_commander_email` CSV column can add or update valid contact data.
-Omitting the column or leaving it blank preserves existing addresses.
-If a Station identifier
-also matches a retired Station, correct the source and create a new preview.
-Imports cannot reactivate a retired Station or update its historical identity.
-
-Fire Plans and KLGV support either one PDF plus its metadata form or one ZIP
-with a manifest and the declared PDFs. A Fire Plan ZIP uses
-`fire-plans-manifest-v1.csv`; a KLGV ZIP uses `manifest.csv`. A Fire Plan uses a nonblank
-`external_identifier` as its logical identity, or its exact address when no
-External ID is available; a filename identifies a ZIP member only. Every PDF follows
-quarantine, validation, and the sanitizer before it can become canonical. A
-blank optional metadata field never erases curated metadata; coordinate
-differences are shown in preview. KLGV is optional and remains disabled for
-tablet distribution until its department feature is enabled. Download the
-versioned plain-text templates from each import page; no spreadsheet or
-proprietary GIS format is supported.
-
-The upload page links directly to the exact UTF-8 schemas: `hydrants-v1.geojson`
-(preferred) and `hydrants-v1.csv`; `personnel-v1.csv` and
-`fire-plans-manifest-v1.csv`; and
-`klgv-plans-manifest-v1.csv`. PDF batch ZIPs are manifest + PDF files:
-place the Fire Plan manifest (`fire-plans-manifest-v1.csv`) or KLGV manifest
-(`manifest.csv`) and every declared PDF at the root of one ZIP. Fire Plan
-columns are `external_identifier`, `filename`, `object_name`, `address`,
-`postal_code`, `city`, `longitude`, `latitude`, `fsd_location`, `bmz_location`,
-`rwa_info`, and `action`; KLGV uses
-`external_identifier`, `filename`, `object_name`, `address`, `postal_code`,
-`city`, `longitude`, `latitude`, and `action`. `action` is
-`upsert` or explicit `deactivate`; absence from a ZIP never deactivates a
-document.
-
-Raw uploads are private, bounded, and retained only for the configured staging
-period; their contents are never copied into audit events.
+Use **Add one** or **Import many**, download the template from the import
+page, review the preview and explicitly confirm. If staging is missing,
+mismatched or stale, create a new preview. The [ingestion guide](dataset-ingest.md)
+owns input formats, identity rules and staging behavior.
 
 ## Administrator accounts
 
@@ -533,25 +483,8 @@ Locale affects date formatting. Stored UTC timestamps, API and canonical
 representations, legal evidence, signatures, and security calculations keep
 their existing semantics.
 
-## Tablet storage telemetry disabled
+## Tablet storage
 
-Tablet storage telemetry is currently disabled. The iPad app manages device
-storage locally, checks available space before downloading and activating updates,
-and preserves previously verified data when an update cannot fit. Offline lease
-and authorization requirements still apply. The server receives no automatic
-device-capacity measurements or derived insufficient-storage reports. No diagnostic
-report API is provided by this change. Future MDM-based inventory or capacity
-monitoring is a separate project.
-
-Source-library quotas, department/station quota policies, PDF size restrictions,
-source usage accounting, and server filesystem safeguards still apply.
-
-Capacity review pages and approval controls have been removed. Historical database
-fields/tables and audit records are retained without active reads or writes; no
-cleanup migration or live data edit is required. Deploy the application and restart
-all publication workers together to avoid old workers continuing capacity checks.
-Previously capacity-blocked PENDING jobs proceed on their existing schedule using
-current source snapshots at claim time. Clean source is reconciled without forcing
-rebuilds; explicit rebuild requests and scope authorization remain enforced. Normal
-source-library quotas remain configurable in System Settings. See
-[file-libraries.md](file-libraries.md#device-storage-is-managed-locally).
+Tablets manage device storage locally. Source-library quotas are
+administered separately in System Settings. See
+[File libraries](file-libraries.md#device-storage-is-managed-locally).

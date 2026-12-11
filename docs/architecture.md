@@ -202,42 +202,30 @@ The normal build/delivery lanes remain responsible for those steps.
 
 ## Tablet cryptography
 
-Each publication has one encrypted artifact. A random AES-256-GCM content
-encryption key (CEK) encrypts it; the CEK is protected by the publication KEK.
-Each authorised installation receives an HPKE-wrapped CEK grant. Ed25519
-signatures authenticate artifacts and manifests.
+Conventional datasets deliver a single artifact per publication attempt,
+encrypted with a random AES-256-GCM content encryption key protected by the
+publication KEK. Authorised installations receive HPKE-wrapped key grants.
+Document Generation v2 delivers a signed generation manifest and individually
+encrypted document artifacts. An installation-bound HPKE grant delivers the
+generation key, which wraps the document keys with AES-KW. Ed25519 authenticates
+the signed delivery metadata for both paths.
 
 Gunicorn authorises tablet requests but does not receive the publication KEK
 or Ed25519 private signing key. Those credentials are supplied only to the
 `fire_publication` worker boundary. The web service has the signing public
 key needed to publish verification information. The detailed tablet contract
-is in [tablet-api.md](tablet-api.md); security rationale is in
-[security.md](security.md).
+is in [tablet-api.md](tablet-api.md); service boundaries are in
+[Security](security.md) and design policy is in the
+[cryptographic architecture](FireDash_Cryptographic_Architecture.md).
 
 ## Encrypted Report Transfer
 
 See the authoritative [Report Transfer guide](report-transfer.md) and
 [tablet wire contract](tablet-api.md#encrypted-report-transfer).
 
-Tablets upload a bounded flattened JWE package containing ReportDocument JSON
-and JPEG attachments. The server validates scope, document structure and content
-and stores the encrypted submission separately from publications. Transfer
-requests snapshot available reports and email a one-use, 60-minute Magic Link;
-PDFs are generated on the server for portal downloads.
-
-`apps/outbound_mail/recipients.py` resolves recipients afresh from the authenticated
-installation's department and persisted personnel state. Recipients must be
-active and commander-eligible, have a valid personnel email address, and satisfy
-the department's exact recipient-domain policy. Foreign and ineligible IDs have
-the same sanitized rejection. Address construction lives in `addresses.py`;
-provider configuration, transport, throttling and audit infrastructure remain shared.
-Authorization is rechecked before sending and on portal access, including mailbox
-identity and revocation. Overview/detail rendering, generated PDF and JPEG downloads
-remain part of the report portal. Retention is at most seven days and shortens
-to 48 hours after a completed explicit download.
-
-The pre-beta direct PDF-mail endpoint and its admission/idempotency services
-have been removed. `TabletReportDeliveryRequest` remains only as historical
-storage to preserve its existing table, records and migration compatibility.
-No active service reads or writes it. Removing that model/table is technical
-debt requiring separate owner authorization; this retirement creates no migration.
+Report Transfer is a separate application and storage boundary. Tablets submit
+encrypted reports and attachments. A transfer snapshots eligible reports for a
+recipient authorized from persisted same-department personnel state. The web
+process validates and renders content and mediates access through the report
+portal. Outbound mail delivers the one-use access link through the shared mail
+infrastructure. See the [security boundary](security.md#report-transfer-trust-boundary).

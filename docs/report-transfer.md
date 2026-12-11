@@ -13,7 +13,7 @@ PDF downloads. Direct tablet PDF-mail is retired and unsupported.
 
 [Tablet API](tablet-api.md#encrypted-report-transfer) is authoritative for tablet
 request/response contracts. [Configuration](configuration.md#report-transfer),
-[deployment](deployment.md#automatic-report-transfer-infrastructure-phase-36),
+[deployment](deployment.md#report-transfer-provisioning),
 [operations](operations.md#report-transfer-expiry-and-recovery) and
 [acceptance](acceptance.md#report-transfer-beta-acceptance) own their respective
 operator procedures. Report Transfer has no publication/generation relationship
@@ -381,4 +381,4 @@ preview distinctions, interrupted streams, receipt recovery and cleanup retries.
 These automated scenarios do not establish real Swift/JWE compatibility, browser
 saving, mailbox delivery or native systemd isolation. Follow the concise
 [beta acceptance checklist](acceptance.md#report-transfer-beta-acceptance) and
-[development testing safety rules](development.md#windows-pytest-scratch-space).
+[development testing safety rules](development.md#test-database-and-scratch-isolation).

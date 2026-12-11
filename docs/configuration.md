@@ -28,15 +28,17 @@ Production uses this fixed location. See [monitoring operations](operations.md#a
 
 | Approved override | Default | Accepted range |
 | --- | --- | --- |
-| `MAX_INGEST_UPLOAD_BYTES` | 268435456 | Integer 1 to 536870912 (archive expansion ceiling) |
+| `MAX_INGEST_UPLOAD_BYTES` | 268435456 | Integer 1 to 536870912 (aggregate upload ceiling) |
 | `MAX_PDF_PACKAGE_DOCUMENTS` | 250 | Integer 1 to 1000 |
 | `FILE_LIBRARY_MAX_FILE_BYTES` | 26214400 | Integer 1 to 104857600 (PDF input ceiling); at most upload ceiling |
-| `REPORT_TRANSFER_MAX_REPORTS` | 20 | Integer 1 to 100; existing hard maximum retained |
+| `REPORT_TRANSFER_MAX_REPORTS` | 20 | Integer 1 to 100 |
+| `REPORT_TRANSFER_SPOOL_MAX_BYTES` | 5368709120 (5 GiB) | Integer 1 to 1125899906842624 |
+| `REPORT_TRANSFER_MIN_FREE_BYTES` | 2147483648 (2 GiB) | Integer 0 to 1125899906842624. Zero disables the reserve check |
 | `OUTBOUND_MAIL_HTTP_CONNECT_TIMEOUT_SECONDS` | 5 | Decimal 0.1 to 120; at most read timeout |
 | `OUTBOUND_MAIL_HTTP_READ_TIMEOUT_SECONDS` | 15 | Decimal 0.1 to 300 |
 | `OUTBOUND_MAIL_SMTP_TIMEOUT_SECONDS` | 15 | Decimal 0.1 to 300 |
 
-Credentials, key selectors/paths, public origin and trust, TLS, storage, publication
+Credentials, key selectors/paths, public origin and trust, TLS, other storage and publication
 ceilings, encryption, retention and deletion policy are excluded. In particular,
 `PUBLICATION_RETENTION_RESTORE_AWARE_ENABLED=True` still requires the separately
 approved read-only audit, backup review and activation safeguards documented in
@@ -57,8 +59,6 @@ unclassified settings or altered fixed values stop deployment for review.
 No values are printed. An unchanged verified schema-1 server receives empty
 overrides. A protected `install.conf.pending` journal permits recovery across
 interrupted atomic runtime/install-file promotion; rerun the installer to converge.
-Historical quota migration scaffolding and the `HydrantImportPreview` model/table
-remain until migration consolidation; no migration history is rewritten here.
 
 ## Django and web
 
@@ -116,7 +116,14 @@ only by the application identity; it contains no publication credentials.
 | `IMPORT_PREVIEW_RETENTION_DAYS` | `7` |
 | `IMPORT_APPLIED_SOURCE_RETENTION_DAYS` | `30` |
 
-The broker socket is a local service boundary, not a public API.
+The broker socket is private to the application path.
+
+Nginx limits ordinary form bodies to 3 MiB and the Tablet API to 64 KiB,
+with a 96 MiB exception for report submission. The single-plan PDF routes
+allow 101 MiB for a 100 MiB PDF plus framing. Bulk and library upload routes
+allow 300 MiB by default and scale for a larger configured ingestion ceiling,
+up to 600 MiB. Application limits apply independently. Nginx buffers large
+requests, so size temporary storage and worker capacity for concurrent uploads.
 
 ## Publications
 
@@ -338,7 +345,7 @@ version and every existing valid key; it does not persist each size/rate/retenti
 default as a separate installer choice. Those values come from application
 defaults unless explicitly configured. Standard convergence rejects custom spool
 paths and direct credential path overrides until reconciled. See
-[deployment](deployment.md#automatic-report-transfer-infrastructure-phase-36).
+[deployment](deployment.md#report-transfer-provisioning).
 
 The durable root-owned `0600` credential is
 `/etc/fire-backend/credentials/report-transfer-keyring.json`, delivered to web as
@@ -365,11 +372,11 @@ behavior, not additional `REPORT_TRANSFER_*` environment settings. Request
 limits still require upstream timeout/concurrency and spool-capacity planning.
 
 
-## Installer B TLS settings
+## TLS settings
 
 These literal root-only `install.conf` settings are installer configuration,
 never application overrides or runtime credentials. Missing mode on an established
-installation means `manual`. See [TLS workflows](installer-b-tls.md) for commands,
+installation means `manual`. See [TLS workflows](tls-management.md) for commands,
 CGNAT adoption, prerequisites and recovery.
 
 | Setting | Meaning / default |
@@ -386,14 +393,14 @@ CGNAT adoption, prerequisites and recovery.
 
 CLI names are `--tls-mode`, `--tls-cert`, `--tls-key`, `--acme-email`,
 `--acme-agree-tos`, `--tls-warning-days`, `--tls-certbot`, `--tls-lineage`,
-`--tls-adopt-dns01`, and `--dns-netcup-credentials`. Existing manual-to-DNS
+`--tls-adopt-dns01`, and `--tls-dns-credentials` (legacy alias `--dns-netcup-credentials`). Existing manual-to-DNS
 adoption requires the explicit CLI adoption flag and passes full lineage checks;
 other mode changes stop for review. Neither DNS API values nor private key bytes
 belong in these files, command arguments, environment dumps or application settings.
 
-## Installer B.1 DNS adapter configuration
+### DNS adapter settings
 
-TLS mode names are unchanged. Root-only install.conf now also supports
+The root-only `install.conf` also supports
 `FIREDASH_TLS_DNS_BACKEND` (`certbot-multi` for new issuance, `certbot-existing`
 for explicit adoption), `FIREDASH_TLS_DNS_PROVIDER` (reviewed dns-multi provider),
 `FIREDASH_TLS_DNS_AUTHENTICATOR` (exact saved plugin for adoption),
@@ -405,10 +412,9 @@ CLI equivalents are `--tls-dns-backend`, `--tls-dns-provider`,
 `--tls-dns-authenticator`, `--tls-dns-plugin-approved`,
 `--tls-dns-propagation-seconds`, `--tls-dns-credentials`.
 
-Existing Installer B missing backend keys keep their Netcup renewal binding;
-missing pre-B certificate mode remains manual. Existing backend/authenticator
+Existing managed DNS configurations without backend keys retain their Netcup renewal binding. Existing backend/authenticator
 changes are refused for separate transition review. See the [three workflows,
-versioned dependency process and credential rules](installer-b-tls.md).
+versioned dependency process and credential rules](tls-management.md).
 
 TLS backups are a separate opt-in using root-only `tls-backup.conf`; no repository,
 repository password or backup provenance file is required for normal adoption or
@@ -416,4 +422,4 @@ managed issuance. The installer enables the TLS renewal timer for managed modes
 regardless of backup configuration. It attempts to enable the backup timer only
 when its configuration exists. Deployment backup checks warn rather than fail;
 standalone backup monitoring retains strict failure reporting. See
-[optional TLS backups and recovery](tls-recovery.md).
+[optional TLS backups and recovery](tls-management.md#backup-ownership-and-repository).

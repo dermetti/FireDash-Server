@@ -152,10 +152,9 @@ or rollback, even if the library row itself is not yet visible. It safely handle
 directories left by rolled-back library creation. Quarantine and sanitizer output
 remain governed by their existing cleanup lifecycle. Unknown layouts are ignored.
 
-Deploy the promotion lock and reconciliation code together; drain old upload
-workers before the first cleanup pass. Schedule the command with accepted-root
-write permissions, not by broadening the publication worker's read-only accepted
-storage access. Retained plaintext and encrypted artifacts remain outside the
+Use the [staging maintenance runbook](operations.md#canonical-import-staging)
+for execution and permissions. Drain any legacy upload workers without the
+promotion lock before the first cleanup pass. Retained plaintext and encrypted artifacts remain outside the
 current-source quota, so physical disk capacity still needs ordinary monitoring.
 
 ## Device storage is managed locally
@@ -164,9 +163,7 @@ Tablet storage telemetry is currently disabled. The iPad app manages device
 storage locally, checks available space before downloading and activating updates,
 and preserves previously verified data when an update cannot fit. Offline lease
 and authorization requirements still apply. The server receives no automatic
-device-capacity measurements or derived insufficient-storage reports. No diagnostic
-report API is provided by this change. Future MDM-based inventory or capacity
-monitoring is a separate project.
+device-capacity measurements or derived insufficient-storage reports.
 
 Source-library quotas, department/station quota policies, PDF size restrictions,
 source usage accounting, and server filesystem safeguards still apply.
@@ -183,105 +180,17 @@ scope/library locks. Frozen snapshots, source revisions and fingerprints, logica
 clean-source reconciliation, explicit rebuild intent, job coalescing, encryption,
 signatures, key grants, retention and artifact-reference protection remain in force.
 
-Historical `AppInstallation` storage fields, `StorageImpact` rows and `CapacityReview`
-rows remain in the database, with their constraints and audit history. Active
-services neither write nor consult them. No schema/data cleanup migration is needed.
-The telemetry freshness setting and review routes/UI have been removed.
+Historical storage fields, `StorageImpact` and `CapacityReview` records are
+retained for compatibility and audit history. Pending jobs previously blocked
+for capacity follow the normal schedule. Claiming freezes current source under
+the existing locks. Clean-source reconciliation preserves explicit rebuild
+intent.
 
-Previously capacity-blocked PENDING jobs remain in the existing queue and become
-claimable when their normal `not_before` schedule is due. Restart the publication
-workers with the new code. Claiming reads current source under the source/scope
-locks and freezes that source into the existing staged attempt. A source already
-matching the active generation is reconciled without an unnecessary build; explicit
-rebuild intent is retained. No deployment migration automatically queues unrelated
-or unauthorized datasets. Normal retry/recovery and failure handling still apply.
-
-## Deployment validation
-
-Rolling back the Stage 4 quota constraint migration requires first resolving
-any libraries whose current usage exceeds their quota.
-
-Windows tests stub native MIME identification and the Linux sanitizer broker;
-they exercise real pikepdf inspection and the real PostgreSQL/crypto lifecycle.
-Before deployment, run a real Linux upload-to-publication check with libmagic,
-the isolated broker, configured UID/GID boundaries and accepted-storage modes:
-
-1. Upload a benign PDF through each role's library endpoint and verify sanitized
-   bytes are readable by the publication worker but never publicly served.
-2. Verify non-PDF, malformed, encrypted/password-protected and sanitizer-failure
-   inputs fail without canonical entries, quota usage or publication mutations.
-3. Publish through the worker, obtain a grant through an authorized test installation,
-   and verify signed metadata, ciphertext hash and decrypted sanitized PDF hash.
-4. Replace/delete source content, exercise retained-history cleanup, and run
-   reconciliation with a deliberate aged orphan and an in-progress upload.
-5. Check in with `{}` and no body; verify lease renewal, STALE recovery and
-   unchanged app-version compatibility handling. Verify authorized department and
-   station publications proceed without device measurements, and that source quota
-   limits still reject storage-increasing writes when over quota.
-
-No iPad browser is implemented. The tablet client must
-support these required types before activating a complete manifest containing
-them, and render the department library with ` (global)` appended for display.
-The suffix is never stored in the configurable name or signed source metadata.
-
-### Exact Linux deployment verification (outstanding on Windows)
-
-No real Linux/systemd/libmagic validation was performed on the Windows development
-host. The PostgreSQL/cryptography tests run real database and encryption paths,
-but stub native MIME and broker behavior. Run on the deployed Linux release:
-
-```bash
-sudo /srv/firedash/current/deploy/verify-deployment.sh
-sudo systemd-run --unit=fire-library-sanitizer-smoke --wait --pipe --collect \
-  --property=User=fire_backend --property=Group=fire_backend \
-  --property=WorkingDirectory=/srv/firedash/current \
-  --property=EnvironmentFile=/etc/fire-backend/fire-backend.env \
-  --setenv=DJANGO_SETTINGS_MODULE=config.settings.production \
-  /srv/firedash/current/venv/bin/python manage.py verify_library_pdf_sanitizer
-```
-
-The smoke command uses real native MIME/strict PDF inspection and the real isolated
-broker for a benign PDF, rejects non-PDF/malformed/password-protected cases, and
-cleans temporary files. It creates no library/document/publication records. A
-missing broker, native dependency, or sandbox fails the command. Also complete the
-four upload-to-publication checks above using authorized deployment test accounts;
-the smoke command alone does not verify HTTP authorization, Nginx serving modes,
-or publication-worker accepted-root access. Confirm deterministic sanitized hashes
-across repeated sanitization of the same PDF; publication approval never requires
-a second upload.
-
-Reconciliation is appended to the existing daily
-`fire-import-staging-maintenance.service` as `fire_backend`, the accepted-root
-owner, with a seven-day grace period. The publication role keeps read-only source
-access. Install the updated unit and verify the schedule explicitly:
-
-```bash
-sudo systemctl daemon-reload
-sudo systemd-analyze verify /etc/systemd/system/fire-import-staging-maintenance.service /etc/systemd/system/fire-import-staging-maintenance.timer
-sudo systemctl enable --now fire-import-staging-maintenance.timer
-sudo systemctl start fire-import-staging-maintenance.service
-sudo systemctl list-timers fire-import-staging-maintenance.timer --all
-sudo journalctl -u fire-import-staging-maintenance.service -n 50 --no-pager
-```
-
-The unit's accepted-root write path is `/var/lib/fire-backend/fire-plans`; adjust
-that narrow `ReadWritePaths` if deployment overrides `REFERENCE_DATA_ACCEPTED_ROOT`.
-Do not grant the publication worker source write access. Inspect a dry run before
-the first cleanup and drain pre-promotion-lock upload workers, as documented above.
-Timer installation, execution, real in-progress-upload exclusion and sandbox/MIME
-checks remain deployment prerequisites until verified on that host.
-
-### Final server-to-iPad handoff inventory
-
-The iPad client must cover storage-free check-ins and current
-installation identity; explicit department/station scopes and both required schema-2
-file datasets; configured root names and the display-only department ` (global)`
-suffix; complete/generation Ed25519 verification, exact HPKE info, AES-KW and GCM;
-individual ciphertext caching, hashes and immutable document identities; folder
-integrity, authoritative empty generations and atomic complete-manifest activation;
-lease/offline monotonic time, stale recovery, revocation/replacement/reassignment
-and purge; and local capacity/staging failures without receipts or false delivery
-claims. Device capacity never grants tablet privileges.
+The tablet renders the configured department root name with the display-only
+suffix ` (global)`. The suffix is excluded from stored names and signed source
+metadata. See [Tablet API](tablet-api.md) for client compatibility and
+[Acceptance](acceptance.md#document-generation-v2-acceptance) for host and
+tablet evidence.
 
 ## Department quota policies
 
@@ -302,33 +211,8 @@ copies the current shared policies to legacy library columns; it cannot restore
 the discarded per-station differences. Retain a database backup before migration
 if restoration of the original individual limits is required.
 
-Migration 0008 removes the legacy per-library quota column. Apply it with old
-application processes quiesced; old code must not run against the new schema.
-Returning to code that expects that column requires reversing 0008 first, in
-addition to the normal deployment rollback prerequisites. This package does not
-perform that migration or any release switch outside the local test database.
-
-## Decimal default transition (migration 0009)
-
-Migration 0008 is unchanged. Migration 0009 establishes separate callable
-field defaults and evaluates each existing policy field independently. Only a
-1,073,741,824-byte field with no explicit quota-change evidence is converted.
-Recorded append-only audit installation must predate the initial file-library
-migration, and migration 0008 must be recorded. Missing or inconsistent history,
-unknown/unscoped quota audit records, explicit changes (including changing back
-to 1 GiB), or custom default configuration preserve the affected values. Legacy
-per-library audit targets protect the corresponding department or shared station
-policy, including station limits reconciled by 0008. A malformed event scoped to
-a department protects both fields; an unscoped event protects all policies.
-
-This inference relies on the supported audited configuration paths. Direct SQL
-writes are not identifiable from the available provenance. The migration locks
-existing policy rows before reading audit evidence, so in-flight supported quota
-changes commit before they are evaluated. It prints
-updated and preserved counts for each field, never changes source usage/revisions,
-publication jobs or audit rows, and does not backfill customized values. Its data
-conversion is not reversed automatically: doing so could undo later administrator
-intent. Schema rollback restores the old callable defaults only.
+See [Deployment](deployment.md#legacy-file-library-quotas) for established
+database upgrade and rollback constraints.
 
 `publications-department-files-publish` remains a POST-only Department-admin
 compatibility endpoint using `publish_now`, recent reauthentication and CSRF.

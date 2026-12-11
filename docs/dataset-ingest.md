@@ -16,23 +16,21 @@ Each preview is bound to the exact staged upload SHA-256 and the canonical state
 
 Department Administrators can work only in their department; they may import personnel for any active station in that department.  Audit records retain safe batch metadata and counts, not raw personnel/PDF content.  Staged uploads are private and removed by maintenance after the configured preview/applied retention periods.
 
-For Fire Plans, upload either one PDF with its metadata or one ZIP containing
-`fire-plans-manifest-v1.csv` and the declared PDFs. Its exact header is
-`external_identifier,filename,object_name,address,postal_code,city,longitude,latitude,fsd_location,bmz_location,rwa_info,action`.
-A nonblank External ID is the preferred
-identity. If no External ID exists, the exact trimmed address is the fallback
-identity; it is not fuzzy-matched. Filename is ZIP transport metadata only.
-An omitted ZIP row never deactivates a Fire Plan.
+Fire Plans and KLGV support a single PDF with form metadata or a ZIP with
+its required manifest and declared PDFs at the root. A Fire Plan uses its
+nonblank External ID or, when absent, its exact trimmed address. Filenames
+identify transport members. A blank optional metadata field preserves curated
+metadata. Review coordinate differences in preview. Deactivation requires an
+explicit action. KLGV tablet distribution requires the department feature to be
+enabled.
 
-KLGV Plans use one ZIP containing `manifest.csv` plus the declared PDFs. Their
-current metadata contract is `external_identifier,filename,object_name,address,postal_code,city,longitude,latitude,action`.
-Object name, address, postal code, and city are required; coordinates are optional.
-PDF hash, page count, canonical UUID, and `plans/{uuid}.pdf` storage path are
-derived only after FireDash validates the accepted PDF. Personnel imports use
-the five required CSV columns documented below and accept the optional
-`incident_commander_email` column. Older four-column input is rejected.
+Personnel add/update never offboards someone or ends an assignment due to
+absence. New people require an explicit active home station. An omitted or
+blank optional `incident_commander_email` preserves an existing address.
+Correct any Station identifier that also matches a retired Station and create
+a new preview. Imports cannot reactivate it or alter its historical identity.
 
-Format references:
+Versioned input formats
 
 - [Hydrants v1](formats/hydrants-v1.md)
 - [Personnel v1](formats/personnel-v1.md)
@@ -54,7 +52,7 @@ publication format. Fire Plans also accept one PDF with form metadata; all PDFs
 still pass the isolated sanitizer. Use exact column sets from the linked versioned
 specifications/templates and review errors before applying.
 
-Dangerous Goods is implemented: System administrators upload one curated UTF-8
+System administrators upload one curated UTF-8
 `dangerous_goods_v1.json`, preview validation, then explicitly apply. The validator
 requires `dataset_type:dangerous_goods`, schema 1, compact publication profile,
 consistent counts, unique goods IDs, four-digit UN strings, valid ADR/ERI references and

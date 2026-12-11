@@ -4,145 +4,162 @@ Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 -->
 
-# Production-like acceptance checklist
+# Release acceptance
 
-This checklist records evidence still required before an environment is called
-production-ready. A source implementation is not itself acceptance evidence.
+Record the exact reviewed candidate SHA, environment, verification stage,
+operator, date, and outcome in release evidence. Reuse this checklist for each
+candidate. Deferred items stay open. Perform state-changing exercises only
+with authorization and disposable fixtures unless a check explicitly requires
+separately approved operator validation.
 
-| Area | Required evidence |
+| Stage | Evidence |
 | --- | --- |
-| Installer convergence | Run the installer twice; confirm units, files, and symlinks converge. |
-| HTTPS and health | `nginx -t`, reload through the approved process, and HTTPS `/health/` check. |
-| Application Health API | Use the [monitoring acceptance checks](#application-health-monitoring) with synthetic credentials. |
-| PostgreSQL | Deployment verifier confirms PostGIS, separated roles, constraints, and audit immutability. |
-| Credentials | Verifier proves web cannot read KEK/private signing key; delivery/build can, maintenance cannot. |
-| PDF boundary | Upload/sanitise an allowed fixture and confirm broker/sandbox limits and private paths. |
-| Publication pipeline | Source edits coalesce; nightly 00:05 build auto-publishes a current result; failure preserves known-good data. |
-| Manual publication | Build & publish now and bulk expedite wake the socket after commit without web systemd privilege. |
-| Delivery latency | Request a changed manifest and confirm delivery service handles `202`/ready transition inside client retry expectations. |
-| Maintenance | Verify manifest retention and stale artifact cleanup without private publication credentials. |
-| Tablet lifecycle | Exercise adoption, ordinary lease threshold behavior, inactive empty-manifest sync, stale auto-recovery, revoke/lost/retire. |
-| Manifest/download | Verify ETag/304, protected range transfer, cryptographic ETag preservation, signature, HPKE unwrap, and AES-GCM verification. |
-| Authorisation isolation | Confirm cross-department/station access is denied for portal and tablet paths. |
-| Role-based administration | As Department, Station, and System Administrator, verify only valid navigation/destinations are available; confirm Overview is attention-first, the top-bar count matches distinct actionable problems, and an empty attention state is quiet and positive. |
-| Administrator lifecycle | Suspend, reinstate, and revoke both administrator scopes; prove suspended/revoked accounts lose access and the last effective Department Administrator cannot be removed. |
-| Imports and canonical publication state | Exercise Station/Vehicle and Personnel import review, ambiguous/missing station rejection, atomic failure, and one dirty/publication scope per affected canonical scope. |
-| Vehicle retirement recovery | Retire a Vehicle with an assigned Tablet; confirm explicit unassigned attention, preserved Tablet/install history, revoked former distribution, and supported reassignment to an active same-department Vehicle. |
-| Publication recovery | Verify rollback, active deletion with a safe predecessor, rejection without one or during conflicting live work, retention protection under the configured READY-rank or strict policy, terminal snapshot purge, and post-commit artifact cleanup. |
-| Backup/restore | Verify a backup and complete an isolated restore drill. |
-| Swift interoperability | Perform the required iOS/Swift HPKE, signature, manifest, and artifact interoperability test. |
+| Implementation | Source, current contracts and reviewed migrations identify the implemented capability. |
+| Local verification | Report checks run, results and any environment skips or limits. |
+| Hosted CI | All mandatory jobs must pass for the exact committed candidate. Review advisory results separately. |
+| Native environment verification | Exercise installed Linux components, permissions, service identities, actual timers and provider integration. |
+| Operator acceptance | Record approved human workflows, restore drills and real client or provider outcomes. |
+| Deferred acceptance | Record the open requirement, missing evidence and dependency for completion. |
 
-Automated tests and the deployment verifier support these checks; they do not
-replace environment-specific operator evidence. Record results in the release
-process rather than retroactively marking this checklist complete.
+## Candidate release and database
+
+- [ ] Independent review of the exact committed candidate and green
+  [hosted CI](development.md#ci-release-gates-and-isolation), including slow
+  workloads, native upstream GET/POST routing, ingress admission/rate tests,
+  PDF package compatibility and kernel descriptor tests, ownership/symlink
+  checks, and root-capable signing-key tests where required.
+- [ ] Run the disposable [PostgreSQL role regression](../deploy/tests/test_database_privileges.sh),
+  full extraction and listing checks, and runtime migrate check. Validate the
+  accepted migration graph, approved forward extensions, and fresh vs.
+  accepted-upgrade catalog/dump equivalence on PostgreSQL 17/PostGIS. Keep
+  production-schema and runtime permissions intact.
+- [ ] Publish completed CI advisory evidence and review native Debian 13 amd64
+  hash install, imports and `pip check`, actual installed dependency inventory,
+  ACME environment and bundled JavaScript. Apply the
+  [dependency review policy](production-dependencies.md#release-advisory-review).
+- [ ] Complete independent security assessment, intake of remaining installer
+  issues, and EULA/privacy/legal review before beta approval. Resolve an
+  owner-approved report metadata, audit and personnel retention policy.
+
+## Native deployment security
+
+- [ ] Fresh Debian 13 amd64 install and repeat convergence at the reviewed SHA.
+  Verify packaged default-site reconciliation, FireDash as the sole
+  default on intended IPv4/IPv6 listeners, intended firewall and SSH exposure,
+  `nginx -t`, HTTPS `/health/`, real timer execution, and the final verifier.
+- [ ] Exercise interrupted build, pre-switch migration/deployment failures and
+  post-switch health failure. Check the previous link and successful SHA
+  tracking, stopped writers during maintenance, and retry convergence. Verify
+  timers and sockets, including the build wake and PDF broker sockets, actual
+  maintenance failure reporting, disabled legacy workers and the owner-role
+  tablet credential index migration.
+- [ ] Inspect active service fragments and effective properties, including
+  rejected unsafe drop-ins and the optional absent legacy PDF path. Confirm
+  service credential separation, supported namespace inspection, protected
+  release ownership, and negative access for web, publication and maintenance
+  identities. Check `/var/lib/fire-backend` remains root-owned mode 0711 after
+  activation and reboot/tmpfiles. In disposable fixtures prove service users
+  cannot rename sibling directories while permitted child paths remain writable.
+- [ ] Verify ordinary and systemd-activated Gunicorn use only the protected
+  `fire_backend:www-data 0660` Unix socket. Confirm unrelated users cannot
+  connect. Exercise both IP families with spoofed and absent forwarded headers,
+  malformed or missing Unix provenance and both account/IP lockouts. Confirm
+  Nginx admission, 413/429 and ordinary unthrottled tablet sync behavior.
+- [ ] With disposable setup and report credentials, verify valid setup, MFA,
+  Origin/Referer CSRF paths, expiry/reuse rejection, HTTP redirects, unknown
+  Host/SNI, early malformed requests, oversized inputs and upstream failures.
+  Inspect effective Nginx configuration and all default/global/site,
+  Gunicorn, app, diagnostic-mail and external observability paths for bearer
+  leakage. Preserve sanitized error and request-ID visibility. Review swap and
+  core-dump exposure and the [historical role conflicts](security.md#trust-boundaries).
+- [ ] Complete a protected application/database backup and isolated restore
+  drill with matching credentials and files. Review external report spool
+  exclusions and replacement-host monitoring-token provisioning.
+
+## PDF processing and workload capacity
+
+- [ ] Rehearse the controlled legacy-to-unified PDF upgrade during maintenance
+  without administrative uploads (FD-SEC-026). Verify the intended filesystem
+  layout and installed PDF packages on the actual Debian/systemd/LXC host.
+- [ ] Run the deployment verifier's `verify_library_pdf_sanitizer` operation
+  as `fire_backend` with the real broker and isolated worker. Confirm benign,
+  non-PDF, malformed, encrypted, prohibited name-only actions and repairable
+  cross-references in strict/recovery modes. Check policy readability, root-owned
+  helpers, distro package imports, deterministic sanitized output and cleanup.
+- [ ] Test live service identity, real kernel descriptor protections, time and
+  cgroup limits, private network, read-only quarantined input and writable job
+  output. Confirm the worker cannot reach application credentials,
+  configuration, release, accepted sources, publications or report spool.
+  Exercise Fire Plans, KLGV and File Library upload/publication. Confirm that
+  positive member rejection can produce partial acceptance and that timeout or
+  ambiguous worker/output failure aborts preview with no canonical promotion.
+  Verify private accepted storage, publication-worker read-only access and
+  reconciliation of aged orphans while an upload is in progress.
+- [ ] Use representative large synthetic imports and report exports to measure
+  concurrent Nginx buffering/temp-space use, worker memory and host capacity.
+  Check spool budget/free-space monitoring and real expiry timer behavior.
 
 ## Application Health monitoring
 
-- On a fresh host verify API 404, the protected directory mode, and unchanged
+- [ ] On a fresh host verify API 404, the protected directory mode, and unchanged
   liveness and readiness. Verify an existing token survives a repeated update.
-- In System Settings exercise MFA reauthentication, generation, copy and Done,
+- [ ] In System Settings exercise MFA reauthentication, generation, copy and Done,
   renewal, stale confirmation and revocation as system administrator. Check
   keyboard focus, feedback and narrow-screen layout down to about 375 px.
-- With controlled downtime in an isolated environment, verify a valid token
+- [ ] With controlled downtime in an isolated environment, verify a valid token
   returns structured critical JSON during a PostgreSQL outage. Verify invalid
   and revoked tokens, and browser cookies without a token, are rejected.
-- Validate the per-peer and global rate limits from multiple controlled client
+- [ ] Validate the per-peer and global rate limits from multiple controlled client
   addresses, normalized route variants, HTTPS-only access and JSON 429 responses.
   Verify a second monitoring request is refused while the first evaluates, and
   that ordinary traffic remains serviceable. Exercise disconnect or timeout with
   an evaluation still running to confirm the upstream guard remains effective.
-- Verify canonical logs and audit events omit synthetic credential values.
+- [ ] Verify canonical logs and audit events omit synthetic credential values.
   Confirm an isolated replacement-host restore starts disabled and requires
   a newly provisioned monitoring token.
 
-## Beta exact-SHA gate
+## Tablet lifecycle and signed delivery
 
-Create and push the final candidate commit, deploy that exact SHA with the
-release entrypoint, and record the SHA alongside the verifier output. Do not
-perform beta acceptance from an uncommitted tree. Complete the role-based
-administration checks above for a Department Administrator, Station
-Administrator, and System Administrator, then complete the Tablet lifecycle
-exercise (including stale recovery and terminal-state denial) with a real or
-fake-iPad client as appropriate.
+- [ ] Exercise normal adoption, lost completion recovery with a separate
+  human-created invitation, ordinary lease threshold and inactive empty sync,
+  STALE recovery, loss, revocation and retirement. After replacement or
+  revocation, status remains callable and protected terminal probes are denied.
+- [ ] With an adopted Fake iPad, run `verify`, `check-in`, `refresh`, and
+  `status` against its private state root. Check `update-check --expect-unchanged
+  station_personnel` and `download`. Confirm ETag/304, protected range delivery,
+  cryptographic ETags, manifest readiness/retry latency and cross-tenant denial.
+- [ ] Temporarily set the minimum test app version to 1.2.0. Confirm version
+  1.0.0 gets 426 `client_update_required` without purging state. Confirm 1.2.0
+  with a current build is evaluated before restriction. Exercise empty/no-body,
+  version-only and no telemetry check-ins. Reset policy after the exercise.
+- [ ] Use the [signing-key rotation runbook](operations.md#publication-signing-key-rotation).
+  Verify both exact public-key versions while the old key is active, then check
+  old and new artifacts/complete manifests after activation. Keep the existing KEK.
+  Use the [complete manifest fixture](../apps/publications/tests/fixtures/complete_manifest_contract.json)
+  for deterministic interoperability regression.
+- [ ] Independently verify real Swift adoption, grants, signature, manifest and
+  artifact interoperability, including offline verification and recovery.
 
-## Fake-iPad beta exercises
+## Administration, publication and imports
 
-Run these only against the intended authorized beta/LXC environment. The fake client is
-an independent verifier: it never changes compatibility policy, tablet state,
-invitations, or signing keys. In Windows PowerShell, set the server and the
-human-created invitation token(s), then use a dedicated local state directory:
-
-```powershell
-$Server = "https://firedash.example.org"
-$AdoptionToken = "<human-created-adoption-token>"
-$State = ".firedash-fake-ipad-beta"
-python .\tools\fake_ipad.py adopt --server $Server --token $AdoptionToken --state-dir $State --app-version 1.0.0 --app-build 10
-python .\tools\fake_ipad.py verify --state-dir $State
-python .\tools\fake_ipad.py check-in --state-dir $State
-python .\tools\fake_ipad.py refresh --state-dir $State
-python .\tools\fake_ipad.py status --state-dir $State
-```
-
-For app-version policy, a system administrator first sets the `/api/v1`
-minimum to `1.2.0`. The first command must report 426 with
-`client_update_required`; it must not purge the local state. The next command
-reports the new version/build before the server evaluates the restriction:
-
-```powershell
-python .\tools\fake_ipad.py check-in --state-dir $State --app-version 1.0.0 --app-build 10
-python .\tools\fake_ipad.py check-in --state-dir $State --app-version 1.2.0 --app-build 25
-python .\tools\fake_ipad.py check-in --state-dir $State --telemetry version-only
-python .\tools\fake_ipad.py check-in --state-dir $State --telemetry none
-```
-
-The system administrator must reset the policy to unrestricted after this
-exercise. Completion-recovery and terminal-state exercises require separate
-human-created invitations/state changes; the client does not manufacture them:
-
-```powershell
-$RecoveryToken = "<human-created-adoption-token>"
-python .\tools\fake_ipad.py adopt --server $Server --token $RecoveryToken --state-dir ".firedash-fake-ipad-lost-adoption" --app-version 1.2.0 --app-build 25 --simulate-lost-completion-response
-
-# Human replaces or revokes this installation first; status must be allowed and all probes denied.
-python .\tools\fake_ipad.py terminal-matrix --state-dir $State
-```
-
-For ordinary unchanged state and a complete encrypted artifact path:
-
-```powershell
-python .\tools\fake_ipad.py update-check --state-dir $State --expect-unchanged station_personnel
-python .\tools\fake_ipad.py download --state-dir $State
-```
-
-The deployed public-key ring retains historical keys. During a human key
-rotation, use the root-only two-phase helper and the fake client verifies both
-exact versions without substituting the active key:
-
-```powershell
-python .\tools\fake_ipad.py signing-key 1 --state-dir $State
-python .\tools\fake_ipad.py verify --state-dir $State
-# On the LXC as root: prepare v2, verify both keys while v1 stays active,
-# then activate v2. Do not rotate the publication KEK.
-# sudo bash /srv/firedash/current/deploy/rotate-publication-signing-key prepare --version 2
-# sudo bash /srv/firedash/current/deploy/rotate-publication-signing-key activate --version 2
-python .\tools\fake_ipad.py signing-key 1 --state-dir $State
-python .\tools\fake_ipad.py signing-key 2 --state-dir $State
-python .\tools\fake_ipad.py verify --state-dir $State
-```
-
-The deterministic complete-manifest fixture is checked in at
-`apps/publications/tests/fixtures/complete_manifest_contract.json` and is
-verified by both the server fixture test and the fake-iPad client test using
-the live canonicalisation and Ed25519 verification paths.
+- [ ] Verify Department, Station and System Administrator navigation/scope,
+  Overview attention and count of distinct actionable items, and the quiet
+  empty state. Test suspend/reinstate/revoke for department and station roles,
+  unauthorized and cross-tenant access, and last-effective-admin protection.
+- [ ] Exercise Station/Vehicle and Personnel preview and confirmation, missing
+  and ambiguous station rejection, atomic failure, and one dirty/publication
+  scope per affected canonical scope.
+- [ ] Retire a vehicle with an assigned tablet. Confirm unassigned attention,
+  historical identity, revoked former distribution, and supported active
+  same-department reassignment.
+- [ ] Verify coalesced source edits, nightly 00:05 build and auto-publication,
+  known-good preservation on failure, and after-commit socket wake for manual
+  and bulk expedite without web systemd privilege.
+- [ ] Check publication recovery, credential-free maintenance, manifest retention
+  and stale artifact cleanup. Verify safe predecessor selection, conflicting
+  work refusal, terminal snapshot purge and post-commit artifact cleanup.
 
 ## Report Transfer beta acceptance
-
-This is required human/environment evidence, not a completed checklist. Existing
-functional tests cover the scenarios linked in the
-[feature guide](report-transfer.md#compatibility-and-focused-verification).
-Historical test results do not certify this candidate SHA. No tests or operational
-acceptance were executed during this documentation consolidation. Record the
-candidate SHA, environment, operator, time and outcome for each release check.
 
 - [ ] Real tablet/Swift: independently construct ReportDocument v1 and exact
   RSA-OAEP-256/A256GCM JSON/JPEG JWE; verify limits, scope, hashes, matching IDs,
@@ -177,33 +194,18 @@ candidate SHA, environment, operator, time and outcome for each release check.
 - [ ] Native Debian/LXC: isolated helper tests plus standard exact-SHA installer
   convergence/final verifier prove actual systemd credential mounts, namespace
   probe, private spool modes, denied worker/Nginx access, expiry unit schedule
-  and key preservation. Windows/Git Bash fixtures do not prove these boundaries.
+  and key preservation. Require actual service-identity and mount-namespace evidence.
   Verify protected credential backup restoration and external snapshot exclusions;
   provider mail delivery is a separate check, not part of deployment verification.
 
-Use an authorized disposable installation and test mailbox for Fake iPad:
-
-```powershell
-python -m tools.fake_ipad report-test storm --recipient-personnel-id <test-IC-UUID> --server https://test.example --state-dir C:\private\test-ipad --json
-python -m tools.fake_ipad report-test link --recipient-personnel-id <test-IC-UUID> --server https://test.example --state-dir C:\private\test-ipad --json
-```
-
-These are state-writing examples, and `link` can send real email; do not run
-against production. Use the existing adopted private state root. For lost-response
-recovery, `status`, exact `retry`, saved transfer request UUIDs and explicit
-`revoke`, see [Fake iPad usage](report-transfer.md#compatibility-and-focused-verification).
-Run cleanup acceptance only in the authorized isolated environment; no live
-cleanup is part of this documentation task.
+Use the [Fake iPad report commands](report-transfer.md#compatibility-and-focused-verification)
+with private adopted state and an authorized disposable mailbox.
 
 ## Document Generation v2 acceptance
 
-These checks require human-controlled deployment/live evidence for the exact
-candidate, not historical local test counts. Actual applied migration state is
-unknown from the repository. Review server/client release order and the
-[upgrade inventory and rollback precautions](deployment.md#publication-policy-and-document-schema-upgrades)
-before separately authorizing any upgrade or cleanup. Preserve the existing
-ACTIVE Fake iPad installation, P-256 key, credentials and verification history;
-do not adopt again, reset or delete its private state root for this exercise.
+Review the [upgrade inventory and rollback precautions](deployment.md#publication-policy-and-document-schema-upgrades).
+Preserve the existing ACTIVE Fake iPad installation, P-256 key, credentials
+and verification history. Use its private state root for verification.
 
 - [ ] In the approved maintenance window, verify forward migration state, generic
   tables/readiness guards, quiesced/restarted workers and the exact-SHA deployment
@@ -245,6 +247,7 @@ do not adopt again, reset or delete its private state root for this exercise.
   rejection of incomplete generations, active deletion with a safe predecessor
   and refusal without one. Review both retention policies with the read-only
   audit; actual flag activation/destructive cleanup requires separate approval.
+
 ### Department Administrator station libraries (E.12.1-F10)
 
 Use disposable acceptance data with two active stations in the department, an
@@ -389,73 +392,58 @@ number and installation ID before transferring the Active tablet.
    themes. Check that the list, detail and transfer form remain usable in a
    narrow viewport.
 
-## Remaining beta preparation
+## Certificate lifecycle
 
-Environment evidence remains required for real Swift/tablet, mailbox/browser,
-native Debian/LXC systemd/credential/sandbox boundaries, backup restoration and
-production-like acceptance. Record candidate SHA and evidence; do not infer
-production success from repository tests or migration files. Complete an
-independent security assessment, EULA/privacy/legal review and installer polishing.
-Installer B.1 implements managed HTTP-01 and provider-independent DNS lifecycle paths and retains
-manual TLS. Source implementation and mocked tests do not establish operational
-acceptance. Logging modes are implemented; remaining TLS evidence is below.
+Use [TLS management](tls-management.md). Use disposable staging accounts,
+domains and DNS API credentials for integration tests.
 
+- [ ] On disposable Debian 13/systemd, verify manual TLS validation with external
+  ownership, fresh public HTTP-01 with correct A/AAAA and firewall, real staging
+  issuance, unattended renewal and repeat convergence.
+- [ ] Verify pinned Certbot/dns-multi installation, fresh private/CGNAT DNS-01
+  staging issuance and renewal with Netcup and a second real provider when
+  credentials are available. Exercise adoption of existing staging lineages
+  for compatible native and dns-multi plugins. Record unavailable provider
+  cases as pending.
+- [ ] Verify real root metadata, standard live/archive symlinks, sandbox access
+  to private credentials, scheduler conflicts and the shared lock. Exercise
+  DNS/network/rate-limit/challenge failure, invalid/expired pair, Nginx validation
+  or reload failure, broken hook, interruption and durable recovery/retry.
+  Confirm no application writes, Gunicorn restart, credential replacement or
+  unrelated certificate change during renewal and recovery.
+- [ ] Exercise HTTP-01 hostname migration with compatible clients, trusted-origin
+  acknowledgement, stale recovery, dual-domain renewal, interruption recovery
+  and safe finalization.
+- [ ] Separately authorize native Proxmox DNS-01 adoption validation. Preserve
+  existing account, authenticator, paths, credentials and keys. Complete the
+  independent security audit after authorized deployment and DNS validation.
 
-## Installer B TLS acceptance (pending)
+## Optional TLS backup
 
-- [ ] Reviewed candidate separately committed/pushed; full GitHub CI passes,
-  including retained deploy security tests and native Nginx routing tests.
-- [ ] Disposable Debian 13/systemd: fresh public HTTP-01 bootstrap, real staging
-  issuance and unattended staging renewal with correct A/AAAA and firewall rules.
-- [ ] Disposable CGNAT/no-inbound environment: fresh dns-multi staging issuance with disposable Netcup/provider credentials,
-  adoption of an existing staging lineage, unattended renewal and convergence.
-- [ ] Validate actual Certbot/plugin version, standard live/archive symlinks,
-  sandbox access to private credentials, scheduler conflict checks and shared lock.
-- [ ] Exercise DNS/network/rate-limit/challenge failure, invalid pair, expiry,
-  Nginx failure, broken hook, interruption and retry without application writes,
-  Gunicorn restart, credential changes or unrelated certificate changes.
-- [ ] After separate authorization, validate the existing Proxmox installation
-  with DNS-01 retained; preserve accounts, credentials, certificate paths and keys.
-  This is not authorization to deploy during local implementation.
+This gate applies when the operator opts in to TLS backups.
 
-Follow the [Installer B workflow](installer-b-tls.md); never use production ACME
-or live Netcup credentials in automated tests. A security audit follows successful
-separately authorized Installer B deployment and DNS-01 validation.
+- [ ] Verify the restricted separate HTTPS Restic repository and identity,
+  independent recovery secrets, approved package provenance and selected
+  TLS/ACME/account/credential inventory. Review aliasing and protected paths.
+- [ ] Verify real encrypted upload with Debian 13/systemd, timer and freshness
+  monitoring, failure/lock contention, and isolated replacement-host restore
+  by exact snapshot ID. Confirm recovery-journal handling and staging renewal
+  before accepting recovered TLS service.
 
-## Installer B.1 acceptance gates
+## Cryptographic interoperability and transport
 
-Local mock success is not ACME acceptance. Before beta release, require reviewed
-full GitHub CI, native Debian 13 ownership/symlink/locking/Nginx/systemd tests,
-pinned Certbot/dns-multi installation, actual staging issuance and unattended
-systemd renewal with disposable DNS credentials, failure/retry, native Netcup
-adoption without production material changes, and a second real staging provider
-when credentials are available. Record any unavailable credential cases as pending.
+- [ ] Complete the required client matrix on the native target, including
+  default and forced hybrid/classical TLS negotiation, hostname and chain
+  validation, resumption/early-data and compatibility checks. Keep SSH
+  operational verification independent from the advisory-only installer check.
+- [ ] Before approving any successor application protocol, complete the
+  [candidate feasibility and release gates](FireDash_Cryptographic_Architecture.md#10-verification-and-acceptance-requirements)
+  with bidirectional Swift/Python evidence. Record exact protocol, dependencies,
+  trust migration, downgrade, mixed-version and recovery decisions separately.
 
-When opting into TLS backups, require a narrowly scoped encrypted
-TLS/ACME/account/credential snapshot and an isolated restore drill. B.2 supplies
-the dedicated TLS backup boundary; application backup alone does not cover this
-state. Optional backup acceptance remains
-blocked until the encrypted restore drill is demonstrated. Preserve all earlier
-deployment-security gates and application data/cryptographic selectors. See
-[B.1 report](installer-b-validation.md) and [operator workflows](installer-b-tls.md).
+## Deferred milestone traceability
 
-
-## Installer B.2 TLS recovery and optional backups
-
-Managed TLS works independently of backups. Operators may opt into the dedicated
-root-only encrypted TLS backup service/timer with a restricted HTTPS Restic
-repository and protected backup provenance. Missing or failed optional coverage
-is reported as a nonfatal warning, never a certificate deployment gate.
-Application backup sources, database grants and retention remain unchanged.
-See [TLS recovery and isolated restore](tls-recovery.md) for provisioning,
-protected inventory, journal behavior, retries and replacement-host instructions.
-Monitor failed renewal units. When backups are configured, separately monitor
-backup failures and the 48-hour coverage freshness warning.
-Keep repository access/encryption secrets in an independent recovery store.
-
-Never delete an unresolved recovery journal to bypass an error. Complete pair
-validation and successful Nginx reload are required before journal cleanup.
-Before certificate lifecycle acceptance, demonstrate real root metadata/symlinks,
-lock/reload interruption and staging renewal failure/retry on disposable Debian 13.
-Accept optional backups separately with an encrypted isolated restore drill.
-Unit-test success is not evidence of a real restore or staging renewal.
+The E.12.1 labels above identify deferred browser checks. Keep them open until
+operator evidence is recorded. E.13 traceability remains open until the
+approved milestone record is available. Keep all applicable capability checks
+open while reconciling that record.

@@ -151,6 +151,14 @@ intact and avoid bulk database removal, forced drops, or terminating sessions.
 
 ## CI release gates and isolation
 
+Keep the four JSON fixtures under `docs/migrations/`. Migration regressions read
+the accepted name mapping, pinned baseline source fingerprints, PostgreSQL
+reference contract and departmental-evidence forward contract. Fresh and
+accepted-upgrade graphs must agree at the current leaves. Preserve historical
+recorder rows, unchanged synthetic records, and exact catalog and normalized
+dump checks for the accepted baseline and approved forward migrations. Run
+the catalog and dump comparison with PostgreSQL 17/PostGIS in CI.
+
 | Job | Responsibility | Job timeout |
 |---|---|---:|
 | `static-checks` | Ruff, mypy, Bandit, Django system checks, OpenAPI validation, and dependency integrity | 15 min |
@@ -163,7 +171,7 @@ intact and avoid bulk database removal, forced drops, or terminating sessions.
 
 The workflow keeps the dependency audit advisory. A successful audit job
 does not establish that relevant vulnerabilities are absent. Review the
-reported findings and coverage as documented in [security](security.md).
+reported findings and coverage as documented in [production dependency review](production-dependencies.md#release-advisory-review).
 The other jobs preserve the mandatory release checks. Migration drift is
 checked against the initialized disposable database with connection warnings
 treated as errors. The isolated `deployment-security` runner executes the
@@ -232,7 +240,7 @@ alternative C.UTF-8 spelling.
   credential boundaries, sanitizer isolation, timeouts and cleanup, restore,
   and interrupted deployment in a controlled environment. Portable helpers
   and native filesystem tests verify their own contracts. Follow the
-  [deployment acceptance prerequisites](deployment.md#deployment-hardening-audit-2026-10-19).
+  [deployment acceptance prerequisites](acceptance.md#native-deployment-security).
 - **Manual acceptance** covers real tablet and browser behavior, visual
   checks, and operational deployment acceptance. Record evidence under
   [acceptance](acceptance.md).

@@ -6,29 +6,33 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # FireDash documentation
 
-This directory describes the current system. The guides below are authoritative
-for their respective subjects. When prose conflicts with code,
-migrations, deployed unit files, tests, or the generated OpenAPI schema, those
-artifacts are authoritative.
+Use this index to find the authoritative document for each subject. Executable
+artifacts establish what the current release implements. Approved policies and
+active contracts define requirements. Investigate discrepancies explicitly.
+Design proposals and candidate profiles retain the approval status stated in
+their design document.
 
-- [Architecture](architecture.md) — product boundary, domain model, workers, and cryptography.
-- [Administrator guide](administrator-guide.md) — departmental administration and tablet workflows.
-- [Deployment](deployment.md) — supported host, installation, PostgreSQL, systemd, and verifier.
-- [Configuration](configuration.md) — runtime settings, credentials, and defaults.
-- [Operations](operations.md) — health checks, queues, timers, backup, restore, and troubleshooting.
-- [Development](development.md) — local setup, tests, and quality checks.
-- [Security](security.md) — trust boundaries, secret handling, crypto, and incident response.
-- [Report Transfer](report-transfer.md) - report format, lifecycle, portal, downloads and retention.
-- [Dataset ingestion](dataset-ingest.md) - canonical reference-data preview and confirmation workflow.
-- [File libraries](file-libraries.md) - source-library permissions, quotas and publication behavior.
-- [Tablet API](tablet-api.md) — supported `/api/v1` provisioning, datasets, cryptographic verification and reporting wire contracts.
-- [Acceptance checklist](acceptance.md) — production-like evidence still required.
+| Subject | Authoritative document |
+| --- | --- |
+| Overall system architecture | [Architecture](architecture.md) |
+| Cryptographic design policy and approval status | [Cryptographic architecture](FireDash_Cryptographic_Architecture.md) |
+| UI architecture and conventions | [UI style guide](FireDash_UI_Styleguide.md) |
+| Security boundaries and incident response | [Security](security.md) |
+| Tablet wire contracts | [Tablet API](tablet-api.md) and [versioned formats](formats/) |
+| Report Transfer | [Report Transfer](report-transfer.md) |
+| Configuration settings and defaults | [Configuration](configuration.md) |
+| Installation and upgrades | [Deployment](deployment.md) |
+| Runtime operations and troubleshooting | [Operations](operations.md) |
+| Certificate lifecycle and TLS recovery | [TLS management](tls-management.md) |
+| Administrator workflows | [Administrator guide](administrator-guide.md) |
+| Dataset ingestion | [Dataset ingestion](dataset-ingest.md) |
+| File libraries | [File libraries](file-libraries.md) |
+| Development and testing | [Development](development.md) |
+| Acceptance requirements | [Acceptance](acceptance.md) |
+| Dependency management | [Production dependencies](production-dependencies.md) and [frontend dependencies](frontend-dependencies.md) |
 
-Versioned [format specifications](formats/) retain their named format contracts;
-use the Tablet API for the current beta interface and document-generation v2.
-The [UI style guide](FireDash_UI_Styleguide.md) defines current administration
-conventions. Publication lifecycle behavior belongs in the Administrator guide
-and Architecture; audits/reconciliation belong in Operations. Document v2 wire
-requirements belong in the Tablet API, migration safeguards in Deployment, and
-human/Fake iPad verification in Acceptance.
-`pdf-bundle-v1` is a historical compatibility specification, not current delivery.
+Use the [Tablet API](tablet-api.md#document-snapshot-caching-and-supported-dataset-inventory)
+for the current dataset inventory and Document Generation v2 delivery.
+The [PDF bundle v1 specification](formats/pdf-bundle-v1.md) is retained for
+historical compatibility. Versioned administrator import formats are indexed
+under [Dataset ingestion](dataset-ingest.md).

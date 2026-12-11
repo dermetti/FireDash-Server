@@ -4,11 +4,11 @@ Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 -->
 
-# Installer B.1: provider-independent certificate lifecycle
+# TLS management
 
-The TLS lifecycle preserves database schemas, application privileges, key
-selectors and publication and Report Transfer cryptographic keys. ACME and
-systemd acceptance require checks on the target Debian environment.
+Use [Deployment](deployment.md#standard-installation-and-updates) for the installer entrypoint,
+[Configuration](configuration.md#tls-settings) for settings, and
+[Acceptance](acceptance.md#certificate-lifecycle) for release evidence.
 
 ## Modes and ownership
 
@@ -24,7 +24,18 @@ manual to DNS-01 with `--tls-adopt-dns01`; other transitions fail for operator
 review. Do not edit the mode to bypass validation. Renewals never run Django,
 Gunicorn, migrations or database commands.
 
-## A. Fresh public Debian 13 amd64 VPS
+## Manual certificates
+
+Supply the existing full chain and matching private key with `--tls-mode manual`,
+`--tls-cert` and `--tls-key`. Use the unattended example in
+[Deployment](deployment.md#standard-installation-and-updates) when appropriate.
+Keep the configured paths and protect private-key ownership and permissions.
+The certificate owner handles renewal and activation outside FireDash. Run the
+deployment verifier after replacement to confirm the served hostname, key and
+validity. An expired manual certificate must be renewed before the installer
+can converge.
+
+## Fresh public Debian 13 amd64 VPS
 
 Point every published A and AAAA record at a public interface on this server.
 Remove stale AAAA records or configure IPv6 routing and firewall rules correctly.
@@ -67,16 +78,14 @@ without changing its authenticator. There is no new native-plugin issuance
 backend; compatible native plugins can be adopted. Both reuse the same timer,
 shared installer lock, scoped renewal, validation, deployment and rollback.
 
-The reviewed candidate is **Certbot/acme 5.7.0 + certbot-dns-multi 5.6.0**, whose
-bridge bundles lego v5.6.0. Python package metadata permits this combination;
-native Debian installation and actual staging remain acceptance gates.
-The complete transitive, SHA256-pinned lock is
-[deploy/acme/requirements.lock](../deploy/acme/requirements.lock).
+The repository ACME lock pins **Certbot/acme 5.7.0 + certbot-dns-multi 5.6.0**.
+The plugin bundles lego v5.6.0. Review the
+[hash-pinned ACME lock](../deploy/acme/requirements.lock) and
+[installed dependency requirements](production-dependencies.md#installed-host-acceptance).
 Provider availability is checked against that pinned bridge and a bounded
 FireDash registry: `cloudflare`, `netcup`, `hetzner`, `ovh`, `digitalocean`,
-`desec`, `gandiv5`, `porkbun`. This is **availability, not end-to-end acceptance**;
-none has completed B.1 live staging acceptance here. Other providers fail closed
-until their mechanisms/options are reviewed and added to the registry.
+`desec`, `gandiv5`, `porkbun`. Record staging evidence separately from
+registry availability. Other providers fail closed until reviewed and added.
 
 Upstream interfaces and provenance:
 [certbot-dns-multi 5.6.0](https://github.com/alexzorin/certbot-dns-multi/tree/5.6.0),
@@ -120,7 +129,7 @@ review registry/options, update the version checks and versioned installation
 path, and complete disposable native/staging tests. Do not run `pip install -U`
 in a production environment or silently change an established authenticator.
 
-## B. Fresh private/CGNAT installation with dns-multi
+## Fresh private/CGNAT installation with dns-multi
 
 Use a domain you control; no public-IP comparison, inbound port or port forwarding
 is required for ACME. DNS API, ACME HTTPS and DNS resolution must work outbound.
@@ -157,7 +166,7 @@ external programs, manual/webhook mechanisms, global environment controls and
 `_FILE` indirection are excluded. Secret formats and API implementation remain
 inside the upstream plugin. FireDash does not implement provider APIs.
 
-## C. Adopt an existing DNS lineage (including Proxmox Netcup)
+## Adopt an existing DNS lineage
 
 First review the existing Certbot executable/environment provenance, installed
 plugins, exact lineage name, saved authenticator, approved production ACME server,
@@ -169,17 +178,17 @@ mechanisms require a separate review and fail closed. A second compatible native
 plugin, such as `dns-cloudflare`, uses the same adapter. Adopting `dns-multi`
 also requires the provider selector and the pinned Certbot/plugin versions above.
 
-For the established CGNAT Proxmox host, retain DNS-Netcup and run only after
-separate deployment authorization:
+This example adopts an existing Netcup lineage. Use the reviewed host paths
+and retain the existing DNS authenticator:
 
 ```sh
 sudo bash deploy/install.sh --ref <approved-sha> \
-  --base-url https://firedash.mjblab.de --tls-mode letsencrypt-dns01 \
+  --base-url https://firedash.example.org --tls-mode letsencrypt-dns01 \
   --tls-dns-backend certbot-existing --tls-dns-authenticator dns-netcup \
   --tls-dns-plugin-approved --tls-adopt-dns01 \
-  --tls-certbot /usr/local/bin/certbot --tls-lineage firedash.mjblab.de \
-  --tls-cert /etc/letsencrypt/live/firedash.mjblab.de/fullchain.pem \
-  --tls-key /etc/letsencrypt/live/firedash.mjblab.de/privkey.pem
+  --tls-certbot /usr/local/bin/certbot --tls-lineage firedash.example.org \
+  --tls-cert /etc/letsencrypt/live/firedash.example.org/fullchain.pem \
+  --tls-key /etc/letsencrypt/live/firedash.example.org/privkey.pem
 ```
 
 Healthy adoption does not issue or renew, edit the INI, regenerate/move keys,
@@ -191,16 +200,14 @@ final validity gate. No public address or inbound probe occurs for DNS-01.
 
 Adoption is a one-time ownership transition: subsequent exact-SHA installations
 reuse the persisted mode, backend, authenticator, executable and lineage without
-repeating the adoption flags. Neither adoption nor later upgrades require
-`tls-backup.conf`, repository credentials or backup provenance files. Privileged
-plugin approval and the existing lineage/security checks still apply.
+repeating the adoption flags. Privileged plugin approval and lineage checks
+still apply. See [optional backups](#optional-backups-independent-certificate-management).
 
-Installations already persisted by Installer B without backend keys retain their
+Existing managed DNS installations without persisted backend keys retain their
 Netcup binding and existing private namespace or adopted host lineage. Missing
-backend keys authorize **renewal only**, never fresh issuance. Pre-Installer B
-missing modes still mean manual. Do not add/change backend, provider,
-authenticator, executable, lineage, credential binding or propagation settings
-on an established DNS owner to bypass transition review. Manual-to-DNS adoption
+backend keys authorize **renewal only**, never fresh issuance. Keep established backend, provider,
+authenticator, executable, lineage, credential binding and propagation settings
+until a transition has been reviewed. Manual-to-DNS adoption
 still requires the explicit adoption flag. The old `--dns-netcup-credentials`
 argument remains a path-only compatibility alias; use `--tls-dns-credentials`.
 
@@ -268,47 +275,219 @@ state; rerun with the same configuration. Interrupted upgrades follow the
 existing maintenance recovery instructions and must not restart old code after
 possible migrations.
 
-## Installer B.2: durable recovery and encrypted backup
+## Durable DNS rollback
 
-The B.1 backup implementation gap is addressed by the dedicated root-only TLS
-backup service and timer. See [TLS recovery](tls-recovery.md) for the selected
-inventory, separate encrypted repository, protected provenance, durable DNS
-rollback and isolated replacement-host restore procedure. TLS backups are optional:
-issuance, one-time adoption, renewal and upgrades require no Restic repository or
-backup provenance files. When explicitly configured, backup coverage and timer
-checks are advisory in deployment verification; standalone backup monitoring still
-reports failures. Certificate lifecycle checks and durable rollback remain strict.
+Before modifying an adopted lineage, the manager exclusively publishes and fsyncs
+a root-only version-2 journal with the selected lineage, four original archive
+links, certificate identity and `pending` state. An existing journal cannot be
+overwritten. Successful renewal removes it only after validating the entire live
+generation, certificate/key, hostname, validity and deployment marker.
 
-Native Debian 13/systemd and staging ACME acceptance remain required. Accept
-optional backups separately with a real isolated restore; portable unit tests do
-not establish that a real restore has succeeded.
+After interruption or failure, recovery validates **every** old archive target
+before touching links. It durably records `rollback`, restores each link atomically
+and fsyncs the live directory after each update. It validates the complete restored
+pair, tests Nginx, reloads Nginx, writes the marker, then removes/fsyncs the journal.
+Recovery always reloads: an interrupted reload may have reached workers before
+the previous command returned. It waits for a reload that might join an in-flight
+job, then requests a distinct reload of the restored files. A partial pair is
+never accepted as recovery.
 
-## Required release evidence
+Missing archives, unsafe journals, invalid pairs, expired rollback certificates or
+failed reloads retain the journal and fail closed. No archive, key, account or
+renewal INI is deleted or rewritten. An expired original can be snapshotted for a
+successful recovery renewal, but cannot be activated as a failed renewal's rollback.
 
-Focused fixtures use synthetic certificates and mocked Certbot/DNS commands.
-Native Linux tests additionally exercise real Nginx location routing and
-transactional symlink rollback when available. Neither proves real ACME.
-After review and separately authorized commit/push, run the full GitHub CI
-suite, including native deploy tests. In a disposable Debian 13/systemd
-environment, test fresh HTTP-01, fresh dns-multi (Netcup plus another provider when available),
-and adopted native/dns-multi DNS-01 with Let's Encrypt
-**staging**, disposable accounts/domains/API credentials and separate filesystem
-roots; never test against the live Netcup credential file or production issuer.
-Record unattended timer execution, an actual staging renewal, failure/retry,
-installer concurrency, unchanged application state, key/credential preservation
-and native service sandbox behavior. Only a separately authorized deployment
-may validate the existing Proxmox installation; none is part of local development.
+Stop the renewal timer while investigating a persistent error. Preserve the
+journal and archives. Correct private filesystem/Nginx problems or restore missing
+archives into isolation first. After review, retry:
+
+```sh
+sudo /usr/bin/python3 /usr/local/lib/fire-backend/tls.py recover
+```
+
+This takes the shared installer lock. Repeated completed recovery is a no-op;
+renewal and dry-run resolve an existing journal before proceeding. Never delete a
+journal to bypass an error. Older unversioned journals are retained and rejected
+for explicit private review, rather than silently converted. If the old certificate
+has expired, automatic rollback cannot establish safe service: use a separately
+reviewed isolated recovery plan.
+
+## Optional backups, independent certificate management
+
+Managed TLS installation, issuance and existing-lineage adoption do not require
+`tls-backup.conf`, a Restic repository, repository passwords, backup provenance
+or an initial snapshot. The installer does not run backup preflight, upload
+snapshots or wait for remote backup access. Certificate, credential, plugin,
+scheduler, ownership, locking and durable rollback checks remain mandatory.
+
+Backups remain an independent operator option. Provision the protected configuration
+below to opt in. Only then does installation attempt to enable the backup timer
+and the verifier check coverage. Missing optional coverage, failed backup checks
+or timer activation produce nonfatal warnings; they do not block deployment or
+renewal. Backup service failures remain visible in systemd/journald. The backup
+helper's standalone `verify` still exits nonzero for invalid coverage, for use in
+independent monitoring. Review that monitoring separately from deployment health.
+The installer does not create repository secrets or initialize a repository.
+
+Standalone backup and restore commands take the exclusive installer lock.
+Scheduled backups capture deployment metadata on their next successful run.
+
+Non-secret root:root installer metadata retains its existing 0640 permission
+contract (0600 also accepted). Private keys, account secrets, DNS credentials,
+repository secrets and recovery journals retain strict 0600 checks.
+
+## Backup ownership and repository
+
+`fire-tls-backup.service` runs as root:root with 0077 umask, a strict filesystem
+sandbox, read-only home access and the shared nonblocking installer/renewal lock.
+Only its root-only state directory and lock directory are writable. Read-only home
+access supports existing protected DNS credentials under `/root`.
+`fire-tls-backup.timer` runs daily at 03:15 plus up to 45 minutes random delay,
+with persistent catch-up. Successful or failed scheduled renewal also triggers
+this service, including retained recovery journals when present. Backup
+failure never invalidates an already validated certificate.
+
+The application backup, database role, repository, snapshot history and retention
+remain unchanged. TLS uses a **separate encrypted Restic repository and restricted
+identity** so the application's existing pruning domain cannot delete TLS history.
+The helper rejects equal repository settings; operators must also ensure different
+URLs are not aliases for the same underlying repository.
+Only HTTPS REST transport is supported. No SSH/shell transport, password commands,
+ambient cloud credentials or arbitrary Restic environment options are accepted.
+The REST password enters only the root Restic child's private environment; no raw
+secret enters command arguments or diagnostic output. Restrict that identity
+server-side to the TLS repository, using append-only backup access where supported.
+
+Install Restic from reviewed Debian 13 distribution packages. An authorized
+operator initializes the new repository separately. FireDash never initializes,
+forgets, deletes or prunes it. Keep encryption and repository access secrets in an independent protected operator
+store: they are excluded from their own encrypted snapshot.
+
+Create `/etc/fire-backend/tls-backup` as root:root 0700. Provision root:root 0600
+`/etc/fire-backend/tls-backup.conf` with literal values, without shell quoting:
+
+```ini
+RESTIC_REPOSITORY=rest:https://backup.example.invalid/firedash-tls
+RESTIC_PASSWORD_FILE=/etc/fire-backend/tls-backup/repository-password
+RESTIC_REST_USERNAME=firedash-tls
+RESTIC_REST_PASSWORD_FILE=/etc/fire-backend/tls-backup/rest-password
+```
+
+Supply both root:root 0600 secret files from the approved secret store. Create
+root:root 0600 `tls-backup/plugin-provenance.json` with these fields:
+
+- `packages`: reviewed package-name/version mapping, including `certbot`, `acme`
+  and the selected DNS plugin; retain the other restoration dependencies too.
+- `plugin_package`: the approved distribution name, empty for HTTP-01.
+- `source`: reviewed release SHA, artifact origin and approval reference.
+
+For dns-multi the reviewed versions remain Certbot 5.7.0/dns-multi 5.6.0. Copy the
+reviewed hash lock to root:root 0600 `tls-backup/dependency-lock.txt`. For an adopted
+native plugin retain its reviewed reproducible dependency inventory and artifact
+provenance there. Keep an independent copy of these non-secret approval records.
+The helper compares installed metadata through the protected Certbot entrypoint's
+absolute Python shebang. Nonstandard wrappers require separate review. No restored
+program is executed, and established plugins are never automatically installed.
+
+## Protected inventory
+
+One encrypted snapshot includes only:
+
+- `install.conf`, verified TLS generations, deployment markers and recovery
+  journals under `/etc/fire-backend/tls`.
+- The selected Certbot renewal INI, live directory and archive directory in the
+  FireDash namespace or adopted `/etc/letsencrypt` namespace.
+- The referenced account ID under the approved ACME server, including registration,
+  metadata and private account key.
+- The protected credential file referenced by the selected DNS authenticator.
+- Plugin provenance, dependency lock and a root-only hash/ownership/mode/link manifest.
+
+It excludes unrelated lineages/accounts, ACME work/log directories, application
+storage, database dumps, application keyrings, Report Transfer spools/receipts and
+repository access/encryption secrets. Relative symlinks must resolve inside the
+selected inventory. No plaintext archive or credential bundle is staged. The
+manifest has metadata and hashes, not secret contents, and is encrypted too.
+
+During a hostname transition, this inventory includes the dual-name TLS state
+and installation settings. To resume tablet announcements after restore, also
+retain the matching `fire-backend.env` and `domain-transition.json` in a separate
+protected backup. See the [domain migration procedure](#migrate-a-managed-http-01-hostname).
+
+After reviewed unit/helper installation and explicit repository provisioning:
+
+```sh
+sudo systemctl enable --now fire-tls-backup.timer
+sudo systemctl start fire-tls-backup.service
+sudo /usr/bin/python3 /usr/local/lib/fire-backend/tls_backup.py verify
+sudo journalctl -u fire-tls-backup.service
+sudo systemctl list-timers fire-tls-backup.timer
+```
+
+Installer convergence enables the timer only when its explicit configuration
+exists. When configured, managed deployment verification warns about missing/invalid
+coverage, changed state/repository binding, a snapshot older than 48 hours, missing
+units or an inactive timer. Standalone backup verification fails for these conditions.
+A success receipt requires a confirmed full snapshot ID. It is local coverage
+evidence, not proof remote storage remains available: monitor failed units and
+perform periodic repository checks and isolated restores. Lock contention fails
+visibly; retry after installer/renewal finishes. Failed uploads preserve the old
+receipt; changed or stale coverage still fails standalone backup verification.
+Capacity and separately authorized TLS retention are operator responsibilities;
+no automatic pruning is added.
+
+## Isolated replacement-host restore
+
+1. Keep the Debian 13 replacement isolated. Leave application/renewal timers and
+   Nginx inactive. Install a reviewed FireDash release, Restic and the approved
+   pinned Certbot environment. Prepare root-only `install.conf` for the same
+   hostname, TLS mode, paths and selectors. The TLS helper needs no database or
+   application keys. Review provenance/lock against independent deployment records
+   and place those records in the root-only backup state directory. Supply repository
+   secrets from their independent recovery store.
+2. Create `/var/lib/fire-backend-tls-restore` and a named empty child such as
+   `exercise-2026`, both root:root 0700. Select an explicit full 64-character snapshot
+   ID from the protected repository's snapshot listing, never implicit `latest`.
+3. Run the following as one command, substituting the reviewed ID:
+
+   ```sh
+   sudo /usr/bin/python3 /usr/local/lib/fire-backend/tls_backup.py restore FULL_SNAPSHOT_ID /var/lib/fire-backend-tls-restore/exercise-2026
+   ```
+
+   Only an exact TLS-tagged snapshot is accepted. Restic verifies restored content.
+   Live paths and nonempty destinations are refused. Failure leaves isolated files
+   for private inspection, never partial activation.
+4. Validation checks inventoried hashes, root ownership, modes, relative links,
+   account JSON, saved authenticator/server/hooks, protected DNS credentials,
+   certificate/key, hostname, validity and approved installed package versions.
+   Retry with `tls_backup.py restore-check DESTINATION` after correcting isolated
+   problems. Missing credentials, wrong permissions and inconsistent pairs fail.
+   A retained journal still requires recovery review: do not promote unresolved
+   state merely because decryption worked. Review the old archive generation and
+   repair/validate isolated live links under an explicit plan before promotion.
+5. Successful validation activates nothing. It does not prove provider API access,
+   ACME authorization, Nginx readiness or unattended renewal. On the disposable host,
+   review promotion of **only inventoried paths** to their original absolute paths,
+   retaining links and root modes. Never copy the isolation root wholesale or
+   overwrite unrelated certificates. Resolve journals before enabling schedulers.
+6. Validate Nginx and HTTPS. Demonstrate systemd staging renewal, failure/retry,
+   shared locking and encrypted backup/restore with disposable credentials. Confirm
+   unchanged application data and cryptographic selectors. Production activation
+   needs separate authorization and explicit old/new scheduler ownership. HTTP-01
+   requires updated A/AAAA/firewall rules; DNS-01 needs outbound API/ACME access only.
+
+Record separate [optional backup acceptance](acceptance.md#optional-tls-backup)
+after the actual Debian 13/systemd restore drill.
+
 ## Migrate a managed HTTP-01 hostname
 
-Install the FireDash Server release that includes `firedash-migrate-domain`
-before starting. Use this procedure on the same Debian server and database,
+Use `firedash-migrate-domain` on the same Debian server and database,
 with the FireDash-managed Let's Encrypt HTTP-01 `firedash` lineage. Manual TLS
 and DNS-01 installations use their existing certificate management procedures.
 Plan a short application restart during activation and finalization.
 
 1. Verify and retain a current application/database backup and a private
    backup of the selected ACME lineage, renewal/account state, and managed TLS
-   configuration. If configured, use the encrypted [TLS backup procedure](tls-recovery.md).
+   configuration. If configured, use the encrypted [TLS backup procedure](#backup-ownership-and-repository).
    Protect recovery material as carefully as private keys and application credentials.
 2. Keep the old DNS and HTTPS origin in service. Create the new public A and,
    if applicable, AAAA records pointing directly to this server. Remove stale
@@ -371,5 +550,5 @@ backup. Reconcile both origins and the same migration ID before serving tablets.
 The migration trusts HTTPS authentication of the previously trusted origin.
 An attacker who controls that origin and can serve valid HTTPS can issue
 fraudulent instructions. The server requires a compatible App update to enforce
-origin trust. The existing App's unrestricted server URL behavior remains a
-security issue until that update ships.
+origin trust. A client that accepts unrestricted server URL changes lacks this trust
+boundary. Verify the supported app release before rollout.

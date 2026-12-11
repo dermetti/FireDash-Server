@@ -72,9 +72,8 @@ Adversarial Try-it-out input and all Swagger-client call paths have not been
 exhaustively exercised. Retain these findings for release-owner review; do not
 claim the bundle is advisory-free or independently proven unreachable. Reported
 fixes are available in upstream packages, but sidecar's current pinned release
-does not include them. A future sidecar release or separately reviewed asset
-update can incorporate fixes without adding a JavaScript build system. No
-unrelated frontend upgrades or ad hoc edits to compiled bundles are made here.
+does not include them. Review a future sidecar release or controlled asset
+update for remediation.
 
 Advisory evidence: [OSV API](https://google.github.io/osv.dev/api/), individual
 OSV/GHSA records linked in the JSON; upstream advisory pages for
