@@ -25,10 +25,10 @@ from PIL import Image, ImageOps
 from apps.report_transfer import deletion, storage, transfers
 from apps.report_transfer.contract import TransferError, decode
 from apps.report_transfer.exports import load_portal_submission
-from apps.report_transfer.models import ReportSubmission
 from apps.report_transfer.retention import RETENTION_HOURS, effective_expiry
 
 logger = logging.getLogger(__name__)
+UNAVAILABLE_REPORT = ("report_unavailable", "submission_expired")
 
 
 def boundary(view):
@@ -119,11 +119,32 @@ def empty_page(request, *, completed=False):
     )
 
 
+def report_navigation(view):
+    @wraps(view)
+    def wrapped(request, *args, **kwargs):
+        try:
+            return view(request, *args, **kwargs)
+        except TransferError as error:
+            if error.code not in UNAVAILABLE_REPORT:
+                raise
+            _, available = transfers.portal_context(request, end_if_empty=True)
+            if available:
+                raise
+            return empty_page(request)
+
+    return wrapped
+
+
 @require_GET
 @boundary
 @sensitive_variables()
 def report_list(request):
     completed = request.session.pop("report_completion_succeeded", False)
+    if completed and not request.session.get("report_portal"):
+        # The last-report POST ended the grant before purging. Only its
+        # one-time success message was carried across the redirect.
+        request.session.flush()
+        return empty_page(request, completed=True)
     _, rows = transfers.portal_context(request, end_if_empty=True)
     if not rows:
         return empty_page(request, completed=completed)
@@ -132,7 +153,7 @@ def report_list(request):
         try:
             current, document, _ = load_portal_submission(request, row.report_id)
         except TransferError as error:
-            if error.code not in ("report_unavailable", "submission_expired"):
+            if error.code not in UNAVAILABLE_REPORT:
                 raise
             continue
         reports.append(
@@ -190,6 +211,7 @@ def display_fields(fields):
 
 @require_GET
 @boundary
+@report_navigation
 def detail(request, report_id):
     row, document, _ = load_portal_submission(request, report_id)
     sections = deepcopy(document["sections"])
@@ -237,6 +259,7 @@ def detail(request, report_id):
 
 @require_http_methods(["GET", "POST"])
 @boundary
+@report_navigation
 @sensitive_variables()
 def complete(request, report_id):
     if request.method == "POST" and request.POST.get("confirm") == "yes":
@@ -249,6 +272,9 @@ def complete(request, report_id):
                 deletion.mark_for_deletion(
                     pk, reason=deletion.RECIPIENT_COMPLETED, now=timezone.now()
                 )
+                # End an exhausted grant while the cutoff and session are
+                # locked, even if the subsequent physical purge loses the DB.
+                _, remaining = transfers.portal_context(request, end_if_empty=True)
         except DatabaseError:
             logger.warning("Report completion cutoff could not be confirmed.")
             return render(
@@ -261,13 +287,20 @@ def complete(request, report_id):
             deletion.purge(pk, now=timezone.now())
         except (DatabaseError, OSError, TransferError):
             logger.warning("Report completion purge will be retried.")
+            show_overview = False
+            if remaining:
+                try:
+                    _, available = transfers.portal_context(request, end_if_empty=True)
+                    show_overview = bool(available)
+                except (DatabaseError, TransferError):
+                    logger.warning("Report completion session could not be reauthorized.")
             return render(
                 request,
                 "report_transfer/message.html",
                 {
                     "message": "Der Bericht ist nicht mehr verfügbar. "
                     "Die vollständige Löschung konnte noch nicht bestätigt werden.",
-                    "show_overview": True,
+                    "show_overview": show_overview,
                 },
                 status=503,
             )
@@ -286,32 +319,21 @@ def complete(request, report_id):
     )
 
 
-def complete_download(request, row, *, transfer_id):
-    receipt = None
+def complete_download(row, *, transfer_id):
+    completed_at = timezone.now()
+    audit = {
+        "download_id": str(uuid4()),
+        "transfer_id": str(transfer_id),
+        "file_type": "jpeg",
+    }
     try:
-        # Keep completion serialized with revocation and the deletion cutoff.
-        with transaction.atomic():
-            transfers.portal_context(request, report_id=row.report_id)
-            current = ReportSubmission.objects.select_for_update().filter(pk=row.pk).first()
-            completed_at = timezone.now()
-            if (
-                current is None
-                or current.state != "READY"
-                or effective_expiry(current) <= completed_at
-            ):
-                return
-            audit = {
-                "download_id": str(uuid4()),
-                "transfer_id": str(transfer_id),
-                "file_type": "jpeg",
-            }
-            try:
-                receipt = storage.write_download_receipt(row.pk, completed_at, download_audit=audit)
-            except (OSError, TransferError):
-                logger.warning("Report download receipt could not be journaled.")
-            deletion.record_download(current, completed_at, audit)
-        if receipt:
-            receipt.unlink(missing_ok=True)
+        receipt = storage.journal_download(
+            row.payload_key, row.pk, completed_at, download_audit=audit
+        )
+        if receipt is None:
+            logger.info("Report payload was removed before download completion could be journaled.")
+            return
+        deletion.reconcile_receipt(receipt)
     except (DatabaseError, OSError, TransferError):
         logger.warning("Report download completion could not be recorded.")
 
@@ -350,13 +372,13 @@ def download_response(request, row, payload, *, filename):
         for offset in range(0, len(payload), 256 * 1024):
             transfers.portal_context(request, report_id=row.report_id)
             yield payload[offset : offset + 256 * 1024]
-        complete_download(request, row, transfer_id=transfer.pk)
+        complete_download(row, transfer_id=transfer.pk)
 
     async def async_chunks():
         for offset in range(0, len(payload), 256 * 1024):
             await sync_to_async(transfers.portal_context)(request, report_id=row.report_id)
             yield payload[offset : offset + 256 * 1024]
-        await sync_to_async(complete_download)(request, row, transfer_id=transfer.pk)
+        await sync_to_async(complete_download)(row, transfer_id=transfer.pk)
 
     response = StreamingHttpResponse(
         async_chunks() if hasattr(request, "scope") else chunks(), content_type="image/jpeg"

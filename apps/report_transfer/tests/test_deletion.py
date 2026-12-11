@@ -4,14 +4,16 @@
 
 
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import timedelta
-from threading import Barrier, Event
+from threading import Barrier, Event, current_thread
 from uuid import uuid4
 
 import pytest
 from django.contrib.sessions.models import Session
-from django.db import OperationalError, connections
+from django.db import OperationalError, connection, connections, transaction
 from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -19,7 +21,7 @@ from django.utils import timezone
 from apps.audit.models import AuditEvent
 from apps.organizations.models import Department
 from apps.personnel.models import Person
-from apps.report_transfer import deletion, storage
+from apps.report_transfer import deletion, portal, storage
 from apps.report_transfer.contract import TransferError
 from apps.report_transfer.models import ReportPortalSession, ReportSubmission, ReportTransfer
 from apps.report_transfer.portal import download_response
@@ -192,10 +194,9 @@ def test_exact_deadline_denies_stream_and_portal_before_cleanup(submitted, mail,
     )
     monkeypatch.setattr(timezone, "now", lambda: deadline)
     assert tablet.get(f"{URL}/{row.submission_id}/status").json()["state"] == "EXPIRED"
-    assert browser.post(completion_url(row), {"confirm": "yes"}).status_code == 404
     assert browser.get(submitted_photo_url(submitted)).status_code == 404
     assert browser.get(submitted_photo_url(submitted) + "preview/").status_code == 404
-    empty = browser.get("/reports/")
+    empty = browser.post(completion_url(row), {"confirm": "yes"})
     assert empty.status_code == 200 and b"Keine Berichte vorhanden" in empty.content
     assert storage.payload_path(row.payload_key).exists() and not purge_events(row).exists()
     assert deletion.cleanup()["expired"] == 1
@@ -203,7 +204,78 @@ def test_exact_deadline_denies_stream_and_portal_before_cleanup(submitted, mail,
     assert purge_events(row).get().metadata["reason"] == "retention_expiry"
 
 
-@pytest.mark.parametrize("fault", ["unlink", "finalize", "interrupted"])
+@pytest.mark.parametrize("navigation", ["detail", "confirm_get", "confirm_post"])
+@pytest.mark.parametrize("race", ["expired", "deletion", "revocation", "remaining"])
+def test_unavailable_html_reauthorizes_snapshot(
+    submitted,  # noqa: F811
+    mail,  # noqa: F811
+    report_key,  # noqa: F811
+    monkeypatch,
+    navigation,
+    race,
+):
+    row = submitted[3]
+    if race == "remaining":
+        add_submission(submitted, report_key)
+    _, url = issue(submitted, mail)
+    browser, _, _ = browser_login(url)
+    original_mark = deletion.mark_for_deletion
+
+    def remove_availability():
+        if race == "deletion":
+            original_mark(row.pk, reason=deletion.RECIPIENT_COMPLETED, now=timezone.now())
+        else:
+            ReportSubmission.objects.filter(pk=row.pk).update(expires_at=timezone.now())
+        if race == "revocation":
+            ReportTransfer.objects.update(revoked_at=timezone.now())
+
+    def unavailable(*args, **kwargs):
+        raise TransferError("submission_expired", 410)
+
+    if navigation == "confirm_post":
+        # Fail after the initial authorization, like expiry while awaiting the
+        # submission lock. Apply the simulated external change after rollback.
+        monkeypatch.setattr(deletion, "mark_for_deletion", unavailable)
+    else:
+        monkeypatch.setattr(portal, "load_portal_submission", unavailable)
+    original_context = portal.transfers.portal_context
+
+    def reauthorize(request, **kwargs):
+        if kwargs.get("end_if_empty"):
+            remove_availability()
+        return original_context(request, **kwargs)
+
+    monkeypatch.setattr(portal.transfers, "portal_context", reauthorize)
+    if navigation == "detail":
+        result = browser.get(reverse("report-portal-detail", args=[row.report_id]))
+    elif navigation == "confirm_get":
+        result = browser.get(completion_url(row))
+    else:
+        result = browser.post(completion_url(row), {"confirm": "yes"})
+
+    empty = race in ("expired", "deletion")
+    assert result.status_code == (200 if empty else 403 if race == "revocation" else 410)
+    assert (b"Keine Berichte vorhanden" in result.content) == empty
+    assert (ReportPortalSession.objects.get().logged_out_at is not None) == empty
+    assert ("report_portal" not in browser.session) == empty
+    assert b"Der Bericht wurde" not in result.content
+    assert storage.payload_path(row.payload_key).exists()
+    assert not purge_events(row).exists()
+
+
+@pytest.mark.parametrize("resource", ["", "preview/"])
+def test_unavailable_resource_does_not_render_empty_or_end_session(submitted, mail, resource):  # noqa: F811
+    _, link = issue(submitted, mail)
+    browser, _, _ = browser_login(link)
+    row = submitted[3]
+    ReportSubmission.objects.filter(pk=row.pk).update(expires_at=timezone.now())
+    response = browser.get(submitted_photo_url(submitted) + resource)
+    assert response.status_code == 404 and b"Keine Berichte vorhanden" not in response.content
+    assert ReportPortalSession.objects.get().logged_out_at is None
+    assert "report_portal" in browser.session
+
+
+@pytest.mark.parametrize("fault", ["unlink", "fsync", "finalize", "interrupted"])
 def test_failed_physical_deletion_keeps_cutoff_and_retries(submitted, mail, monkeypatch, fault):  # noqa: F811
     _, url = issue(submitted, mail)
     browser, _, _ = browser_login(url)
@@ -218,6 +290,9 @@ def test_failed_physical_deletion_keeps_cutoff_and_retries(submitted, mail, monk
         if fault == "unlink":
             error = OSError("private diagnostic")
             patches.setattr(storage, "remove_payload", fail)
+        elif fault == "fsync":
+            error = OSError("private diagnostic")
+            patches.setattr(storage, "sync_directory", fail)
         elif fault == "finalize":
             error = OperationalError("private diagnostic")
             patches.setattr(deletion, "record_event", fail)
@@ -232,19 +307,210 @@ def test_failed_physical_deletion_keeps_cutoff_and_retries(submitted, mail, monk
             assert failed.status_code == 503
             assert b"private diagnostic" not in failed.content
             assert b"Der Bericht wurde" not in failed.content
+            assert "Die vollständige Löschung konnte noch nicht bestätigt werden.".encode() in (
+                failed.content
+            )
+            assert b"Zur Berichts" not in failed.content
+            assert "report_portal" not in browser.session
+            assert ReportPortalSession.objects.get().logged_out_at is not None
 
     current = ReportSubmission.objects.get(pk=row.pk)
     assert current.state == "EXPIRED" and current.deletion_reason == "recipient_completed"
     assert current.payload_key == row.payload_key
     assert current.recipient_id is None and current.document_schema_version is None
     assert not current.document_digest and not current.key_version
-    assert path.exists() == (fault != "finalize")
-    assert browser.get(submitted_photo_url(submitted)).status_code == 404
+    assert path.exists() == (fault in ("unlink", "interrupted"))
+    assert browser.get(submitted_photo_url(submitted)).status_code == 403
     assert not purge_events(row).exists()
     assert deletion.cleanup()["expired"] == 1
     assert deletion.cleanup()["expired"] == 0
     assert not path.exists()
     assert purge_events(row).get().metadata["reason"] == "recipient_completed"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("first", ["completion", "purge"])
+def test_spool_lock_arbitrates_completion_and_purge(submitted, mail, monkeypatch, first):  # noqa: F811
+    _, url = issue(submitted, mail)
+    browser, _, _ = browser_login(url)
+    row = submitted[3]
+    response = browser.get(submitted_photo_url(submitted))
+    stream = iter(response.streaming_content)
+    assert next(stream).startswith(b"\xff\xd8")
+    cutoff = timezone.now()
+    with transaction.atomic():
+        deletion.mark_for_deletion(row.pk, reason=deletion.RECIPIENT_COMPLETED, now=cutoff)
+
+    lock_spool_directory = storage.lock_spool_directory
+    lock_taken = Event()
+    other_waiting = Event()
+    release_first = Event()
+
+    @contextmanager
+    def controlled_lock():
+        worker = current_thread().name.split("_")[0]
+        if worker != first:
+            assert lock_taken.wait(10)
+            other_waiting.set()
+        with lock_spool_directory() as directory:
+            if worker == first and not lock_taken.is_set():
+                lock_taken.set()
+                assert release_first.wait(10)
+            yield directory
+
+    def exhaust():
+        try:
+            assert list(stream) == []
+        finally:
+            connections.close_all()
+
+    def purge():
+        try:
+            assert deletion.purge(row.pk, now=cutoff)
+        finally:
+            connections.close_all()
+
+    monkeypatch.setattr(storage, "lock_spool_directory", controlled_lock)
+    with (
+        ThreadPoolExecutor(max_workers=1, thread_name_prefix="completion") as completions,
+        ThreadPoolExecutor(max_workers=1, thread_name_prefix="purge") as purges,
+    ):
+        completion = completions.submit(exhaust)
+        purged = purges.submit(purge)
+        try:
+            assert other_waiting.wait(10)
+        finally:
+            release_first.set()
+        completion.result(timeout=10)
+        purged.result(timeout=10)
+    response.close()
+    download_count = int(first == "completion")
+    events = AuditEvent.objects.filter(
+        action="report_transfer.download_completed", target_uuid=row.submission_id
+    )
+    assert events.count() == download_count
+    assert purge_events(row).count() == 1
+    assert not list(storage.root().iterdir())
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "lock_spool_directory", lock_spool_directory)
+        portal.complete_download(row, transfer_id=ReportTransfer.objects.get().pk)
+        assert not list(storage.root().iterdir())
+        assert events.count() == download_count
+        current = ReportSubmission.objects.get(pk=row.pk)
+        assert current.created_at == row.created_at and current.expires_at == cutoff
+        horizon = row.created_at + timedelta(hours=96)
+        deletion.cleanup(now=horizon - timedelta(microseconds=1))
+        assert ReportSubmission.objects.filter(pk=row.pk).exists()
+        deletion.cleanup(now=horizon)
+        assert not ReportSubmission.objects.filter(pk=row.pk).exists()
+        assert events.count() == download_count and purge_events(row).count() == 1
+
+
+def test_temporary_sweep_waits_for_receipt_publication(submitted, monkeypatch):  # noqa: F811
+    row = submitted[3]
+    path = storage.root() / f"{row.pk}-{uuid4()}.receipt-tmp"
+    published = path.with_suffix(".receipt")
+    now = timezone.now()
+    waiting = Event()
+    lock_spool_directory = storage.lock_spool_directory
+
+    @contextmanager
+    def observe_sweep():
+        waiting.set()
+        with lock_spool_directory() as directory:
+            yield directory
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with lock_spool_directory():
+            path.touch()
+            old = (now - timedelta(hours=2)).timestamp()
+            os.utime(path, (old, old))
+            monkeypatch.setattr(storage, "lock_spool_directory", observe_sweep)
+            formerly_temporary = pool.submit(deletion.sweep_temporary_receipt, path, now=now)
+            assert waiting.wait(10)
+            path.rename(published)
+        assert formerly_temporary.result(timeout=10) is False
+    assert published.is_file()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_receipt_is_durable_before_first_completion_query(submitted, mail, caplog):  # noqa: F811
+    _, url = issue(submitted, mail)
+    browser, _, _ = browser_login(url)
+    row = submitted[3]
+    response = browser.get(submitted_photo_url(submitted))
+    stream = iter(response.streaming_content)
+    assert next(stream).startswith(b"\xff\xd8")
+    receipts = []
+
+    def offline(*args):
+        receipts.extend(storage.root().glob("*.receipt"))
+        raise OperationalError("private diagnostic")
+
+    with connection.execute_wrapper(offline):
+        assert list(stream) == []
+    assert len(receipts) == 1 and receipts[0].is_file()
+    assert "private diagnostic" not in caplog.text
+    assert deletion.cleanup()["failed"] == 0
+    assert deletion.cleanup()["failed"] == 0
+    assert not receipts[0].exists()
+    assert (
+        AuditEvent.objects.filter(
+            action="report_transfer.download_completed", target_uuid=row.submission_id
+        ).count()
+        == 1
+    )
+    current = ReportSubmission.objects.get(pk=row.pk)
+    assert current.created_at == row.created_at and current.expires_at == row.expires_at
+
+
+@pytest.mark.parametrize("fault", ["receipt_sync", "database"])
+def test_purge_keeps_pending_record_at_horizon_until_receipt_is_reconciled(
+    submitted,  # noqa: F811
+    mail,  # noqa: F811
+    monkeypatch,
+    fault,
+):
+    _, url = issue(submitted, mail)
+    browser, _, _ = browser_login(url)
+    row = submitted[3]
+    stream = iter(browser.get(submitted_photo_url(submitted)).streaming_content)
+    assert next(stream).startswith(b"\xff\xd8")
+
+    def fail(*args, **kwargs):
+        raise error
+
+    error: Exception
+    with monkeypatch.context() as patch:
+        if fault == "receipt_sync":
+            # A failed directory sync follows rename. The file may be visible
+            # locally and can be reconciled if it survives the storage failure.
+            error = OSError("private diagnostic")
+            patch.setattr(storage, "sync_directory", fail)
+        else:
+            error = OperationalError("private diagnostic")
+            patch.setattr(deletion, "record_download", fail)
+        assert list(stream) == []
+    receipts = list(storage.root().glob("*.receipt"))
+    assert len(receipts) == 1
+    horizon = row.created_at + timedelta(hours=96)
+    with monkeypatch.context() as patch:
+        error = OperationalError("private diagnostic")
+        patch.setattr(deletion, "record_download", fail)
+        assert deletion.cleanup(now=horizon)["failed"] > 0
+    assert not storage.payload_path(row.payload_key).exists()
+    assert receipts[0].exists()
+    assert ReportSubmission.objects.filter(pk=row.pk).get().deletion_reason
+    assert not purge_events(row).exists()
+    assert deletion.cleanup(now=horizon)["expired"] == 1
+    assert not ReportSubmission.objects.filter(pk=row.pk).exists()
+    assert not receipts[0].exists() and purge_events(row).count() == 1
+    assert (
+        AuditEvent.objects.filter(
+            action="report_transfer.download_completed", target_uuid=row.submission_id
+        ).count()
+        == 1
+    )
 
 
 def test_cutoff_database_failure_never_unlinks(submitted, mail, monkeypatch):  # noqa: F811
@@ -267,6 +533,7 @@ def test_cutoff_database_failure_never_unlinks(submitted, mail, monkeypatch):  #
 
 def test_completion_cannot_cross_recipient_or_department(submitted, mail, report_key):  # noqa: F811
     installation, person, _, row, _ = submitted
+    add_submission(submitted, report_key)
     _, url = issue(submitted, mail)
     browser, _, _ = browser_login(url)
     department = installation.tablet.department
@@ -293,9 +560,15 @@ def test_completion_cannot_cross_recipient_or_department(submitted, mail, report
 
 
 @pytest.mark.django_db(transaction=True)
-def test_parallel_confirmation_replay_stream_and_expiry_cleanup(submitted, mail, monkeypatch):  # noqa: F811
+def test_parallel_confirmation_replay_stream_and_expiry_cleanup(
+    submitted,  # noqa: F811
+    mail,  # noqa: F811
+    monkeypatch,
+    report_key,  # noqa: F811
+):
     from django.test import RequestFactory
 
+    add_submission(submitted, report_key)
     _, url = issue(submitted, mail)
     browser, _, _ = browser_login(url)
     row = submitted[3]

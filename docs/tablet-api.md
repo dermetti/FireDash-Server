@@ -76,14 +76,16 @@ whitespace/member order may change, but its five string values must stay identic
 Within the 96-hour technical retention window from initial server acceptance,
 exact replay of a deleted or expired report returns EXPIRED without recreating
 content or extending either retention clock. Current scope and recipient
-authorization still apply. A conflicting replay returns 409. After the window
-and cleanup, the server can no longer detect reuse of those identities.
+authorization still apply. A conflicting replay returns 409. Cleanup prunes the
+technical record after the window once physical deletion is complete. After
+pruning, the server can no longer detect reuse of those identities.
 
-The app lifecycle must cap local report lifetime at 72 hours from the start of
-creation and delete local report content after confirmed acceptance (201 or an
-exact 200 replay). Persist the exact encrypted envelope securely until
-acceptance is known. Coordinate queue/status and signed configuration handling
-with the supported Swift app before rollout.
+The proposed local report lifetime is 48–72 hours from the start of creation.
+The final duration is pending owner decision. The app must delete local report
+content immediately after validating HTTP 201 or an exact HTTP 200 acceptance
+replay. Persist the exact encrypted envelope securely while awaiting acceptance
+within the local lifetime. Coordinate queue/status and signed configuration
+handling with the supported Swift app before rollout.
 
 ### `GET /api/v1/tablet/report-submissions/<submission_id>/status`
 

@@ -212,9 +212,11 @@ separately approved operator validation.
   `no_reports_available`, sends no mail and leaves prior grants and request replay
   intact. Later uploads never enter the old snapshot.
 - [ ] Swift: confirm the app accepts configuration without
-  `retention_after_download_hours`, deletes local content after confirmed
-  acceptance, enforces 72 hours from local creation start and handles terminal
-  EXPIRED and post-horizon 404. Verify this on supported devices.
+  `retention_after_download_hours` in standalone configuration and signed
+  manifests, deletes local content immediately after validated HTTP 201 or exact
+  HTTP 200 acceptance, and handles terminal EXPIRED and post-horizon 404. The
+  proposed local lifetime is 48–72 hours from creation start. Verify the final
+  duration on supported devices after owner approval.
 - [ ] Native Debian/LXC: isolated helper tests plus standard exact-SHA installer
   convergence/final verifier prove actual systemd credential mounts, namespace
   probe, private spool modes, denied worker/Nginx access, expiry unit schedule

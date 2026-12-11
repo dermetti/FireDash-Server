@@ -477,6 +477,15 @@ def installer_harness(tmp_path, legacy, install):
     orchestrator = orchestrator.replace(
         "/usr/local/bin/firedash-migrate-domain", str(helper_target / "firedash-migrate-domain")
     )
+    sshd = etc / "sshd"
+    sshd.write_text("#!/bin/sh\nexit 1\n", newline="\n")
+    sshd.chmod(0o755)
+    ssh_check = "check_ssh_security /etc/default/ssh /usr/sbin/sshd"
+    assert ssh_check in orchestrator
+    orchestrator = orchestrator.replace(
+        ssh_check,
+        'check_ssh_security "$FIREDASH_ETC/ssh-defaults" "$FIREDASH_ETC/sshd"',
+    )
     for filename in (
         "tls.py",
         "dns_auth.py",
@@ -484,6 +493,7 @@ def installer_harness(tmp_path, legacy, install):
         "domain_migration.py",
         "configuration.py",
         "legacy-schema-1.json",
+        "ssh-security.sh",
     ):
         shutil.copyfile(ROOT / "deploy/lib" / filename, lib / filename)
     shutil.copyfile(ROOT / "deploy/firedash-migrate-domain", deploy / "firedash-migrate-domain")
@@ -520,6 +530,13 @@ is_debian_13() { :; }; is_amd64() { :; }; is_systemd() { :; }
 install_file_atomic() { cp "$1" "$2"; }
 flock() { :; }
 systemctl() { printf '%s\n' "$*" >> "$FIREDASH_ETC/systemctl-calls"; }
+timeout() {
+    if [[ $* == *'systemctl --system show --all ssh.service '* ]]; then
+        printf '%s\n' 'FragmentPath=/fixture/custom-ssh.service'
+    else
+        command timeout "$@"
+    fi
+}
 curl() { :; }
 git() {
     [[ $1 == -C && $2 == "$FIREDASH_REPO_ROOT" ]] || return 1
@@ -697,6 +714,7 @@ def test_orchestrator_completion_same_sha_convergence_and_failed_history(install
     assert result.returncode == 0, result.stderr
     assert "Resolved SHA: " + "b" * 40 in result.stdout
     assert "successfully deployed SHA: " + "b" * 40 in result.stdout
+    assert "Unable to verify post-quantum SSH key exchange enforcement" in result.stderr
     assert "phase:" not in result.stdout
     assert c.read(etc / "install.conf")["FIREDASH_LAST_SUCCESSFUL_SHA"] == "b" * 40
     assert c.read(etc / "overrides.env") == {}

@@ -353,7 +353,6 @@ REPORT_TRANSFER_MAX_ATTACHMENTS = get_typed_env("REPORT_TRANSFER_MAX_ATTACHMENTS
 REPORT_TRANSFER_MAX_IMAGE_PIXELS = get_typed_env(
     "REPORT_TRANSFER_MAX_IMAGE_PIXELS", int, default=16_000_000
 )
-# Product ceiling: seven days from server acceptance; first explicit download may shorten it.
 REPORT_TRANSFER_MAILS_PER_MINUTE = get_typed_env("REPORT_TRANSFER_MAILS_PER_MINUTE", int, default=3)
 REPORT_TRANSFER_MAILS_PER_HOUR = get_typed_env("REPORT_TRANSFER_MAILS_PER_HOUR", int, default=10)
 # A snapshot never silently truncates eligible reports (hard ceiling: 100).

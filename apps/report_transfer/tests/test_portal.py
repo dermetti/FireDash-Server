@@ -213,8 +213,12 @@ def test_unconsumed_token_cannot_revoke(submitted, mail):
         "policy",
     ],
 )
-def test_live_authorization_on_each_portal_access(submitted, mail, mutation):
+def test_live_authorization_on_each_portal_access(submitted, mail, mutation, report_key):  # noqa: F811
     installation, person, _, row, payload = submitted
+    if mutation in ("department", "expired"):
+        # Exercise individual-report denial while the grant still has another
+        # eligible member. Empty authorized grants use their terminal page.
+        add_submission(submitted, report_key)
     _, url = issue(submitted, mail)
     browser, _, _ = browser_login(url)
     if mutation == "inactive":
@@ -1080,11 +1084,40 @@ def test_download_database_failure_journal_preserves_deadline_and_cleanup_retrie
     assert len(receipts) == 1 and "secret-driver-diagnostic" not in caplog.text
     assert ReportSubmission.objects.get(pk=row.pk).expires_at == row.expires_at
     monkeypatch.setattr(deletion, "record_download", real_record)
+
+    receipt = receipts[0]
+    original_unlink = type(receipt).unlink
+
+    def fail_receipt_unlink(path, *args, **kwargs):
+        if path == receipt:
+            raise OSError("private diagnostic")
+        return original_unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(receipt), "unlink", fail_receipt_unlink)
+        assert deletion.cleanup()["failed"] == 1
+    assert receipt.exists() and download_events().count() == 1
     assert deletion.cleanup()["failed"] == 0
     assert download_events().count() == 1
     assert ReportSubmission.objects.get(pk=row.pk).expires_at == row.expires_at
     assert not list(storage.root().glob("*.receipt"))
     assert deletion.cleanup()["failed"] == 0
+
+
+@pytest.mark.django_db(transaction=True)
+def test_revocation_after_last_chunk_preserves_completed_handoff(submitted, mail):
+    _, url = issue(submitted, mail)
+    browser, _, _ = browser_login(url)
+    row = submitted[3]
+    response = browser.get(submitted_photo_url(submitted))
+    stream = iter(response.streaming_content)
+    assert next(stream).startswith(b"\xff\xd8")
+    ReportTransfer.objects.update(revoked_at=timezone.now())
+    assert list(stream) == []
+    response.close()
+    assert download_events().count() == 1
+    assert browser.get(submitted_photo_url(submitted)).status_code == 403
+    assert ReportSubmission.objects.get(pk=row.pk).expires_at == row.expires_at
 
 
 def test_late_receipt_recovery_and_interrupted_receipt_file_cleanup(submitted):

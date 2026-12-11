@@ -485,8 +485,12 @@ Unlink, directory sync, journal recovery or database failures produce a failed
 result and retry at the next run. Check disk health, directory access, database
 availability and the timer's last result before an authorized rerun of the
 canonical service. A missing file after a previous unlink is safe to retry.
-Receipt recovery records completed downloads independently of retention. An
-invalid receipt is logged and discarded without creating a download audit.
+Receipt recovery records completed downloads independently of retention. A
+completed stream publishes its receipt before attempting database reconciliation.
+The same private spool directory lock serializes publication, JWE removal and
+temporary receipt sweeping. If deletion removes the JWE before publication,
+the worker logs a sanitized diagnostic and skips the late receipt. An invalid
+receipt is logged and discarded without creating a download audit.
 Investigate repeated receipt or spool failures without copying sensitive spool
 material or inventing audit evidence.
 Do not edit report deadlines or mark downloads successful to clear an alert.

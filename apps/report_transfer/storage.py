@@ -4,10 +4,12 @@
 
 """Private ciphertext-only spool. Never a Django public/media storage backend."""
 
+import fcntl
 import json
 import os
 import shutil
 import stat
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -41,6 +43,20 @@ def root():
                 raise TransferError("report_storage_unavailable", 503)
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     return path
+
+
+@contextmanager
+def lock_spool_directory():
+    """Serialize spool mutations with a fresh Linux directory descriptor."""
+    directory = root()
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        # Closing this independently opened descriptor releases the lock.
+        # Callers may hold database locks but must do no database work here.
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield directory
+    finally:
+        os.close(descriptor)
 
 
 def payload_path(key):
@@ -112,8 +128,19 @@ def remove_payload(key):
     payload_path(key).unlink(missing_ok=True)
 
 
+def journal_download(payload_key, submission_pk, completed_at, *, download_audit):
+    with lock_spool_directory():
+        try:
+            info = payload_path(payload_key).lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            raise TransferError("report_storage_unavailable", 503)
+        return write_download_receipt(submission_pk, completed_at, download_audit=download_audit)
+
+
 def write_download_receipt(submission_pk, completed_at, *, download_audit=None):
-    """Crash-recoverable completion metadata only; never content or bearer data."""
+    """Publish completion metadata while the caller holds the spool directory lock."""
     path = root() / f"{submission_pk}-{uuid4()}.receipt"
     temporary = path.with_suffix(".receipt-tmp")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

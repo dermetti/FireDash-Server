@@ -275,9 +275,12 @@ a standalone confirmation page. Opening or cancelling either leaves the report
 available. Confirmation checks the current session, generation, installation,
 department, recipient and selected snapshot member. Success appears only after
 the stored package has been removed. Other selected reports remain available.
-If the snapshot has no available reports, the overview ends the session and
-renders the same neutral empty page used for an authorized empty redemption.
-Later uploads never join an earlier snapshot.
+When an authorized snapshot has no available reports, overview, detail and
+confirmation navigation end the session and reach the neutral empty page used
+for an authorized empty redemption. If physical purge fails, confirmation
+returns an explicit failure even when the session has ended. JPEG and preview
+requests keep their resource access errors. Later uploads never join an
+earlier snapshot.
 
 `.../photos/<attachment_id>/` downloads original validated JPEG bytes and may
 include their original image metadata. `.../preview/` creates an in-memory
@@ -305,9 +308,11 @@ Viewing, previews, downloads, link issuance or redemption, and exact upload
 retries leave that deadline unchanged. At the deadline the server denies access,
 even before scheduled cleanup. Recipient confirmation can end availability
 earlier. The server checks authorization and expiry before each JPEG stream
-chunk. Normal WSGI/ASGI iterator exhaustion records server handoff. Interrupted,
-prefetched and revoked streams do not count as completed downloads. Bytes
-already handed to the transport or held by the recipient cannot be recalled.
+chunk. Normal WSGI/ASGI iterator exhaustion establishes server handoff.
+Preview and prefetch requests and streams interrupted by revocation, expiry or
+disconnect do not count as completed downloads. A revocation after the last
+authorized chunk does not invalidate a normally exhausted stream. Bytes already
+handed to the transport or held by the recipient cannot be recalled.
 
 The five-minute `fire-report-expiry.timer` runs `expire_report_submissions` with
 the runtime database role and without the report RSA credential. Expiry and
@@ -325,11 +330,22 @@ unlink followed by process or database failure.
 Attachment download receipts are audit recovery journals. A receipt records an
 internal submission ID, completion time, download and transfer UUIDs, and file
 type. It carries no report data or bearer material and has no retention effect.
-Cleanup commits the deduplicated download audit before removing its journal.
-A crash before the receipt is durable, or simultaneous database and spool
-failure, can leave no reliable download evidence. Abandoned temporary receipts
-and unreferenced generated JWE files are swept under the corresponding writer
-locks. See [operations](operations.md#report-transfer-expiry-and-recovery).
+Normal iterator exhaustion publishes the receipt before the first completion
+database operation. An exclusive Linux flock on the private spool directory
+serializes the payload existence check and receipt publication with payload
+removal and temporary receipt sweeping. The receipt is published by atomic
+rename after file fsync, followed by directory fsync. A worker releases the
+filesystem lock before database reconciliation. Where both locks are needed,
+the database lock comes first. The PostgreSQL advisory lock still coordinates
+upload acceptance and orphan detection.
+
+The download audit is deduplicated under a submission row lock and committed
+before its journal is removed. If deletion removes the payload first,
+completion skips publication and logs a sanitized diagnostic. A process failure
+before durable journaling or simultaneous database and spool failure can leave
+no recoverable download evidence. Normal iterator exhaustion records server
+handoff. Browser receipt and local save cannot be verified by the server.
+See [operations](operations.md#report-transfer-expiry-and-recovery).
 
 The completed deletion record is the minimized `ReportSubmission` row, with its
 database ID, authorized installation ID, submission/report UUIDs, canonical
@@ -337,8 +353,10 @@ encrypted-envelope SHA-256, server acceptance time, effective `expires_at`,
 and terminal EXPIRED state. It has no document digest, key version, payload
 path, recipient, department or station reference. The same uniqueness constraints
 cover live and terminal rows. The cleanup timer removes terminal identities after
-96 hours from acceptance once physical deletion is complete. This covers the
-planned 72-hour tablet lifetime with a margin for retries. At that point status
+96 hours from acceptance once physical deletion is complete. The proposed local
+tablet lifetime is 48–72 hours from creation start and awaits the owner's final
+decision. The app must delete local report content immediately after validating
+HTTP 201 or exact HTTP 200 acceptance. After technical record pruning, status
 can return 404 and the server can no longer recognize reuse of those identities.
 An exact authorized replay during the window returns EXPIRED without writing
 content. Conflicting replay stays rejected. The deletion audit follows existing

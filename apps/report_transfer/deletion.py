@@ -110,10 +110,11 @@ def purge(pk, *, now):
         row = ReportSubmission.objects.select_for_update().filter(pk=pk).first()
         if row is None or not row.deletion_reason:
             return False
-        if row.payload_key:
-            storage.remove_payload(row.payload_key)
+        with storage.lock_spool_directory() as directory:
+            if row.payload_key:
+                storage.remove_payload(row.payload_key)
+            storage.sync_directory(directory)
 
-    directory = storage.root()
     for path in directory.iterdir():
         if path.name.startswith(f"{pk}-") and path.suffix == ".receipt":
             reconcile_receipt(path)
@@ -122,12 +123,12 @@ def purge(pk, *, now):
         row = ReportSubmission.objects.select_for_update().filter(pk=pk).first()
         if row is None or not row.deletion_reason:
             return False
-        # Completion journal writers require a READY row locked under the
-        # installation lock. No writer can publish after the cutoff.
-        for path in directory.iterdir():
-            if path.name.startswith(f"{pk}-") and path.suffix == ".receipt-tmp":
-                path.unlink(missing_ok=True)
-        storage.sync_directory(directory)
+        # Once the payload is gone, no completion worker can publish a receipt.
+        with storage.lock_spool_directory() as directory:
+            for path in directory.iterdir():
+                if path.name.startswith(f"{pk}-") and path.suffix == ".receipt-tmp":
+                    path.unlink(missing_ok=True)
+            storage.sync_directory(directory)
         if (
             row.deletion_reason != LEGACY_EXPIRED
             or not AuditEvent.objects.filter(
@@ -198,11 +199,12 @@ def cleanup(*, now=None):
         for path in directory.iterdir():
             if path.suffix == ".jwe" and path.name not in referenced:
                 try:
-                    storage.remove_payload(path.name)
+                    with storage.lock_spool_directory():
+                        storage.remove_payload(path.name)
+                        storage.sync_directory(directory)
                     orphans += 1
                 except (OSError, TransferError):
                     failed += 1
-        storage.sync_directory(directory)
 
     for path in directory.iterdir():
         if path.suffix != ".receipt-tmp":
@@ -210,7 +212,7 @@ def cleanup(*, now=None):
         try:
             if sweep_temporary_receipt(path, now=now):
                 orphans += 1
-        except (DatabaseError, OSError):
+        except (OSError, TransferError):
             failed += 1
 
     ReportSubmission.objects.filter(
@@ -227,16 +229,13 @@ def cleanup(*, now=None):
 
 
 def sweep_temporary_receipt(path, *, now):
-    # A writer may have been paused after creating the temporary file. Use
-    # its row lock and recheck the file so the sweep cannot interrupt a rename.
-    prefix = path.name.partition("-")[0]
-    with transaction.atomic():
-        if prefix.isdecimal() and len(prefix) <= 18:
-            ReportSubmission.objects.select_for_update().filter(pk=int(prefix)).first()
+    # Recheck after a concurrent publisher has finished its rename.
+    with storage.lock_spool_directory() as directory:
         try:
             if path.stat().st_mtime >= (now - timedelta(hours=1)).timestamp():
                 return False
             path.unlink()
         except FileNotFoundError:
             return False
+        storage.sync_directory(directory)
         return True
