@@ -290,7 +290,7 @@ def test_revocation_audit_source_and_idempotency(submitted, mail, source):
             assert response.status_code == 200
     elif source == "portal":
         browser, _, _ = browser_login(url)
-        assert browser.post("/reports/revoke/", {"confirm": "yes"}).status_code == 302
+        assert browser.post("/reports/logout/").status_code == 302
     else:
         assert issue(submitted, mail)[0].status_code == 201
     event = events("revoked").get()

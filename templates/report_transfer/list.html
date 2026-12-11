@@ -28,10 +28,9 @@
     </div>
     <div class="report-actions">
       <a class="btn btn-primary" href="{{ report.detail_url }}">Details ansehen</a>
-      {% include "report_transfer/_completion_action.html" with report_id=report.report_id report_title=report.title completion_url=report.completion_url %}
+      {% include "report_transfer/_completion_action.html" with completion_url=report.completion_url only %}
     </div>
   </article>
 {% endfor %}
 </section>
-<form method="post" action="{% url 'report-portal-revoke' %}">{% csrf_token %}<button class="text-button" type="submit">Diesen Zugang sperren</button></form>
 {% endblock %}

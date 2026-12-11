@@ -473,19 +473,21 @@ def portal_context(request, *, report_id=None, end_if_empty=False):
 
 
 def revoke_portal(request):
-    transfer, _ = portal_context(request)
-    with transaction.atomic():
-        lock_installation(transfer.installation_id)
+    # Keep the installation and session locks acquired during authorization
+    # through the revocation and its audit commit.
+    with transaction.atomic(durable=True):
+        transfer, _ = portal_context(request)
         now = timezone.now()
-        if ReportTransfer.objects.filter(pk=transfer.pk, revoked_at__isnull=True).update(
+        if not ReportTransfer.objects.filter(pk=transfer.pk, revoked_at__isnull=True).update(
             revoked_at=now
         ):
-            record_event(
-                action="report_transfer.revoked",
-                target_type="report_transfer",
-                target_uuid=transfer.pk,
-                metadata={"source": "portal", "revoked_at": now.isoformat()},
-            )
+            raise TransferError("access_unavailable", 403)
+        record_event(
+            action="report_transfer.revoked",
+            target_type="report_transfer",
+            target_uuid=transfer.pk,
+            metadata={"source": "portal", "revoked_at": now.isoformat()},
+        )
 
 
 def logout(request):

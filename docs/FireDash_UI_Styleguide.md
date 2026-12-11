@@ -75,6 +75,24 @@ Tablet/mobile support remains functional but secondary.
 - Do not create separate mobile templates.
 - Do not damage desktop usability merely to avoid every possible horizontal wrap.
 
+## Report Portal
+
+The Report Portal uses the dedicated `portal_base.html` layout and local
+`portal.css` with native HTML and no scripts. Keep the compact report cards and
+the single **Abmelden** action in the authenticated header. Explicit logout
+revokes the current grant and needs no confirmation page.
+
+Use one green-outline **Bericht geschrieben** link per report in the overview
+and detail. It opens a standalone confirmation page with the report title,
+**Abbrechen** as safe GET navigation and a red **Bestätigen** button in the
+CSRF-protected POST form. The separate confirmation for revoking a consumed
+Magic Link also offers safe GET cancellation.
+
+Use the shared access-status card for link, session, confirmed revocation and
+individual report states. Offer a link to the report overview only when the
+session was reauthorized and the snapshot has an available report. The neutral
+empty snapshot and operational failures have their own messages.
+
 ---
 
 # 3. Global page anatomy

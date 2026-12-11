@@ -28,7 +28,7 @@
         <p class="muted small">Anschließend wird der Bericht automatisch gelöscht.</p>
       </div>
       <div class="report-actions">
-        {% include "report_transfer/_completion_action.html" with report_id=document.report_id report_title=document.title %}
+        {% include "report_transfer/_completion_action.html" with completion_url=completion_url only %}
       </div>
     </div>
   </section>

@@ -29,36 +29,65 @@ from apps.report_transfer.retention import RETENTION_HOURS, effective_expiry
 
 logger = logging.getLogger(__name__)
 UNAVAILABLE_REPORT = ("report_unavailable", "submission_expired")
+ACCESS_ENDED = "report_access_revocation_succeeded"
+ACCESS_STATUS = {
+    "link": (
+        "Zugang nicht verfügbar",
+        "Dieser Zugangslink ist ungültig, abgelaufen oder wurde gesperrt.",
+    ),
+    "session": ("Zugang nicht verfügbar", "Dieser Zugang ist nicht mehr verfügbar."),
+    "ended": ("Zugang beendet", "Ihr bisheriger Zugang wurde gesperrt."),
+    "report": ("Bericht nicht verfügbar", "Dieser Bericht steht nicht mehr zur Verfügung."),
+}
 
 
-def boundary(view):
-    @wraps(view)
-    @sensitive_variables()
-    def wrapped(request, *args, **kwargs):
-        try:
-            return view(request, *args, **kwargs)
-        except (TransferError, OSError) as error:
-            status = error.status if isinstance(error, TransferError) else 503
-            return render(
-                request,
-                "report_transfer/message.html",
-                {
-                    "message": "Dieser Zugang oder Bericht ist nicht verfügbar. "
-                    "Fordern Sie bei Bedarf einen neuen Link in der Tablet-App an."
-                },
-                status=status,
-            )
+def access_status(request, state, *, status=200):
+    heading, message = ACCESS_STATUS[state]
+    return render(
+        request,
+        "report_transfer/access_status.html",
+        {"heading": heading, "message": message, "portal_authenticated": state == "report"},
+        status=status,
+    )
 
-    return wrapped
+
+def boundary(kind):
+    def decorate(view):
+        @wraps(view)
+        @sensitive_variables()
+        def wrapped(request, *args, **kwargs):
+            try:
+                return view(request, *args, **kwargs)
+            except (TransferError, OSError) as error:
+                status = error.status if isinstance(error, TransferError) else 503
+                if kind != "resource" and status == 403:
+                    return access_status(request, kind, status=status)
+                if kind == "resource":
+                    message = (
+                        "Dieser Zugang oder Bericht ist nicht verfügbar. "
+                        "Fordern Sie bei Bedarf einen neuen Link in der Tablet-App an."
+                    )
+                else:
+                    message = "Die Anfrage konnte nicht verarbeitet werden."
+                return render(
+                    request, "report_transfer/message.html", {"message": message}, status=status
+                )
+
+        return wrapped
+
+    return decorate
 
 
 @require_GET
 def access(request, token):
     try:
         row = transfers.token_transfer(token)
-        state = "used" if row.consumed_at else "fresh"
     except TransferError:
-        state = "expired"
+        return access_status(request, "link")
+    return token_page(request, token, "used" if row.consumed_at else "fresh")
+
+
+def token_page(request, token, state, *, status=200):
     return render(
         request,
         "report_transfer/access.html",
@@ -67,13 +96,19 @@ def access(request, token):
             "redeem_url": reverse("report-portal-redeem", args=[token]),
             "revoke_url": reverse("report-portal-token-revoke", args=[token]),
         },
+        status=status,
     )
 
 
 @require_POST
-@boundary
+@boundary("link")
 def redeem(request, token):
-    available = transfers.redeem(request, token)
+    try:
+        available = transfers.redeem(request, token)
+    except TransferError as error:
+        if error.code == "access_used":
+            return token_page(request, token, "used", status=error.status)
+        raise
     # Session CSRF secret must also change at the authentication boundary.
     from django.middleware.csrf import rotate_token
 
@@ -84,7 +119,7 @@ def redeem(request, token):
 
 
 @require_POST
-@boundary
+@boundary("link")
 def revoke_token(request, token):
     row = transfers.token_transfer(token)
     if row.consumed_at is None:
@@ -93,21 +128,20 @@ def revoke_token(request, token):
         return render(
             request,
             "report_transfer/confirm_revoke.html",
-            {"action_url": reverse("report-portal-token-revoke", args=[token])},
+            {
+                "action_url": reverse("report-portal-token-revoke", args=[token]),
+                "cancel_url": reverse("report-portal-access", args=[token]),
+            },
         )
     transfers.revoke_token(token)
+    request.session[ACCESS_ENDED] = True
     return redirect("report-portal-ended")
 
 
 @require_GET
 def ended(request):
-    return render(
-        request,
-        "report_transfer/message.html",
-        {
-            "message": "Der Zugang wurde beendet. "
-            "Sie können in der Tablet-App einen neuen Link anfordern."
-        },
+    return access_status(
+        request, "ended" if request.session.pop(ACCESS_ENDED, False) else "session"
     )
 
 
@@ -129,14 +163,14 @@ def report_navigation(view):
                 raise
             _, available = transfers.portal_context(request, end_if_empty=True)
             if available:
-                raise
+                return access_status(request, "report", status=error.status)
             return empty_page(request)
 
     return wrapped
 
 
 @require_GET
-@boundary
+@boundary("session")
 @sensitive_variables()
 def report_list(request):
     completed = request.session.pop("report_completion_succeeded", False)
@@ -210,7 +244,7 @@ def display_fields(fields):
 
 
 @require_GET
-@boundary
+@boundary("session")
 @report_navigation
 def detail(request, report_id):
     row, document, _ = load_portal_submission(request, report_id)
@@ -258,7 +292,7 @@ def detail(request, report_id):
 
 
 @require_http_methods(["GET", "POST"])
-@boundary
+@boundary("session")
 @report_navigation
 @sensitive_variables()
 def complete(request, report_id):
@@ -390,7 +424,7 @@ def download_response(request, row, payload, *, filename):
 
 
 @require_GET
-@boundary
+@boundary("resource")
 @sensitive_variables()
 def jpeg(request, report_id, attachment_id, *, preview=False):
     row, document, attachments = load_portal_submission(request, report_id)
@@ -416,21 +450,18 @@ def jpeg(request, report_id, attachment_id, *, preview=False):
 
 
 @require_POST
+@boundary("session")
 def logout(request):
-    transfers.logout(request)
-    return redirect("report-portal-ended")
-
-
-@require_POST
-@boundary
-def revoke(request):
-    transfers.portal_context(request)
-    if request.POST.get("confirm") != "yes":
+    try:
+        transfers.revoke_portal(request)
+        transfers.logout(request)
+    except DatabaseError:
+        logger.warning("Report portal logout could not be confirmed.")
         return render(
             request,
-            "report_transfer/confirm_revoke.html",
-            {"action_url": reverse("report-portal-revoke"), "portal_authenticated": True},
+            "report_transfer/message.html",
+            {"message": "Die Sperrung des Zugangs konnte nicht bestätigt werden."},
+            status=503,
         )
-    transfers.revoke_portal(request)
-    transfers.logout(request)
+    request.session[ACCESS_ENDED] = True
     return redirect("report-portal-ended")

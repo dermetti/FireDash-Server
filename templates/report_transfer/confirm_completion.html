@@ -4,7 +4,15 @@
 {% block content %}
 <section class="card access-card">
   <h1>Bericht geschrieben</h1>
-  {% include "report_transfer/_completion_text.html" %}
+  <p class="completion-report-title">{{ report_title }}</p>
+  <p>
+    Bestätigen Sie, dass Sie den Bericht einschließlich aller benötigten Anlagen vollständig in das
+    eigene Dokumentationssystem Ihrer Feuerwehr übernommen haben.
+  </p>
+  <p class="warning">
+    Der Bericht und alle zugehörigen Dateien werden anschließend unwiderruflich vom FireDash-Server gelöscht.
+  </p>
+  <p class="muted small">Dieser Vorgang kann nicht rückgängig gemacht werden.</p>
   <div class="confirmation-actions">
     <a class="btn btn-secondary" href="{% url 'report-portal-list' %}">Abbrechen</a>
     <form method="post" action="{{ completion_url }}">

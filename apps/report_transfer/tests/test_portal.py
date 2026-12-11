@@ -13,7 +13,7 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
-from django.db import close_old_connections
+from django.db import OperationalError, close_old_connections
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
@@ -50,6 +50,19 @@ def submitted_photo_url(submitted):
 
 def download_events():
     return AuditEvent.objects.filter(action="report_transfer.download_completed")
+
+
+def assert_access_status(response, status, heading, message, *, overview=False):
+    assert response.status_code == status
+    html = response.content.decode()
+    assert '<section class="card access-card">' in html
+    assert f"<h1>{heading}</h1>" in html and f'<p class="muted">{message}</p>' in html
+    assert ('href="/reports/">Zur Berichtsübersicht</a>' in html) == overview
+    assert (
+        "Für einen erneuten Zugriff fordern Sie bitte in der Tablet-App einen neuen Link an."
+        in html
+    ) != overview
+    assert ("Abmelden" in html) == overview
 
 
 @pytest.fixture
@@ -155,8 +168,18 @@ def test_scanner_get_then_exactly_one_login_and_used_revoke(submitted, mail):
     assert scanner.get(path + "revoke/").status_code == 405
     confirm = scanner.post(path + "revoke/")
     assert confirm.status_code == 200
+    assert f'href="{path}">Abbrechen</a>' in confirm.content.decode()
+    assert scanner.get(path).context["token_state"] == "used"
     assert ReportTransfer.objects.get().revoked_at is None
-    assert scanner.post(path + "revoke/", {"confirm": "yes"}).status_code == 302
+    result = scanner.post(path + "revoke/", {"confirm": "yes"}, follow=True)
+    assert result.redirect_chain == [("/reports/ended/", 302)]
+    assert_access_status(result, 200, "Zugang beendet", "Ihr bisheriger Zugang wurde gesperrt.")
+    assert_access_status(
+        scanner.get("/reports/ended/"),
+        200,
+        "Zugang nicht verfügbar",
+        "Dieser Zugang ist nicht mehr verfügbar.",
+    )
     assert browser.get("/reports/", secure=True).status_code == 403
 
 
@@ -182,7 +205,12 @@ def test_token_sixty_minute_boundary(submitted, mail, used):
         browser_login(url)
     ReportTransfer.objects.update(token_expires_at=timezone.now())
     client = Client()
-    assert client.get(path).context["token_state"] != "fresh"
+    assert_access_status(
+        client.get(path),
+        200,
+        "Zugang nicht verfügbar",
+        "Dieser Zugangslink ist ungültig, abgelaufen oder wurde gesperrt.",
+    )
     assert client.post(path + "redeem/").status_code == 403
     assert client.post(path + "revoke/", {"confirm": "yes"}).status_code == 403
     assert ReportTransfer.objects.get().revoked_at is None
@@ -323,8 +351,9 @@ def test_csrf_headers_logout_and_idle_timeout(submitted, mail):
             secure=True,
             HTTP_ORIGIN="https://testserver",
         ).status_code
-        == 302
+        == 403
     )
+    assert ReportTransfer.objects.get().revoked_at is None
 
 
 def test_tablet_revoke_and_anonymous_foreign_uuid_denied(submitted, mail):
@@ -658,11 +687,9 @@ def test_compact_overview_links_escaping_and_timezone(
         detail_link = f'href="{reverse("report-portal-detail", args=[report_id])}"'
         completion_url = reverse("report-portal-complete", args=[report_id])
         assert card.count(detail_link) == 1
-        assert f'commandfor="complete-{report_id}" command="show-modal"' in card
-        assert f'href="{completion_url}"' in card
-        assert f'<form method="post" action="{completion_url}">' in card
-        assert 'name="confirm" value="yes"' in card
-        assert 'method="dialog"' in card and "autofocus" in card
+        assert card.count(f'<a class="btn btn-success-outline" href="{completion_url}">') == 1
+        assert card.count("Bericht geschrieben") == 1
+        assert "<form" not in card and "<dialog" not in card
         assert "PDF" not in card
         assert finalized in card
         assert "Verfügbar bis:" in card
@@ -749,7 +776,9 @@ def test_detail_preserves_original_content_and_downloads(submitted, mail, report
         assert f'href="{photo["download_url"]}"' in gallery
         assert escape(photo["title"]) in html and escape(photo["caption"]) in html
     assert "PDF" not in html
-    assert f'id="complete-{row.report_id}"' in html
+    completion_url = reverse("report-portal-complete", args=[row.report_id])
+    assert html.count(f'<a class="btn btn-success-outline" href="{completion_url}">') == 1
+    assert html.count("Bericht geschrieben") == 1 and "<dialog" not in html
     assert 'href="/reports/"' in html
     assert "SyBOS" not in html and "arbitrary.future-report" not in html
     assert "eyebrow" not in html
@@ -763,7 +792,9 @@ def test_detail_without_photos_keeps_completion_card(submitted, mail, report_key
     assert response.status_code == 200
     html = response.content.decode()
     assert "PDF" not in html
-    assert f'id="complete-{row.report_id}"' in html
+    completion_url = reverse("report-portal-complete", args=[row.report_id])
+    assert html.count(f'<a class="btn btn-success-outline" href="{completion_url}">') == 1
+    assert html.count("Bericht geschrieben") == 1
     assert html.index('class="card photo-card"') < html.index('class="card completion-card"')
     assert "Bilder (0)" in html and "Keine Bilder vorhanden." in html
     assert "JPEG herunterladen" not in html and "<img" not in html
@@ -854,17 +885,149 @@ def test_policy_revocation_and_mail_provider_unavailable(submitted, mail, monkey
     assert mail.send.call_count == 0
 
 
-def test_logout_replay_cookie_and_confirmed_portal_revoke(submitted, mail):
-    _, url = issue(submitted, mail)
-    browser, _, _ = browser_login(url)
+def test_logout_revokes_all_sessions_without_touching_reports(submitted, mail, report_key):  # noqa: F811
+    from apps.personnel.models import Person
+
+    issued, url = issue(submitted, mail)
+    browser, path, _ = browser_login(url, csrf=True)
     cookie = browser.cookies["sessionid"].value
-    assert browser.post("/reports/revoke/").status_code == 200
-    assert ReportTransfer.objects.get().revoked_at is None
-    assert browser.post("/reports/revoke/", {"confirm": "yes"}).status_code == 302
+    transfer = ReportTransfer.objects.get(pk=issued.json()["transfer_id"])
+    second_browser = Client()
+    session = second_browser.session
+    second_portal = ReportPortalSession.objects.create(
+        transfer=transfer,
+        session_digest=transfers.digest(session.session_key),
+        last_seen_at=timezone.now(),
+    )
+    session["report_portal"] = str(second_portal.pk)
+    session.save()
+    assert second_browser.get("/reports/").status_code == 200
+    other = Person.objects.create(
+        department=submitted[3].department,
+        display_name="Other commander",
+        incident_commander_eligible=True,
+        incident_commander_email="other@example.test",
+    )
+    add_submission(submitted, report_key, recipient=other)
+    unrelated, unrelated_url = issue(submitted, mail, recipient_id=other.pk)
+    unrelated_browser, _, _ = browser_login(unrelated_url)
+    before = list(ReportSubmission.objects.order_by("pk").values())
+    payload = storage.payload_path(submitted[3].payload_key)
+    original = payload.read_bytes()
+    overview = browser.get("/reports/", secure=True).content.decode()
+    assert overview.count("Abmelden") == 1 and "Diesen Zugang sperren" not in overview
+    logout_url = reverse("report-portal-logout")
+    assert browser.post("/reports/revoke/").status_code == 404
+    assert browser.get(logout_url).status_code == 405
+    browser.defaults["HTTP_ORIGIN"] = "https://testserver"
+    for data in ({}, {"csrfmiddlewaretoken": "invalid"}):
+        assert browser.post(logout_url, data, secure=True).status_code == 403
+    transfer.refresh_from_db()
+    assert transfer.revoked_at is None
+    data = {"csrfmiddlewaretoken": browser.cookies["csrftoken"].value}
+    result = browser.post(logout_url, data, secure=True, follow=True)
+    assert result.redirect_chain == [("/reports/ended/", 302)]
+    assert_access_status(result, 200, "Zugang beendet", "Ihr bisheriger Zugang wurde gesperrt.")
+    assert_access_status(
+        browser.get("/reports/ended/"),
+        200,
+        "Zugang nicht verfügbar",
+        "Dieser Zugang ist nicht mehr verfügbar.",
+    )
     replay = Client()
     replay.cookies["sessionid"] = cookie
     assert replay.get("/reports/").status_code == 403
-    assert issue(submitted, mail)[0].status_code == 201
+    assert second_browser.get("/reports/").status_code == 403
+    assert second_browser.post(logout_url).status_code == 403
+    assert replay.post(logout_url).status_code == 403
+    assert unrelated_browser.get("/reports/").status_code == 200
+    assert ReportTransfer.objects.get(pk=unrelated.json()["transfer_id"]).revoked_at is None
+    transfer.refresh_from_db()
+    assert transfer.revoked_at is not None
+    audit = AuditEvent.objects.get(action="report_transfer.revoked")
+    assert audit.target_uuid == transfer.pk and audit.metadata["source"] == "portal"
+    assert (
+        ReportPortalSession.objects.filter(transfer=transfer)
+        .exclude(pk=second_portal.pk)
+        .get()
+        .logged_out_at
+    )
+    assert transfer.submissions.get().pk == submitted[3].pk
+    assert list(ReportSubmission.objects.order_by("pk").values()) == before
+    assert payload.read_bytes() == original
+    assert_access_status(
+        browser.get(path),
+        200,
+        "Zugang nicht verfügbar",
+        "Dieser Zugangslink ist ungültig, abgelaufen oder wurde gesperrt.",
+    )
+
+
+def test_logout_database_failure_rolls_back_revocation(submitted, mail, monkeypatch, caplog):
+    _, url = issue(submitted, mail)
+    browser, _, _ = browser_login(url)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            transfers, "record_event", Mock(side_effect=OperationalError("private database data"))
+        )
+        failed = browser.post("/reports/logout/")
+    assert failed.status_code == 503
+    assert "Die Sperrung des Zugangs konnte nicht bestätigt werden." in failed.content.decode()
+    assert "private database data" not in failed.content.decode() + caplog.text
+    assert "Location" not in failed and b"Zugang beendet" not in failed.content
+    assert ReportTransfer.objects.get().revoked_at is None
+    assert ReportPortalSession.objects.get().logged_out_at is None
+    assert not AuditEvent.objects.filter(action="report_transfer.revoked").exists()
+    assert_access_status(
+        browser.get("/reports/ended/?success=true"),
+        200,
+        "Zugang nicht verfügbar",
+        "Dieser Zugang ist nicht mehr verfügbar.",
+    )
+    assert browser.get("/reports/").status_code == 200
+    assert browser.post("/reports/logout/").status_code == 302
+
+
+def test_access_status_requires_authorization_to_link_to_overview(submitted, mail):
+    _, url = issue(submitted, mail)
+    browser, _, _ = browser_login(url)
+    anonymous = Client()
+    report, attachment = uuid4(), uuid4()
+    assert_access_status(
+        anonymous.get("/reports/access/invalid/"),
+        200,
+        "Zugang nicht verfügbar",
+        "Dieser Zugangslink ist ungültig, abgelaufen oder wurde gesperrt.",
+    )
+    assert_access_status(
+        anonymous.post("/reports/access/invalid/redeem/"),
+        403,
+        "Zugang nicht verfügbar",
+        "Dieser Zugangslink ist ungültig, abgelaufen oder wurde gesperrt.",
+    )
+    for request in (
+        lambda client: client.get(f"/reports/{report}/"),
+        lambda client: client.get(f"/reports/{report}/complete/"),
+        lambda client: client.post(f"/reports/{report}/complete/", {"confirm": "yes"}),
+    ):
+        assert_access_status(
+            request(browser),
+            404,
+            "Bericht nicht verfügbar",
+            "Dieser Bericht steht nicht mehr zur Verfügung.",
+            overview=True,
+        )
+        assert_access_status(
+            request(anonymous),
+            403,
+            "Zugang nicht verfügbar",
+            "Dieser Zugang ist nicht mehr verfügbar.",
+        )
+    for path in (f"/reports/{report}/photos/{attachment}/", submitted_photo_url(submitted)):
+        denied = anonymous.get(path)
+        assert denied.status_code == 403
+        assert b"Dieser Zugang oder Bericht ist nicht" in denied.content
+        assert "Zur Berichtsübersicht".encode() not in denied.content
 
 
 def test_session_rotates_and_cannot_carry_admin_identity(submitted, mail):
@@ -1060,6 +1223,72 @@ def test_old_revoke_waiting_for_issue_cannot_revoke_new_generation(submitted, ma
             assert new.status_code == 201
         future.result(timeout=10)
     assert ReportTransfer.objects.get(pk=new.json()["transfer_id"]).revoked_at is None
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("replacement_first", [False, True])
+def test_logout_racing_replacement_never_revokes_new_grant(
+    submitted, mail, monkeypatch, replacement_first
+):
+    from threading import Event
+
+    from django.db import transaction
+
+    issued, url = issue(submitted, mail)
+    old_id = issued.json()["transfer_id"]
+    browser, _, _ = browser_login(url)
+    cookie = browser.cookies["sessionid"].value
+    reached = Event()
+    resume = Event()
+    real_lock = transfers.lock_installation
+    real_logout = transfers.logout
+
+    def waiting_lock(pk):
+        reached.set()
+        return real_lock(pk)
+
+    def paused_logout(request):
+        reached.set()
+        assert resume.wait(timeout=10)
+        return real_logout(request)
+
+    def logout_worker():
+        close_old_connections()
+        try:
+            worker = Client()
+            worker.cookies["sessionid"] = cookie
+            return worker.post("/reports/logout/").status_code
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        if replacement_first:
+            with transaction.atomic():
+                real_lock(submitted[0].pk)
+                monkeypatch.setattr(transfers, "lock_installation", waiting_lock)
+                future = pool.submit(logout_worker)
+                assert reached.wait(timeout=10)
+                replacement, new_url = issue(submitted, mail)
+        else:
+            monkeypatch.setattr(transfers, "logout", paused_logout)
+            future = pool.submit(logout_worker)
+            try:
+                assert reached.wait(timeout=10)
+                # The worker is still inside logout, but the main connection
+                # can see revocation before local session termination.
+                assert ReportTransfer.objects.get(pk=old_id).revoked_at is not None
+                assert ReportPortalSession.objects.get(transfer_id=old_id).logged_out_at is None
+                replacement, new_url = issue(submitted, mail)
+            finally:
+                resume.set()
+        assert future.result(timeout=10) == (403 if replacement_first else 302)
+    assert replacement.status_code == 201
+    assert ReportTransfer.objects.get(pk=replacement.json()["transfer_id"]).revoked_at is None
+    event = AuditEvent.objects.get(action="report_transfer.revoked")
+    assert str(event.target_uuid) == old_id
+    assert event.metadata["source"] == ("replacement" if replacement_first else "portal")
+    new_browser, _, _ = browser_login(new_url)
+    assert new_browser.get("/reports/").status_code == 200
 
 
 @pytest.mark.django_db(transaction=True)

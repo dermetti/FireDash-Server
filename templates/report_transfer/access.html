@@ -12,9 +12,6 @@
     <p class="muted">Falls Sie sich nicht selbst angemeldet haben oder einen unberechtigten Zugriff vermuten, können Sie diesen Zugang sofort sperren.</p>
     <div class="warning">Der Widerruf beendet auch bestehende Portal-Sitzungen für diesen Zugang.</div>
     <form method="post" action="{{ revoke_url }}">{% csrf_token %}<button class="btn btn-danger" type="submit">Zugang unwiderruflich sperren</button></form>
-  {% else %}
-    <h1>Link nicht mehr gültig</h1>
-    <p class="muted">Dieser Zugangslink ist abgelaufen oder wurde gesperrt. Fordern Sie in der Tablet-App einen neuen Link an.</p>
   {% endif %}
 </section>
 {% endblock %}

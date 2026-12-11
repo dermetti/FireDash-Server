@@ -205,6 +205,7 @@ link is consumed and the neutral **Keine Berichte vorhanden** page opens without
 establishing a portal session.
 A used link cannot log in again; within its original validity it can explicitly
 revoke only its own generation via a two-step POST confirmation (`confirm=yes`).
+**Abbrechen** returns to the used-link warning without changing access.
 That containment action works even if recipient eligibility has since disappeared.
 An old consumed token can never revoke a replacement generation. GET requests
 and rejected HEAD requests cause no access state changes.
@@ -218,8 +219,19 @@ Login flushes the current Django session and rotates CSRF. With available
 reports it creates a new database session. `ReportPortalSession` binds a session-key hash to the grant with a
 30-minute inactivity deadline. Active portal sessions can outlive the link's
 60 minutes while reports remain available. There are no general recipient
-accounts or administrative rights. Logout is POST `/reports/logout/`;
-confirmed portal revocation uses POST `/reports/revoke/`.
+accounts or administrative rights. **Abmelden** submits a CSRF-protected POST to
+`/reports/logout/`. The server reauthorizes the session under the installation
+lock and commits revocation of its exact grant and the portal revocation audit
+before ending the browser session. All sessions using that grant lose access.
+Replacement grants and unrelated grants are unaffected. Revocation does not
+delete report content or change retention deadlines. Automatic empty-snapshot
+handling ends the session without revoking the grant.
+
+Invalid links and unavailable sessions use a shared access-status page with
+instructions to request a new link in the tablet app. Logout and consumed-link
+revocation show **Zugang beendet** once after confirmed revocation. A direct
+visit to the status endpoint without that server confirmation shows the
+unavailable-session state.
 
 Every overview, detail, preview and download rechecks session binding/inactivity,
 consumed grant, revocation, current recipient/domain/mailbox policy, historical
@@ -268,11 +280,12 @@ with title, caption, preview and download. The stored document remains unchanged
 The completion card follows the gallery. The portal exposes HTML reports and
 individual image downloads.
 
-The **Bericht geschrieben** action requires an explicit CSRF-protected POST for
-one report, after confirming that the report and needed attachments have been
-taken into the fire department's own documentation system. The native dialog has
-a standalone confirmation page. Opening or cancelling either leaves the report
-available. Confirmation checks the current session, generation, installation,
+The single **Bericht geschrieben** link on each overview card and report detail
+page opens a standalone confirmation by GET. Opening it or choosing **Abbrechen**
+leaves the report available. The red **Bestätigen** button sends the
+CSRF-protected POST for one report after the recipient confirms that the report
+and needed attachments have been taken into the fire department's own
+documentation system. Confirmation checks the current session, generation, installation,
 department, recipient and selected snapshot member. Success appears only after
 the stored package has been removed. Other selected reports remain available.
 When an authorized snapshot has no available reports, overview, detail and
@@ -280,7 +293,8 @@ confirmation navigation end the session and reach the neutral empty page used
 for an authorized empty redemption. If physical purge fails, confirmation
 returns an explicit failure even when the session has ended. JPEG and preview
 requests keep their resource access errors. Later uploads never join an
-earlier snapshot.
+earlier snapshot. For an unavailable report in an authorized snapshot with
+other available reports, the status card gives a link back to the overview.
 
 `.../photos/<attachment_id>/` downloads original validated JPEG bytes and may
 include their original image metadata. `.../preview/` creates an in-memory

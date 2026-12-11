@@ -188,12 +188,19 @@ separately approved operator validation.
   reports with three JPEGs each, inspect all 15 original downloads, stable
   filenames and previews. Confirm CSP, no-store, secure cookies and redacted logs.
 - [ ] Browser: use current Chrome, Edge, Firefox, Safari and mobile Safari. Check
-  narrow layouts and long titles/filenames, visible focus, native dialog focus
-  containment, initial focus on Abbrechen, Escape and focus return. Use the
-  standalone confirmation with scripts disabled. Verify GET/cancel leave content
-  accessible, confirmed POST removes exactly one report, success appears only
+  narrow layouts, long titles/filenames and visible keyboard focus. Verify one
+  **Bericht geschrieben** link per report in overview and detail. Use the
+  standalone confirmation with scripts disabled. Verify GET and **Abbrechen**
+  leave content accessible, confirmed POST removes exactly one report, success appears only
   after physical deletion, and Back cannot fetch the deleted report or images.
   Record observed handling of already-rendered history separately.
+- [ ] Browser: verify the header's single **Abmelden** action revokes that
+  grant across its sessions without changing report availability for a new
+  grant or changing deadlines. Verify consumed-link cancellation is safe and
+  the confirmed revocation still works without a portal session. Check the
+  shared cards for an invalid Magic Link, unavailable session and unavailable
+  report with other available reports. Verify **Zugang beendet** appears once
+  after confirmed logout or revocation and a direct visit does not show success.
 - [ ] Access denial: anonymous/foreign report and attachment UUIDs fail; mailbox,
   policy and explicit installation/tablet/department revocations stop access.
   Ordinary lease expiry/STALE and station reassignment preserve issued grants.

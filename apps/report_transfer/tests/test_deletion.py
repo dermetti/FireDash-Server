@@ -69,6 +69,9 @@ def test_confirm_exactly_one_and_keep_minimal_replay_record(submitted, mail, rep
 
     confirm = browser.get(path, secure=True, HTTP_SEC_PURPOSE="prefetch")
     assert confirm.status_code == 200 and b"Abbrechen" in confirm.content
+    assert b'href="/reports/">Abbrechen</a>' in confirm.content
+    assert b'<p class="completion-report-title">Incident report</p>' in confirm.content
+    assert b'class="btn btn-danger">Best' in confirm.content
     assert confirm["Cache-Control"] == "private, no-store"
     assert confirm["Content-Security-Policy"] == (
         "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; "
@@ -146,6 +149,8 @@ def test_last_report_and_valid_unconsumed_link_end_without_access(submitted, mai
     assert b"Abmelden" not in response.content and b"Diesen Zugang sperren" not in response.content
     assert "report_portal" not in browser.session
     assert ReportPortalSession.objects.get().logged_out_at is not None
+    assert ReportTransfer.objects.get().revoked_at is None
+    assert not AuditEvent.objects.filter(action="report_transfer.revoked").exists()
 
     # A rejected empty request preserves the accepted generation and its replay.
     with override_settings(REPORT_TRANSFER_MAILS_PER_MINUTE=1):
