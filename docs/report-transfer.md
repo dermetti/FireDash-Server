@@ -205,12 +205,17 @@ That containment action works even if recipient eligibility has since disappeare
 An old consumed token can never revoke a replacement generation. GET requests
 and rejected HEAD requests cause no access state changes.
 
-Login flushes any existing Django session (including administrator identity),
-creates a new database session and rotates CSRF. `ReportPortalSession` binds a
-session-key hash to the grant with a 30-minute inactivity deadline. Active portal
-sessions can outlive the link's 60 minutes while reports remain available. There
-are no general recipient accounts or administrative rights. Logout is POST
-`/reports/logout/`; confirmed portal revocation uses POST `/reports/revoke/`.
+Entering the Report Portal replaces the current browser authentication session,
+including any administrator sign-in in another tab. Previously opened
+administrator forms may need to be reloaded. If FireDash cannot verify the
+request, open a fresh administrator sign-in page from the error page.
+
+Login flushes any existing Django session, creates a new database session and
+rotates CSRF. `ReportPortalSession` binds a session-key hash to the grant with a
+30-minute inactivity deadline. Active portal sessions can outlive the link's
+60 minutes while reports remain available. There are no general recipient
+accounts or administrative rights. Logout is POST `/reports/logout/`;
+confirmed portal revocation uses POST `/reports/revoke/`.
 
 Every overview, detail, preview and download rechecks session binding/inactivity,
 consumed grant, revocation, current recipient/domain/mailbox policy, historical

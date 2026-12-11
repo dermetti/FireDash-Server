@@ -18,9 +18,13 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import escape
+from django_otp.oath import TOTP
+from django_otp.plugins.otp_totp.models import TOTPDevice
 from PIL import Image
 
+from apps.accounts.models import User
 from apps.audit.models import AuditEvent
+from apps.authorization.models import SystemRole
 from apps.outbound_mail.runtime import MailAddress, MailSendResult, MessageRejectedError
 from apps.report_transfer import transfers
 from apps.report_transfer.contract import TransferError
@@ -896,17 +900,97 @@ def test_session_rotates_and_cannot_carry_admin_identity(submitted, mail):
     assert browser.get("/reports/").status_code == 403
 
 
+def test_stale_administrator_sign_in_recovers_after_portal_redemption(submitted, mail):
+    password = "test-administrator-password"
+    user = User.objects.create_user(
+        "csrf-recovery@example.test", "Test administrator", password, mfa_enabled=True
+    )
+    SystemRole.objects.create(user=user)
+    device = TOTPDevice.objects.create(user=user, name="default", confirmed=True)
+    issued, url = issue(submitted, mail)
+    assert issued.status_code == 201
+    access_path = url.removeprefix("https://firedash.test")
+    login_path = reverse("accounts-login")
+    browser = Client(enforce_csrf_checks=True, HTTP_ORIGIN="https://testserver")
+
+    old_form = browser.get(login_path, secure=True)
+    assert old_form.status_code == 200
+    old_token = str(old_form.context["csrf_token"])
+    access = browser.get(access_path, secure=True)
+    assert access.status_code == 200
+    redeemed = browser.post(
+        f"{access_path}redeem/",
+        {"csrfmiddlewaretoken": str(access.context["csrf_token"])},
+        secure=True,
+    )
+    assert redeemed.status_code == 302
+    portal_path = reverse("report-portal-list")
+    assert redeemed["Location"] == portal_path
+    assert browser.get(portal_path, secure=True).status_code == 200
+
+    credentials = {"email": user.email, "password": password}
+    rejected = browser.post(
+        login_path, {**credentials, "csrfmiddlewaretoken": old_token}, secure=True
+    )
+    assert rejected.status_code == 403
+    assert "403_csrf.html" in [template.name for template in rejected.templates]
+    links = re.findall(rb'<a\b[^>]*\bhref="([^"]+)"', rejected.content)
+    assert login_path.encode() in links
+    assert "Location" not in rejected
+    for submitted_value in (user.email, password, old_token):
+        assert submitted_value.encode() not in rejected.content
+    assert "pending_mfa_user_id" not in browser.session
+
+    fresh_form = browser.get(login_path, secure=True)
+    assert fresh_form.status_code == 200
+    assert "pending_mfa_user_id" not in browser.session
+    pending = browser.post(
+        login_path,
+        {**credentials, "csrfmiddlewaretoken": str(fresh_form.context["csrf_token"])},
+        secure=True,
+    )
+    assert pending.status_code == 302
+    mfa_path = reverse("accounts-mfa-verify")
+    assert pending["Location"] == mfa_path
+    assert browser.session["pending_mfa_user_id"] == str(user.pk)
+    assert "_auth_user_id" not in browser.session
+
+    mfa_form = browser.get(mfa_path, secure=True)
+    assert mfa_form.status_code == 200
+    totp = TOTP(device.bin_key, step=device.step, t0=device.t0, digits=device.digits)
+    verified = browser.post(
+        mfa_path,
+        {
+            "token": f"{totp.token():0{device.digits}d}",
+            "csrfmiddlewaretoken": str(mfa_form.context["csrf_token"]),
+        },
+        secure=True,
+    )
+    assert verified.status_code == 302
+    assert verified["Location"] == reverse("dashboard")
+    assert browser.session["_auth_user_id"] == str(user.pk)
+    assert "pending_mfa_user_id" not in browser.session
+
+
 def test_csrf_revoke_requires_valid_origin_and_token(submitted, mail):
     _, url = issue(submitted, mail)
     browser, path, response = browser_login(url, csrf=True)
     assert response.status_code == 302
     token = browser.cookies["csrftoken"].value
-    assert (
-        browser.post(
-            path + "revoke/", {"confirm": "yes"}, secure=True, HTTP_ORIGIN="https://testserver"
-        ).status_code
-        == 403
+    rejected = browser.post(
+        path + "revoke/", {"confirm": "yes"}, secure=True, HTTP_ORIGIN="https://testserver"
     )
+    assert rejected.status_code == 403
+    assert "403_csrf.html" in [template.name for template in rejected.templates]
+    assert rejected["Cache-Control"] == "private, no-store"
+    assert rejected["Referrer-Policy"] == "strict-origin"
+    assert "frame-ancestors 'none'" in rejected["Content-Security-Policy"]
+    assert rejected["X-Frame-Options"] == "DENY"
+    assert rejected["X-Content-Type-Options"] == "nosniff"
+    assert rejected["X-Robots-Tag"] == "noindex, nofollow, noarchive"
+    assert b"/reports/access/" not in rejected.content
+    assert path.split("/")[-2].encode() not in rejected.content
+    assert token.encode() not in rejected.content
     assert (
         browser.post(
             path + "revoke/",

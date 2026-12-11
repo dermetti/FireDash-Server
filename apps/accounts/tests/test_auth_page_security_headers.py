@@ -4,6 +4,7 @@
 
 import pytest
 from django.test import Client
+from django.urls import reverse
 
 
 def test_setup_page_security_headers_allow_same_origin_form_posts() -> None:
@@ -63,3 +64,48 @@ def test_login_page_csrf_accepts_same_origin_and_rejects_null_origin() -> None:
     assert login_page["Referrer-Policy"] == "origin"
     assert same_origin.status_code == 200
     assert null_origin.status_code == 403
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("failure", ["missing", "invalid", "origin"])
+def test_csrf_error_hides_login_submission_and_diagnostics(settings, failure: str) -> None:
+    settings.DEBUG = True
+    settings.CSRF_TRUSTED_ORIGINS = []
+    browser = Client(enforce_csrf_checks=True)
+    path = reverse("accounts-login")
+    form = browser.get(path, secure=True)
+    csrf_token = str(form.context["csrf_token"])
+    email = "private-submission@example.test"
+    password = "private-submitted-password"
+    invalid_token = "private-invalid-csrf-token"
+    untrusted_origin = "https://private-untrusted-origin.example.test"
+    data = {"email": email, "password": password}
+    if failure != "missing":
+        data["csrfmiddlewaretoken"] = invalid_token if failure == "invalid" else csrf_token
+
+    rejected = browser.post(
+        path,
+        data,
+        secure=True,
+        HTTP_ORIGIN=untrusted_origin if failure == "origin" else "https://testserver",
+    )
+    assert rejected.status_code == 403
+    assert "403_csrf.html" in [template.name for template in rejected.templates]
+    assert "no-store" in rejected["Cache-Control"]
+    assert rejected["X-Content-Type-Options"] == "nosniff"
+    assert rejected["X-Frame-Options"] == "DENY"
+    assert rejected["Referrer-Policy"] == "same-origin"
+    for private_value in (
+        email,
+        password,
+        csrf_token,
+        invalid_token,
+        untrusted_origin,
+        "csrfmiddlewaretoken",
+        "CSRF token missing",
+        "incorrect length",
+        "Origin checking failed",
+        "DEBUG",
+        rejected["X-Request-ID"],
+    ):
+        assert private_value.encode() not in rejected.content

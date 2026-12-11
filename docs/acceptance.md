@@ -174,6 +174,14 @@ separately approved operator validation.
   personnel, missing or invalid addresses, and disallowed domains fail. One neutral mail arrives without
   report attachments. Scanner GET leaves the token unused; explicit CSRF POST
   redeems once. Reuse/60-minute expiry fails; active sessions honor 30-minute idle.
+- [ ] Browser: leave an administrator sign-in form open, redeem a disposable
+  Report Portal link in another tab in the same browser, then submit the stale
+  form. Confirm the FireDash 403 and its recovery instructions. Follow the
+  administrator sign-in link, verify it issues a GET without resubmitting
+  credentials, then complete sign-in and MFA. On a rejected Report Portal form,
+  verify the error page links to the report overview and gives instructions for
+  regaining access when the portal session has ended. Check the page layout,
+  keyboard focus, and response cache and security headers through the HTTPS proxy.
 - [ ] Browser: confirm current compact ordered overview, separate detail action
   and collapsed PDF/JPEG list; detail shows dynamic fields, client/server times
   and gallery. For five synthetic reports with three JPEGs each, inspect every

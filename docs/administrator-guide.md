@@ -10,6 +10,11 @@ This guide is for departmental application administrators. Server credentials,
 systemd units, and cryptographic key files are operator responsibilities; see
 [deployment.md](deployment.md) and [operations.md](operations.md).
 
+Entering the Report Portal replaces the current authentication session in the
+same browser, including across tabs. Previously opened administrator forms may
+need to be reloaded. If FireDash cannot verify a submission, use **Open
+administrator sign-in** and sign in again before returning to the form.
+
 ## Scope and roles
 
 Work only in departments and stations for which your account has the required

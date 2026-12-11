@@ -1,0 +1,31 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% load static %}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Request could not be verified | FireDash</title>
+  <link href="{% static 'vendor/bootstrap/bootstrap.min.css' %}" rel="stylesheet">
+</head>
+<body class="bg-body-tertiary">
+  <main class="container py-5">
+    <div class="row justify-content-center">
+      <div class="col-md-8 col-lg-6">
+        <p class="h2 text-center mb-4">FireDash</p>
+        <div class="card shadow-sm">
+          <div class="card-body p-4">
+            <h1 class="h4 mb-3">Request could not be verified</h1>
+            <div class="alert alert-warning">The page you used may be out of date.</div>
+            <p>To sign in as an administrator, open a fresh sign-in page and enter your credentials again.</p>
+            <a class="btn btn-primary" href="{% url 'accounts-login' %}" rel="noreferrer">Open administrator sign-in</a>
+            <section class="mt-4 pt-3 border-top" lang="de">
+              <h2 class="h5">Berichtsportal</h2>
+              <p>Öffnen Sie bei aktiver Sitzung die <a href="{% url 'report-portal-list' %}" rel="noreferrer">Berichtsübersicht</a> erneut.</p>
+              <p class="mb-0">Wenn Sie noch einen gültigen, unbenutzten Zugangslink haben, öffnen Sie ihn erneut aus der ursprünglichen E-Mail. Bitten Sie andernfalls den Absender um einen neuen Link.</p>
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
