@@ -577,6 +577,13 @@ fi
 grep -Eq '^[[:space:]]*limit_req_status[[:space:]]+429;' "$nginx_site" \
     && ok "Nginx anonymous entry rate rejection is 429" \
     || fail "Nginx anonymous entry rate protection is missing"
+for directive in \
+    'map $uri $fire_privacy_entry {' \
+    '~^/privacy/ $binary_remote_addr;' \
+    'limit_req_zone $fire_privacy_entry zone=fire_privacy_entry:10m rate=120r/m;' \
+    'limit_req zone=fire_privacy_entry burst=60 nodelay;'; do
+    grep -Fq "$directive" "$nginx_site" || fail "Nginx privacy rate protection missing $directive"
+done
 monitoring_location=$(awk '
     $1 == "location" && $2 == "=" && $3 == "/health/application" { active = 1; block = ""; next }
     active && $1 == "}" {

@@ -1,0 +1,16 @@
+{
+  "triggers": [
+    [
+      "organizations_department",
+      "privacy_department_cancel_invitations",
+      "CREATE TRIGGER privacy_department_cancel_invitations AFTER UPDATE OF status ON public.organizations_department FOR EACH ROW EXECUTE FUNCTION firedash_privacy_invalidate_department_invitations()",
+      "O"
+    ],
+    [
+      "privacy_privacypolicy",
+      "privacy_policy_cancel_invitations",
+      "CREATE TRIGGER privacy_policy_cancel_invitations AFTER UPDATE OF portal_enabled, portal_url, portal_email_domains ON public.privacy_privacypolicy FOR EACH ROW EXECUTE FUNCTION firedash_privacy_invalidate_department_invitations()",
+      "O"
+    ]
+  ]
+}

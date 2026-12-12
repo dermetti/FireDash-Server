@@ -60,17 +60,11 @@ def create_phonebook_entry(*, actor, department, **values) -> PhonebookEntry:
 
 @transaction.atomic
 def update_phonebook_entry(*, actor, entry: PhonebookEntry, **values) -> PhonebookEntry:
-    lock_department_sources(
-        PhonebookEntry.objects.values_list("department_id", flat=True).get(pk=entry.pk)
-    )
-    entry = PhonebookEntry.objects.select_for_update().get(pk=entry.pk)
-    require_department_admin(actor, entry.department)
+    entry = _lock_phonebook_entry_for_edit(actor=actor, entry=entry)
     old_department, old_station = (
         entry.department,
         entry.station,
     )  # retained for later publication dirtying.
-    if old_station is not None and old_station.retired_at is not None:
-        raise PermissionDenied("Retired Station entries are historical records.")
     for field in (
         "station",
         "first_name",
@@ -81,6 +75,42 @@ def update_phonebook_entry(*, actor, entry: PhonebookEntry, **values) -> Phonebo
     ):
         if field in values:
             setattr(entry, field, values[field])
+    _require_active_phonebook_station(entry)
+    entry.phone_number = normalize_phone_number(entry.phone_number)
+    entry.full_clean()
+    entry.save()
+    _audit_phonebook_update(actor=actor, entry=entry, old_station=old_station)
+    _mark_phonebook_scope_dirty(department=old_department, station=old_station, actor=actor)
+    if old_department.id != entry.department_id or old_station != entry.station:
+        _mark_phonebook_scope_dirty(department=entry.department, station=entry.station, actor=actor)
+    return entry
+
+
+@transaction.atomic
+def update_phonebook_official_email(*, actor, entry: PhonebookEntry, email: str | None) -> None:
+    """Update address metadata omitted from phonebook publication payloads."""
+    entry = _lock_phonebook_entry_for_edit(actor=actor, entry=entry)
+    _require_active_phonebook_station(entry)
+    previous_email = entry.personal_email
+    entry.personal_email = email
+    entry.full_clean()
+    if entry.personal_email != previous_email:
+        entry.save(update_fields=("personal_email", "updated_at"))
+        _audit_phonebook_update(actor=actor, entry=entry, old_station=entry.station)
+
+
+def _lock_phonebook_entry_for_edit(*, actor, entry: PhonebookEntry) -> PhonebookEntry:
+    lock_department_sources(
+        PhonebookEntry.objects.values_list("department_id", flat=True).get(pk=entry.pk)
+    )
+    entry = PhonebookEntry.objects.select_for_update().get(pk=entry.pk)
+    require_department_admin(actor, entry.department)
+    if entry.station is not None and entry.station.retired_at is not None:
+        raise PermissionDenied("Retired Station entries are historical records.")
+    return entry
+
+
+def _require_active_phonebook_station(entry: PhonebookEntry) -> None:
     if (
         entry.station_id
         and not Station.objects.filter(
@@ -88,9 +118,9 @@ def update_phonebook_entry(*, actor, entry: PhonebookEntry, **values) -> Phonebo
         ).exists()
     ):
         raise PermissionDenied("Select an active station in this department.")
-    entry.phone_number = normalize_phone_number(entry.phone_number)
-    entry.full_clean()
-    entry.save()
+
+
+def _audit_phonebook_update(*, actor, entry: PhonebookEntry, old_station) -> None:
     record_event(
         action="reference_data.phonebook_updated",
         actor_user=actor,
@@ -99,14 +129,10 @@ def update_phonebook_entry(*, actor, entry: PhonebookEntry, **values) -> Phonebo
         target_type="phonebook_entry",
         target_uuid=entry.id,
         metadata={
-            "old_department": str(old_department.id),
+            "old_department": str(entry.department_id),
             "old_station": str(old_station.id) if old_station else None,
         },
     )
-    _mark_phonebook_scope_dirty(department=old_department, station=old_station, actor=actor)
-    if old_department.id != entry.department_id or old_station != entry.station:
-        _mark_phonebook_scope_dirty(department=entry.department, station=entry.station, actor=actor)
-    return entry
 
 
 @transaction.atomic

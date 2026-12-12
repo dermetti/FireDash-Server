@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import cast
 from uuid import UUID
 
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.http import HttpRequest
 from django.utils import timezone
@@ -22,6 +22,7 @@ from apps.audit.services import record_event
 from apps.authorization.services import require_department_admin
 from apps.organizations.models import Department, Station
 from apps.personnel.models import Person
+from apps.personnel.services import PersonnelError, update_person_official_email
 from apps.privacy.access import address_digest, domain_allowed
 from apps.privacy.models import IdentityReconciliation, PrivacyPolicy, PrivacySubject
 from apps.privacy.overview import home_assignments, operational_people, personal_contacts
@@ -38,6 +39,7 @@ from apps.privacy.reconciliation import (
 from apps.privacy.services import _read_policy, create_privacy_subject
 from apps.privacy.validators import normalize_subject_email
 from apps.reference_data.models import PhonebookEntry
+from apps.reference_data.services import update_phonebook_official_email
 
 CSV_MAX_BYTES = 64 * 1024
 CSV_MAX_ROWS = 100
@@ -169,10 +171,13 @@ def _assert_matches(subject: PrivacySubject, row: Admission) -> None:
 
 
 def _resolve_existing(
-    department: Department, row: Admission, email: str, candidate: Candidate | None
+    department: Department,
+    row: Admission,
+    email: str,
+    candidate: Candidate | None,
+    *,
+    existing: PrivacySubject | None,
 ) -> PrivacySubject | None:
-    identities = PrivacySubject.objects.select_for_update().filter(department=department)
-    existing = identities.filter(email=email).first()
     if candidate is not None and candidate.subject_id is not None:
         if existing is None or existing.pk != candidate.subject_id:
             raise ValidationError(IDENTITY_CONFLICT)
@@ -185,7 +190,7 @@ def _resolve_existing(
     # An exact complete name with a different address is a review, not a
     # reason to overwrite an existing address or silently create a duplicate.
     if row.first_name and row.last_name and (candidate is None or candidate.subject_id is None):
-        matches = identities.filter(merged_into__isnull=True)
+        matches = PrivacySubject.objects.filter(department=department, merged_into__isnull=True)
         if existing is not None:
             matches = matches.exclude(pk=existing.pk)
         names = (_name(row.first_name), _name(row.last_name))
@@ -206,6 +211,51 @@ def _resolve_existing(
         if linked.exists():
             raise ValidationError(IDENTITY_CONFLICT)
     return existing
+
+
+def csv_admission_identity(
+    department: Department, email: str, station_id: UUID | None
+) -> tuple[str, str, str]:
+    """Return the reviewed row disposition, conflict message and identity fingerprint."""
+    subject = PrivacySubject.objects.filter(department=department, email=email).first()
+    conflict = ""
+    try:
+        _resolve_existing(
+            department, Admission(email, station_id=station_id), email, None, existing=subject
+        )
+    except ValidationError as error:
+        conflict = " ".join(error.messages)
+    if conflict:
+        disposition = "Identitätskonflikt"
+    elif subject is None:
+        disposition = "Neue Datenschutzidentität"
+    elif subject.access_revoked_at is not None:
+        disposition = "Zugang entzogen"
+    elif subject.admitted_at is not None:
+        disposition = "Bereits aufgenommen"
+    else:
+        disposition = "Vorhandene Datenschutzidentität"
+    identity = (
+        [
+            str(subject.pk),
+            str(subject.merged_into_id or subject.pk),
+            subject.email,
+            subject.first_name,
+            subject.last_name,
+            str(subject.station_id or ""),
+            str(subject.admitted_at or ""),
+            str(subject.access_revoked_at or ""),
+            str(subject.access_changed_at or ""),
+            subject.access_email_digest,
+        ]
+        if subject is not None
+        else None
+    )
+    return (
+        disposition,
+        conflict,
+        _digest([str(department.pk), email, str(station_id or ""), identity, conflict]),
+    )
 
 
 @transaction.atomic
@@ -245,7 +295,12 @@ def admit_one(
         ).first()
         if station is None:
             raise ValidationError("Wählen Sie eine aktive Wache dieses Departments.")
-    subject = _resolve_existing(department, row, email, candidate)
+    existing = (
+        PrivacySubject.objects.select_for_update()
+        .filter(department=department, email=email)
+        .first()
+    )
+    subject = _resolve_existing(department, row, email, candidate, existing=existing)
     if subject is None:
         subject = create_privacy_subject(
             actor=actor,
@@ -399,12 +454,18 @@ def change_access(
                     raise ValidationError(IDENTITY_CONFLICT) from None
                 if value not in (subject.email, new_address):
                     raise ValidationError(IDENTITY_CONFLICT)
-        Person.objects.filter(department=department, pk__in=[p.pk for p in people]).update(
-            incident_commander_email=new_address, updated_at=now
-        )
-        PhonebookEntry.objects.filter(department=department, pk__in=[e.pk for e in entries]).update(
-            personal_email=new_address, updated_at=now
-        )
+        try:
+            for person in people:
+                if person.incident_commander_email != new_address:
+                    update_person_official_email(actor=actor, person=person, email=new_address)
+            for entry in entries:
+                if entry.personal_email != new_address:
+                    update_phonebook_official_email(actor=actor, entry=entry, email=new_address)
+        except (PersonnelError, PermissionDenied, ValidationError):
+            raise ValidationError(
+                "Die dienstliche E-Mail-Adresse kann in einem verknüpften Datensatz "
+                "nicht geändert werden. Prüfen Sie den Datensatz in der Verwaltung."
+            ) from None
         subject.email = new_address
     elif operation == "revoke":
         if subject.access_revoked_at is not None:

@@ -9,6 +9,7 @@ from datetime import timedelta
 from time import time
 from types import SimpleNamespace
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -18,6 +19,8 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
+from apps.assignments.models import PersonnelStationAssignment
+from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership, StationAdminAssignment, SystemRole
 from apps.organizations.models import Department, Station, SystemImpressum
 from apps.outbound_mail.runtime import MailAddress, MailSendResult, MessageRejectedError
@@ -44,8 +47,12 @@ from apps.privacy.portal_versions import (
     PortalEmailTemplate,
     publish_privacy_portal_version,
 )
+from apps.privacy.services import create_privacy_subject
 from apps.privacy.tests.test_consent_engine import _publish, _submit, _version
 from apps.privacy.types import ConsentState
+from apps.publications.builders import build_source_payload
+from apps.publications.models import DatasetScopeState, PublicationJob
+from apps.publications.registry import get_dataset_definition
 from apps.reference_data.models import PhonebookEntry
 from apps.report_transfer.security import TokenLogFilter
 from apps.report_transfer.transfers import digest
@@ -222,6 +229,124 @@ def test_csv_preview_station_validation_partial_import_and_replay(client, scope)
     )
     assert b"Ausgeschlossen" in result.content
     assert PrivacySubject.objects.count() == 1
+
+
+@pytest.mark.parametrize(
+    ("change", "disposition"),
+    [
+        ("release", "Vorhandene Datenschutzidentität"),
+        ("reassignment", "Vorhandene Datenschutzidentität"),
+        ("creation", "Neue Datenschutzidentität"),
+        ("admission", "Vorhandene Datenschutzidentität"),
+        ("revocation", "Bereits aufgenommen"),
+        ("consolidation", "Vorhandene Datenschutzidentität"),
+        ("conflict", "Vorhandene Datenschutzidentität"),
+    ],
+)
+def test_csv_confirmation_rejects_changed_identity_but_imports_unchanged_rows(
+    client, scope, change, disposition
+):
+    actor, department = scope
+    address = "member@example.test"
+    subject = None
+    if change != "creation":
+        subject = create_privacy_subject(actor=actor, department=department, email=address)
+    if change == "revocation":
+        _admit(scope, address)
+    client.force_login(actor)
+    _reauth(client)
+    url = _url(department, "admit-csv")
+    preview = client.post(
+        url,
+        {
+            "action": "preview",
+            "csv": SimpleUploadedFile(
+                "admission.csv", b"email\nmember@example.test\nunchanged@example.test\n"
+            ),
+        },
+    )
+    assert disposition in preview.content.decode()
+    if change in {"release", "reassignment"}:
+        assert _change(client, department, subject, "release").status_code == 302
+        if change == "reassignment":
+            create_privacy_subject(actor=actor, department=department, email=address)
+    elif change == "creation":
+        create_privacy_subject(actor=actor, department=department, email=address)
+    elif change == "admission":
+        _admit(scope, address)
+    elif change == "revocation":
+        assert _change(client, department, subject, "revoke").status_code == 302
+    elif change == "consolidation":
+        assert subject is not None
+        survivor = create_privacy_subject(
+            actor=actor, department=department, email="survivor@example.test"
+        )
+        consolidate_privacy_subjects(
+            actor=actor,
+            department=department,
+            survivor_id=survivor.id,
+            source_id=subject.id,
+            confirm=True,
+            expected_fingerprint=get_subject_consolidation_fingerprint(
+                actor=actor, department=department, survivor_id=survivor.id, source_id=subject.id
+            ),
+        )
+    elif change == "conflict":
+        other = create_privacy_subject(
+            actor=actor, department=department, email="other@example.test"
+        )
+        Person.objects.create(
+            department=department, privacy_subject=other, incident_commander_email=address
+        )
+    identity_states = list(
+        PrivacySubject.objects.exclude(email="unchanged@example.test")
+        .order_by("pk")
+        .values_list("pk", "email", "admitted_at", "access_revoked_at", "access_changed_at")
+    )
+    payload = {"action": "confirm", "preview": preview.context["nonce"], "confirm": "yes"}
+    result = client.post(url, payload)
+    assert "Erstellen Sie eine neue Vorschau." in result.content.decode()
+    assert PrivacySubject.objects.get(email="unchanged@example.test").admitted_at
+    assert (
+        list(
+            PrivacySubject.objects.exclude(email="unchanged@example.test")
+            .order_by("pk")
+            .values_list("pk", "email", "admitted_at", "access_revoked_at", "access_changed_at")
+        )
+        == identity_states
+    )
+    client.post(url, payload)
+    assert AuditEvent.objects.filter(action="privacy.identity_admitted").count() == (
+        2 if change in {"admission", "revocation"} else 1
+    )
+    assert not PrivacyInvitation.objects.exists()
+
+
+def test_csv_preview_shows_conflicts_revocation_and_invalid_rows_without_writes(client, scope):
+    actor, department = scope
+    revoked = _admit(scope, "revoked@example.test")
+    other = _admit(scope, "other@example.test")
+    Person.objects.create(
+        department=department,
+        privacy_subject=other,
+        incident_commander_email="conflict@example.test",
+    )
+    client.force_login(actor)
+    _reauth(client)
+    assert _change(client, department, revoked, "revoke").status_code == 302
+    response = client.post(
+        _url(department, "admit-csv"),
+        {
+            "action": "preview",
+            "csv": SimpleUploadedFile(
+                "admission.csv", b"email\nrevoked@example.test\nconflict@example.test\ninvalid\n"
+            ),
+        },
+    )
+    for label in ("Zugang entzogen", "Identitätskonflikt", "Ungültige Angaben"):
+        assert label in response.content.decode()
+    assert PrivacySubject.objects.count() == 2
+    assert AuditEvent.objects.filter(action="privacy.identity_admitted").count() == 2
 
 
 @pytest.mark.parametrize("kind", ["person", "phonebook"])
@@ -482,6 +607,8 @@ def test_release_reassignment_preserves_original_evidence_and_revokes(client, en
         department=department,
         privacy_subject=subject,
         first_name="Tessa",
+        last_name="Nord",
+        phone_number="123",
         personal_email=subject.email,
     )
     no_address = PhonebookEntry.objects.create(
@@ -513,6 +640,105 @@ def test_release_reassignment_preserves_original_evidence_and_revokes(client, en
     original.refresh_from_db()
     assert original.evidence_snapshot["identity"]["email"] == "member@example.test"
     assert original.subject_id == subject.id
+
+
+def _operational_identity(scope, subject):
+    actor, department = scope
+    person = Person.objects.create(
+        department=department,
+        privacy_subject=subject,
+        incident_commander_email=subject.email,
+        first_name="Tessa",
+        last_name="Nord",
+        display_name="Originaler Anzeigename",
+        incident_commander_eligible=True,
+    )
+    stations = [
+        Station.objects.create(department=department, name=code, short_code=code)
+        for code in ("Heimat", "Einsatz", "Ende")
+    ]
+    for station, kind, ended in zip(
+        stations, ("HOME", "TEMPORARY", "TEMPORARY"), (False, False, True), strict=True
+    ):
+        now = timezone.now()
+        PersonnelStationAssignment.objects.create(
+            person=person,
+            station=station,
+            assignment_type=kind,
+            valid_from=now - timedelta(days=1),
+            valid_until=now - timedelta(seconds=1) if ended else None,
+            created_by=actor,
+        )
+    contacts = [
+        PhonebookEntry.objects.create(
+            department=department,
+            station=station,
+            privacy_subject=subject,
+            first_name="Tessa",
+            last_name="Nord",
+            phone_number="123",
+            personal_email=email,
+        )
+        for station, email in ((None, subject.email), (stations[0], subject.email), (None, None))
+    ]
+    return person, stations, contacts
+
+
+def test_email_correction_and_release_dirty_all_current_personnel_scopes(client, scope):
+    actor, department = scope
+    subject = _admit(scope)
+    person, stations, contacts = _operational_identity(scope, subject)
+    untouched_at = contacts[-1].updated_at
+    phonebook_scopes = (
+        (get_dataset_definition("department_phonebook"), None),
+        (get_dataset_definition("station_phonebook"), stations[0]),
+    )
+    original_phonebooks = [
+        build_source_payload(definition=definition, department=department, station=station)
+        for definition, station in phonebook_scopes
+    ]
+    client.force_login(actor)
+    _reauth(client)
+    for operation, address, revision in (
+        ("correct", "new@example.test", 1),
+        ("release", None, 2),
+    ):
+        assert (
+            _change(client, department, subject, operation, email=address or "").status_code == 302
+        )
+        subject.refresh_from_db()
+        person.refresh_from_db()
+        for entry in contacts:
+            entry.refresh_from_db()
+        assert subject.email == person.incident_commander_email == address
+        assert person.display_name == "Originaler Anzeigename"
+        assert [entry.personal_email for entry in contacts] == [address, address, None]
+        assert contacts[-1].updated_at == untouched_at
+        assert set(
+            DatasetScopeState.objects.filter(department=department).values_list(
+                "station_id", "dataset_type_code", "source_revision"
+            )
+        ) == {(station.id, "station_personnel", revision) for station in stations[:2]}
+        for station in stations[:2]:
+            payload = build_source_payload(
+                definition=get_dataset_definition("station_personnel"),
+                department=department,
+                station=station,
+            )
+            assert [row["commander_email"] for row in payload["people"]] == [address]
+        assert [
+            build_source_payload(definition=definition, department=department, station=station)
+            for definition, station in phonebook_scopes
+        ] == original_phonebooks
+    assert AuditEvent.objects.filter(action="personnel.updated", target_uuid=person.id).count() == 2
+    for entry in contacts[:2]:
+        assert (
+            AuditEvent.objects.filter(
+                action="reference_data.phonebook_updated", target_uuid=entry.id
+            ).count()
+            == 2
+        )
+    assert not AuditEvent.objects.filter(target_uuid=contacts[-1].id).exists()
 
 
 def test_revocation_readmission_policy_restoration_and_expired_session(client, enabled, provider):
@@ -724,6 +950,110 @@ def test_pending_work_does_not_survive_portal_disable_or_address_correction(
     assert subject.email == "new@example.test"
 
 
+@pytest.mark.parametrize("change", ["portal", "domain", "department", "url"])
+def test_obsolete_invitation_attempts_stay_terminal_after_policy_restoration(
+    enabled, provider, change
+):
+    actor, department = enabled
+    policy = PrivacyPolicy.objects.filter(department=department)
+    policy.update(portal_email_domains=["example.test", "allowed.test"])
+    pending = _admit(enabled, "pending@example.test")
+    sending = _admit(enabled, "sending@example.test")
+    completed = _admit(enabled, "completed@example.test")
+    unrelated_domain = _admit(enabled, "unrelated@allowed.test")
+    _publish_invitation(enabled)
+
+    def queue(identities, *, resend=False, batch=None):
+        for identity in identities:
+            identity.refresh_from_db()
+        return delivery.queue_invitations(
+            actor=actor,
+            department=department,
+            subjects=[identity.id for identity in identities],
+            batch_id=batch or uuid4(),
+            confirm=True,
+            resend=resend,
+            expected={
+                identity.id: delivery.invitation_confirmation(identity) for identity in identities
+            },
+        )
+
+    batch = uuid4()
+    subjects = [pending, sending, completed, unrelated_domain]
+    assert queue(subjects, batch=batch) == 4
+    attempts = {
+        row.subject_id: row for row in PrivacyInvitation.objects.filter(department=department)
+    }
+    done = attempts[completed.id]
+    claimed = attempts[sending.id]
+    delivery.deliver_invitation(done.id, department.id)
+    done.refresh_from_db()
+    assert done.delivery == DeliveryState.SENT
+    assert delivery._claim_invitation(claimed.id, department.id)
+    pending.refresh_from_db()
+    attempted_at = pending.invitation_attempted_at
+
+    def change_eligibility(restored):
+        if change == "portal":
+            policy.update(portal_enabled=restored)
+        elif change == "domain":
+            policy.update(
+                portal_email_domains=["example.test", "allowed.test"]
+                if restored
+                else ["allowed.test"]
+            )
+        elif change == "department":
+            Department.objects.filter(pk=department.pk).update(
+                status=Department.Status.ACTIVE if restored else Department.Status.SUSPENDED
+            )
+        else:
+            url = access.canonical_portal_url(department.id)
+            policy.update(portal_url=url if restored else f"{url}other/")
+
+    # Invalidation and latest-status writes belong to the same policy transaction.
+    with transaction.atomic():
+        change_eligibility(False)
+        assert PrivacyInvitation.objects.get(pk=claimed.pk).delivery == DeliveryState.UNKNOWN
+        transaction.set_rollback(True)
+    assert PrivacyInvitation.objects.get(pk=claimed.pk).delivery == DeliveryState.SENDING
+    assert PrivacySubject.objects.get(pk=sending.id).invitation_state == InvitationState.SENDING
+    change_eligibility(False)
+    change_eligibility(True)
+
+    for subject, result in ((pending, DeliveryState.FAILED), (sending, DeliveryState.UNKNOWN)):
+        attempt = attempts[subject.id]
+        attempt.refresh_from_db()
+        subject.refresh_from_db()
+        assert attempt.delivery == result and attempt.finished_at
+        assert subject.invitation_state == result
+    assert pending.invitation_attempted_at == attempted_at
+    assert pending.invitation_sent_at is None and sending.invitation_sent_at is None
+    other_attempt = attempts[unrelated_domain.id]
+    other_attempt.refresh_from_db()
+    assert other_attempt.delivery == (
+        DeliveryState.PENDING if change == "domain" else DeliveryState.FAILED
+    )
+    done_time = done.finished_at
+    done.refresh_from_db()
+    assert done.delivery == DeliveryState.SENT and done.finished_at == done_time
+
+    # Neither a worker nor the original browser POST can revive the old attempt.
+    for subject in (pending, sending):
+        delivery.deliver_invitation(attempts[subject.id].id, department.id)
+    assert len(provider.messages) == 1
+    assert queue(subjects, batch=batch) == 0
+    assert queue([sending], resend=True) == 1
+    replacement = PrivacyInvitation.objects.get(subject=sending, delivery=DeliveryState.PENDING)
+    delivery.deliver_invitation(replacement.id, department.id)
+    delivery._finish_invitation_delivery(claimed.id, department.id, DeliveryState.SENT)
+    claimed.refresh_from_db()
+    sending.refresh_from_db()
+    replacement.refresh_from_db()
+    assert claimed.delivery == DeliveryState.UNKNOWN
+    assert replacement.delivery == sending.invitation_state == DeliveryState.SENT
+    assert sending.invitation_sent_at == replacement.finished_at
+
+
 def test_rejected_invitation_cannot_bypass_provider_or_trusted_url(
     client, enabled, provider, monkeypatch
 ):
@@ -794,22 +1124,34 @@ def test_native_privacy_form_keeps_csrf_with_no_referrer(enabled, settings):
     assert post(data, "same-origin").status_code == 200
 
 
+@pytest.mark.parametrize("audit", ["apps.privacy.admission", "apps.reference_data.services"])
 def test_access_change_rolls_back_credentials_and_addresses_on_audit_failure(
-    client, enabled, provider, monkeypatch
+    client, enabled, provider, monkeypatch, audit
 ):
     actor, department = enabled
     subject = _admit(enabled)
     pending = _request(department)
     delivery.deliver_magic(pending.id, department.id)
+    person, _, contacts = _operational_identity(enabled, subject)
     client.force_login(actor)
     _reauth(client)
 
     def fail(**_):
         raise RuntimeError("Synthetic audit failure")
 
-    monkeypatch.setattr("apps.privacy.admission.record_event", fail)
+    monkeypatch.setattr(f"{audit}.record_event", fail)
     with pytest.raises(RuntimeError, match="Synthetic audit failure"):
         _change(client, department, subject, "release")
     subject.refresh_from_db()
     assert subject.email == "member@example.test"
+    person.refresh_from_db()
+    assert person.incident_commander_email == subject.email
+    for entry in contacts[:2]:
+        entry.refresh_from_db()
+        assert entry.personal_email == subject.email
+    assert not DatasetScopeState.objects.filter(department=department).exists()
+    assert not PublicationJob.objects.filter(department=department).exists()
+    assert not AuditEvent.objects.filter(
+        action__in=("personnel.updated", "reference_data.phonebook_updated")
+    ).exists()
     assert PrivacyAccessGrant.objects.get().revoked_at is None

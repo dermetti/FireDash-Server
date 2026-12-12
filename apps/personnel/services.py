@@ -192,13 +192,7 @@ def update_person(
     last_name: str,
     incident_commander_email: str | None = None,
 ) -> Person:
-    lock_department_sources(
-        Person.objects.values_list("department_id", flat=True).get(pk=person.pk)
-    )
-    person = Person.objects.select_for_update().get(pk=person.pk)
-    _require_department_person_admin(actor, person)
-    if not person.active or person.lifecycle_status != Person.LifecycleStatus.ACTIVE:
-        raise PersonnelError("Only active personnel can be edited.")
+    person = _lock_person_for_edit(actor=actor, person=person)
     changes = {
         "personnel_number": personnel_number or None,
         "first_name": first_name.strip(),
@@ -210,6 +204,32 @@ def update_person(
     # Omitted values preserve contact data; an explicitly empty form value clears it.
     if incident_commander_email is not None:
         changes["incident_commander_email"] = _normalize_email(incident_commander_email)
+    return _save_person_update(actor=actor, person=person, changes=changes)
+
+
+@transaction.atomic
+def update_person_official_email(*, actor, person: Person, email: str | None) -> Person:
+    """Update only the official address, including its operational side effects."""
+    person = _lock_person_for_edit(actor=actor, person=person)
+    return _save_person_update(
+        actor=actor,
+        person=person,
+        changes={"incident_commander_email": _normalize_email(email or "")},
+    )
+
+
+def _lock_person_for_edit(*, actor, person: Person) -> Person:
+    lock_department_sources(
+        Person.objects.values_list("department_id", flat=True).get(pk=person.pk)
+    )
+    person = Person.objects.select_for_update().get(pk=person.pk)
+    _require_department_person_admin(actor, person)
+    if not person.active or person.lifecycle_status != Person.LifecycleStatus.ACTIVE:
+        raise PersonnelError("Only active personnel can be edited.")
+    return person
+
+
+def _save_person_update(*, actor, person: Person, changes: dict[str, str | None]) -> Person:
     changed_fields = [field for field, value in changes.items() if getattr(person, field) != value]
     if not changed_fields:
         return person

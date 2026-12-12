@@ -619,13 +619,19 @@ revoked access or send mail.
 CSV accepts UTF-8, up to 64 KiB and 100 data rows, with required `email` and
 optional `station` (active station name or short code). Duplicate normalized
 addresses and invalid rows are shown separately. The preview is bound to the
-actor and tenant in a server-side administrator session for 15 minutes. Its
-confirmation revalidates the station, domain policy and identity under the
-source lock and consumes the preview with a Django session row lock. Successful
-and excluded rows can coexist. Only one preview per browser session is held.
-Expired previews cannot be applied; unconsumed staging values follow the
-existing Django session cleanup. Selection and send confirmations use bounded
-signed payloads tied to the actor and Department.
+actor and tenant in a server-side administrator session for 15 minutes. The
+preview shows whether each row is new, existing, already admitted, revoked,
+conflicting or invalid. Its fingerprint binds the resolved station, mailbox
+association or explicit absence of one, exact and canonical subject UUIDs,
+relevant identity attributes, admission and access epoch, and conflict result.
+Confirmation reevaluates that state and the domain policy under the source lock
+and consumes the persisted preview with a Django session row lock. Changed or
+conflicting rows require a fresh preview. Unchanged valid rows still proceed,
+and revoked access remains revoked. Only one current preview per browser
+session is held. The PM-06.1 preview format requires a fresh upload for previews
+staged before the upgrade. Unconsumed staging values follow existing Django
+session cleanup. Selection and send confirmations use bounded signed payloads
+tied to the actor and Department.
 
 Official address correction, release, access revocation and readmission use
 deliberate CSRF-protected POSTs and recent reauthentication. Correction checks
@@ -637,9 +643,23 @@ Consolidation retains the old address on the retired identity until deliberately
 released. A released or retired address never redirects authentication or
 moves consent evidence to the next mailbox holder.
 
+PM-06.1 routes these writes through address-only operational mutations that
+reuse existing validation, authorization and audit behavior. Personnel address
+changes dirty each currently visible station personnel scope, including a
+current temporary assignment, because its dataset can contain
+`commander_email`. Department and station phonebook publications omit the
+address, so a phonebook address-only change is audited without dirtying those
+datasets. Address changes, publication work, audit and privacy credential
+revocation commit together. Invalid linked operational records must be resolved
+before the correction can complete.
+
 FireDash cannot detect a mailbox reassignment that was never reported to it.
 Access proves control of the current mailbox, and an administrator is responsible
 for releasing a known old assignment before admitting the new holder.
+Report Transfer still checks the current operational address against existing
+credentials. Restoring a previous address can make an otherwise unexpired
+Report Transfer credential eligible again. PM-09 must permanently revoke
+obsolete Report Transfer credentials at the time eligibility changes.
 
 ### Delivery and rate limits
 
@@ -677,6 +697,13 @@ The configuration variables are `PRIVACY_MAGIC_EMAIL_MINUTE`,
 `PRIVACY_MAGIC_EMAIL_HOUR`, `PRIVACY_MAGIC_IP_MINUTE`,
 `PRIVACY_MAGIC_DEPARTMENT_HOUR` and `PRIVACY_INVITATION_DEPARTMENT_HOUR`.
 The reverse-proxy client IP comes from the existing trusted proxy middleware.
+Nginx also applies a coarse 120 requests per minute per socket peer, with a
+60-request immediate burst, across HTTPS `/privacy/` paths. This leaves room for
+normal navigation and clients that share a network while bounding bursts before
+Django. It uses no forwarded header or identity data and inherits alongside
+the existing anonymous entry limits. Proxy rejections use 429 and retain
+no-store and no-referrer. The application's neutral responses and rate defaults
+remain independent.
 Technical cleanup removes bounded batches of expired queued requests and
 rate records. Grant, session and invitation lifecycle retention is PM-12 work.
 
@@ -720,7 +747,16 @@ the shared advisory lock with independent bounded rate rows. Three database
 triggers invalidate grants and sessions and discard affected pending access
 requests in the same transaction as subject, Department status or relevant
 privacy policy updates. Subject revocation and identity change also terminate
-administrative invitation attempts for the old identity. Consolidation
+administrative invitation attempts for the old identity. Migration
+`0008_invalidate_obsolete_invitations` adds Department and policy invitation
+triggers. A Department status or portal enablement/URL change invalidates
+outstanding invitations, and a domain change invalidates invitations whose
+addresses no longer qualify. Pending attempts become failed and claimed attempts
+become unknown, with the subject's latest status updated in the same
+transaction. Existing terminal outcomes and successful-delivery timestamps
+remain historical. Delayed completion cannot overwrite a terminal attempt or
+the status of a newer send. Restoration requires a fresh administrative send.
+An already-claimed attempt may be in provider I/O when invalidated. Consolidation
 advances the access epoch for both canonical families, including existing
 survivor sessions. Composite foreign keys enforce subject/Department, portal
 version/Department, and grant/subject/Department consistency. Restoring a
@@ -753,6 +789,9 @@ navigation as exactly same-origin. Django still validates the CSRF cookie and
 form token. Browsers without either an explicit valid Origin or this metadata
 fail closed. See the [Fetch origin-serialization rules](https://fetch.spec.whatwg.org/#append-a-request-origin-header)
 and [Django's CSRF checks](https://docs.djangoproject.com/en/5.2/ref/csrf/).
+Practical acceptance on the Proxmox test server still needs Safari on iPadOS,
+Firefox and Chromium coverage for Magic-Link navigation, deliberate native POST
+redemption, and POST logout with the deployed HTTPS and no-referrer boundary.
 
 Public admission limits charge the trusted IP before the Department queue
 budget and address window. Rejected address attempts retain the IP charge and

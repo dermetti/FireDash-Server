@@ -38,6 +38,7 @@ from apps.privacy.admission import (
     admit_one,
     candidate_for,
     change_access,
+    csv_admission_identity,
     official_email,
     parse_csv,
     resolve_csv_station,
@@ -57,8 +58,9 @@ from apps.privacy.reconciliation import IdentityTarget, _lock_inventory_departme
 from apps.privacy.services import _read_policy
 from apps.reference_data.models import PhonebookEntry
 
-CSV_SESSION = "privacy_csv_preview_v1"
+CSV_SESSION = "privacy_csv_preview_v2"
 CSV_MAX_AGE = 900
+CSV_REVIEW_AGAIN = "Erstellen Sie eine neue Vorschau."
 REQUIRED = {"required": "Dieses Feld ist erforderlich.", "invalid": "Überprüfen Sie die Eingabe."}
 
 
@@ -205,21 +207,35 @@ def manual(request: HttpRequest, department_id: UUID) -> HttpResponse:
 def _csv_preview(department, payload):
     policy = _read_policy(department)
     rows = []
-    summaries = []
     seen: set[str] = set()
     for number, address, station in parse_csv(payload):
+        row = {
+            "number": number,
+            "email": address,
+            "station": station,
+            "station_id": "",
+            "fingerprint": "",
+            "disposition": "Ungültige Angaben",
+            "error": "",
+        }
         try:
             email = official_email(address, policy)
             if email in seen:
                 raise ValidationError("Die E-Mail-Adresse kommt mehrfach in dieser Datei vor.")
             seen.add(email)
             resolved = resolve_csv_station(department, station)
-            identifier = str(resolved) if resolved else ""
-            summaries.append((number, email, station, ""))
-            rows.append([number, email, station, identifier])
+            disposition, conflict, fingerprint = csv_admission_identity(department, email, resolved)
+            row.update(
+                email=email,
+                station_id=str(resolved or ""),
+                fingerprint=fingerprint,
+                disposition=disposition,
+                error=conflict,
+            )
         except ValidationError as error:
-            summaries.append((number, address, station, " ".join(error.messages)))
-    return rows, summaries
+            row["error"] = " ".join(error.messages)
+        rows.append(row)
+    return rows
 
 
 def _owns_preview(request, department, staged):
@@ -243,11 +259,20 @@ def _confirm_csv(request, department):
         return None
     succeeded = 0
     excluded = []
-    for number, email, station, expected in staged["rows"]:
+    policy = _read_policy(department)
+    for row in staged["rows"]:
+        if row["error"]:
+            continue
         try:
-            station_id = resolve_csv_station(department, station)
-            if str(station_id or "") != expected:
-                raise ValidationError("Die Wache hat sich seit der Vorschau geändert.")
+            email = official_email(row["email"], policy)
+            station_id = resolve_csv_station(department, row["station"])
+            if str(station_id or "") != row["station_id"]:
+                raise ValidationError("Die Wache hat sich geändert.")
+            _, conflict, fingerprint = csv_admission_identity(department, email, station_id)
+            if conflict:
+                raise ValidationError(conflict)
+            if fingerprint != row["fingerprint"]:
+                raise ValidationError("Die Zuordnung oder der Zugang hat sich geändert.")
             admit_one(
                 actor=cast(User, request.user),
                 department=department,
@@ -256,7 +281,7 @@ def _confirm_csv(request, department):
             )
             succeeded += 1
         except ValidationError as error:
-            excluded.append((number, email, station, " ".join(error.messages)))
+            excluded.append({**row, "error": " ".join([*error.messages, CSV_REVIEW_AGAIN])})
     persisted.pop(CSV_SESSION, None)
     persisted.save()
     persisted.modified = False
@@ -277,7 +302,7 @@ def csv_admission(request: HttpRequest, department_id: UUID) -> HttpResponse:
             try:
                 if upload is None:
                     raise ValidationError("Wählen Sie eine CSV-Datei aus.")
-                rows, summaries = _csv_preview(department, upload.read(CSV_MAX_BYTES + 1))
+                rows = _csv_preview(department, upload.read(CSV_MAX_BYTES + 1))
             except ValidationError as error:
                 _message(request, error)
             else:
@@ -287,9 +312,11 @@ def csv_admission(request: HttpRequest, department_id: UUID) -> HttpResponse:
                     "actor": str(request.user.pk),
                     "at": int(time.time()),
                     "nonce": nonce,
-                    "rows": rows,
+                    "rows": [row for row in rows if row["fingerprint"]],
                 }
-                context.update(csv_preview=summaries, nonce=nonce if rows else "")
+                context.update(
+                    csv_preview=rows, nonce=nonce if any(not row["error"] for row in rows) else ""
+                )
         elif request.POST.get("action") == "confirm":
             staged = request.session.get(CSV_SESSION, {})
             if not _owns_preview(request, department, staged):
@@ -299,9 +326,7 @@ def csv_admission(request: HttpRequest, department_id: UUID) -> HttpResponse:
             elif not _identity_confirmation(request):
                 messages.error(request, CONFIRM_ADDRESS)
                 context.update(
-                    csv_preview=[
-                        (n, address, station, "") for n, address, station, _ in staged["rows"]
-                    ],
+                    csv_preview=staged["rows"],
                     nonce=staged["nonce"],
                 )
             else:

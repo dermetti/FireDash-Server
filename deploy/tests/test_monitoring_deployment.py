@@ -238,7 +238,10 @@ def _request(port, path, tmp_path, *, peer="127.0.0.1", spoof="203.0.113.1"):
             },
         )
         response = connection.getresponse()
-        return response.status, json.loads(response.read()), response.getheader("Cache-Control")
+        body = response.read()
+        if response.getheader("Content-Type") == "application/json":
+            body = json.loads(body)
+        return response.status, body, response.getheader("Cache-Control")
     finally:
         connection.close()
 
@@ -273,6 +276,25 @@ def test_nginx_ip_burst_and_normalized_route_share_limits(tmp_path):
             assert json.loads(response.read()) == {"error": "not_found"}
         finally:
             plain.close()
+
+
+def test_nginx_privacy_paths_share_peer_limit_and_keep_credentials_out_of_logs(tmp_path):
+    with _proxy(tmp_path) as (port, _, _):
+        prefix = "/privacy/aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+        credential = "disposable-privacy-token"
+        for index in range(90):
+            path = f"{prefix}/" if index % 2 == 0 else f"{prefix}/access/{credential}/"
+            status, body, cache = _request(port, path, tmp_path, spoof=f"203.0.113.{index + 1}")
+            assert cache == "no-store"
+            if status == 429:
+                break
+            assert status == 200 and body["peer"] == "127.0.0.1"
+        else:
+            pytest.fail("The privacy routes did not share the socket peer limit")
+        assert _request(port, f"{prefix}/logout/", tmp_path, peer="127.0.0.2")[0] == 200
+        assert _request(port, "/health/live", tmp_path)[0] == 200
+    log = tmp_path / "access.log"
+    assert not log.exists() or credential not in log.read_text()
 
 
 def test_nginx_global_rate_limits_multiple_sources(tmp_path):

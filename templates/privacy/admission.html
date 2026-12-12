@@ -23,9 +23,9 @@
       <div class="table-responsive mb-3">
         <table class="table table-hover align-middle">
           <thead><tr><th scope="col">Zeile</th><th scope="col">E-Mail-Adresse</th><th scope="col">Wache</th><th scope="col">Status</th></tr></thead>
-          <tbody>{% for number,email,station,error in csv_preview %}
-            <tr><th scope="row">{{ number }}</th><td>{{ email }}</td><td>{{ station|default:"—" }}</td>
-              <td>{% if error %}<span class="text-danger">Ausgeschlossen · {{ error }}</span>{% else %}Zur Aufnahme vorgemerkt{% endif %}</td></tr>
+          <tbody>{% for row in csv_preview %}
+            <tr><th scope="row">{{ row.number }}</th><td>{{ row.email }}</td><td>{{ row.station|default:"—" }}</td>
+              <td>{{ row.disposition }}{% if row.error %}<div class="text-danger">Ausgeschlossen · {{ row.error }}</div>{% endif %}</td></tr>
           {% endfor %}</tbody>
         </table>
       </div>
@@ -33,7 +33,7 @@
         <form method="post">
           {% csrf_token %}
           <input type="hidden" name="preview" value="{{ nonce }}">
-          <p>Nur gültige Zeilen werden aufgenommen. Es wird keine Einladung versendet.</p>
+          <p>Nur neue oder noch nicht aufgenommene Identitäten werden aufgenommen. Entzogene Zugänge bleiben entzogen. Es wird keine Einladung versendet.</p>
           {% include "privacy/_admission_confirm.html" with confirmation="Ich bestätige, dass alle aufzunehmenden E-Mail-Adressen aktuell und jeweils ausschließlich der betreffenden Person zugeordnet sind." %}
           <button name="action" value="confirm" class="btn btn-primary">Gültige Zeilen aufnehmen</button>
         </form>

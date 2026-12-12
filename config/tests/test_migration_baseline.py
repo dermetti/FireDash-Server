@@ -146,6 +146,7 @@ PRIVACY_IDENTITY_MIGRATION = ("privacy", "0004_operational_identity")
 PRIVACY_CANONICAL_MIGRATION = ("privacy", "0005_canonical_identities")
 PRIVACY_BUILDER_MIGRATION = ("privacy", "0006_portal_builder_draft")
 PRIVACY_ACCESS_MIGRATION = ("privacy", "0007_invitation_access")
+PRIVACY_INVITATION_INVALIDATION_MIGRATION = ("privacy", "0008_invalidate_obsolete_invitations")
 PRIVACY_ACCESS_TABLES = (
     "privacy_privacyaccessgrant",
     "privacy_privacyaccessrequest",
@@ -258,6 +259,7 @@ APPROVED_FORWARD_MIGRATIONS = {
     PRIVACY_CANONICAL_MIGRATION,
     PRIVACY_BUILDER_MIGRATION,
     PRIVACY_ACCESS_MIGRATION,
+    PRIVACY_INVITATION_INVALIDATION_MIGRATION,
     REPORT_RETENTION_MIGRATION,
     PERSONNEL_EMAIL_MIGRATION,
     ("tablets", "0010_installation_credential_index"),
@@ -496,6 +498,10 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
         additions[category] |= rows
     for category, rows in access["removals"].items():
         additions[category] -= rows
+    for category, rows in privacy_invitation_invalidation_forward_additions(
+        department_owner
+    ).items():
+        additions[category] |= rows
     assert after.keys() == before.keys()
     for category, previous in before.items():
         expected = additions.get(category, set())
@@ -549,6 +555,10 @@ def privacy_access_forward_contract(owner):
         )
     )
     return {key: contract_rows(rows, owner) for key, rows in document.items()}
+
+
+def privacy_invitation_invalidation_forward_additions(owner):
+    return forward_contract("privacy-invitation-invalidation-forward-contract.json", owner)
 
 
 def privacy_canonical_forward_contract(owner):
@@ -965,7 +975,10 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
     with disposable_database() as db:
         executor = MigrationExecutor(db)
         leaves = executor.loader.graph.leaf_nodes()
-        pm04_targets = [key for key in leaves if key != PRIVACY_ACCESS_MIGRATION] + [
+        pm06_targets = [
+            key for key in leaves if key != PRIVACY_INVITATION_INVALIDATION_MIGRATION
+        ] + [PRIVACY_ACCESS_MIGRATION]
+        pm04_targets = [key for key in pm06_targets if key != PRIVACY_ACCESS_MIGRATION] + [
             PRIVACY_BUILDER_MIGRATION
         ]
         pm032_targets = [key for key in pm04_targets if key != PRIVACY_BUILDER_MIGRATION] + [
@@ -1158,9 +1171,9 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
         executor = MigrationExecutor(db)
         assert [
             (migration.app_label, migration.name, backwards)
-            for migration, backwards in executor.migration_plan(leaves)
+            for migration, backwards in executor.migration_plan(pm06_targets)
         ] == [(*PRIVACY_ACCESS_MIGRATION, False)]
-        executor.migrate(leaves)
+        executor.migrate(pm06_targets)
         access_catalog = catalog(db)
         owner = next(row[2] for row in access_catalog["ownership"] if row[0] == PORTAL_DRAFT_TABLE)
         access = privacy_access_forward_contract(owner)
@@ -1185,6 +1198,27 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
         with pytest.raises(DatabaseError), transaction.atomic():
             with db.cursor() as cursor:
                 cursor.execute("UPDATE privacy_privacypolicy SET portal_enabled = TRUE")
+        access_data = business_fingerprints(db)
+        access_history = recorder_rows(db)
+        executor = MigrationExecutor(db)
+        assert [
+            (migration.app_label, migration.name, backwards)
+            for migration, backwards in executor.migration_plan(leaves)
+        ] == [(*PRIVACY_INVITATION_INVALIDATION_MIGRATION, False)]
+        executor.migrate(leaves)
+        current_catalog = catalog(db)
+        invalidation = privacy_invitation_invalidation_forward_additions(owner)
+        for category, rows in access_catalog.items():
+            assert set(rows) <= set(current_catalog[category])
+            assert set(current_catalog[category]) - set(rows) == invalidation.get(category, set())
+        assert business_fingerprints(db) == access_data
+        assert recorder_rows(db)[: len(access_history)] == access_history
+        with pytest.raises(DatabaseError), transaction.atomic():
+            with db.cursor() as cursor:
+                cursor.execute("UPDATE privacy_privacypolicy SET portal_enabled = TRUE")
+        MigrationExecutor(db).migrate(pm06_targets)
+        assert catalog(db) == access_catalog
+        assert business_fingerprints(db) == access_data
         MigrationExecutor(db).migrate(pm04_targets)
         assert catalog(db) == changed
         assert business_fingerprints(db) == builder_data

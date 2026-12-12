@@ -36,6 +36,25 @@ def test_privacy_https_route_is_bounded_and_never_logs_token_paths():
         'proxy_set_header Referer "";',
         "proxy_set_header X-Forwarded-For $remote_addr;",
         "client_max_body_size 16k;",
+        "add_header Cache-Control no-store always;",
         "add_header Referrer-Policy no-referrer always;",
     ):
         assert directive in route
+
+
+def test_privacy_rate_protection_uses_the_peer_and_inherits_shared_limits():
+    nginx = (ROOT / "deploy/nginx/fire-backend.conf").read_text()
+    assert nginx.split("map $uri $fire_privacy_entry {", 1)[1].split("}", 1)[0].split() == [
+        "default",
+        '"";',
+        "~^/privacy/",
+        "$binary_remote_addr;",
+    ]
+    assert "limit_req_zone $fire_privacy_entry zone=fire_privacy_entry:10m rate=120r/m;" in nginx
+    https_server = nginx.split("listen 443 ssl default_server;", 1)[1]
+    server_directives = https_server.split("    location ", 1)[0]
+    assert "limit_req zone=fire_public_entry burst=40 nodelay;" in server_directives
+    assert "limit_req zone=fire_privacy_entry burst=60 nodelay;" in server_directives
+    assert "limit_req_status 429;" in server_directives
+    privacy_location = https_server.split("location ^~ /privacy/ {", 1)[1].split("}", 1)[0]
+    assert "limit_req" not in privacy_location
