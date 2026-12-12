@@ -16,10 +16,16 @@ from django.conf import settings
 from django.core.checks import Error, register
 from django.http import HttpRequest, HttpResponse, QueryDict
 from django.urls import ResolverMatch
+from django.utils.translation import override
 
 from apps.health.tokens import APPLICATION_PATH
 
 TOKEN_PATH = re.compile(r"/reports/access/[^/\s?\"'<>]+")
+PRIVACY_PATH = re.compile(r"""/privacy(?=[/\s?"'<>]|$)[^\s"'<>]*""", re.IGNORECASE)
+PRIVACY_ADMIN_PATH = re.compile(
+    r"/departments/[^/\s]+/(?:settings/privacy|privacy)(?:/[^\s\"'<>]*)?", re.IGNORECASE
+)
+PRIVACY_TOKEN = re.compile(r"/privacy/[^/]+/access/([^/\s?\"'<>]+)", re.IGNORECASE)
 SETUP_PATH = re.compile(r"/accounts/setup[^\s\"'<>]*", re.IGNORECASE)
 MONITORING_PATH = re.compile(r"/health/application[^\s\"'<>]*")
 MONITORING_TOKEN = re.compile(r"fdm_[A-Za-z0-9_-]+")
@@ -29,7 +35,7 @@ monitoring_diagnostics: ContextVar[bool] = ContextVar("monitoring_diagnostics", 
 sensitive_diagnostic_request: ContextVar[HttpRequest | None] = ContextVar(
     "sensitive_diagnostic_request", default=None
 )
-SENSITIVE_PATHS = ("/api/v1/tablet", "/api/v1/adoption", "/reports", "/accounts/setup")
+SENSITIVE_PATHS = ("/api/v1/tablet", "/api/v1/adoption", "/reports", "/accounts/setup", "/privacy")
 # Match before URL resolution so failures in middleware and request-line logs are
 # covered too. Fallback endpoint labels contain no captured path components.
 SENSITIVE_WEB_PATHS = tuple(
@@ -73,7 +79,16 @@ def monitoring_request(request):
     )
 
 
+def privacy_path(path: str) -> bool:
+    path = "/" + _decoded_diagnostic(path).lstrip("/")
+    return path == "/privacy" or path.startswith("/privacy/")
+
+
 def sensitive_path(path: str) -> str:
+    if privacy_path(path):
+        return "/privacy"
+    if PRIVACY_ADMIN_PATH.fullmatch(_decoded_diagnostic(path)):
+        return "department-privacy"
     for prefix in SENSITIVE_PATHS:
         if path == prefix or path.startswith(prefix + "/"):
             return prefix
@@ -163,6 +178,7 @@ def credentials(request):
     values.extend(str(request.META.get(k, "")) for k in ("RAW_URI", "REQUEST_URI", "HTTP_REFERER"))
     found: list[str] = []
     for value in values:
+        found.extend(match[1] for match in PRIVACY_TOKEN.finditer(_decoded_diagnostic(value)))
         for match in SETUP_PATH.finditer(_decoded_diagnostic(value)):
             tail = match.group().removeprefix("/accounts/setup").strip("/")
             found.extend(part for part in re.split(r"[/?&=]", tail) if part)
@@ -187,6 +203,8 @@ def redact(value):
         if (
             SETUP_PATH.search(decoded)
             or TOKEN_PATH.search(decoded)
+            or PRIVACY_PATH.search(decoded)
+            or PRIVACY_ADMIN_PATH.search(decoded)
             or MONITORING_TOKEN.search(decoded)
             or MONITORING_PATH.search(decoded)
             or monitoring_diagnostics.get()
@@ -194,6 +212,8 @@ def redact(value):
         ):
             value = decoded
         value = SETUP_PATH.sub("/accounts/setup/[redacted]", value)
+        value = PRIVACY_ADMIN_PATH.sub("/departments/[redacted]/privacy", value)
+        value = PRIVACY_PATH.sub("/privacy/[redacted]", value)
         value = TOKEN_PATH.sub("/reports/access/[redacted]", value)
         value = MONITORING_PATH.sub(APPLICATION_PATH, value)
         value = MONITORING_TOKEN.sub("[redacted monitoring token]", value)
@@ -294,14 +314,35 @@ class PortalSecurityMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
 
+    def _privacy_response(self, request):
+        from apps.privacy.public_views import page, set_browser_form_origin
+
+        with override("de"):
+            if not request.is_secure():
+                return page(request, "https", status=403)
+            set_browser_form_origin(request)
+            response = self.get_response(request)
+            if response.status_code == 405:
+                allow = response.get("Allow", "")
+                response = page(request, "method", status=405)
+                response["Allow"] = allow
+            return response
+
     def __call__(self, request):
-        portal = request.path.startswith("/reports/")
+        privacy = privacy_path(request.path_info)
+        portal = privacy or request.path.startswith("/reports/")
         if portal:
             request.sensitive_post_parameters = "__ALL__"
-        response = self.get_response(request)
+        if privacy:
+            response = self._privacy_response(request)
+        elif sensitive_path(request.path_info) == "department-privacy":
+            with override("de"):
+                response = self.get_response(request)
+        else:
+            response = self.get_response(request)
         if portal:
             response["Cache-Control"] = "private, no-store"
-            response["Referrer-Policy"] = "strict-origin"
+            response["Referrer-Policy"] = "no-referrer" if privacy else "strict-origin"
             response["Content-Security-Policy"] = (
                 "default-src 'none'; style-src 'self'; img-src 'self'; "
                 "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
@@ -317,7 +358,7 @@ class PortalSecurityMiddleware:
                         response.cookies[name]["httponly"] = True
             # Django request/error loggers may render get_full_path after the
             # response; resolution is complete, so scrub their request object.
-            if request.path.startswith("/reports/access/"):
+            if privacy or request.path.startswith("/reports/access/"):
                 request.path = redact(request.path)
                 request.path_info = redact(request.path_info)
                 request.META["QUERY_STRING"] = ""
@@ -327,6 +368,14 @@ class PortalSecurityMiddleware:
         return response
 
     def process_exception(self, request, exception):
+        if privacy_path(request.path_info):
+            logging.getLogger(__name__).error("Privacy portal request unavailable.")
+            from apps.privacy.public_views import page
+
+            try:
+                return page(request, "error", status=503)
+            except Exception:
+                return HttpResponse("Datenschutzportal vorübergehend nicht verfügbar.", status=503)
         if request.path.startswith("/reports/"):
             # Unexpected storage/database/template faults must not produce error
             # reports with bearer URLs, decrypted payload locals or credentials.

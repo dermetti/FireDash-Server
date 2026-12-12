@@ -26,6 +26,7 @@ from apps.privacy.overview import OVERVIEW, PAGE_SIZE, RowKind, overview_for_req
 from apps.privacy.overview_forms import OverviewFilters
 from apps.privacy.portal_versions import _digest, canonical_portal_bytes
 from apps.privacy.reconciliation import reconcile_identities
+from apps.privacy.templatetags.privacy_display import privacy_label
 from apps.privacy.types import ConsentEventKind
 
 
@@ -82,8 +83,8 @@ def reconcile(request: HttpRequest, department_id: UUID) -> HttpResponse:
     duplicates = reconcile_duplicate_subjects(actor=actor, department=department)
     messages.success(
         request,
-        f"Reconciliation finished. {len(cases)} operational match review(s) "
-        f"and {len(duplicates)} duplicate identity review(s) remain open.",
+        f"Abgleich abgeschlossen. Offene operative Zuordnungen: {len(cases)}. "
+        f"Offene Dublettenprüfungen: {len(duplicates)}.",
     )
     return redirect(OVERVIEW, department_id)
 
@@ -190,7 +191,9 @@ def evidence(
     )
     snapshot = declaration.evidence_snapshot
     if _digest(snapshot) != declaration.evidence_digest:
-        return HttpResponse("Stored declaration evidence failed verification.", status=409)
+        return HttpResponse(
+            "Der gespeicherte Erklärungsnachweis konnte nicht geprüft werden.", status=409
+        )
     decisions = [
         {
             **decision,
@@ -199,11 +202,9 @@ def evidence(
                 if decision["event_kind"] == ConsentEventKind.CONSENT_GRANTED
                 else decision["block"]["decline_label"]
                 if decision["event_kind"] == ConsentEventKind.CONSENT_DECLINED
-                else "Consent withdrawn"
+                else "Einwilligung widerrufen"
             ),
-            "label": ConsentEventKind(decision["event_kind"])
-            .label.replace("Consent ", "")
-            .capitalize(),
+            "label": privacy_label(ConsentEventKind(decision["event_kind"])),
         }
         for decision in snapshot["decisions"]
     ]
@@ -244,36 +245,37 @@ def evidence(
 def _evidence_text(snapshot: dict[str, Any], digest: str, decisions: list[dict[str, Any]]) -> str:
     identity = snapshot["identity"]
     parts = [
-        f"Privacy declaration {snapshot['id']}",
-        f"Evidence SHA-256 {digest}",
+        f"Datenschutzerklärung {snapshot['id']}",
+        f"SHA-256 des Nachweises {digest}",
         f"Department {snapshot['department_id']}",
-        f"Recorded at {snapshot['recorded_at']} · {snapshot['kind']}",
-        f"Original identity {identity['first_name']} {identity['last_name']} · {identity['email']}",
-        f"Original subject {snapshot['subject_id']}",
-        f"Authentication {snapshot['authentication']}",
+        f"Aufgezeichnet am {snapshot['recorded_at']} · {snapshot['kind']}",
+        f"Ursprüngliche Identität {identity['first_name']} {identity['last_name']} · "
+        f"{identity['email']}",
+        f"ID der ursprünglichen Identität {snapshot['subject_id']}",
+        f"Authentifizierung {snapshot['authentication']}",
     ]
     if station := snapshot["station"]:
-        parts.append(f"Original station {station['name']} · {station['short_code']}")
+        parts.append(f"Ursprüngliche Wache {station['name']} · {station['short_code']}")
     if previous := snapshot["previous_id"]:
-        parts.append(f"Previous declaration {previous}")
+        parts.append(f"Vorherige Erklärung {previous}")
     if portal := snapshot["portal"]:
         form = portal["snapshot"]
         parts.extend(
             (
-                f"Original form version {form['version_number']} · {form['id']}",
-                f"Form SHA-256 {portal['digest']}",
+                f"Ursprüngliche Formularversion {form['version_number']} · {form['id']}",
+                f"SHA-256 des Formulars {portal['digest']}",
             )
         )
         content = form["content"]
         for key, label in (
-            ("title", "Form title"),
-            ("preamble", "Introduction"),
-            ("controller", "Responsible organization"),
-            ("privacy_contact", "Privacy contact"),
-            ("privacy_information_version", "Privacy information version"),
-            ("privacy_information_content", "Privacy information"),
-            ("confirmation", "Confirmation"),
-            ("withdrawal", "Withdrawal"),
+            ("title", "Formulartitel"),
+            ("preamble", "Einleitung"),
+            ("controller", "Verantwortliche Stelle"),
+            ("privacy_contact", "Datenschutzkontakt"),
+            ("privacy_information_version", "Version der Datenschutzinformationen"),
+            ("privacy_information_content", "Datenschutzinformationen"),
+            ("confirmation", "Bestätigung"),
+            ("withdrawal", "Widerruf"),
         ):
             parts.extend(("", label, content[key]))
     for decision in decisions:
@@ -283,22 +285,23 @@ def _evidence_text(snapshot: dict[str, Any], digest: str, decisions: list[dict[s
                 "",
                 block["title"],
                 block["markdown_body"],
-                f"Text version {block['version_number']} · "
-                f"Purpose revision {block['purpose_revision']}",
-                f"Consent definition SHA-256 {block['fingerprint']}",
-                "Technical scopes " + (", ".join(block["scopes"]) or "No technical scope"),
-                f"Accept label {block['accept_label']}",
-                f"Decline label {block['decline_label']}",
-                f"Recorded answer {decision['answer']} · {decision['event_kind']}",
+                f"Textversion {block['version_number']} · "
+                f"Zweckrevision {block['purpose_revision']}",
+                f"SHA-256 der Einwilligungsdefinition {block['fingerprint']}",
+                "Technische Datenbereiche "
+                + (", ".join(block["scopes"]) or "Kein technischer Datenbereich"),
+                f"Antwort für Zustimmung {block['accept_label']}",
+                f"Antwort für Ablehnung {block['decline_label']}",
+                f"Erfasste Antwort {decision['answer']} · {decision['event_kind']}",
             )
         )
         if grant := decision.get("original_grant"):
             parts.extend(
                 (
-                    f"Original grant declaration {grant['declaration_id']}",
+                    f"Ursprüngliche Einwilligung declaration {grant['declaration_id']}",
                     f"Original form {grant['portal_version_id']} · "
                     f"SHA-256 {grant['portal_digest']}",
-                    "Original withdrawal instructions",
+                    "Ursprüngliche Hinweise zum Widerruf",
                     grant["withdrawal_text"],
                 )
             )

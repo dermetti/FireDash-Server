@@ -20,6 +20,14 @@ SECRET_KEY = get_env("DJANGO_SECRET_KEY", default="")
 DEBUG = False
 ALLOWED_HOSTS = get_list("DJANGO_ALLOWED_HOSTS")
 FIREDASH_PUBLIC_ORIGIN = get_env("FIREDASH_PUBLIC_ORIGIN", default="")
+PRIVACY_MAGIC_EMAIL_MINUTE = get_typed_env("PRIVACY_MAGIC_EMAIL_MINUTE", int, default=1)
+PRIVACY_MAGIC_EMAIL_HOUR = get_typed_env("PRIVACY_MAGIC_EMAIL_HOUR", int, default=5)
+PRIVACY_MAGIC_IP_MINUTE = get_typed_env("PRIVACY_MAGIC_IP_MINUTE", int, default=20)
+PRIVACY_MAGIC_DEPARTMENT_HOUR = get_typed_env("PRIVACY_MAGIC_DEPARTMENT_HOUR", int, default=1000)
+PRIVACY_INVITATION_DEPARTMENT_HOUR = get_typed_env(
+    "PRIVACY_INVITATION_DEPARTMENT_HOUR", int, default=2000
+)
+
 MONITORING_STATE_DIR = "/var/lib/fire-backend/monitoring"
 
 
@@ -68,6 +76,7 @@ INSTALLED_APPS = [
     "apps.file_library",
 ]
 
+CSRF_FAILURE_VIEW = "apps.privacy.public_views.csrf_failure"
 DEFAULT_EXCEPTION_REPORTER = "apps.accounts.security.CredentialExceptionReporter"
 DEFAULT_EXCEPTION_REPORTER_FILTER = "apps.accounts.security.CredentialExceptionFilter"
 

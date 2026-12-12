@@ -13,6 +13,7 @@ from uuid import UUID
 
 from django.contrib.postgres.expressions import ArraySubquery
 from django.db.models import (
+    Case,
     CharField,
     Count,
     Exists,
@@ -23,6 +24,7 @@ from django.db.models import (
     QuerySet,
     Subquery,
     Value,
+    When,
 )
 from django.db.models.functions import Coalesce, Concat, Lower, NullIf, Trim
 from django.urls import reverse
@@ -37,10 +39,11 @@ from apps.outbound_mail.recipients import RegexpReplace, authorized_report_recip
 from apps.personnel.models import Person
 from apps.privacy.decisions import current_scope_block, scope_state_expression
 from apps.privacy.identities import _open_duplicate_reviews
-from apps.privacy.models import IdentityReconciliation, PrivacySubject
+from apps.privacy.models import IdentityReconciliation, InvitationState, PrivacySubject
 from apps.privacy.portal_versions import _latest_portal_versions
 from apps.privacy.reconciliation import _open_identity_cases
 from apps.privacy.services import _read_policy
+from apps.privacy.templatetags.privacy_display import privacy_label
 from apps.privacy.types import ConsentState, DataScope
 from apps.reference_data.models import PhonebookEntry
 
@@ -52,9 +55,19 @@ OPERATIONAL = {
     DataScope.REPORT_RECIPIENT: "reports",
 }
 ATTENTION = {
-    "identity": "Unresolved operational identity matches",
-    "duplicates": "Unresolved duplicate privacy identity reviews",
-    **{scope.value: f"Missing expected consent · {scope.label}" for scope in DataScope},
+    "identity": "Offene operative Identitätszuordnungen",
+    "duplicates": "Offene Prüfungen doppelter Datenschutzidentitäten",
+    **{
+        scope.value: f"Erwartete Einwilligung fehlt · {privacy_label(scope)}" for scope in DataScope
+    },
+}
+
+
+INVITATION_LABELS = {
+    "NOT_ADMITTED": "Nicht aufgenommen",
+    **dict(InvitationState.choices),
+    "REVOKED": "Zugang entzogen",
+    "NO_EMAIL": "Keine E-Mail-Adresse hinterlegt",
 }
 
 
@@ -73,7 +86,7 @@ class ScopeStatus:
 
     @property
     def label(self) -> str:
-        return self.state.label.title()
+        return privacy_label(self.state)
 
 
 @dataclass(frozen=True)
@@ -86,6 +99,8 @@ class OverviewRow:
     stations: tuple[str, ...]
     scopes: tuple[ScopeStatus, ...]
     work: tuple[str, ...]
+    invitation_status: str
+    can_invite: bool
 
 
 def record_name():
@@ -266,11 +281,23 @@ class PrivacyOverview:
                 home_stations=ArraySubquery(home.none().values("station__short_code")),
                 phone_stations=ArraySubquery(contacts.none().values("station__short_code")),
             )
+        invitation = [
+            When(Q(row_email__isnull=True) | Q(row_email=""), then=Value("NO_EMAIL")),
+        ]
+        if kind == RowKind.SUBJECT:
+            invitation.extend(
+                (
+                    When(access_revoked_at__isnull=False, then=Value("REVOKED")),
+                    When(admitted_at__isnull=False, then=F("invitation_state")),
+                )
+            )
         return base.annotate(
             **annotations,
             row_name=normalized_text(name),
             row_email=email,
             sort_name=Lower(normalized_text(Coalesce(NullIf(name, Value("")), email, Value("")))),
+        ).annotate(
+            invitation=Case(*invitation, default=Value("NOT_ADMITTED"), output_field=CharField())
         )
 
     def _station(self, kind: RowKind, station_id: UUID) -> Q:
@@ -348,6 +375,8 @@ class PrivacyOverview:
             base = base.filter(self._search(kind, query))
         if station := filters.get("station"):
             base = base.filter(self._station(kind, station.id))
+        if invitation := filters.get("invitation"):
+            base = base.filter(invitation=invitation)
         if identity := filters.get("identity"):
             base = base.filter(
                 Q(has_case=True) | Q(has_duplicate=True)
@@ -396,6 +425,7 @@ class PrivacyOverview:
             "row_kind",
             "row_name",
             "row_email",
+            "invitation",
             "sort_name",
             "own_station",
             "home_stations",
@@ -440,9 +470,9 @@ class PrivacyOverview:
                 count,
                 label,
                 f"{url}?{urlencode({'attention': key})}",
-                "Review cases"
+                "Prüffälle"
                 if key in {"identity", "duplicates"}
-                else "Linked identities and unlinked records",
+                else "Verknüpfte Identitäten und nicht verknüpfte Datensätze",
             )
             for key, label in ATTENTION.items()
             if (count := counts[key])
@@ -452,9 +482,9 @@ class PrivacyOverview:
                 AttentionItem(
                     "warning",
                     len(self.missing_mappings),
-                    "Expected scopes without a published consent block",
+                    "Erwartete Einwilligungen ohne veröffentlichten Block",
                     reverse("privacy-portal-builder", args=(self.department.id,)),
-                    ", ".join(scope.label for scope in self.missing_mappings),
+                    ", ".join(privacy_label(scope) for scope in self.missing_mappings),
                 )
             )
         return items
@@ -469,20 +499,20 @@ class PrivacyOverview:
             missing = present and scope in self.expected and state == ConsentState.UNDECIDED
             if present:
                 context = (
-                    "Authorized recipient"
+                    "Berechtigter Berichtsempfänger"
                     if scope == DataScope.REPORT_RECIPIENT
-                    else "Operational record present"
+                    else "Operativer Datensatz vorhanden"
                 )
             elif scope == DataScope.REPORT_RECIPIENT:
                 context = (
-                    "Recipient email requires configuration"
+                    "E-Mail für Berichtsempfang fehlt oder ist nicht zugelassen"
                     if report_candidate
-                    else "Not currently relevant"
+                    else "Derzeit nicht relevant"
                 )
             else:
-                context = "No operational record"
+                context = "Kein operativer Datensatz"
             if missing:
-                work.append(f"{scope.label} · Missing expected consent")
+                work.append(f"{privacy_label(scope)} · Erwartete Einwilligung fehlt")
             if (
                 state == ConsentState.GRANTED
                 and not present
@@ -496,15 +526,15 @@ class PrivacyOverview:
             }[state]
             scopes.append(ScopeStatus(scope, state, color, context))
         if data["has_case"]:
-            work.append("Identity review required")
+            work.append("Identitätsprüfung erforderlich")
         if data["has_duplicate"]:
-            work.append("Duplicate identity review")
+            work.append("Dublettenprüfung")
         kind = RowKind(data["row_kind"])
         return OverviewRow(
             kind,
             data["id"],
             reverse("privacy-detail", args=(self.department.id, kind, data["id"])),
-            data["row_name"] or data["row_email"] or "Unnamed record",
+            data["row_name"] or data["row_email"] or "Datensatz ohne Namen",
             data["row_email"] or "",
             tuple(
                 dict.fromkeys(
@@ -520,6 +550,14 @@ class PrivacyOverview:
             ),
             tuple(scopes),
             tuple(work),
+            INVITATION_LABELS[data["invitation"]],
+            data["invitation"]
+            in {
+                InvitationState.UNSENT,
+                InvitationState.SENT,
+                InvitationState.FAILED,
+                InvitationState.UNKNOWN,
+            },
         )
 
 

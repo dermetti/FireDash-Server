@@ -40,8 +40,11 @@ def _lock_department_admin(actor: User, department: Department) -> Department:
     return locked_department
 
 
-def _read_policy(department: Department) -> PrivacyPolicy:
-    policy = PrivacyPolicy.objects.filter(department=department).first()
+def _read_policy(department: Department, *, lock: bool = False) -> PrivacyPolicy:
+    policies = PrivacyPolicy.objects.filter(department=department)
+    if lock:
+        policies = policies.select_for_update(no_key=True)
+    policy = policies.first()
     return policy if policy is not None else PrivacyPolicy(department=department)
 
 
@@ -64,6 +67,7 @@ def update_privacy_policy(
     expect_report_recipient_consent: bool | None = None,
 ) -> PrivacyPolicy:
     """Update draft settings only. Omitted values retain the persisted configuration."""
+    lock_department_sources(department.id)
     locked_department = _lock_department_admin(actor, department)
 
     if portal_enabled is not False:

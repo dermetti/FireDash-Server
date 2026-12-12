@@ -92,6 +92,7 @@ def verify():
     broker = f"fire-pdf-sanitizer-broker@{instance}.service"
     identities = {
         "fire-backend.service": "fire_backend",
+        "fire-privacy-delivery.service": "fire_backend",
         "fire-publication-build.service": "fire_publication",
         "fire-publication-delivery.service": "fire_publication",
         "fire-publication-worker.service": "fire_publication",
@@ -112,6 +113,10 @@ def verify():
         ("publication-kek", "/etc/fire-backend/credentials/publication-kek"),
         ("publication-signing-key", "/etc/fire-backend/credentials/publication-signing-key"),
     ]
+    application_secret = (
+        "application-secret-kek-ring",
+        "/etc/fire-backend/credentials/application-secret-kek-ring.json",
+    )
     for unit, identity in identities.items():
         expect(unit, "LoadState", "loaded")
         expect(unit, "NeedDaemonReload", "no")
@@ -123,15 +128,17 @@ def verify():
             expected = [
                 public,
                 report_public,
-                (
-                    "application-secret-kek-ring",
-                    "/etc/fire-backend/credentials/application-secret-kek-ring.json",
-                ),
+                application_secret,
                 (
                     "report-transfer-keyring",
                     "/etc/fire-backend/credentials/report-transfer-keyring.json",
                 ),
             ]
+        elif unit == "fire-privacy-delivery.service":
+            expected = [application_secret]
+            expect(unit, "ProtectSystem", "strict")
+            expect(unit, "Type", "oneshot")
+            expect(unit, "WorkingDirectory", "/srv/firedash/current")
         elif unit == "fire-publication-build.service":
             expected = [*publication_private, public]
         elif unit == "fire-publication-delivery.service":

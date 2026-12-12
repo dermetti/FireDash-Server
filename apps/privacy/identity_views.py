@@ -52,6 +52,7 @@ from apps.privacy.reconciliation import (
     resolve_identity_reconciliation,
     select_identity_record,
 )
+from apps.privacy.templatetags.privacy_display import privacy_label
 from apps.reference_data.models import PhonebookEntry
 
 IDENTITY_ACTION = "privacy-identity-action"
@@ -73,6 +74,46 @@ class _Correction(_Authority):
     replacement_subject_id: UUID | None
 
 
+def _review_errors(error: ValidationError) -> list[str]:
+    translations = {
+        "This operational record is ineligible for identity linking.": (
+            "Dieser operative Datensatz kann nicht verknüpft werden."
+        ),
+        "Identity evidence changed. Review the refreshed case.": (
+            "Identitätsmerkmale haben sich geändert. Prüfen Sie den aktualisierten Fall."
+        ),
+        "This identity review has already been resolved.": (
+            "Diese Identitätsprüfung ist bereits abgeschlossen."
+        ),
+        "Identity evidence changed. Review the selected record again.": (
+            "Identitätsmerkmale haben sich geändert. Prüfen Sie den ausgewählten Datensatz erneut."
+        ),
+        "The operational identity link changed. Review it again.": (
+            "Die Verknüpfung wurde geändert. Prüfen Sie sie erneut."
+        ),
+        "Identity evidence changed. Review the current link.": (
+            "Identitätsmerkmale haben sich geändert. Prüfen Sie die aktuelle Verknüpfung."
+        ),
+        "The replacement identity cannot accept this operational link.": (
+            "Die gewählte Identität kann mit diesem Datensatz nicht verknüpft werden."
+        ),
+        "Duplicate identity evidence changed. Review it again.": (
+            "Merkmale der Dublette haben sich geändert. Prüfen Sie die Zuordnung erneut."
+        ),
+        "This duplicate identity review has already been resolved.": (
+            "Diese Dublettenprüfung ist bereits abgeschlossen."
+        ),
+        "Consolidation would link two active Person records.": (
+            "Lösen Sie den Konflikt der beiden aktiven Personaldatensätze vor dem Zusammenführen."
+        ),
+        "Select an available identity action.": ("Wählen Sie eine verfügbare Identitätsaktion."),
+    }
+    return [
+        translations.get(message, "Die Identitätsaktion konnte nicht durchgeführt werden.")
+        for message in error.messages
+    ]
+
+
 def _subject_url(department_id: UUID, subject_id: UUID) -> str:
     return reverse("privacy-detail", args=(department_id, RowKind.SUBJECT, subject_id))
 
@@ -89,7 +130,7 @@ def _identity_summary(inventory, entity):
             "name": f"{entity.first_name} {entity.last_name}".strip() or entity.email,
             "email": entity.email,
             "station": entity.station.short_code if entity.station else "",
-            "function": "Privacy identity",
+            "function": "Datenschutzidentität",
             "identifier": entity.id,
         }
     if isinstance(entity, Person):
@@ -100,9 +141,9 @@ def _identity_summary(inventory, entity):
             .values_list("station__short_code", flat=True)
             .distinct()
         )
-        function = "Personnel · " + entity.get_lifecycle_status_display()
+        function = "Personal · " + privacy_label(entity.lifecycle_status)
         if entity.incident_commander_eligible:
-            function += " · Incident commander eligible"
+            function += " · Für Einsatzleitung zugelassen"
         return {
             "name": f"{entity.first_name or ''} {entity.last_name or ''}".strip()
             or entity.display_name,
@@ -115,7 +156,7 @@ def _identity_summary(inventory, entity):
         "name": f"{entity.first_name} {entity.last_name}".strip() or entity.organization_unit,
         "email": entity.personal_email,
         "station": entity.station.short_code if entity.station else "",
-        "function": entity.function or "Phonebook contact",
+        "function": entity.function or "Telefonbuchkontakt",
         "identifier": entity.id,
     }
 
@@ -171,19 +212,20 @@ def review_match(request: HttpRequest, department_id: UUID, case_id: UUID) -> Ht
                 accept=form.cleaned_data["action"] == "confirm",
             )
         except ValidationError as error:
-            form.add_error(None, error)
+            form.add_error(None, ValidationError(_review_errors(error)))
         else:
             if resolved.status == IdentityReconciliation.Status.CONFLICT:
                 form.add_error(
                     None,
-                    "The existing link or active personnel record must be resolved separately.",
+                    "Klären Sie die bestehende Zuordnung oder den aktiven "
+                    "Personaldatensatz separat.",
                 )
             else:
                 messages.success(
                     request,
-                    "Identity match confirmed."
+                    "Identitätszuordnung bestätigt."
                     if resolved.status == IdentityReconciliation.Status.CONFIRMED
-                    else "Identity match rejected.",
+                    else "Identitätszuordnung abgelehnt.",
                 )
                 return _return(request, back)
     subject_row = inventory.row(
@@ -201,8 +243,8 @@ def review_match(request: HttpRequest, department_id: UUID, case_id: UUID) -> Ht
             "action_url": target_url,
             "fragment": fragment,
             "summaries": [
-                ("Operational record", _identity_summary(inventory, record)),
-                ("Privacy identity", _identity_summary(inventory, case.subject)),
+                ("Operativer Datensatz", _identity_summary(inventory, record)),
+                ("Datenschutzidentität", _identity_summary(inventory, case.subject)),
             ],
         },
     )
@@ -297,9 +339,9 @@ def identity_action(
     url = reverse(IDENTITY_ACTION, args=(department.id, operation, kind, record_id))
     summaries = []
     if subject:
-        summaries.append(("Current privacy identity", _identity_summary(inventory, subject)))
+        summaries.append(("Aktuelle Datenschutzidentität", _identity_summary(inventory, subject)))
     if record is not None:
-        summaries.append(("Operational record", _identity_summary(inventory, record)))
+        summaries.append(("Operativer Datensatz", _identity_summary(inventory, record)))
     if candidate_id is None and not detach:
         if request.method != "GET":
             raise Http404
@@ -333,17 +375,21 @@ def identity_action(
     if operation in {"link", "select"} and candidate_id is not None:
         if operation == "link":
             subject = get_object_or_404(active_subjects, pk=candidate_id)
-            summaries.append(("Selected privacy identity", _identity_summary(inventory, subject)))
+            summaries.append(
+                ("Ausgewählte Datenschutzidentität", _identity_summary(inventory, subject))
+            )
         else:
             record = _operational_record(department, candidate_kind, candidate_id)
-            summaries.append(("Selected operational record", _identity_summary(inventory, record)))
+            summaries.append(
+                ("Ausgewählter operativer Datensatz", _identity_summary(inventory, record))
+            )
         if subject is None or record is None:
             raise Http404
         selection: _Selection = {**common, "subject_id": subject.id, "target": _target(record)}
         try:
             fingerprint = get_identity_selection_fingerprint(**selection)
         except ValidationError as error:
-            messages.error(request, " ".join(error.messages))
+            messages.error(request, " ".join(_review_errors(error)))
             return redirect(url)
         form = OperationConfirmation(post, initial={"expected_fingerprint": fingerprint})
         if post is not None and form.is_valid():
@@ -352,22 +398,21 @@ def identity_action(
                     **selection, expected_fingerprint=form.cleaned_data["expected_fingerprint"]
                 )
             except ValidationError as error:
-                form.add_error(None, error)
+                form.add_error(None, ValidationError(_review_errors(error)))
             else:
                 if match.status == IdentityReconciliation.Status.CONFLICT:
                     messages.warning(
                         request,
-                        "The record has a conflicting identity link. Review the saved case.",
+                        "Der Datensatz hat eine widersprüchliche Verknüpfung. "
+                        "Prüfen Sie den gespeicherten Fall.",
                     )
                 else:
-                    messages.success(request, "Selected operational record linked.")
+                    messages.success(request, "Operativer Datensatz verknüpft.")
                 return redirect(_subject_url(department.id, subject.id))
     elif operation == "correct" and record is not None and subject is not None:
         if candidate_id is not None:
             candidate = get_object_or_404(active_subjects.exclude(pk=subject.id), pk=candidate_id)
-            summaries.append(
-                ("Replacement privacy identity", _identity_summary(inventory, candidate))
-            )
+            summaries.append(("Neue Datenschutzidentität", _identity_summary(inventory, candidate)))
         correction: _Correction = {
             **common,
             "target": _target(record),
@@ -377,7 +422,7 @@ def identity_action(
         try:
             fingerprint = get_identity_link_fingerprint(**correction)
         except ValidationError as error:
-            messages.error(request, " ".join(error.messages))
+            messages.error(request, " ".join(_review_errors(error)))
             return redirect(back)
         form = OperationConfirmation(post, initial={"expected_fingerprint": fingerprint})
         if post is not None and form.is_valid():
@@ -389,13 +434,13 @@ def identity_action(
                     expected_fingerprint=form.cleaned_data["expected_fingerprint"],
                 )
             except ValidationError as error:
-                form.add_error(None, error)
+                form.add_error(None, ValidationError(_review_errors(error)))
             else:
-                messages.success(request, "Operational identity link corrected.")
+                messages.success(request, "Identitätsverknüpfung korrigiert.")
                 return redirect(back)
     elif subject is not None:
         candidate = get_object_or_404(active_subjects.exclude(pk=subject.id), pk=candidate_id)
-        summaries.append(("Other privacy identity", _identity_summary(inventory, candidate)))
+        summaries.append(("Weitere Datenschutzidentität", _identity_summary(inventory, candidate)))
         consent_comparison = [
             inventory.row(data)
             for data in inventory.branch(RowKind.SUBJECT)
@@ -425,10 +470,10 @@ def identity_action(
                         review_id=review.id,
                         expected_fingerprint=form.cleaned_data["expected_fingerprint"],
                     )
-                    messages.success(request, "Duplicate identity review rejected.")
+                    messages.success(request, "Dublettenprüfung abgelehnt.")
                     return redirect(back)
                 if form.cleaned_data["action"] != "consolidate":
-                    raise ValidationError("Select an available identity action.")
+                    raise ValidationError("Wählen Sie eine verfügbare Identitätsaktion.")
                 require_recent_reauthentication(request, return_url=action_url)
                 survivor = UUID(form.cleaned_data["survivor"])
                 result = consolidate_privacy_subjects(
@@ -439,9 +484,9 @@ def identity_action(
                     confirm=True,
                 )
             except ValidationError as error:
-                form.add_error(None, error)
+                form.add_error(None, ValidationError(_review_errors(error)))
             else:
-                messages.success(request, "Privacy identities consolidated.")
+                messages.success(request, "Datenschutzidentitäten zusammengeführt.")
                 return redirect(_subject_url(department.id, result.id))
     else:
         raise Http404

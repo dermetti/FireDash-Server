@@ -1,0 +1,815 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from time import time
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+import pytest
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import IntegrityError, close_old_connections, connection, transaction
+from django.test import Client
+from django.urls import reverse
+from django.utils import timezone
+
+from apps.accounts.models import User
+from apps.authorization.models import DepartmentMembership, StationAdminAssignment, SystemRole
+from apps.organizations.models import Department, Station, SystemImpressum
+from apps.outbound_mail.runtime import MailAddress, MailSendResult, MessageRejectedError
+from apps.personnel.models import Person
+from apps.privacy import access, delivery
+from apps.privacy.admission import Admission, admit_one
+from apps.privacy.identities import (
+    consolidate_privacy_subjects,
+    get_subject_consolidation_fingerprint,
+)
+from apps.privacy.models import (
+    DeliveryState,
+    InvitationState,
+    PrivacyAccessGrant,
+    PrivacyAccessRequest,
+    PrivacyInvitation,
+    PrivacyPolicy,
+    PrivacyPortalSession,
+    PrivacyRateBucket,
+    PrivacySubject,
+)
+from apps.privacy.portal_versions import (
+    PortalContent,
+    PortalEmailTemplate,
+    publish_privacy_portal_version,
+)
+from apps.privacy.tests.test_consent_engine import _publish, _submit, _version
+from apps.privacy.types import ConsentState
+from apps.reference_data.models import PhonebookEntry
+from apps.report_transfer.security import TokenLogFilter
+from apps.report_transfer.transfers import digest
+
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture
+def scope():
+    actor = User.objects.create_user("test-admin@example.test", "Test Admin")
+    department = Department.objects.create(name="Beispiel", short_code="BEI", created_by=actor)
+    DepartmentMembership.objects.create(user=actor, department=department, created_by=actor)
+    PrivacyPolicy.objects.create(
+        department=department,
+        updated_by=actor,
+        portal_email_domains=["example.test"],
+        portal_url=access.canonical_portal_url(department.id),
+    )
+    return actor, department
+
+
+@pytest.fixture
+def enabled(scope):
+    # This fixture runs only in the rollback-isolated PostgreSQL test database.
+    # No settings, URL or process path can enable the production policy.
+    assert connection.in_atomic_block
+    with connection.cursor() as cursor:
+        cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        cursor.execute(
+            "ALTER TABLE privacy_privacypolicy DROP CONSTRAINT privacy_policy_portal_disabled"
+        )
+    PrivacyPolicy.objects.filter(department=scope[1]).update(portal_enabled=True)
+    return scope
+
+
+class Provider:
+    sender_identity = MailAddress("Test", "sender@example.test")
+
+    def __init__(self):
+        self.messages = []
+        self.failure = None
+
+    def send(self, message):
+        self.messages.append(message)
+        if self.failure:
+            raise self.failure
+        return MailSendResult("test")
+
+
+@pytest.fixture
+def provider(monkeypatch):
+    sender = Provider()
+    monkeypatch.setattr(
+        delivery,
+        "resolve_department_mail_provider",
+        lambda **_: SimpleNamespace(
+            is_usable=True,
+            provider=sender,
+        ),
+    )
+    return sender
+
+
+def _url(department, name, *args):
+    return reverse(f"privacy-{name}", args=(department.id, *args))
+
+
+def _admit(scope, email="member@example.test", **values):
+    return admit_one(
+        actor=scope[0], department=scope[1], row=Admission(email, **values), confirm=True
+    )
+
+
+def _reauth(client):
+    session = client.session
+    session["recent_reauthentication_at"] = time()
+    session.save()
+
+
+def _change(client, department, subject, operation, **payload):
+    url = _url(department, "access-action", subject.id, operation)
+    response = client.get(url)
+    assert response.status_code == 200
+    return client.post(url, {"expected": response.context["expected"], "confirm": "yes", **payload})
+
+
+def _request(department, email="member@example.test"):
+    # Move the request clock forward in fixtures by letting independent sends
+    # use a new rate window. The separate rate tests exercise actual limits.
+    PrivacyRateBucket.objects.all().delete()
+    access.enqueue_magic_request(department.id, email, "198.51.100.10")
+    return PrivacyAccessRequest.objects.latest("id")
+
+
+def _link(provider):
+    return urlsplit(provider.messages[-1].body.strip().splitlines()[-1]).path
+
+
+def _publish_invitation(scope, *, body="Bitte besuchen Sie das Datenschutzportal."):
+    actor, department = scope
+    return publish_privacy_portal_version(
+        actor=actor,
+        department=department,
+        definition_version_ids=(),
+        content=PortalContent(
+            title="Datenschutz",
+            preamble="Willkommen",
+            controller="Beispiel",
+            privacy_contact="Datenschutzstelle",
+            privacy_information_version="1",
+            privacy_information_content="Datenschutzhinweise",
+            confirmation="Bestätigen",
+            withdrawal="Widerruf",
+            invitation_email=PortalEmailTemplate("Ihre Einladung", body),
+            confirmation_email=PortalEmailTemplate("", ""),
+        ),
+    )
+
+
+def test_manual_admission_is_explicit_normalized_and_separate_from_delivery(client, scope):
+    actor, department = scope
+    client.force_login(actor)
+    url = _url(department, "admit-manual")
+    form = client.get(url, HTTP_HX_REQUEST="true")
+    assert b"modal-dialog" in form.content
+    assert "ausschließlich dieser Person zugeordnet" in form.content.decode()
+    assert not PrivacySubject.objects.exists()
+    payload = {"email": " Member@EXAMPLE.TEST ", "first_name": "Tessa"}
+    assert client.post(url, payload).status_code == 200
+    assert not PrivacySubject.objects.exists()
+    assert client.post(url, {**payload, "confirm": "yes"}).status_code == 302
+    subject = PrivacySubject.objects.get()
+    assert subject.email == "member@example.test" and subject.admitted_at
+    assert subject.invitation_state == InvitationState.UNSENT
+    assert not PrivacyInvitation.objects.exists()
+    assert not PrivacyAccessGrant.objects.exists()
+    response = client.get(_url(department, "overview"), {"invitation": "UNSENT"})
+    assert b"Datenschutz" in response.content and b"Nicht versendet" in response.content
+    assert len(response.context["rows"]) == 1
+    assert client.post(url, {"email": "member@invalid.test", "confirm": "yes"}).status_code == 200
+    assert PrivacySubject.objects.count() == 1
+
+
+def test_csv_preview_station_validation_partial_import_and_replay(client, scope):
+    actor, department = scope
+    client.force_login(actor)
+    station = Station.objects.create(department=department, name="Nord", short_code="N")
+    url = _url(department, "admit-csv")
+    upload = SimpleUploadedFile(
+        "admission.csv",
+        b"email,station\nMember@EXAMPLE.TEST,N\nmember@example.test,Nord\n"
+        b"wrong@different.test,N\nother@example.test,Unknown\n",
+    )
+    preview = client.post(url, {"action": "preview", "csv": upload})
+    assert preview.status_code == 200
+    assert preview.content.count(b"Ausgeschlossen") == 3
+    assert not PrivacySubject.objects.exists()
+    confirmation = {"action": "confirm", "preview": preview.context["nonce"], "confirm": "yes"}
+    assert client.post(url, confirmation).status_code == 302
+    assert PrivacySubject.objects.get().station == station
+    client.post(url, confirmation)
+    assert PrivacySubject.objects.count() == 1
+    second = client.post(
+        url,
+        {
+            "action": "preview",
+            "csv": SimpleUploadedFile("next.csv", b"email,station\nsecond@example.test,N\n"),
+        },
+    )
+    station.short_code = "New"
+    station.save(update_fields=("short_code",))
+    result = client.post(
+        url, {"action": "confirm", "confirm": "yes", "preview": second.context["nonce"]}
+    )
+    assert b"Ausgeschlossen" in result.content
+    assert PrivacySubject.objects.count() == 1
+
+
+@pytest.mark.parametrize("kind", ["person", "phonebook"])
+def test_operational_selection_and_explicit_missing_address(client, scope, kind):
+    actor, department = scope
+    client.force_login(actor)
+    record: Person | PhonebookEntry
+    if kind == "person":
+        record = Person.objects.create(
+            department=department,
+            first_name="Tessa",
+            last_name="Nord",
+            incident_commander_email="member@example.test",
+        )
+    else:
+        record = PhonebookEntry.objects.create(
+            department=department, first_name="Tessa", last_name="Nord"
+        )
+        PhonebookEntry.objects.create(
+            department=department,
+            organization_unit="Leitstelle",
+            personal_email="dispatch@example.test",
+        )
+    url = _url(department, "admit-select", kind)
+    default = client.get(url)
+    assert len(default.context["records"]) == int(kind == "person")
+    candidates = client.get(url, {"missing": "on", "q": "Tessa"})
+    [selected] = candidates.context["records"]
+    request = {"selection": selected["token"], "confirm": "yes"}
+    if kind == "phonebook":
+        assert b"Leitstelle" not in candidates.content
+        request[f"email_{record.pk}"] = "member@example.test"
+    assert client.post(url, request).status_code == 302
+    record.refresh_from_db()
+    subject = PrivacySubject.objects.get()
+    assert record.privacy_subject_id == subject.id and subject.admitted_at
+    assert subject.email == "member@example.test"
+    assert not PrivacyInvitation.objects.exists()
+    if isinstance(record, PhonebookEntry):
+        assert record.personal_email is None
+
+
+def test_authority_csrf_and_cross_department_selection(scope):
+    _, department = scope
+    other = User.objects.create_user("other@example.test", "Other")
+    foreign = Department.objects.create(name="Foreign", short_code="FOR", created_by=other)
+    DepartmentMembership.objects.create(user=other, department=foreign, created_by=other)
+    station = Station.objects.create(department=department, name="Nord", short_code="N")
+    station_user = User.objects.create_user("station@example.test", "Station")
+    StationAdminAssignment.objects.create(user=station_user, station=station, created_by=other)
+    system = User.objects.create_user("system@example.test", "System")
+    SystemRole.objects.create(user=system, role=SystemRole.Role.SYSTEM_ADMIN, created_by=other)
+    url = _url(department, "admit-manual")
+    for actor in (other, station_user, system):
+        browser = Client()
+        browser.force_login(actor)
+        assert browser.get(url).status_code in (403, 404)
+        assert browser.post(url, {"email": "x@example.test", "confirm": "yes"}).status_code in (
+            403,
+            404,
+        )
+    browser = Client(enforce_csrf_checks=True)
+    browser.force_login(scope[0])
+    assert browser.post(url, {"email": "x@example.test", "confirm": "yes"}).status_code == 403
+    assert Client().get(url).status_code == 302
+    assert not PrivacySubject.objects.exists()
+
+
+def test_disabled_portal_and_db_guard(client, scope, provider):
+    actor, department = scope
+    subject = _admit(scope)
+    client.force_login(actor)
+    portal = _url(department, "public")
+    response = client.get(portal, secure=True)
+    assert "derzeit nicht verfügbar" in response.content.decode()
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+    assert "no-store" in response.headers["Cache-Control"]
+    assert client.post(portal, {"email": subject.email}, secure=True).status_code == 200
+    assert not PrivacyAccessRequest.objects.exists()
+    _publish_invitation(scope)
+    url = _url(department, "send-invitations")
+    review = client.post(url, {"subjects": [subject.id]})
+    client.post(url, {"batch": review.context["batch"], "confirm": "yes"})
+    assert not PrivacyInvitation.objects.exists()
+    delivery.run_delivery_batch()
+    assert provider.messages == []
+    with (
+        pytest.raises(IntegrityError, match="privacy_policy_portal_disabled"),
+        transaction.atomic(),
+    ):
+        PrivacyPolicy.objects.filter(department=department).update(portal_enabled=True)
+
+
+def test_invitation_uses_published_content_and_canonical_address_once(client, enabled, provider):
+    actor, department = enabled
+    subject = _admit(enabled)
+    publication = _publish_invitation(enabled)
+    client.force_login(actor)
+    url = _url(department, "send-invitations")
+    review = client.post(url, {"subjects": [subject.id]})
+    payload = {"batch": review.context["batch"], "confirm": "yes"}
+    assert client.post(url, payload).status_code == 302
+    assert client.post(url, payload).status_code == 302
+    attempt = PrivacyInvitation.objects.get()
+    assert attempt.requested_version == publication and attempt.delivery == DeliveryState.PENDING
+    assert not provider.messages
+    delivery.run_delivery_batch()
+    delivery.run_delivery_batch()
+    [message] = provider.messages
+    assert message.subject == "Ihre Einladung"
+    assert (
+        message.body
+        == "Bitte besuchen Sie das Datenschutzportal.\n\n"
+        + access.canonical_portal_url(department.id)
+    )
+    assert not PrivacyAccessGrant.objects.exists()
+    subject.refresh_from_db()
+    assert subject.invitation_state == InvitationState.SENT and subject.invitation_sent_at
+
+
+def test_public_requests_are_neutral_and_worker_rates_are_separate(client, enabled, provider):
+    _, department = enabled
+    known = _admit(enabled)
+    revoked = _admit(enabled, "revoked@example.test")
+    PrivacySubject.objects.filter(pk=revoked.pk).update(access_revoked_at=timezone.now())
+    url = _url(department, "public")
+    mailboxes = [
+        known.email,
+        "unknown@example.test",
+        revoked.email,
+        "not-allowed@other.test",
+        known.email,
+    ]
+    responses = [
+        client.post(url, {"email": email}, secure=True, REMOTE_ADDR="198.51.100.5")
+        for email in mailboxes
+    ]
+    assert all(r.status_code == 200 and r.content == responses[0].content for r in responses)
+    assert "einen persönlichen Zugangslink" in responses[0].content.decode()
+    assert not provider.messages
+    assert PrivacyAccessRequest.objects.count() == 4
+    assert all(
+        len(value) == 64
+        for value in PrivacyAccessRequest.objects.values_list("email_digest", flat=True)
+    )
+    delivery.run_delivery_batch()
+    assert len(provider.messages) == 1
+    grant = PrivacyAccessGrant.objects.get()
+    assert grant.token_digest == digest(_link(provider).strip("/").rsplit("/", 1)[-1])
+    assert grant.expires_at - grant.issued_at == timedelta(minutes=60)
+
+
+def test_get_head_csrf_redemption_rotation_expiry_and_logout(enabled, provider):
+    actor, department = enabled
+    _admit(enabled)
+    browser = Client(enforce_csrf_checks=True)
+    browser.force_login(actor)
+    old_admin_cookie = browser.cookies["sessionid"].value
+    pending = _request(department)
+    delivery.deliver_magic(pending.id, department.id)
+    link = _link(provider)
+    assert browser.head(link, secure=True).status_code == 200
+    page = browser.get(link, secure=True)
+    assert b"Datenschutzportal" in page.content
+    assert not PrivacyPortalSession.objects.exists()
+    assert not PrivacyAccessGrant.objects.get().consumed_at
+    assert browser.post(link, secure=True).status_code == 403
+    csrf = browser.cookies["csrftoken"].value
+    result = browser.post(
+        link, {"csrfmiddlewaretoken": csrf}, secure=True, HTTP_ORIGIN="https://testserver"
+    )
+    assert result.status_code == 302
+    assert result.cookies[access.COOKIE]["httponly"] and result.cookies[access.COOKIE]["secure"]
+    assert result.cookies[access.COOKIE]["samesite"] == "Lax"
+    assert browser.cookies["csrftoken"].value != csrf
+    assert browser.cookies["sessionid"].value != old_admin_cookie
+    assert browser.get(reverse("dashboard"), secure=True).status_code == 302
+    grant = PrivacyAccessGrant.objects.get()
+    now = timezone.now()
+    PrivacyAccessGrant.objects.filter(pk=grant.pk).update(
+        issued_at=now - timedelta(hours=2), expires_at=now - timedelta(minutes=1)
+    )
+    member_url = _url(department, "member")
+    assert b"angemeldet" in browser.get(member_url, secure=True).content
+    assert (
+        b"nicht mehr"
+        in browser.post(
+            link,
+            {"csrfmiddlewaretoken": browser.cookies["csrftoken"].value},
+            secure=True,
+            HTTP_ORIGIN="https://testserver",
+        ).content
+    )
+    logout_url = _url(department, "public-logout")
+    assert browser.get(logout_url, secure=True).status_code == 405
+    assert (
+        browser.post(
+            logout_url,
+            {"csrfmiddlewaretoken": browser.cookies["csrftoken"].value},
+            secure=True,
+            HTTP_ORIGIN="https://testserver",
+        ).status_code
+        == 302
+    )
+    assert PrivacyPortalSession.objects.get().revoked_at
+
+
+@pytest.mark.parametrize("failure", [MessageRejectedError(), RuntimeError("uncertain")])
+def test_failed_replacement_preserves_old_link_and_success_keeps_sessions(
+    enabled, provider, failure
+):
+    _, department = enabled
+    _admit(enabled)
+    first = _request(department)
+    delivery.deliver_magic(first.id, department.id)
+    old_token = _link(provider).strip("/").rsplit("/", 1)[-1]
+    provider.failure = failure
+    second = _request(department)
+    delivery.deliver_magic(second.id, department.id)
+    assert not PrivacyAccessGrant.objects.get(request_sequence=first.id).revoked_at
+    assert access.redeem(department.id, old_token)
+    provider.failure = None
+    third = _request(department)
+    delivery.deliver_magic(third.id, department.id)
+    assert not PrivacyPortalSession.objects.get().revoked_at
+    assert not PrivacyAccessGrant.objects.get(request_sequence=first.id).revoked_at
+
+
+def test_out_of_order_delivery_does_not_replace_newer_success(enabled, provider):
+    _, department = enabled
+    _admit(enabled)
+    a = _request(department)
+    b = _request(department)
+    earlier = delivery._claim_magic(a.id, department.id)
+    later = delivery._claim_magic(b.id, department.id)
+    assert earlier and later
+    delivery._finish_magic(later[0], department.id, DeliveryState.SENT)
+    delivery._finish_magic(earlier[0], department.id, DeliveryState.SENT)
+    assert PrivacyAccessGrant.objects.get(pk=earlier[0]).revoked_at
+    assert access.redeem(department.id, earlier[2]) is None
+    assert access.redeem(department.id, later[2])
+
+
+def test_release_reassignment_preserves_original_evidence_and_revokes(client, enabled, provider):
+    actor, department = enabled
+    subject = _admit(enabled, first_name="Tessa", last_name="Nord")
+    tenant = (actor, department, subject)
+    version = _version(tenant)
+    form = _publish(tenant, version)
+    original = _submit(tenant, form, {version.definition_id: ConsentState.GRANTED})
+    person = Person.objects.create(
+        department=department,
+        privacy_subject=subject,
+        incident_commander_email=subject.email,
+        first_name="Tessa",
+    )
+    with_address = PhonebookEntry.objects.create(
+        department=department,
+        privacy_subject=subject,
+        first_name="Tessa",
+        personal_email=subject.email,
+    )
+    no_address = PhonebookEntry.objects.create(
+        department=department, privacy_subject=subject, first_name="Tessa"
+    )
+    pending = _request(department)
+    delivery.deliver_magic(pending.id, department.id)
+    key = access.redeem(department.id, _link(provider).strip("/").rsplit("/", 1)[-1])
+    assert key
+    _request(department)
+    client.force_login(actor)
+    assert _change(client, department, subject, "release").url.startswith(
+        "/accounts/reauthenticate/"
+    )
+    _reauth(client)
+    assert _change(client, department, subject, "release").status_code == 302
+    subject.refresh_from_db()
+    assert subject.email is None and not subject.access_email_digest
+    person.refresh_from_db()
+    with_address.refresh_from_db()
+    no_address.refresh_from_db()
+    assert person.incident_commander_email is None
+    assert with_address.personal_email is None and no_address.personal_email is None
+    assert (
+        PrivacyPortalSession.objects.get().revoked_at and not PrivacyAccessRequest.objects.exists()
+    )
+    replacement = _admit(enabled, first_name="Nele", last_name="West")
+    assert replacement.id != subject.id
+    original.refresh_from_db()
+    assert original.evidence_snapshot["identity"]["email"] == "member@example.test"
+    assert original.subject_id == subject.id
+
+
+def test_revocation_readmission_policy_restoration_and_expired_session(client, enabled, provider):
+    actor, department = enabled
+    subject = _admit(enabled)
+    first = _request(department)
+    delivery.deliver_magic(first.id, department.id)
+    token = _link(provider).strip("/").rsplit("/", 1)[-1]
+    key = access.redeem(department.id, token)
+    assert key
+    PrivacyPortalSession.objects.update(last_seen_at=timezone.now() - timedelta(minutes=30))
+    browser = Client()
+    browser.cookies[access.COOKIE] = key
+    assert (
+        "nicht mehr gültig" in browser.get(_url(department, "member"), secure=True).content.decode()
+    )
+    client.force_login(actor)
+    _reauth(client)
+    assert _change(client, department, subject, "revoke").status_code == 302
+    assert _admit(enabled).access_revoked_at
+    assert _change(client, department, subject, "readmit").status_code == 302
+    assert access.redeem(department.id, token) is None
+    queued = _request(department)
+    claimed = delivery._claim_magic(queued.id, department.id)
+    assert claimed
+    PrivacyPolicy.objects.filter(department=department).update(portal_email_domains=[])
+    PrivacyPolicy.objects.filter(department=department).update(
+        portal_email_domains=["example.test"]
+    )
+    delivery._finish_magic(claimed[0], department.id, DeliveryState.SENT)
+    assert access.redeem(department.id, claimed[2]) is None
+
+
+def test_consolidation_cancels_both_families_access_without_moving_credentials(enabled, provider):
+    actor, department = enabled
+    survivor = _admit(enabled, "member@example.test", first_name="Tessa")
+    source = _admit(enabled, "old@example.test", first_name="Tessa")
+    tokens = []
+    for subject in (survivor, source):
+        pending = _request(department, subject.email)
+        delivery.deliver_magic(pending.id, department.id)
+        tokens.append(_link(provider).strip("/").rsplit("/", 1)[-1])
+        assert access.redeem(department.id, tokens[-1])
+        _request(department, subject.email)
+    consolidate_privacy_subjects(
+        actor=actor,
+        department=department,
+        survivor_id=survivor.id,
+        source_id=source.id,
+        expected_fingerprint=get_subject_consolidation_fingerprint(
+            actor=actor, department=department, survivor_id=survivor.id, source_id=source.id
+        ),
+        confirm=True,
+    )
+    assert PrivacyPortalSession.objects.filter(revoked_at__isnull=False).count() == 2
+    assert not PrivacyAccessRequest.objects.exists()
+    assert all(access.redeem(department.id, token) is None for token in tokens)
+    source.refresh_from_db()
+    assert source.access_email_digest is None and source.email == "old@example.test"
+
+
+def test_identical_email_two_departments_and_db_tenant_keys(enabled, provider):
+    actor, department = enabled
+    subject = _admit(enabled)
+    foreign = Department.objects.create(name="Foreign", short_code="FOR", created_by=actor)
+    other = PrivacySubject.objects.create(department=foreign, email=subject.email)
+    pending = _request(department)
+    delivery.deliver_magic(pending.id, department.id)
+    grant = PrivacyAccessGrant.objects.get()
+    with pytest.raises(IntegrityError, match="privacy_grant_token_digest"), transaction.atomic():
+        PrivacyAccessGrant.objects.filter(pk=grant.pk).update(token_digest="raw-token")
+
+    with pytest.raises(IntegrityError, match="privacy_grant_subject_fk"), transaction.atomic():
+        PrivacyAccessGrant.objects.filter(pk=grant.pk).update(subject=other)
+    with pytest.raises(IntegrityError, match="privacy_session_grant_fk"), transaction.atomic():
+        PrivacyPortalSession.objects.create(
+            department=foreign,
+            subject=other,
+            grant=grant,
+            session_digest="0" * 64,
+            last_seen_at=timezone.now(),
+        )
+    token = _link(provider).strip("/").rsplit("/", 1)[-1]
+    assert access.redeem(foreign.id, token) is None
+    assert access.redeem(department.id, token)
+
+
+def test_privacy_logging_and_shared_impressum(scope, client):
+    department = scope[1]
+    url = _url(department, "activate", "inert-example")
+    impressum = SystemImpressum.objects.create(
+        mode=SystemImpressum.Mode.EXTERNAL, external_url="https://example.test/legal"
+    )
+    for path in [_url(department, "public"), url, f"{url}unexpected", "/privacy/malformed"]:
+        response = client.get(path, secure=True)
+        assert b'href="https://example.test/legal" rel="noreferrer"' in response.content
+        assert response.headers["Referrer-Policy"] == "no-referrer"
+    impressum.mode = SystemImpressum.Mode.LOCAL
+    impressum.external_url = ""
+    impressum.content = "Unser Impressum"
+    impressum.contact_email = "impressum@example.test"
+    impressum.save()
+    assert b'href="/impressum/" rel="noreferrer"' in client.get(url, secure=True).content
+    assert b"Unser Impressum" in client.get(reverse("accounts-impressum"), secure=True).content
+    impressum.delete()
+    assert b"Impressum" not in client.get(url, secure=True).content
+    record = logging.LogRecord(
+        "gunicorn.error",
+        logging.ERROR,
+        __file__,
+        1,
+        "%s",
+        (f"Referer: {url.replace('/', '%252f')}?opaque=invalid",),
+        None,
+    )
+    assert TokenLogFilter().filter(record)
+    assert "inert-example" not in record.getMessage()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_rate_limits_and_single_use(scope, provider, monkeypatch):
+    _, department = scope
+    _admit(scope)
+    # Threads require committed data. Override only the policy predicate in
+    # this test to exercise real locks without DDL or a production bypass.
+    monkeypatch.setattr(access, "portal_available", lambda *_: True)
+    monkeypatch.setattr(delivery, "portal_available", lambda *_: True)
+
+    def call(function):
+        close_old_connections()
+        try:
+            return function()
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(
+            pool.map(
+                lambda i: call(
+                    lambda: access.enqueue_magic_request(
+                        department.id, "member@example.test", f"198.51.100.{i + 1}"
+                    )
+                ),
+                range(4),
+            )
+        )
+        queued = PrivacyAccessRequest.objects.get()
+        delivery.deliver_magic(queued.id, department.id)
+        token = _link(provider).strip("/").rsplit("/", 1)[-1]
+        results = list(
+            pool.map(lambda _: call(lambda: access.redeem(department.id, token)), range(4))
+        )
+    assert sum(value is not None for value in results) == 1
+    assert PrivacyPortalSession.objects.count() == 1
+
+
+def test_rate_windows_and_department_delivery_ceiling(enabled, provider, settings, monkeypatch):
+    _, department = enabled
+    first = _admit(enabled)
+    second = _admit(enabled, "second@example.test")
+    settings.PRIVACY_MAGIC_IP_MINUTE = 2
+    settings.PRIVACY_MAGIC_EMAIL_HOUR = 2
+    settings.PRIVACY_MAGIC_DEPARTMENT_HOUR = 1
+    clock = timezone.now()
+    monkeypatch.setattr(timezone, "now", lambda: clock)
+    access.enqueue_magic_request(department.id, first.email, "198.51.100.1")
+    access.enqueue_magic_request(department.id, first.email, "198.51.100.1")
+    access.enqueue_magic_request(department.id, second.email, "198.51.100.1")
+    assert PrivacyAccessRequest.objects.count() == 1
+    clock += timedelta(minutes=1, seconds=1)
+    access.enqueue_magic_request(department.id, first.email, "198.51.100.1")
+    access.enqueue_magic_request(department.id, second.email, "198.51.100.1")
+    assert PrivacyAccessRequest.objects.count() == 3
+    clock += timedelta(minutes=1, seconds=1)
+    access.enqueue_magic_request(department.id, first.email, "198.51.100.1")
+    assert PrivacyAccessRequest.objects.count() == 3
+    delivery.run_delivery_batch()
+    assert len(provider.messages) == 1
+    assert not PrivacyAccessRequest.objects.exists()
+    clock += timedelta(hours=1, seconds=1)
+    delivery.cleanup_transient()
+    assert not PrivacyRateBucket.objects.exists()
+    access.enqueue_magic_request(department.id, second.email, "198.51.100.1")
+    delivery.run_delivery_batch()
+    assert len(provider.messages) == 2
+
+
+def test_pending_work_does_not_survive_portal_disable_or_address_correction(
+    client, enabled, provider
+):
+    actor, department = enabled
+    subject = _admit(enabled)
+    queued = _request(department)
+    PrivacyPolicy.objects.filter(department=department).update(portal_enabled=False)
+    PrivacyPolicy.objects.filter(department=department).update(portal_enabled=True)
+    delivery.deliver_magic(queued.id, department.id)
+    assert not provider.messages
+    newer = _request(department)
+    claim = delivery._claim_magic(newer.id, department.id)
+    assert claim
+    client.force_login(actor)
+    _reauth(client)
+    assert (
+        _change(client, department, subject, "correct", email="new@example.test").status_code == 302
+    )
+    delivery._finish_magic(claim[0], department.id, DeliveryState.SENT)
+    assert access.redeem(department.id, claim[2]) is None
+    subject.refresh_from_db()
+    assert subject.email == "new@example.test"
+
+
+def test_rejected_invitation_cannot_bypass_provider_or_trusted_url(
+    client, enabled, provider, monkeypatch
+):
+    actor, department = enabled
+    subject = _admit(enabled)
+    _publish_invitation(enabled)
+    client.force_login(actor)
+    send = _url(department, "send-invitations")
+    page = client.post(send, {"subjects": [subject.id]})
+    payload = {"batch": page.context["batch"], "confirm": "yes"}
+    monkeypatch.setattr(
+        delivery,
+        "resolve_department_mail_provider",
+        lambda **_: SimpleNamespace(is_usable=False, provider=None),
+    )
+    response = client.post(send, payload, follow=True)
+    assert "kein geprüfter E-Mail-Versand" in response.content.decode()
+    PrivacyPolicy.objects.filter(department=department).update(
+        portal_url="https://other.example.test/privacy/"
+    )
+    response = client.post(send, payload, follow=True)
+    assert "seine Adresse ist ungültig" in response.content.decode()
+    assert not PrivacyInvitation.objects.exists()
+    assert not provider.messages
+
+
+def test_invitation_template_refuses_bearer_link(client, enabled, provider):
+    actor, department = enabled
+    subject = _admit(enabled)
+    canonical = access.canonical_portal_url(department.id)
+    _publish_invitation(
+        enabled, body="Unzulässiger Link: " + canonical + "access/inert-test-token/"
+    )
+    client.force_login(actor)
+    send = _url(department, "send-invitations")
+    page = client.post(send, {"subjects": [subject.id]})
+    response = client.post(send, {"batch": page.context["batch"], "confirm": "yes"}, follow=True)
+    assert "Einladungsvorlage ist ungültig" in response.content.decode()
+    assert not PrivacyInvitation.objects.exists()
+    assert not provider.messages
+
+
+def test_native_privacy_form_keeps_csrf_with_no_referrer(enabled, settings):
+    _, department = enabled
+    settings.ALLOWED_HOSTS = ["firedash.test"]
+    browser = Client(enforce_csrf_checks=True)
+    url = _url(department, "public")
+    response = browser.get(url, secure=True, HTTP_HOST="firedash.test")
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+    token = browser.cookies["csrftoken"].value
+
+    def post(data: dict[str, str], site: str):
+        return browser.post(
+            url,
+            data,
+            secure=True,
+            HTTP_HOST="firedash.test",
+            HTTP_ORIGIN="null",
+            HTTP_SEC_FETCH_MODE="navigate",
+            HTTP_SEC_FETCH_DEST="document",
+            HTTP_SEC_FETCH_SITE=site,
+        )
+
+    data = {"csrfmiddlewaretoken": token, "email": "member@example.test"}
+    for site in ("same-site", "cross-site", ""):
+        assert post(data, site).status_code == 403
+    assert post({"email": "member@example.test"}, "same-origin").status_code == 403
+    assert post(data, "same-origin").status_code == 200
+
+
+def test_access_change_rolls_back_credentials_and_addresses_on_audit_failure(
+    client, enabled, provider, monkeypatch
+):
+    actor, department = enabled
+    subject = _admit(enabled)
+    pending = _request(department)
+    delivery.deliver_magic(pending.id, department.id)
+    client.force_login(actor)
+    _reauth(client)
+
+    def fail(**_):
+        raise RuntimeError("Synthetic audit failure")
+
+    monkeypatch.setattr("apps.privacy.admission.record_event", fail)
+    with pytest.raises(RuntimeError, match="Synthetic audit failure"):
+        _change(client, department, subject, "release")
+    subject.refresh_from_db()
+    assert subject.email == "member@example.test"
+    assert PrivacyAccessGrant.objects.get().revoked_at is None

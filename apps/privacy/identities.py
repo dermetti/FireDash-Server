@@ -276,6 +276,9 @@ def consolidate_privacy_subjects(
     source_ids = {source_id} | {
         subject.id for subject in family if subject.merged_into_id == source_id
     }
+    from apps.privacy.access import touch_family_access
+
+    touch_family_access(department, family_ids)
     now = timezone.now()
     PrivacySubject.objects.filter(department=department, id__in=source_ids).update(
         merged_into=survivor, updated_at=now

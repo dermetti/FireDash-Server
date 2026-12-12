@@ -315,14 +315,14 @@ def _build_nav_context(request):
                 ],
             },
             {
-                "label": "Privacy",
+                "label": "Datenschutz",
                 "children": [
                     {
-                        "label": "Overview",
+                        "label": "Datenschutzübersicht",
                         "url": reverse("privacy-overview", args=(department.id,)),
                     },
                     {
-                        "label": "Portal Builder",
+                        "label": "Portal-Konfiguration",
                         "url": reverse("privacy-portal-builder", args=(department.id,)),
                     },
                 ],
@@ -1676,10 +1676,14 @@ def department_privacy(
     action = ""
     if request.method == "POST":
         if "portal_enabled" in request.POST:
-            return HttpResponseBadRequest("The privacy portal cannot be enabled yet.")
+            return HttpResponseBadRequest(
+                "Das Datenschutzportal kann derzeit nicht aktiviert werden."
+            )
         action = "personnel-retention" if legacy_retention else request.POST.get("action", "")
         if action not in {"portal-settings", "consent-expectations", "personnel-retention"}:
-            raise PermissionDenied("A supported privacy settings action is required.")
+            raise PermissionDenied(
+                "Wählen Sie eine gültige Aktion in den Datenschutzeinstellungen."
+            )
         if legacy_retention:
             require_recent_reauthentication(request, return_url=return_url)
     elif legacy_retention:
@@ -1704,6 +1708,7 @@ def department_privacy(
             "retention_days": retention_policy.retention_period.days if retention_policy else 30
         },
     )
+    retention_form.fields["retention_days"].label = "Aufbewahrungsfrist nach dem Ausscheiden (Tage)"
     forms = {
         "portal-settings": portal_form,
         "consent-expectations": consent_form,
@@ -1719,10 +1724,10 @@ def department_privacy(
                 department=department,
                 retention_period=timedelta(days=retention_form.cleaned_data["retention_days"]),
             )
-            messages.success(request, "Personnel retention policy was updated.")
+            messages.success(request, "Aufbewahrungsfrist für Personaldaten gespeichert.")
         else:
             update_privacy_policy(actor=request.user, department=department, **form.cleaned_data)
-            messages.success(request, "Privacy settings were updated.")
+            messages.success(request, "Datenschutzeinstellungen gespeichert.")
         return redirect(return_url)
 
     return render(

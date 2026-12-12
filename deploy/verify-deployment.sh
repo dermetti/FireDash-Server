@@ -669,6 +669,16 @@ fi
 log "=== Report Transfer ==="
 verify_report_transfer
 
+# -------- Privacy mail --------
+if systemctl is-enabled --quiet fire-privacy-delivery.timer \
+    && systemctl is-active --quiet fire-privacy-delivery.timer \
+    && systemctl cat fire-privacy-delivery.service 2>/dev/null \
+        | grep -qx 'ExecStart=/srv/firedash/current/venv/bin/python manage.py deliver_privacy_mail'; then
+    ok "privacy delivery timer and bounded worker configured"
+else
+    fail "privacy delivery timer or worker unexpected"
+fi
+
 # -------- summary --------
 echo
 if [[ $FAIL -eq 0 ]]; then

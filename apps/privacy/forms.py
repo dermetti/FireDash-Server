@@ -5,6 +5,7 @@
 from django import forms
 
 from apps.privacy.models import CONSENT_EXPECTATION_FIELDS
+from apps.privacy.templatetags.privacy_display import privacy_label
 from apps.privacy.validators import normalize_portal_email_domains, normalize_portal_url
 
 
@@ -12,14 +13,14 @@ class PrivacyPortalSettingsForm(forms.Form):
     portal_url = forms.CharField(
         required=False,
         max_length=2048,
-        label="General portal URL",
-        help_text="Enter the absolute HTTPS address for this department’s portal.",
+        label="Allgemeine Portaladresse",
+        help_text="Geben Sie die vollständige HTTPS-Adresse des Datenschutzportals an.",
         widget=forms.URLInput(attrs={"class": "form-control"}),
     )
     portal_email_domains = forms.CharField(
         required=False,
-        label="Personal portal email domains",
-        help_text="Enter one exact email domain per line.",
+        label="Dienstliche E-Mail-Domains",
+        help_text="Geben Sie pro Zeile eine genaue E-Mail-Domain ein.",
         widget=forms.Textarea(attrs={"class": "form-control", "rows": 4}),
     )
 
@@ -37,6 +38,6 @@ class PrivacyConsentExpectationsForm(forms.Form):
         for scope, field in CONSENT_EXPECTATION_FIELDS.items():
             self.fields[field] = forms.BooleanField(
                 required=False,
-                label=scope.label,
+                label=privacy_label(scope),
                 widget=forms.CheckboxInput(attrs={"class": "form-check-input"}),
             )

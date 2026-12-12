@@ -1,0 +1,433 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+
+"""One-attempt invitation and credential delivery on the database worker."""
+
+import re
+import secrets
+from datetime import timedelta
+from itertools import zip_longest
+from time import monotonic
+from urllib.parse import unquote
+from uuid import UUID
+
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.urls import reverse
+from django.utils import timezone
+from django.views.decorators.debug import sensitive_variables
+
+from apps.accounts.models import User
+from apps.audit.services import record_event
+from apps.file_library.locking import lock_department_sources
+from apps.organizations.models import Department
+from apps.outbound_mail.addresses import recipient_to_mail_address
+from apps.outbound_mail.resolution import resolve_department_mail_provider
+from apps.outbound_mail.runtime import MailSendResult, MessageRejectedError, OutboundMessage
+from apps.privacy.access import (
+    GRANT_LIFETIME,
+    canonical_origin,
+    canonical_portal_url,
+    eligible,
+    fingerprint,
+    lock_access_department,
+    portal_available,
+    take_rate_limit,
+)
+from apps.privacy.models import (
+    DeliveryState,
+    InvitationState,
+    PrivacyAccessGrant,
+    PrivacyAccessRequest,
+    PrivacyInvitation,
+    PrivacyPortalVersion,
+    PrivacyRateBucket,
+    PrivacySubject,
+)
+from apps.privacy.portal_versions import _latest_portal_versions, verified_portal_snapshot
+from apps.privacy.services import _lock_department_admin, _read_policy
+from apps.report_transfer.transfers import digest
+
+MAX_SELECTION = 100
+INVITATION_LIFETIME = timedelta(hours=1)
+UNCERTAIN_AFTER = timedelta(minutes=5)
+
+
+def _template(version: PrivacyPortalVersion) -> tuple[str, str]:
+    try:
+        url = canonical_portal_url(version.department_id)
+        template = verified_portal_snapshot(version)["content"]["invitation_email"]
+        subject, body = template["subject"], template["markdown_body"]
+        if not (
+            isinstance(subject, str) and subject.strip() and isinstance(body, str) and body.strip()
+        ):
+            raise ValueError
+        if "\r" in subject or "\n" in subject:
+            raise ValueError
+        text = unquote(subject + "\n" + body)
+        links = re.findall(r"""(?i)(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>"']+""", text)
+        if any(link.rstrip(".,;!?)]}") != url for link in links) or re.search(
+            r"(?i)/(?:privacy/[^/\s]+/access|reports/access)/", text
+        ):
+            raise ValueError
+    except (ValidationError, TypeError, KeyError, RuntimeError, ValueError):
+        raise ValidationError(
+            "Die veröffentlichte Einladungsvorlage ist ungültig oder fehlt."
+        ) from None
+    return subject, body
+
+
+def invitation_confirmation(subject: PrivacySubject) -> str:
+    return fingerprint(
+        "invitation-confirmation",
+        str(subject.department_id),
+        str(subject.id),
+        str(subject.access_changed_at),
+        subject.email or "",
+    )
+
+
+@transaction.atomic
+def queue_invitations(
+    *,
+    actor: User,
+    department: Department,
+    subjects: list[UUID],
+    batch_id: UUID,
+    confirm: bool,
+    resend: bool,
+    expected: dict[UUID, str],
+) -> int:
+    if confirm is not True or not 1 <= len(set(subjects)) == len(subjects) <= MAX_SELECTION:
+        raise ValidationError("Wählen und bestätigen Sie höchstens 100 Datenschutzidentitäten.")
+    lock_department_sources(department.id)
+    department = _lock_department_admin(actor, department)
+    policy = _read_policy(department, lock=True)
+    if not portal_available(department, policy):
+        raise ValidationError(
+            "Das Datenschutzportal ist deaktiviert oder seine Adresse ist ungültig."
+        )
+    version = _latest_portal_versions(department.id).first()
+    if version is None:
+        raise ValidationError("Veröffentlichen Sie zuerst eine Einladungsvorlage.")
+    _template(version)
+    if not resolve_department_mail_provider(department=department).is_usable:
+        raise ValidationError("Für dieses Department ist kein geprüfter E-Mail-Versand verfügbar.")
+    identities = list(
+        PrivacySubject.objects.select_for_update()
+        .filter(department=department, id__in=subjects)
+        .order_by("pk")
+    )
+    if len(identities) != len(subjects) or not all(
+        eligible(s, department, policy) for s in identities
+    ):
+        raise ValidationError(
+            "Mindestens eine ausgewählte Identität ist nicht für den Versand zugelassen."
+        )
+    if any(expected.get(subject.id) != invitation_confirmation(subject) for subject in identities):
+        raise ValidationError("Die Zuordnung hat sich geändert. Prüfen Sie die Auswahl erneut.")
+    # The immutable attempt identity makes a browser replay a no-op even if
+    # delivery finished or another batch subsequently ran.
+    if PrivacyInvitation.objects.filter(department=department, batch_id=batch_id).exists():
+        return 0
+    now = timezone.now()
+    attempts = PrivacyInvitation.objects.filter(department=department)
+    if attempts.filter(queued_at__gt=now - INVITATION_LIFETIME).count() + len(identities) > (
+        settings.PRIVACY_INVITATION_DEPARTMENT_HOUR
+    ):
+        raise ValidationError("Das stündliche Limit für Einladungen ist erreicht.")
+    if attempts.filter(
+        subject_id__in=subjects, delivery__in=(DeliveryState.PENDING, DeliveryState.SENDING)
+    ).exists():
+        raise ValidationError("Für mindestens eine Identität läuft bereits ein Versand.")
+    if not resend and any(s.invitation_state != InvitationState.UNSENT for s in identities):
+        raise ValidationError(
+            "Bestätigen Sie ausdrücklich, dass Sie Einladungen erneut versenden möchten."
+        )
+    PrivacyInvitation.objects.bulk_create(
+        PrivacyInvitation(
+            department=department,
+            subject=subject,
+            actor=actor,
+            batch_id=batch_id,
+            requested_version=version,
+            queued_at=now,
+        )
+        for subject in identities
+    )
+    PrivacySubject.objects.filter(department=department, id__in=subjects).update(
+        invitation_state=InvitationState.SENDING,
+        invitation_attempted_at=now,
+    )
+    record_event(
+        action="privacy.invitations_queued",
+        actor_user=actor,
+        department=department,
+        target_type="privacy_invitation",
+        target_uuid=batch_id,
+        metadata={"count": len(subjects)},
+    )
+    return len(subjects)
+
+
+@sensitive_variables()
+def _send(department: Department, email: str, subject: str, body: str) -> DeliveryState:
+    # Same finite one-attempt outcomes as the report portal. An adapter failure
+    # after invocation is ambiguous. Never retry or propagate its diagnostics.
+    try:
+        resolution = resolve_department_mail_provider(department=department)
+        if not resolution.is_usable or resolution.provider is None:
+            return DeliveryState.FAILED
+        provider = resolution.provider
+        message = OutboundMessage(
+            provider.sender_identity, recipient_to_mail_address(email), subject, body
+        )
+    except Exception:
+        return DeliveryState.FAILED
+    try:
+        result = provider.send(message)
+    except MessageRejectedError:
+        return DeliveryState.FAILED
+    except Exception:
+        return DeliveryState.UNKNOWN
+    return DeliveryState.SENT if isinstance(result, MailSendResult) else DeliveryState.UNKNOWN
+
+
+@transaction.atomic
+@sensitive_variables()
+def _claim_magic(request_id: int, department_id: UUID):
+    department = lock_access_department(department_id)
+    if department is None:
+        return None
+    queued = PrivacyAccessRequest.objects.filter(pk=request_id, department=department).first()
+    if queued is None:
+        return None
+    # Remove work before calling the provider. A stopped worker cannot retry.
+    queued.delete()
+    now = timezone.now()
+    policy = _read_policy(department, lock=True)
+    if queued.expires_at <= now or not portal_available(department, policy):
+        return None
+    subject = (
+        PrivacySubject.objects.select_for_update()
+        .filter(
+            department=department,
+            access_email_digest=queued.email_digest,
+            access_changed_at__lt=queued.requested_at,
+        )
+        .first()
+    )
+    if subject is None or not subject.email or not eligible(subject, department, policy):
+        return None
+    if not take_rate_limit(
+        fingerprint("magic-delivery", str(department_id)),
+        ((timedelta(hours=1), settings.PRIVACY_MAGIC_DEPARTMENT_HOUR),),
+    ):
+        return None
+    token = secrets.token_urlsafe(32)
+    grant = PrivacyAccessGrant.objects.create(
+        department=department,
+        subject=subject,
+        request_sequence=request_id,
+        token_digest=digest(token),
+        email_digest=queued.email_digest,
+        issued_at=now,
+        expires_at=now + GRANT_LIFETIME,
+    )
+    return grant.id, subject.email, token, department
+
+
+@transaction.atomic
+def _finish_magic(grant_id: int, department_id: UUID, state: DeliveryState) -> None:
+    department = lock_access_department(department_id)
+    if department is None:
+        return
+    policy = _read_policy(department, lock=True)
+    candidate = PrivacyAccessGrant.objects.filter(pk=grant_id, department=department).first()
+    if candidate is None:
+        return
+    subject = PrivacySubject.objects.select_for_update().get(
+        pk=candidate.subject_id, department=department
+    )
+    grant = PrivacyAccessGrant.objects.select_for_update().get(pk=grant_id, department=department)
+    if grant.delivery != DeliveryState.SENDING:
+        return
+    now = timezone.now()
+    if (
+        state == DeliveryState.SENT
+        and not grant.revoked_at
+        and eligible(subject, department, policy)
+    ):
+        same_identity = PrivacyAccessGrant.objects.filter(
+            department=department,
+            subject=subject,
+            email_digest=grant.email_digest,
+            delivery=DeliveryState.SENT,
+        )
+        if same_identity.filter(request_sequence__gt=grant.request_sequence).exists():
+            grant.revoked_at = now
+        else:
+            same_identity.filter(
+                request_sequence__lt=grant.request_sequence,
+                revoked_at__isnull=True,
+                consumed_at__isnull=True,
+            ).update(revoked_at=now)
+    elif grant.revoked_at is None:
+        grant.revoked_at = now
+    grant.delivery = state
+    grant.save(update_fields=("delivery", "revoked_at"))
+
+
+@sensitive_variables()
+def deliver_magic(request_id: int, department_id: UUID) -> None:
+    claimed = _claim_magic(request_id, department_id)
+    if claimed is None:
+        return
+    grant_id, email, token, department = claimed
+    url = canonical_origin() + reverse("privacy-activate", args=(department.id, token))
+    state = _send(
+        department,
+        email,
+        "FireDash – Zugang zum Datenschutzportal",
+        "Mit diesem persönlichen Link können Sie sich einmalig am Datenschutzportal anmelden. "
+        "Der Link ist 60 Minuten gültig. Geben Sie ihn nicht weiter.\n\n" + url,
+    )
+    _finish_magic(grant_id, department_id, state)
+
+
+def _finish_invitation(
+    attempt: PrivacyInvitation, subject: PrivacySubject, state: DeliveryState
+) -> None:
+    now = timezone.now()
+    attempt.delivery = state
+    attempt.finished_at = now
+    attempt.save(update_fields=("delivery", "finished_at"))
+    subject.invitation_state = InvitationState(state.value)
+    if state == DeliveryState.SENT:
+        subject.invitation_sent_at = now
+    subject.save(update_fields=("invitation_state", "invitation_sent_at"))
+    record_event(
+        action="privacy.invitation_delivery",
+        actor_user=attempt.actor,
+        department=subject.department,
+        target_type="privacy_subject",
+        target_uuid=subject.id,
+        metadata={"result": state.value},
+    )
+
+
+@transaction.atomic
+@sensitive_variables()
+def _claim_invitation(attempt_id: int, department_id: UUID):
+    department = lock_access_department(department_id)
+    if department is None:
+        return None
+    policy = _read_policy(department, lock=True)
+    candidate = PrivacyInvitation.objects.filter(
+        pk=attempt_id, department=department, delivery=DeliveryState.PENDING
+    ).first()
+    if candidate is None:
+        return None
+    subject = PrivacySubject.objects.select_for_update().get(
+        pk=candidate.subject_id, department=department
+    )
+    attempt = PrivacyInvitation.objects.select_for_update().get(
+        pk=attempt_id, department=department
+    )
+    if attempt.delivery != DeliveryState.PENDING:
+        return None
+    if (
+        not subject.email
+        or not eligible(subject, department, policy)
+        or candidate.queued_at <= timezone.now() - INVITATION_LIFETIME
+    ):
+        _finish_invitation(attempt, subject, DeliveryState.FAILED)
+        return None
+    try:
+        title, body = _template(attempt.requested_version)
+        url = canonical_portal_url(department.id)
+    except (ValidationError, RuntimeError, ValueError):
+        _finish_invitation(attempt, subject, DeliveryState.FAILED)
+        return None
+    PrivacySubject.objects.filter(pk=subject.pk, department=department).update(
+        invitation_attempted_at=timezone.now()
+    )
+    attempt.delivery = DeliveryState.SENDING
+    attempt.save(update_fields=("delivery",))
+    return department, subject.email, title, body + "\n\n" + url
+
+
+@transaction.atomic
+def _finish_invitation_delivery(attempt_id: int, department_id: UUID, state: DeliveryState) -> None:
+    department = lock_access_department(department_id)
+    if department is None:
+        return
+    candidate = PrivacyInvitation.objects.filter(
+        pk=attempt_id, department=department, delivery=DeliveryState.SENDING
+    ).first()
+    if candidate is not None:
+        subject = PrivacySubject.objects.select_for_update().get(
+            pk=candidate.subject_id, department=department
+        )
+        attempt = PrivacyInvitation.objects.select_for_update().get(
+            pk=attempt_id, department=department
+        )
+        if attempt.delivery == DeliveryState.SENDING:
+            _finish_invitation(attempt, subject, state)
+
+
+@sensitive_variables()
+def deliver_invitation(attempt_id: int, department_id: UUID) -> None:
+    claimed = _claim_invitation(attempt_id, department_id)
+    if claimed is not None:
+        _finish_invitation_delivery(attempt_id, department_id, _send(*claimed))
+
+
+@transaction.atomic
+def cleanup_transient() -> None:
+    now = timezone.now()
+    for model, query in (
+        (PrivacyRateBucket, PrivacyRateBucket.objects.filter(expires_at__lte=now)),
+        (PrivacyAccessRequest, PrivacyAccessRequest.objects.filter(expires_at__lte=now)),
+    ):
+        ids = list(
+            query.select_for_update(skip_locked=True)
+            .order_by("pk")
+            .values_list("pk", flat=True)[:1000]
+        )
+        model.objects.filter(pk__in=ids).delete()
+
+
+def run_delivery_batch(limit: int = 50) -> None:
+    cleanup_transient()
+    deadline = monotonic() + 75
+    now = timezone.now()
+    for attempt_id, department_id in list(
+        PrivacyInvitation.objects.filter(
+            delivery=DeliveryState.SENDING,
+            subject__invitation_attempted_at__lte=now - UNCERTAIN_AFTER,
+        )
+        .order_by("pk")
+        .values_list("pk", "department_id")[:limit]
+    ):
+        _finish_invitation_delivery(attempt_id, department_id, DeliveryState.UNKNOWN)
+    magic = list(
+        PrivacyAccessRequest.objects.filter(expires_at__gt=now)
+        .order_by("pk")
+        .values_list("pk", "department_id")[:limit]
+    )
+    invitations = list(
+        PrivacyInvitation.objects.filter(delivery=DeliveryState.PENDING)
+        .order_by("pk")
+        .values_list("pk", "department_id")[:limit]
+    )
+    for request, invitation in zip_longest(magic, invitations):
+        if request is not None and monotonic() < deadline:
+            deliver_magic(*request)
+        if invitation is not None and monotonic() < deadline:
+            deliver_invitation(*invitation)
+        if monotonic() >= deadline:
+            return

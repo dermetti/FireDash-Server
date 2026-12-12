@@ -18,7 +18,7 @@ _validate_https = URLValidator(schemes=["https"])
 
 def normalize_subject_email(value: str) -> str:
     if not isinstance(value, str):
-        raise ValidationError("Enter a valid personal portal email address.")
+        raise ValidationError("Geben Sie eine gültige dienstliche E-Mail-Adresse ein.")
     try:
         local, domain = value.strip().rsplit("@", 1)
         domain = idna.encode(domain, uts46=True).decode("ascii")
@@ -27,41 +27,41 @@ def normalize_subject_email(value: str) -> str:
         email = f"{local.lower()}@{domain}"
         validate_email(email)
     except (ValueError, ValidationError) as error:
-        raise ValidationError("Enter a valid personal portal email address.") from error
+        raise ValidationError("Geben Sie eine gültige dienstliche E-Mail-Adresse ein.") from error
     return email
 
 
 def normalize_consent_scopes(values: Sequence[str]) -> list[DataScope]:
     if not isinstance(values, list | tuple):
-        raise ValidationError("Enter a list of data scopes.")
+        raise ValidationError("Geben Sie eine Liste der Datenbereiche ein.")
     try:
         scopes = sorted(DataScope(value) for value in values)
     except ValueError as error:
-        raise ValidationError("Select supported data scopes only.") from error
+        raise ValidationError("Wählen Sie gültige technische Datenbereiche aus.") from error
     if len(scopes) != len(set(scopes)):
-        raise ValidationError("Each data scope can be selected only once.")
+        raise ValidationError("Jeder Datenbereich darf nur einmal ausgewählt werden.")
     return scopes
 
 
 def normalize_portal_email_domains(values: list[str] | tuple[str, ...]) -> list[str]:
     if not isinstance(values, list | tuple):
-        raise ValidationError("Enter a list of personal email domains.")
+        raise ValidationError("Geben Sie eine Liste dienstlicher E-Mail-Domains ein.")
     domains = set()
     for value in values:
         try:
             domain = idna.encode(value.strip(), uts46=True).decode("ascii")
             _validate_domain(domain)
             if domain.endswith("."):
-                raise ValidationError("A trailing dot is not allowed.")
+                raise ValidationError("Ein abschließender Punkt ist nicht zulässig.")
         except (AttributeError, UnicodeError, ValidationError) as error:
-            raise ValidationError("Enter exact email domains, one per line.") from error
+            raise ValidationError("Geben Sie je Zeile eine genaue E-Mail-Domain ein.") from error
         domains.add(domain)
     return sorted(domains)
 
 
 def normalize_portal_url(value: str) -> str:
     if not isinstance(value, str):
-        raise ValidationError("Enter an absolute HTTPS URL.")
+        raise ValidationError("Geben Sie eine vollständige HTTPS-Adresse ein.")
     value = value.strip()
     if not value:
         return ""
@@ -71,17 +71,19 @@ def normalize_portal_url(value: str) -> str:
         or re.search(r"%(?![0-9a-fA-F]{2})|[\x00-\x1f\x7f]", value)
         or re.search(r"[\x00-\x1f\x7f]", unquote(value))
     ):
-        raise ValidationError("Enter a valid absolute HTTPS URL.")
+        raise ValidationError("Geben Sie eine gültige vollständige HTTPS-Adresse ein.")
     if "?" in value or "#" in value:
-        raise ValidationError("Enter an HTTPS URL without a query string or fragment.")
+        raise ValidationError(
+            "Geben Sie eine HTTPS-Adresse ohne Abfrageparameter oder Fragment ein."
+        )
     _validate_https(value)
     parsed = urlsplit(value)
     if parsed.username is not None:
-        raise ValidationError("Enter an HTTPS URL without embedded credentials.")
+        raise ValidationError("Geben Sie eine HTTPS-Adresse ohne eingebettete Zugangsdaten ein.")
     try:
         port = parsed.port
     except ValueError as error:
-        raise ValidationError("Enter a valid port in the HTTPS URL.") from error
+        raise ValidationError("Geben Sie einen gültigen Port in der HTTPS-Adresse an.") from error
     host = parsed.netloc.lower()
     if port == 443:
         host = host.rsplit(":", 1)[0]

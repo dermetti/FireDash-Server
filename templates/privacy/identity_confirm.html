@@ -1,30 +1,31 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
-{% extends "base.html" %}
-{% block title %}Confirm identity action{% endblock %}
+{% extends "privacy/admin_base.html" %}
+{% load privacy_display %}
+{% block title %}Identitätsänderung bestätigen{% endblock %}
 {% block content %}
 <div hx-history="false">
-  <header class="mb-4">{% include "components/_page_header.html" with breadcrumb=department.name title="Confirm identity action" %}</header>
-  <a class="btn btn-outline-secondary mb-4" href="{{ back }}">Back to privacy identity</a>
+  <header class="mb-4">{% include "components/_page_header.html" with breadcrumb=department.name title="Identitätsänderung bestätigen" %}</header>
+  <a class="btn btn-outline-secondary mb-4" href="{{ back }}">Zur Datenschutzidentität</a>
   {% include "privacy/_identity_comparison.html" %}
   {% if consolidation %}
     <section class="mb-4">
-      <h2 class="h5">Current decisions by identity</h2>
+      <h2 class="h5">Aktuelle Entscheidungen je Identität</h2>
       <div class="row g-3">
         {% for identity in consent_comparison %}
           <div class="col-md-6"><h3 class="h6 text-break">{{ identity.email }}</h3>
-            <dl>{% for status in identity.scopes %}<dt>{{ status.scope.label }}</dt><dd>{% include "privacy/_scope_status.html" %}</dd>{% endfor %}</dl>
+            <dl>{% for status in identity.scopes %}<dt>{{ status.scope|privacy_label }}</dt><dd>{% include "privacy/_scope_status.html" %}</dd>{% endfor %}</dl>
           </div>
         {% endfor %}
       </div>
     </section>
-    <p>Choose the privacy identity to keep. The other identity will be retired. Historical evidence retains its original identity.</p>
-    <div class="alert alert-warning">Refusals and withdrawals take precedence over competing grants. Both identities cannot have active personnel records. Resolve that conflict in Personnel before consolidating.</div>
+    <p>Wählen Sie die Datenschutzidentität, die bestehen bleibt. Die andere Identität wird stillgelegt. Historische Nachweise behalten ihre ursprüngliche Zuordnung.</p>
+    <div class="alert alert-warning">Ablehnungen und Widerrufe haben Vorrang. Sind mit beiden Identitäten aktive Personaldatensätze verknüpft, lösen Sie den Konflikt vor dem Zusammenführen in der Personalverwaltung.</div>
   {% elif detach %}
-    <p>Detach the existing identity link. The operational record and any historical consent evidence will remain available.</p>
+    <p>Lösen Sie die Identitätsverknüpfung. Der operative Datensatz und historische Nachweise bleiben verfügbar.</p>
   {% elif operation == "correct" %}
-    <p>Replace the existing identity link with the selected privacy identity. This changes identity metadata only.</p>
+    <p>Verknüpfen Sie den Datensatz mit der ausgewählten Datenschutzidentität.</p>
   {% else %}
-    <p>Link the selected operational record to this privacy identity.</p>
+    <p>Verknüpfen Sie den ausgewählten operativen Datensatz mit dieser Datenschutzidentität.</p>
   {% endif %}
   <form action="{{ action_url }}" method="post">
     {% csrf_token %}
@@ -33,7 +34,7 @@
     {% for error in form.non_field_errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
     {% if consolidation %}
       <fieldset class="mb-3">
-        <legend class="h6">Privacy identity to keep</legend>
+        <legend class="h6">Datenschutzidentität, die bestehen bleibt</legend>
         {% for choice in form.survivor %}
           <div class="form-check">{{ choice.tag }} <label class="form-check-label" for="{{ choice.id_for_label }}">{{ choice.choice_label }}</label></div>
         {% endfor %}
@@ -48,12 +49,12 @@
     {% for error in form.action.errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
     <div class="d-flex gap-2 flex-wrap">
       {% if consolidation %}
-        <button type="submit" class="btn btn-primary" name="action" value="consolidate">Consolidate identities</button>
-        {% if review %}<button type="submit" class="btn btn-outline-secondary" name="action" value="reject">Mark as different people</button>{% endif %}
+        <button type="submit" class="btn btn-primary" name="action" value="consolidate">Identitäten zusammenführen</button>
+        {% if review %}<button type="submit" class="btn btn-outline-secondary" name="action" value="reject">Als verschiedene Personen markieren</button>{% endif %}
       {% else %}
-        <button type="submit" class="btn btn-primary">{% if detach %}Detach link{% elif operation == "correct" %}Replace link{% else %}Confirm same person{% endif %}</button>
+        <button type="submit" class="btn btn-primary">{% if detach %}Verknüpfung lösen{% elif operation == "correct" %}Verknüpfung ersetzen{% else %}Dieselbe Person bestätigen{% endif %}</button>
       {% endif %}
-      <a href="{{ back }}" class="btn btn-outline-secondary">Cancel</a>
+      <a href="{{ back }}" class="btn btn-outline-secondary">Abbrechen</a>
     </div>
   </form>
 </div>

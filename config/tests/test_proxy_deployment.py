@@ -57,7 +57,9 @@ def test_credential_logging_boundaries():
     nginx = (root / "deploy/nginx/fire-backend.conf").read_text()
     for listen in ("80", "[::]:80", "443 ssl", "[::]:443 ssl"):
         assert f"listen {listen} default_server;" in nginx
-    assert nginx.count("error_log /dev/null crit;") == 4
+    # Both servers suppress parser errors and each credential proxy has a
+    # local discard policy that survives changes to the enclosing server.
+    assert nginx.count("error_log /dev/null crit;") == 5
     assert "location ^~ /accounts/setup {" in nginx
     # Select proxy locations so the HTTP-only monitoring rejection is excluded.
     proxy_locations = {
@@ -68,8 +70,11 @@ def test_credential_logging_boundaries():
         if "        proxy_pass http://fire_backend" in block
     }
     strip_referer = '        proxy_set_header Referer "";'
-    for location in ("^~ /reports/access/", "= /health/application"):
+    for location in ("^~ /reports/access/", "^~ /privacy/", "= /health/application"):
         assert strip_referer in proxy_locations[location], location
+    for location in ("^~ /reports/access/", "^~ /privacy/", "^~ /accounts/setup"):
+        assert "        access_log off;" in proxy_locations[location]
+        assert "        error_log /dev/null crit;" in proxy_locations[location]
     # Setup must retain the Referer for the CSRF fallback.
     assert strip_referer not in proxy_locations["^~ /accounts/setup"]
     format_ = nginx.split("log_format fire_backend_safe", 1)[1].split(";", 1)[0]
@@ -81,14 +86,13 @@ def test_credential_logging_boundaries():
     )
     config["on_starting"](SimpleNamespace(log=logs))
     for logger in (logs.error_log, logs.access_log):
-        record = logging.LogRecord(
-            logger.name,
-            logging.ERROR,
-            __file__,
-            1,
-            "Rejected /accounts/setup/disposable?token=disposable",
-            (),
-            None,
-        )
-        assert logger.filter(record)
-        assert "disposable" not in record.getMessage()
+        for target in (
+            "/accounts/setup/disposable?token=disposable",
+            "/privacy/department/access/disposable/",
+            "%252fprivacy%252fdepartment%252faccess%252fdisposable?secret=disposable",
+        ):
+            record = logging.LogRecord(
+                logger.name, logging.ERROR, __file__, 1, "Rejected %s", (target,), None
+            )
+            assert logger.filter(record)
+            assert "disposable" not in record.getMessage()

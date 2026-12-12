@@ -39,19 +39,19 @@ reconcile_report_transfer_dropins() {
 quiesce() {
     log "entering maintenance/quiesce mode"
     local timer svc
-    for timer in fire-backup.timer fire-publication-worker.timer fire-publication-build.timer fire-publication-maintenance.timer fire-import-staging-maintenance.timer fire-temporary-assignment-expiry.timer fire-stale-installation.timer fire-report-expiry.timer; do
+    for timer in fire-backup.timer fire-publication-worker.timer fire-publication-build.timer fire-publication-maintenance.timer fire-import-staging-maintenance.timer fire-temporary-assignment-expiry.timer fire-stale-installation.timer fire-report-expiry.timer fire-privacy-delivery.timer; do
         systemctl stop "$timer" || die "could not stop $timer; cannot proceed with migration"
     done
     # Close activation sources before stopping workers: a queued wake must not
     # restart the build service while migrations are running.
     systemctl stop fire-publication-build.socket || die "could not stop publication build socket"
     systemctl stop fire-backend.socket || die "could not stop backend socket"
-    for svc in fire-backup.service fire-publication-worker.service fire-publication-delivery.service fire-publication-build.service fire-publication-maintenance.service fire-import-staging-maintenance.service fire-temporary-assignment-expiry.service fire-stale-installation.service fire-report-expiry.service; do
+    for svc in fire-backup.service fire-publication-worker.service fire-publication-delivery.service fire-publication-build.service fire-publication-maintenance.service fire-import-staging-maintenance.service fire-temporary-assignment-expiry.service fire-stale-installation.service fire-report-expiry.service fire-privacy-delivery.service; do
         systemctl stop "$svc" || die "could not stop $svc; cannot proceed with migration"
     done
     systemctl stop fire-backend.service || die "could not stop backend service"
 
-    for svc in fire-backup.timer fire-backup.service fire-publication-worker.timer fire-publication-build.timer fire-publication-maintenance.timer fire-import-staging-maintenance.timer fire-temporary-assignment-expiry.timer fire-stale-installation.timer fire-report-expiry.timer fire-report-expiry.service fire-publication-build.socket fire-backend.socket fire-backend.service fire-publication-worker.service fire-publication-delivery.service fire-publication-build.service fire-publication-maintenance.service fire-import-staging-maintenance.service fire-temporary-assignment-expiry.service fire-stale-installation.service; do
+    for svc in fire-backup.timer fire-backup.service fire-publication-worker.timer fire-publication-build.timer fire-publication-maintenance.timer fire-import-staging-maintenance.timer fire-temporary-assignment-expiry.timer fire-stale-installation.timer fire-report-expiry.timer fire-privacy-delivery.timer fire-report-expiry.service fire-privacy-delivery.service fire-publication-build.socket fire-backend.socket fire-backend.service fire-publication-worker.service fire-publication-delivery.service fire-publication-build.service fire-publication-maintenance.service fire-import-staging-maintenance.service fire-temporary-assignment-expiry.service fire-stale-installation.service; do
         if systemctl is-active --quiet "$svc"; then
             die "unit $svc is still active; cannot proceed with migration"
         fi
@@ -70,7 +70,7 @@ activate_timers() {
     local timer
     systemctl disable --now fire-publication-worker.timer || return
     systemctl stop fire-publication-worker.service || return
-    for timer in fire-publication-build.timer fire-publication-maintenance.timer fire-import-staging-maintenance.timer fire-temporary-assignment-expiry.timer fire-stale-installation.timer fire-report-expiry.timer; do
+    for timer in fire-publication-build.timer fire-publication-maintenance.timer fire-import-staging-maintenance.timer fire-temporary-assignment-expiry.timer fire-stale-installation.timer fire-report-expiry.timer fire-privacy-delivery.timer; do
         systemctl enable --now "$timer" || return 1
     done
     systemctl enable --now fire-publication-delivery.service || return 1

@@ -297,7 +297,15 @@ def attention_for_request(
                 department_attention(department) if department is not None else system_attention()
             )
             attention.extend(_legal_attention(request, department))
-            if department is not None and department.id in active_department_ids(request.user):
+            # The dashboard and Privacy Overview own the inventory summary.
+            # Shared navigation on publication and other tool pages only needs
+            # the ordinary operational attention projection.
+            if (
+                department is not None
+                and request.resolver_match is not None
+                and request.resolver_match.url_name == "dashboard"
+                and department.id in active_department_ids(request.user)
+            ):
                 from apps.privacy.overview import overview_for_request
 
                 attention.extend(overview_for_request(request, department).attention)

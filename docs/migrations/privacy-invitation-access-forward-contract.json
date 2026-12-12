@@ -1,0 +1,885 @@
+{
+  "additions": {
+    "columns": [
+      [
+        "privacy_privacyaccessgrant",
+        "consumed_at",
+        "timestamp with time zone",
+        false,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "delivery",
+        "character varying(7)",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "department_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "email_digest",
+        "character varying(64)",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "expires_at",
+        "timestamp with time zone",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "id",
+        "bigint",
+        true,
+        "d",
+        null
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "issued_at",
+        "timestamp with time zone",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "request_sequence",
+        "bigint",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "revoked_at",
+        "timestamp with time zone",
+        false,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "subject_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "token_digest",
+        "character varying(64)",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyaccessrequest",
+        "department_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyaccessrequest",
+        "email_digest",
+        "character varying(64)",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyaccessrequest",
+        "expires_at",
+        "timestamp with time zone",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyaccessrequest",
+        "id",
+        "bigint",
+        true,
+        "d",
+        null
+      ],
+      [
+        "privacy_privacyaccessrequest",
+        "requested_at",
+        "timestamp with time zone",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyinvitation",
+        "actor_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyinvitation",
+        "batch_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyinvitation",
+        "delivery",
+        "character varying(7)",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyinvitation",
+        "department_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyinvitation",
+        "finished_at",
+        "timestamp with time zone",
+        false,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyinvitation",
+        "id",
+        "bigint",
+        true,
+        "d",
+        null
+      ],
+      [
+        "privacy_privacyinvitation",
+        "queued_at",
+        "timestamp with time zone",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyinvitation",
+        "requested_version_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyinvitation",
+        "subject_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyportalsession",
+        "department_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyportalsession",
+        "grant_id",
+        "bigint",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyportalsession",
+        "id",
+        "bigint",
+        true,
+        "d",
+        null
+      ],
+      [
+        "privacy_privacyportalsession",
+        "last_seen_at",
+        "timestamp with time zone",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyportalsession",
+        "revoked_at",
+        "timestamp with time zone",
+        false,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyportalsession",
+        "session_digest",
+        "character varying(64)",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyportalsession",
+        "subject_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyratebucket",
+        "expires_at",
+        "timestamp with time zone",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyratebucket",
+        "key",
+        "character varying(64)",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyratebucket",
+        "timestamps",
+        "timestamp with time zone[]",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacysubject",
+        "access_changed_at",
+        "timestamp with time zone",
+        false,
+        "",
+        null
+      ],
+      [
+        "privacy_privacysubject",
+        "access_email_digest",
+        "character varying(64)",
+        false,
+        "",
+        null
+      ],
+      [
+        "privacy_privacysubject",
+        "access_revoked_at",
+        "timestamp with time zone",
+        false,
+        "",
+        null
+      ],
+      [
+        "privacy_privacysubject",
+        "admitted_at",
+        "timestamp with time zone",
+        false,
+        "",
+        null
+      ],
+      [
+        "privacy_privacysubject",
+        "email",
+        "character varying(254)",
+        false,
+        "",
+        null
+      ],
+      [
+        "privacy_privacysubject",
+        "invitation_attempted_at",
+        "timestamp with time zone",
+        false,
+        "",
+        null
+      ],
+      [
+        "privacy_privacysubject",
+        "invitation_sent_at",
+        "timestamp with time zone",
+        false,
+        "",
+        null
+      ],
+      [
+        "privacy_privacysubject",
+        "invitation_state",
+        "character varying(7)",
+        true,
+        "",
+        null
+      ]
+    ],
+    "constraints": [
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_grant_email_digest",
+        "c",
+        "CHECK (((email_digest)::text ~ '^[0-9a-f]{64}$'::text))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_grant_lifecycle",
+        "c",
+        "CHECK ((((delivery)::text = ANY ((ARRAY['PENDING'::character varying, 'SENDING'::character varying, 'SENT'::character varying, 'FAILED'::character varying, 'UNKNOWN'::character varying])::text[])) AND (NOT ((delivery)::text = 'PENDING'::text)) AND (expires_at > issued_at) AND ((consumed_at IS NULL) OR ((delivery)::text = 'SENT'::text))))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_grant_subject_fk",
+        "f",
+        "FOREIGN KEY (subject_id, department_id) REFERENCES privacy_privacysubject(id, department_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_grant_tenant_key",
+        "u",
+        "UNIQUE (id, department_id, subject_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_grant_token_digest",
+        "c",
+        "CHECK (((token_digest)::text ~ '^[0-9a-f]{64}$'::text))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_privacyacces_department_id_338406ae_fk_organizat",
+        "f",
+        "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED",
+        true,
+        true,
+        true
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_privacyaccessgrant_pkey",
+        "p",
+        "PRIMARY KEY (id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_privacyaccessgrant_request_sequence_check",
+        "c",
+        "CHECK ((request_sequence >= 0))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_privacyaccessgrant_request_sequence_key",
+        "u",
+        "UNIQUE (request_sequence)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_privacyaccessgrant_token_digest_key",
+        "u",
+        "UNIQUE (token_digest)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyaccessrequest",
+        "privacy_access_request_digest",
+        "c",
+        "CHECK (((email_digest)::text ~ '^[0-9a-f]{64}$'::text))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyaccessrequest",
+        "privacy_privacyacces_department_id_9ac4dd6d_fk_organizat",
+        "f",
+        "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED",
+        true,
+        true,
+        true
+      ],
+      [
+        "privacy_privacyaccessrequest",
+        "privacy_privacyaccessrequest_pkey",
+        "p",
+        "PRIMARY KEY (id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyaccessrequest",
+        "privacy_request_expiry",
+        "c",
+        "CHECK ((expires_at > requested_at))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyinvitation",
+        "privacy_invitation_lifecycle",
+        "c",
+        "CHECK ((((delivery)::text = ANY ((ARRAY['PENDING'::character varying, 'SENDING'::character varying, 'SENT'::character varying, 'FAILED'::character varying, 'UNKNOWN'::character varying])::text[])) AND ((((delivery)::text = ANY ((ARRAY['PENDING'::character varying, 'SENDING'::character varying])::text[])) AND (finished_at IS NULL)) OR (((delivery)::text = ANY ((ARRAY['SENT'::character varying, 'FAILED'::character varying, 'UNKNOWN'::character varying])::text[])) AND (finished_at IS NOT NULL)))))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyinvitation",
+        "privacy_invitation_replay",
+        "u",
+        "UNIQUE (subject_id, batch_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyinvitation",
+        "privacy_invitation_subject_fk",
+        "f",
+        "FOREIGN KEY (subject_id, department_id) REFERENCES privacy_privacysubject(id, department_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyinvitation",
+        "privacy_invitation_version_fk",
+        "f",
+        "FOREIGN KEY (requested_version_id, department_id) REFERENCES privacy_privacyportalversion(id, department_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyinvitation",
+        "privacy_privacyinvit_department_id_e9467c8c_fk_organizat",
+        "f",
+        "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED",
+        true,
+        true,
+        true
+      ],
+      [
+        "privacy_privacyinvitation",
+        "privacy_privacyinvitation_actor_id_d4d4bb53_fk_accounts_user_id",
+        "f",
+        "FOREIGN KEY (actor_id) REFERENCES accounts_user(id) DEFERRABLE INITIALLY DEFERRED",
+        true,
+        true,
+        true
+      ],
+      [
+        "privacy_privacyinvitation",
+        "privacy_privacyinvitation_pkey",
+        "p",
+        "PRIMARY KEY (id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyportalsession",
+        "privacy_privacyporta_department_id_9f16a67f_fk_organizat",
+        "f",
+        "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED",
+        true,
+        true,
+        true
+      ],
+      [
+        "privacy_privacyportalsession",
+        "privacy_privacyportalsession_grant_id_key",
+        "u",
+        "UNIQUE (grant_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyportalsession",
+        "privacy_privacyportalsession_pkey",
+        "p",
+        "PRIMARY KEY (id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyportalsession",
+        "privacy_privacyportalsession_session_digest_key",
+        "u",
+        "UNIQUE (session_digest)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyportalsession",
+        "privacy_session_grant_fk",
+        "f",
+        "FOREIGN KEY (grant_id, department_id, subject_id) REFERENCES privacy_privacyaccessgrant(id, department_id, subject_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyportalsession",
+        "privacy_session_secret_digest",
+        "c",
+        "CHECK (((session_digest)::text ~ '^[0-9a-f]{64}$'::text))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyratebucket",
+        "privacy_privacyratebucket_pkey",
+        "p",
+        "PRIMARY KEY (key)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyratebucket",
+        "privacy_rate_bucket_digest",
+        "c",
+        "CHECK (((key)::text ~ '^[0-9a-f]{64}$'::text))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacysubject",
+        "privacy_subject_access_binding",
+        "c",
+        "CHECK (((access_email_digest IS NULL) OR ((access_changed_at IS NOT NULL) AND ((access_email_digest)::text ~ '^[0-9a-f]{64}$'::text) AND (access_revoked_at IS NULL) AND (admitted_at IS NOT NULL) AND (email IS NOT NULL) AND (merged_into_id IS NULL))))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacysubject",
+        "privacy_subject_access_email",
+        "u",
+        "UNIQUE (department_id, access_email_digest)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacysubject",
+        "privacy_subject_invitation_state",
+        "c",
+        "CHECK (((invitation_state)::text = ANY ((ARRAY['UNSENT'::character varying, 'SENDING'::character varying, 'SENT'::character varying, 'FAILED'::character varying, 'UNKNOWN'::character varying])::text[])))",
+        false,
+        false,
+        true
+      ]
+    ],
+    "indexes": [
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_grant_tenant_key",
+        "CREATE UNIQUE INDEX privacy_grant_tenant_key ON public.privacy_privacyaccessgrant USING btree (id, department_id, subject_id)"
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_privacyaccessgrant_department_id_338406ae",
+        "CREATE INDEX privacy_privacyaccessgrant_department_id_338406ae ON public.privacy_privacyaccessgrant USING btree (department_id)"
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_privacyaccessgrant_expires_at_5a106652",
+        "CREATE INDEX privacy_privacyaccessgrant_expires_at_5a106652 ON public.privacy_privacyaccessgrant USING btree (expires_at)"
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_privacyaccessgrant_pkey",
+        "CREATE UNIQUE INDEX privacy_privacyaccessgrant_pkey ON public.privacy_privacyaccessgrant USING btree (id)"
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_privacyaccessgrant_request_sequence_key",
+        "CREATE UNIQUE INDEX privacy_privacyaccessgrant_request_sequence_key ON public.privacy_privacyaccessgrant USING btree (request_sequence)"
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_privacyaccessgrant_subject_id_912c0d6b",
+        "CREATE INDEX privacy_privacyaccessgrant_subject_id_912c0d6b ON public.privacy_privacyaccessgrant USING btree (subject_id)"
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_privacyaccessgrant_token_digest_182d0bbd_like",
+        "CREATE INDEX privacy_privacyaccessgrant_token_digest_182d0bbd_like ON public.privacy_privacyaccessgrant USING btree (token_digest varchar_pattern_ops)"
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_privacyaccessgrant_token_digest_key",
+        "CREATE UNIQUE INDEX privacy_privacyaccessgrant_token_digest_key ON public.privacy_privacyaccessgrant USING btree (token_digest)"
+      ],
+      [
+        "privacy_privacyaccessrequest",
+        "privacy_privacyaccessrequest_department_id_9ac4dd6d",
+        "CREATE INDEX privacy_privacyaccessrequest_department_id_9ac4dd6d ON public.privacy_privacyaccessrequest USING btree (department_id)"
+      ],
+      [
+        "privacy_privacyaccessrequest",
+        "privacy_privacyaccessrequest_expires_at_0e584aa6",
+        "CREATE INDEX privacy_privacyaccessrequest_expires_at_0e584aa6 ON public.privacy_privacyaccessrequest USING btree (expires_at)"
+      ],
+      [
+        "privacy_privacyaccessrequest",
+        "privacy_privacyaccessrequest_pkey",
+        "CREATE UNIQUE INDEX privacy_privacyaccessrequest_pkey ON public.privacy_privacyaccessrequest USING btree (id)"
+      ],
+      [
+        "privacy_privacyaccessrequest",
+        "privacy_request_address",
+        "CREATE INDEX privacy_request_address ON public.privacy_privacyaccessrequest USING btree (department_id, email_digest)"
+      ],
+      [
+        "privacy_privacyinvitation",
+        "privacy_invitation_in_progress",
+        "CREATE UNIQUE INDEX privacy_invitation_in_progress ON public.privacy_privacyinvitation USING btree (subject_id) WHERE ((delivery)::text = ANY ((ARRAY['PENDING'::character varying, 'SENDING'::character varying])::text[]))"
+      ],
+      [
+        "privacy_privacyinvitation",
+        "privacy_invitation_replay",
+        "CREATE UNIQUE INDEX privacy_invitation_replay ON public.privacy_privacyinvitation USING btree (subject_id, batch_id)"
+      ],
+      [
+        "privacy_privacyinvitation",
+        "privacy_privacyinvitation_actor_id_d4d4bb53",
+        "CREATE INDEX privacy_privacyinvitation_actor_id_d4d4bb53 ON public.privacy_privacyinvitation USING btree (actor_id)"
+      ],
+      [
+        "privacy_privacyinvitation",
+        "privacy_privacyinvitation_department_id_e9467c8c",
+        "CREATE INDEX privacy_privacyinvitation_department_id_e9467c8c ON public.privacy_privacyinvitation USING btree (department_id)"
+      ],
+      [
+        "privacy_privacyinvitation",
+        "privacy_privacyinvitation_pkey",
+        "CREATE UNIQUE INDEX privacy_privacyinvitation_pkey ON public.privacy_privacyinvitation USING btree (id)"
+      ],
+      [
+        "privacy_privacyinvitation",
+        "privacy_privacyinvitation_queued_at_34980b26",
+        "CREATE INDEX privacy_privacyinvitation_queued_at_34980b26 ON public.privacy_privacyinvitation USING btree (queued_at)"
+      ],
+      [
+        "privacy_privacyinvitation",
+        "privacy_privacyinvitation_requested_version_id_d1583f37",
+        "CREATE INDEX privacy_privacyinvitation_requested_version_id_d1583f37 ON public.privacy_privacyinvitation USING btree (requested_version_id)"
+      ],
+      [
+        "privacy_privacyinvitation",
+        "privacy_privacyinvitation_subject_id_26d7c16c",
+        "CREATE INDEX privacy_privacyinvitation_subject_id_26d7c16c ON public.privacy_privacyinvitation USING btree (subject_id)"
+      ],
+      [
+        "privacy_privacyportalsession",
+        "privacy_privacyportalsession_department_id_9f16a67f",
+        "CREATE INDEX privacy_privacyportalsession_department_id_9f16a67f ON public.privacy_privacyportalsession USING btree (department_id)"
+      ],
+      [
+        "privacy_privacyportalsession",
+        "privacy_privacyportalsession_grant_id_key",
+        "CREATE UNIQUE INDEX privacy_privacyportalsession_grant_id_key ON public.privacy_privacyportalsession USING btree (grant_id)"
+      ],
+      [
+        "privacy_privacyportalsession",
+        "privacy_privacyportalsession_last_seen_at_5123349f",
+        "CREATE INDEX privacy_privacyportalsession_last_seen_at_5123349f ON public.privacy_privacyportalsession USING btree (last_seen_at)"
+      ],
+      [
+        "privacy_privacyportalsession",
+        "privacy_privacyportalsession_pkey",
+        "CREATE UNIQUE INDEX privacy_privacyportalsession_pkey ON public.privacy_privacyportalsession USING btree (id)"
+      ],
+      [
+        "privacy_privacyportalsession",
+        "privacy_privacyportalsession_session_digest_262f187e_like",
+        "CREATE INDEX privacy_privacyportalsession_session_digest_262f187e_like ON public.privacy_privacyportalsession USING btree (session_digest varchar_pattern_ops)"
+      ],
+      [
+        "privacy_privacyportalsession",
+        "privacy_privacyportalsession_session_digest_key",
+        "CREATE UNIQUE INDEX privacy_privacyportalsession_session_digest_key ON public.privacy_privacyportalsession USING btree (session_digest)"
+      ],
+      [
+        "privacy_privacyportalsession",
+        "privacy_privacyportalsession_subject_id_70020e95",
+        "CREATE INDEX privacy_privacyportalsession_subject_id_70020e95 ON public.privacy_privacyportalsession USING btree (subject_id)"
+      ],
+      [
+        "privacy_privacyratebucket",
+        "privacy_privacyratebucket_expires_at_0c8b7186",
+        "CREATE INDEX privacy_privacyratebucket_expires_at_0c8b7186 ON public.privacy_privacyratebucket USING btree (expires_at)"
+      ],
+      [
+        "privacy_privacyratebucket",
+        "privacy_privacyratebucket_key_042865da_like",
+        "CREATE INDEX privacy_privacyratebucket_key_042865da_like ON public.privacy_privacyratebucket USING btree (key varchar_pattern_ops)"
+      ],
+      [
+        "privacy_privacyratebucket",
+        "privacy_privacyratebucket_pkey",
+        "CREATE UNIQUE INDEX privacy_privacyratebucket_pkey ON public.privacy_privacyratebucket USING btree (key)"
+      ],
+      [
+        "privacy_privacysubject",
+        "privacy_subject_access_email",
+        "CREATE UNIQUE INDEX privacy_subject_access_email ON public.privacy_privacysubject USING btree (department_id, access_email_digest)"
+      ]
+    ],
+    "triggers": [
+      [
+        "organizations_department",
+        "privacy_department_invalidate_access",
+        "CREATE TRIGGER privacy_department_invalidate_access AFTER UPDATE OF status ON public.organizations_department FOR EACH ROW EXECUTE FUNCTION firedash_privacy_invalidate_department_access()",
+        "O"
+      ],
+      [
+        "privacy_privacypolicy",
+        "privacy_policy_invalidate_access",
+        "CREATE TRIGGER privacy_policy_invalidate_access AFTER UPDATE OF portal_enabled, portal_url, portal_email_domains ON public.privacy_privacypolicy FOR EACH ROW EXECUTE FUNCTION firedash_privacy_invalidate_department_access()",
+        "O"
+      ],
+      [
+        "privacy_privacysubject",
+        "privacy_subject_invalidate_access",
+        "CREATE TRIGGER privacy_subject_invalidate_access BEFORE UPDATE ON public.privacy_privacysubject FOR EACH ROW EXECUTE FUNCTION firedash_privacy_invalidate_subject_access()",
+        "O"
+      ]
+    ],
+    "ownership": [
+      [
+        "privacy_privacyaccessgrant",
+        "r",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_privacyaccessgrant_id_seq",
+        "S",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_privacyaccessrequest",
+        "r",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_privacyaccessrequest_id_seq",
+        "S",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_privacyinvitation",
+        "r",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_privacyinvitation_id_seq",
+        "S",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_privacyportalsession",
+        "r",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_privacyportalsession_id_seq",
+        "S",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_privacyratebucket",
+        "r",
+        "$OWNER",
+        null
+      ]
+    ]
+  },
+  "removals": {
+    "columns": [
+      [
+        "privacy_privacysubject",
+        "email",
+        "character varying(254)",
+        true,
+        "",
+        null
+      ]
+    ]
+  }
+}

@@ -94,7 +94,7 @@ def _email(value: str | None) -> str:
 
 def _subject_identity(subject: PrivacySubject) -> _Identity:
     return _Identity(
-        subject.email,
+        subject.email or "",
         _name(subject.first_name),
         _name(subject.last_name),
         (str(subject.station_id),) if subject.station_id else (),
@@ -197,7 +197,11 @@ class _Inventory:
                     eligible=eligible,
                 )
 
-        emails = {identity.email: subject_id for subject_id, identity in self.subjects.items()}
+        emails = {
+            identity.email: subject_id
+            for subject_id, identity in self.subjects.items()
+            if identity.email
+        }
         names: dict[tuple[str, str], set[UUID]] = defaultdict(set)
         for subject_id, identity in self.subjects.items():
             if identity.name:

@@ -57,6 +57,15 @@ def _published_impressum() -> SystemImpressum | None:
     return impressum
 
 
+def published_impressum_url() -> str | None:
+    impressum = _published_impressum()
+    if impressum is None:
+        return None
+    if impressum.mode == SystemImpressum.Mode.EXTERNAL:
+        return impressum.external_url
+    return reverse("accounts-impressum")
+
+
 @never_cache
 @require_http_methods(["GET", "POST"])
 def account_login(request: HttpRequest) -> HttpResponse:
@@ -90,13 +99,7 @@ def account_login(request: HttpRequest) -> HttpResponse:
                 return redirect(
                     "accounts-mfa-verify" if user.mfa_enabled else "accounts-mfa-enroll"
                 )
-    impressum_url = None
-    if (impressum := _published_impressum()) is not None:
-        impressum_url = (
-            impressum.external_url
-            if impressum.mode == SystemImpressum.Mode.EXTERNAL
-            else reverse("accounts-impressum")
-        )
+    impressum_url = published_impressum_url()
     return _no_store(
         render(request, "accounts/login.html", {"form": form, "impressum_url": impressum_url})
     )

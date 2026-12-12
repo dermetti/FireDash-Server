@@ -7,15 +7,21 @@
       {% endfor %}
     </div>
   {% endif %}
-  <p class="text-body-secondary small mb-2" role="status">Showing {{ page.start_index }}–{{ page.end_index }} of {{ page.paginator.count }} records.</p>
+  <p class="text-body-secondary small mb-2" role="status">Anzeige {{ page.start_index }}–{{ page.end_index }} von {{ page.paginator.count }} Datensätzen.</p>
   {% if filter_form.cleaned_data.attention == "identity" or filter_form.cleaned_data.attention == "duplicates" %}
-    <p class="small text-body-secondary">A review can involve more than one record. Open a record to review its cases.</p>
+    <p class="small text-body-secondary">Eine Prüfung kann mehrere Datensätze betreffen. Öffnen Sie einen Datensatz, um die zugehörigen Fälle zu prüfen.</p>
+  {% endif %}
+  {% if rows %}
+    <form method="post" action="{% url 'privacy-send-invitations' department.id %}" id="privacy-invitation-selection">
+      {% csrf_token %}
+      <button class="btn btn-outline-primary mb-3">Einladungen versenden</button>
+    </form>
   {% endif %}
   <div class="table-responsive">
     <table class="table table-hover align-middle">
       <thead>
-        <tr><th scope="col">Person</th><th scope="col">Station</th><th scope="col">Personnel</th>
-          <th scope="col">Phonebook</th><th scope="col">Reports</th><th scope="col">Work status</th></tr>
+        <tr><th scope="col">Person</th><th scope="col">Wache</th><th scope="col">Personal</th>
+          <th scope="col">Telefonbuch</th><th scope="col">Berichte</th><th scope="col">Handlungsbedarf</th><th scope="col">Einladung und Zugang</th></tr>
       </thead>
       <tbody>
         {% for row in rows %}
@@ -23,15 +29,24 @@
             <th scope="row" class="fw-normal">
               <a href="{{ row.detail_url }}">{{ row.name }}</a>
               {% if row.email %}<div class="small text-body-secondary text-break">{{ row.email }}</div>{% endif %}
-              {% if row.kind != "subject" %}<div class="small text-body-secondary">Unlinked {{ row.kind }} record</div>{% endif %}
+              {% if row.kind != "subject" %}<div class="small text-body-secondary">{% if row.kind == 'person' %}Nicht verknüpfter Personaldatensatz{% else %}Nicht verknüpfter Telefonbucheintrag{% endif %}</div>{% endif %}
             </th>
             <td>{{ row.stations|join:", "|default:"—" }}</td>
             {% for status in row.scopes %}<td>{% include "privacy/_scope_status.html" %}</td>{% endfor %}
             <td>{% for work in row.work %}<div class="small">{{ work }}</div>{% empty %}—{% endfor %}</td>
+            <td>
+              <span class="badge text-bg-secondary">{{ row.invitation_status }}</span>
+              {% if row.can_invite %}
+                <div class="form-check mt-2">
+                  <input type="checkbox" class="form-check-input" id="invite-{{ row.id }}" name="subjects" value="{{ row.id }}" form="privacy-invitation-selection">
+                  <label class="form-check-label" for="invite-{{ row.id }}"><span class="visually-hidden">{{ row.name }} für den </span>Versand auswählen</label>
+                </div>
+              {% endif %}
+            </td>
           </tr>
-        {% empty %}<tr><td colspan="6" class="text-body-secondary">No records match the current filters.</td></tr>{% endfor %}
+        {% empty %}<tr><td colspan="7" class="text-body-secondary">Keine Datensätze für die gewählten Filter.</td></tr>{% endfor %}
       </tbody>
     </table>
   </div>
-  {% include "components/_pagination.html" with hx_target="#privacy-results" hx_base=overview_url hx_swap="outerHTML" %}
+  {% include "privacy/_pagination.html" with hx_target="#privacy-results" hx_base=overview_url hx_swap="outerHTML" %}
 </div>

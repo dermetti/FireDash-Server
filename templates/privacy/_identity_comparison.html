@@ -4,11 +4,11 @@
     <section class="col-md">
       <h2 class="h6">{{ heading }}</h2>
       <dl class="mb-0">
-        <dt>Name</dt><dd>{{ identity.name|default:"Unnamed record" }}</dd>
-        <dt>Email</dt><dd class="text-break">{{ identity.email|default:"Not available" }}</dd>
-        <dt>Station</dt><dd>{{ identity.station|default:"Not assigned" }}</dd>
-        <dt>Context</dt><dd>{{ identity.function }}</dd>
-        <dt>Record ID</dt><dd class="small text-body-secondary text-break">{{ identity.identifier }}</dd>
+        <dt>Name</dt><dd>{{ identity.name|default:"Datensatz ohne Namen" }}</dd>
+        <dt>E-Mail-Adresse</dt><dd class="text-break">{{ identity.email|default:"Nicht verfügbar" }}</dd>
+        <dt>Wache</dt><dd>{{ identity.station|default:"Nicht zugeordnet" }}</dd>
+        <dt>Kontext</dt><dd>{{ identity.function }}</dd>
+        <dt>Datensatz-ID</dt><dd class="small text-body-secondary text-break">{{ identity.identifier }}</dd>
       </dl>
     </section>
   {% endfor %}

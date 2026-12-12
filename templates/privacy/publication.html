@@ -1,28 +1,28 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
-{% extends "base.html" %}
+{% extends "privacy/admin_base.html" %}
 {% load department_presentation %}
-{% block title %}Published privacy form {{ version.version_number }}{% endblock %}
+{% block title %}Veröffentlichtes Datenschutzformular {{ version.version_number }}{% endblock %}
 {% block content %}
 <header class="mb-4 text-break">
-  <p class="mb-1"><a href="{% url 'privacy-portal-builder' department.id %}">Back to Portal Builder</a></p>
-  {% include "components/_page_header.html" with breadcrumb=department.name title=content.title description="Read-only published privacy form." %}
+  <p class="mb-1"><a href="{% url 'privacy-portal-builder' department.id %}">Zur Portal-Konfiguration</a></p>
+  {% include "components/_page_header.html" with breadcrumb=department.name title=content.title description="Unveränderliche Fassung des Datenschutzformulars." %}
 </header>
 <dl class="mb-3 text-break">
-  <dt>Publication</dt><dd>Version {{ version.version_number }} · {{ version.id }}</dd>
-  <dt>Published</dt><dd><time datetime="{{ version.published_at|date:'c' }}">{{ version.published_at|department_datetime:department }}</time> · {{ version.published_by.display_name|default:"—" }}</dd>
-  <dt>Canonical SHA-256</dt><dd><code class="text-break">{{ version.content_digest }}</code></dd>
+  <dt>Veröffentlichung</dt><dd>Version {{ version.version_number }} · {{ version.id }}</dd>
+  <dt>Veröffentlicht</dt><dd><time datetime="{{ version.published_at|date:'c' }}">{{ version.published_at|department_datetime:department }}</time> · {{ version.published_by.display_name|default:"—" }}</dd>
+  <dt>Kanonischer SHA-256-Prüfwert</dt><dd><code class="text-break">{{ version.content_digest }}</code></dd>
 </dl>
 <div class="d-flex gap-2 flex-wrap mb-4">
-  <a class="btn btn-outline-primary" href="?download=txt">Download text</a>
-  <a class="btn btn-outline-primary" href="?download=json">Download canonical JSON</a>
+  <a class="btn btn-outline-primary" href="?download=txt">Text herunterladen</a>
+  <a class="btn btn-outline-primary" href="?download=json">Kanonisches JSON herunterladen</a>
 </div>
 {% include "privacy/_member_form.html" with preview=False %}
 <section class="mb-4 text-break">
-  <h2 class="h5">Email templates</h2>
-  <h3 class="h6">Invitation email</h3>
+  <h2 class="h5">E-Mail-Vorlagen</h2>
+  <h3 class="h6">Einladungs-E-Mail</h3>
   <p>{{ content.invitation_email.subject }}</p>
   {{ content.invitation_email.markdown_body|linebreaks }}
-  <h3 class="h6">Confirmation email</h3>
+  <h3 class="h6">Bestätigungs-E-Mail</h3>
   <p>{{ content.confirmation_email.subject }}</p>
   {{ content.confirmation_email.markdown_body|linebreaks }}
 </section>

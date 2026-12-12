@@ -273,3 +273,39 @@ def test_debug_login_exception_report_is_allowlisted(
         assert "exception=RuntimeError" in output
         assert PASSWORD not in output
         assert LOCAL_SECRET not in output
+
+
+def test_privacy_bearer_and_session_do_not_reach_diagnostics(
+    monkeypatch, diagnostic_console, diagnostic_email
+):
+    from uuid import uuid4
+
+    from apps.privacy.access import COOKIE
+
+    token = "synthetic-privacy-bearer-834"
+    session_value = "synthetic-privacy-session-391"
+    path = reverse("privacy-activate", args=(uuid4(), token))
+
+    def fail(_middleware, request):
+        fail_with_private_diagnostics(request.path_info, request.COOKIES[COOKIE])
+
+    monkeypatch.setattr("django.middleware.security.SecurityMiddleware.process_request", fail)
+    browser = Client(raise_request_exception=False)
+    browser.cookies[COOKIE] = session_value
+    response = browser.get(path, {"private": QUERY_SECRET}, secure=True)
+    assert response.status_code == 500
+    assert response["Referrer-Policy"] == "no-referrer"
+    assert "no-store" in response["Cache-Control"]
+    assert len(diagnostic_email) == 1
+    message = diagnostic_email[0]
+    for output in (
+        diagnostic_console.getvalue(),
+        message.subject,
+        message.body,
+        message.alternatives[0].content,
+    ):
+        assert "endpoint=/privacy" in output
+        assert "exception=RuntimeError" in output
+        assert all(
+            value not in output for value in (token, session_value, QUERY_SECRET, LOCAL_SECRET)
+        )

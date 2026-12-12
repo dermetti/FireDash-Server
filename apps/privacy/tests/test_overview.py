@@ -150,18 +150,18 @@ def test_scope_applicability_and_attention_share_filtered_rows(client, tenant):
     _publish(tenant, semantic, free)
     inv = PrivacyOverview(actor=actor, department=department)
     client.force_login(actor)
-    attention = next(item for item in inv.attention if item.text.endswith("· Personnel"))
+    attention = next(item for item in inv.attention if item.text.endswith("· Personal"))
     assert attention.count == 2
     assert client.get(attention.url).context["page"].paginator.count == attention.count
-    assert not any(item.text.endswith("· Phonebook") for item in inv.attention)
+    assert not any(item.text.endswith("· Telefonbuch") for item in inv.attention)
     PhonebookEntry.objects.filter(privacy_subject=subject).delete()
     person.delete()
     row = inv.row(inv.branch(RowKind.SUBJECT).values().get(pk=subject.id))
     assert row.scopes[1].state == ConsentState.DECLINED
-    assert row.scopes[1].context == "No operational record"
+    assert row.scopes[1].context == "Kein operativer Datensatz"
     response = client.get(_url(department, "detail", "subject", subject.id))
     assert b"Scope-free" in response.content
-    assert b"Purpose on the published form" in response.content
+    assert "Zweck im veröffentlichten Formular".encode() in response.content
 
 
 def test_operational_population_search_station_and_same_email_isolation(client, tenant):
@@ -291,11 +291,11 @@ def test_reporting_relevance_matches_recipient_authorization(tenant, restricted)
     rows = list(inventory.queryset({"attention": DataScope.REPORT_RECIPIENT}))
     assert {row["id"] for row in rows} == expected
     assert next(
-        item for item in inventory.attention if item.text.endswith("· Report recipients")
+        item for item in inventory.attention if item.text.endswith("· Berichtsempfänger")
     ).count == len(expected)
     assert inventory.row(inventory.branch(RowKind.PERSON).values().get(pk=people[0].id)).scopes[
         -1
-    ].context == ("Recipient email requires configuration")
+    ].context == ("E-Mail für Berichtsempfang fehlt oder ist nicht zugelassen")
 
 
 def test_stable_pagination_and_bounded_queries(client, tenant):
@@ -316,7 +316,7 @@ def test_stable_pagination_and_bounded_queries(client, tenant):
     )
     with CaptureQueriesContext(connection) as large:
         first = client.get(url, {"q": "same"}, HTTP_HX_REQUEST="true")
-    assert len(large) == len(small) == 25
+    assert len(large) == len(small) == 19  # Shared navigation no longer runs privacy attention.
     assert [row.id for row in first.context["rows"]] == ids[:100]
     second = client.get(url, {"q": "same", "page": 2})
     assert [row.id for row in second.context["rows"]] == ids[100:200]
@@ -325,7 +325,7 @@ def test_stable_pagination_and_bounded_queries(client, tenant):
     assert b'hx-trigger="change"' in second.content
     assert b'hx-include="#privacy-filter-form"' in second.content
     assert len(client.get(url, {"q": "", "page": 1}).context["rows"]) == 100
-    assert b"Apply filters" in second.content
+    assert b"Filter anwenden" in second.content
     restore = client.get(url, HTTP_HX_REQUEST="true", HTTP_HX_HISTORY_RESTORE_REQUEST="true")
     assert b'id="privacy-filter-form"' in restore.content
 
@@ -349,9 +349,9 @@ def test_reconcile_match_review_modal_reject_and_confirm(client, tenant):
     response = client.get(url, HTTP_HX_REQUEST="true")
     assert b'aria-labelledby="privacy-match-title"' in response.content
     assert b'data-bs-dismiss="modal"' in response.content
-    assert b"Incident commander eligible" in response.content
+    assert "Für Einsatzleitung zugelassen".encode() in response.content
     assert str(record.id).encode() in response.content
-    assert b"Select different record" in client.get(url).content
+    assert "Anderen Datensatz auswählen".encode() in client.get(url).content
     record.refresh_from_db()
     assert record.privacy_subject_id is None
     invalid = client.post(url, {"action": "confirm"}, HTTP_HX_REQUEST="true")
@@ -380,7 +380,7 @@ def test_reconcile_match_review_modal_reject_and_confirm(client, tenant):
         url,
         {"action": "confirm", "expected_fingerprint": "0" * 64, "expected_conflict": case.conflict},
     )
-    assert b"Identity evidence changed" in stale.content
+    assert "Identitätsmerkmale haben sich geändert".encode() in stale.content
     assert (
         client.post(
             url,
@@ -408,7 +408,7 @@ def test_select_correct_and_detach_use_scoped_confirmation(client, tenant):
     data = _confirmation(client, select)
     entry.first_name = "Changed evidence"
     entry.save()
-    assert b"Identity evidence changed" in client.post(select, data).content
+    assert "Identitätsmerkmale haben sich geändert".encode() in client.post(select, data).content
     assert client.post(select, _confirmation(client, select)).status_code == 302
     entry.refresh_from_db()
     assert entry.privacy_subject_id == subject.id
@@ -450,12 +450,12 @@ def test_duplicate_review_stale_checks_and_consolidation(client, tenant):
     assert client.post(url, data)["Location"].startswith(reverse("accounts-reauthenticate"))
     _reauth(client)
     person = Person.objects.create(department=department, privacy_subject=duplicate)
-    assert b"Duplicate identity evidence changed" in client.post(url, data).content
+    assert "Merkmale der Dublette haben sich geändert".encode() in client.post(url, data).content
     client.post(_url(department, "reconcile"))
     other_person = Person.objects.create(department=department, privacy_subject=subject)
     client.post(_url(department, "reconcile"))
     assert (
-        b"Consolidation would link two active Person records"
+        "Konflikt der beiden aktiven Personaldatensätze".encode()
         in client.post(
             url, _confirmation(client, url, action="consolidate", survivor=str(subject.id))
         ).content
@@ -507,7 +507,7 @@ def test_evidence_from_original_family_snapshot_and_plain_text_export(client, te
     canonical = client.get(url, {"download": "json"})
     assert sha256(canonical.content).hexdigest() == original_digest
     assert (
-        b"Original grant"
+        "Ursprüngliche Einwilligung".encode()
         in client.get(_url(department, "evidence", survivor.id, withdrawal.id)).content
     )
     assert client.get(_url(department, "evidence", subject.id, declaration.id)).status_code == 404
@@ -576,21 +576,24 @@ def test_review_and_configuration_attention_in_department_navigation(client, ten
     assert client.post(_url(department, "reconcile")).status_code == 302
     dashboard = client.get(reverse("dashboard"))
     privacy = next(
-        group for group in dashboard.context["nav_sections"] if group["label"] == "Privacy"
+        group for group in dashboard.context["nav_sections"] if group["label"] == "Datenschutz"
     )
-    assert [item["label"] for item in privacy["children"]] == ["Overview", "Portal Builder"]
+    assert [item["label"] for item in privacy["children"]] == [
+        "Datenschutzübersicht",
+        "Portal-Konfiguration",
+    ]
     attention = {item.text: item for item in dashboard.context["nav_attention"]}
-    identity = attention["Unresolved operational identity matches"]
+    identity = attention["Offene operative Identitätszuordnungen"]
     assert identity.count == IdentityReconciliation.objects.count() == 2
     assert {row.id for row in client.get(identity.url).context["rows"]} == {
         person.id,
         subject.id,
         other.id,
     }
-    duplicates = attention["Unresolved duplicate privacy identity reviews"]
+    duplicates = attention["Offene Prüfungen doppelter Datenschutzidentitäten"]
     assert duplicates.count == SubjectDuplicateReview.objects.count() == 1
     assert {row.id for row in client.get(duplicates.url).context["rows"]} == {subject.id, other.id}
-    mapping = attention["Expected scopes without a published consent block"]
+    mapping = attention["Erwartete Einwilligungen ohne veröffentlichten Block"]
     assert mapping.count == 3
     assert mapping.url == reverse("privacy-portal-builder", args=(department.id,))
     assert not PrivacyDeclaration.objects.exists()
@@ -608,7 +611,7 @@ def test_available_transfer_is_informational_and_blocked_by_real_operational_pre
     client.force_login(actor)
     response = client.get(_url(department), {"presence": "transfer", "scope": DataScope.PERSONNEL})
     assert [row.id for row in response.context["rows"]] == [subject.id]
-    assert b"Available for future transfer" in response.content
+    assert "Für spätere Übernahme verfügbar".encode() in response.content
     assert not any(
         "transfer" in item.text.lower() for item in response.context["privacy_attention"]
     )
@@ -664,6 +667,8 @@ def test_builder_general_initially_expanded_and_version_help_is_permanent(client
     url = reverse("privacy-portal-builder", args=(department.id,))
     page = client.get(url)
     assert [section["id"] for section in page.context["sections"] if section["open"]] == ["general"]
-    assert b"Update the privacy information version when changing its content." in page.content
+    assert (
+        "Aktualisieren Sie die Version der Datenschutzinformationen, wenn Sie deren Inhalt ändern."
+    ).encode() in page.content
     page = client.get(url, {"section": "blocks"})
     assert [section["id"] for section in page.context["sections"] if section["open"]] == ["blocks"]

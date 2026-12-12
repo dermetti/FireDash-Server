@@ -1,0 +1,493 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+
+"""Explicit admission and correction of the current personally assigned address."""
+
+import csv
+import io
+from dataclasses import dataclass
+from typing import cast
+from uuid import UUID
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.http import HttpRequest
+from django.utils import timezone
+
+from apps.accounts.models import User
+from apps.accounts.reauth import require_recent_reauthentication
+from apps.audit.services import record_event
+from apps.authorization.services import require_department_admin
+from apps.organizations.models import Department, Station
+from apps.personnel.models import Person
+from apps.privacy.access import address_digest, domain_allowed
+from apps.privacy.models import IdentityReconciliation, PrivacyPolicy, PrivacySubject
+from apps.privacy.overview import home_assignments, operational_people, personal_contacts
+from apps.privacy.portal_versions import _digest
+from apps.privacy.reconciliation import (
+    IdentityTarget,
+    _Inventory,
+    _lock_inventory_department,
+    _name,
+    _unchanged_rejection,
+    reconcile_identities,
+    select_identity_record,
+)
+from apps.privacy.services import _read_policy, create_privacy_subject
+from apps.privacy.validators import normalize_subject_email
+from apps.reference_data.models import PhonebookEntry
+
+CSV_MAX_BYTES = 64 * 1024
+CSV_MAX_ROWS = 100
+CONFIRM_ADDRESS = (
+    "Hiermit bestätige ich, dass diese E-Mail-Adresse aktuell und ausschließlich "
+    "dieser Person zugeordnet ist."
+)
+INVALID_ADDRESS = "Geben Sie eine gültige dienstliche E-Mail-Adresse ein."
+IDENTITY_CONFLICT = (
+    "Die Angaben widersprechen einer vorhandenen Identität. "
+    "Prüfen Sie die Zuordnung in der Datenschutzübersicht."
+)
+
+
+@dataclass(frozen=True)
+class Admission:
+    email: str = ""
+    first_name: str = ""
+    last_name: str = ""
+    station_id: UUID | None = None
+    target: IdentityTarget | None = None
+    expected: str = ""
+
+
+@dataclass(frozen=True)
+class Candidate:
+    target: IdentityTarget
+    email: str
+    first_name: str
+    last_name: str
+    station_ids: tuple[UUID, ...]
+    subject_id: UUID | None
+    operational_email: str
+
+    @property
+    def fingerprint(self) -> str:
+        return _digest(
+            [
+                self.target.field,
+                str(self.target.id),
+                self.email,
+                self.first_name,
+                self.last_name,
+                [str(station) for station in self.station_ids],
+                str(self.subject_id),
+                self.operational_email,
+            ]
+        )
+
+
+def official_email(raw: str, policy: PrivacyPolicy) -> str:
+    try:
+        email = normalize_subject_email(raw)
+        if len(email) > 254:
+            raise ValidationError(INVALID_ADDRESS)
+    except ValidationError:
+        raise ValidationError(INVALID_ADDRESS) from None
+    if not domain_allowed(email, policy):
+        raise ValidationError(
+            "Die E-Mail-Domain ist für dieses Datenschutzportal nicht zugelassen."
+        )
+    return email
+
+
+def candidate_for(
+    department: Department, target: IdentityTarget, *, lock: bool = False
+) -> Candidate:
+    record: Person | PhonebookEntry
+    if target.model is Person:
+        queryset = operational_people(department)
+        if lock:
+            queryset = queryset.select_for_update()
+        person = queryset.filter(pk=target.id).first()
+        if person is not None:
+            stations = tuple(
+                home_assignments(department, timezone.now())
+                .filter(person=person)
+                .order_by("station_id")
+                .values_list("station_id", flat=True)
+                .distinct()
+            )
+            record = person
+            address = person.incident_commander_email or ""
+        else:
+            raise ValidationError("Der Personaldatensatz steht nicht mehr zur Auswahl.")
+    elif target.model is PhonebookEntry:
+        contacts = personal_contacts(department)
+        if lock:
+            contacts = contacts.select_for_update(of=("self",))
+        entry = contacts.filter(pk=target.id).first()
+        if entry is None:
+            raise ValidationError("Der Telefonbucheintrag steht nicht mehr zur Auswahl.")
+        stations = (entry.station_id,) if entry.station_id else ()
+        record = entry
+        address = entry.personal_email or ""
+    else:
+        raise ValidationError("Ungültige Auswahl.")
+    linked_email = ""
+    if record.privacy_subject_id:
+        linked_email = (
+            PrivacySubject.objects.filter(
+                department=department, pk=record.privacy_subject_id, merged_into__isnull=True
+            )
+            .values_list("email", flat=True)
+            .first()
+            or ""
+        )
+    return Candidate(
+        target,
+        linked_email or address,
+        record.first_name or "",
+        record.last_name or "",
+        stations,
+        record.privacy_subject_id,
+        address,
+    )
+
+
+def _assert_matches(subject: PrivacySubject, row: Admission) -> None:
+    if any(
+        left and right and left != right
+        for left, right in (
+            (_name(subject.first_name), _name(row.first_name)),
+            (_name(subject.last_name), _name(row.last_name)),
+            (subject.station_id, row.station_id),
+        )
+    ):
+        raise ValidationError(IDENTITY_CONFLICT)
+
+
+def _resolve_existing(
+    department: Department, row: Admission, email: str, candidate: Candidate | None
+) -> PrivacySubject | None:
+    identities = PrivacySubject.objects.select_for_update().filter(department=department)
+    existing = identities.filter(email=email).first()
+    if candidate is not None and candidate.subject_id is not None:
+        if existing is None or existing.pk != candidate.subject_id:
+            raise ValidationError(IDENTITY_CONFLICT)
+    if existing is not None:
+        if existing.merged_into_id is not None:
+            raise ValidationError(
+                "Diese E-Mail-Adresse gehört zu einer stillgelegten Datenschutzidentität."
+            )
+        _assert_matches(existing, row)
+    # An exact complete name with a different address is a review, not a
+    # reason to overwrite an existing address or silently create a duplicate.
+    if row.first_name and row.last_name and (candidate is None or candidate.subject_id is None):
+        matches = identities.filter(merged_into__isnull=True)
+        if existing is not None:
+            matches = matches.exclude(pk=existing.pk)
+        names = (_name(row.first_name), _name(row.last_name))
+        if any(
+            (_name(first), _name(last)) == names
+            for first, last in matches.values_list("first_name", "last_name").iterator()
+        ):
+            raise ValidationError(IDENTITY_CONFLICT)
+    for records, address_field in (
+        (operational_people(department), "incident_commander_email"),
+        (personal_contacts(department), "personal_email"),
+    ):
+        linked = records.filter(
+            privacy_subject__isnull=False, **{f"{address_field}__iexact": email}
+        )
+        if existing is not None:
+            linked = linked.exclude(privacy_subject=existing)
+        if linked.exists():
+            raise ValidationError(IDENTITY_CONFLICT)
+    return existing
+
+
+@transaction.atomic
+def admit_one(
+    *, actor: User, department: Department, row: Admission, confirm: bool
+) -> PrivacySubject:
+    if confirm is not True:
+        raise ValidationError(CONFIRM_ADDRESS)
+    department = _lock_inventory_department(actor, department)
+    policy = _read_policy(department)
+    candidate = None
+    if row.target is not None:
+        candidate = candidate_for(department, row.target)
+        if candidate.fingerprint != row.expected:
+            raise ValidationError(
+                "Die ausgewählten Angaben wurden geändert. Prüfen Sie die Auswahl erneut."
+            )
+        if len(candidate.station_ids) > 1:
+            raise ValidationError(IDENTITY_CONFLICT)
+        email = official_email(row.email or candidate.email, policy)
+        for previous in (candidate.email, candidate.operational_email):
+            if previous and official_email(previous, policy) != email:
+                raise ValidationError(IDENTITY_CONFLICT)
+        row = Admission(
+            email,
+            candidate.first_name,
+            candidate.last_name,
+            candidate.station_ids[0] if candidate.station_ids else None,
+            row.target,
+            row.expected,
+        )
+    email = official_email(row.email, policy)
+    station = None
+    if row.station_id:
+        station = Station.objects.filter(
+            pk=row.station_id, department=department, active=True
+        ).first()
+        if station is None:
+            raise ValidationError("Wählen Sie eine aktive Wache dieses Departments.")
+    subject = _resolve_existing(department, row, email, candidate)
+    if subject is None:
+        subject = create_privacy_subject(
+            actor=actor,
+            department=department,
+            email=email,
+            first_name=row.first_name,
+            last_name=row.last_name,
+            station=station,
+        )
+    if candidate is not None:
+        if candidate_for(department, candidate.target, lock=True) != candidate:
+            raise ValidationError(
+                "Die ausgewählten Angaben wurden geändert. Prüfen Sie die Auswahl erneut."
+            )
+        inventory = _Inventory(department)
+        assessment = inventory.assess(subject.id, candidate.target)
+        fields = {candidate.target.field: candidate.target.id}
+        case = IdentityReconciliation.objects.filter(
+            department=department, subject=subject, **fields
+        ).first()
+        if assessment.conflict or _unchanged_rejection(case, assessment):
+            raise ValidationError(IDENTITY_CONFLICT)
+        if not candidate.subject_id:
+            select_identity_record(
+                actor=actor,
+                department=department,
+                subject_id=subject.id,
+                target=candidate.target,
+                expected_fingerprint=assessment.fingerprint,
+            )
+    if subject.admitted_at is None and subject.access_revoked_at is None:
+        now = timezone.now()
+        subject.admitted_at = subject.access_changed_at = now
+        subject.access_email_digest = address_digest(department.id, email)
+        subject.save(update_fields=("admitted_at", "access_changed_at", "access_email_digest"))
+        record_event(
+            action="privacy.identity_admitted",
+            actor_user=actor,
+            department=department,
+            target_type="privacy_subject",
+            target_uuid=subject.id,
+        )
+    if candidate is None and row.first_name and row.last_name and subject.access_revoked_at is None:
+        reconcile_identities(actor=actor, department=department, subject_id=subject.id)
+    return subject
+
+
+def _linked_email_records(department: Department, subject: PrivacySubject, *, lock: bool):
+    people = operational_people(department).filter(privacy_subject=subject)
+    entries = (
+        personal_contacts(department)
+        .filter(privacy_subject=subject)
+        .exclude(personal_email__isnull=True)
+        .exclude(personal_email="")
+    )
+    if lock:
+        people = people.select_for_update()
+        entries = entries.select_for_update(of=("self",))
+    return tuple(people.order_by("pk")), tuple(entries.order_by("pk"))
+
+
+def access_change_fingerprint(
+    department: Department, subject: PrivacySubject, *, lock: bool = False
+) -> str:
+    people, entries = _linked_email_records(department, subject, lock=lock)
+    return _digest(
+        [
+            str(department.id),
+            str(subject.id),
+            subject.email,
+            str(subject.merged_into_id),
+            str(subject.access_changed_at),
+            str(subject.access_revoked_at),
+            [(str(p.id), p.incident_commander_email) for p in people],
+            [(str(e.id), e.personal_email) for e in entries],
+        ]
+    )
+
+
+@transaction.atomic
+def change_access(
+    *,
+    request: HttpRequest,
+    department: Department,
+    subject_id: UUID,
+    operation: str,
+    expected: str,
+    confirm: bool,
+    return_url: str,
+    email: str = "",
+) -> None:
+    actor = cast(User, request.user)
+    require_department_admin(actor, department)
+    require_recent_reauthentication(request, return_url=return_url)
+    department = _lock_inventory_department(actor, department)
+    subject = (
+        PrivacySubject.objects.select_for_update()
+        .filter(department=department, pk=subject_id)
+        .first()
+    )
+    if (
+        confirm is not True
+        or subject is None
+        or (subject.merged_into_id and operation != "release")
+    ):
+        raise ValidationError(
+            "Bestätigen Sie die Änderung für eine zugelassene Datenschutzidentität."
+        )
+    if access_change_fingerprint(department, subject, lock=True) != expected:
+        raise ValidationError("Die Angaben wurden geändert. Prüfen Sie die Änderung erneut.")
+    now = timezone.now()
+    policy = _read_policy(department)
+    if operation in {"correct", "release"}:
+        new_address = official_email(email, policy) if operation == "correct" else None
+        if new_address == subject.email:
+            return
+        if (
+            new_address
+            and PrivacySubject.objects.filter(department=department, email=new_address)
+            .exclude(pk=subject.id)
+            .exists()
+        ):
+            raise ValidationError(
+                "Die Adresse ist bereits zugeordnet. Heben Sie die bisherige Zuordnung "
+                "zuerst ausdrücklich auf."
+            )
+        if (
+            new_address
+            and operational_people(department)
+            .exclude(privacy_subject=subject)
+            .filter(incident_commander_email__iexact=new_address)
+            .exists()
+        ):
+            raise ValidationError(IDENTITY_CONFLICT)
+        if (
+            new_address
+            and personal_contacts(department)
+            .filter(personal_email__iexact=new_address, privacy_subject__isnull=False)
+            .exclude(privacy_subject=subject)
+            .exists()
+        ):
+            raise ValidationError(IDENTITY_CONFLICT)
+        people, entries = _linked_email_records(department, subject, lock=True)
+        for existing in [p.incident_commander_email for p in people] + [
+            e.personal_email for e in entries
+        ]:
+            if existing:
+                try:
+                    value = normalize_subject_email(existing)
+                except ValidationError:
+                    raise ValidationError(IDENTITY_CONFLICT) from None
+                if value not in (subject.email, new_address):
+                    raise ValidationError(IDENTITY_CONFLICT)
+        Person.objects.filter(department=department, pk__in=[p.pk for p in people]).update(
+            incident_commander_email=new_address, updated_at=now
+        )
+        PhonebookEntry.objects.filter(department=department, pk__in=[e.pk for e in entries]).update(
+            personal_email=new_address, updated_at=now
+        )
+        subject.email = new_address
+    elif operation == "revoke":
+        if subject.access_revoked_at is not None:
+            return
+        subject.access_revoked_at = now
+    elif operation == "readmit":
+        if subject.access_revoked_at is None or not subject.email:
+            raise ValidationError(
+                "Für die Wiederaufnahme ist eine aktuell zugeordnete E-Mail-Adresse erforderlich."
+            )
+        official_email(subject.email, policy)
+        subject.admitted_at = subject.admitted_at or now
+        subject.access_revoked_at = None
+    else:
+        raise ValidationError("Ungültige Zugangsänderung.")
+    subject.access_changed_at = now
+    subject.access_email_digest = (
+        address_digest(department.id, subject.email)
+        if subject.email and subject.admitted_at and not subject.access_revoked_at
+        else None
+    )
+    subject.save(
+        update_fields=(
+            "email",
+            "access_changed_at",
+            "access_email_digest",
+            "access_revoked_at",
+            "admitted_at",
+        )
+    )
+    record_event(
+        action="privacy.identity_access_changed",
+        actor_user=actor,
+        department=department,
+        target_type="privacy_subject",
+        target_uuid=subject.id,
+        metadata={"operation": operation},
+    )
+
+
+def parse_csv(payload: bytes) -> list[tuple[int, str, str]]:
+    if len(payload) > CSV_MAX_BYTES:
+        raise ValidationError("Die CSV-Datei darf höchstens 64 KiB groß sein.")
+    try:
+        stream = io.StringIO(payload.decode("utf-8-sig"), newline="")
+        sample = stream.readline()
+        stream.seek(0)
+        reader = csv.reader(stream, delimiter=";" if ";" in sample else ",", strict=True)
+        header = [item.strip().lower() for item in next(reader, [])]
+        if set(header) not in ({"email"}, {"email", "station"}) or len(set(header)) != len(header):
+            raise ValidationError(
+                "Die CSV-Datei benötigt die Spalte email und optional die Spalte station."
+            )
+        rows = []
+        for number, columns in enumerate(reader, 2):
+            if number > CSV_MAX_ROWS + 1:
+                raise ValidationError("Eine CSV-Datei darf höchstens 100 Datenzeilen enthalten.")
+            if len(columns) != len(header):
+                rows.append((number, "", ""))
+            else:
+                fields = dict(zip(header, columns, strict=True))
+                rows.append(
+                    (number, fields["email"].strip()[:255], fields.get("station", "").strip()[:256])
+                )
+        if not rows:
+            raise ValidationError("Die CSV-Datei enthält keine Datenzeilen.")
+        return rows
+    except (UnicodeError, csv.Error):
+        raise ValidationError(
+            "Die CSV-Datei konnte nicht gelesen werden. Verwenden Sie UTF-8."
+        ) from None
+
+
+def resolve_csv_station(department: Department, name: str) -> UUID | None:
+    if not name:
+        return None
+    from django.db.models import Q
+
+    matches = list(
+        Station.objects.filter(department=department, active=True)
+        .filter(Q(name__iexact=name) | Q(short_code__iexact=name))
+        .values_list("pk", flat=True)[:2]
+    )
+    if len(matches) != 1:
+        raise ValidationError("Die Wache fehlt oder ist nicht eindeutig.")
+    return matches[0]

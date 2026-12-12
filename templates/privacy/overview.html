@@ -1,24 +1,24 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
-{% extends "base.html" %}
-{% block title %}Privacy Overview{% endblock %}
+{% extends "privacy/admin_base.html" %}
+{% block title %}Datenschutzübersicht{% endblock %}
 {% block content %}
 <div hx-history="false">
   <header class="mb-4">
-    {% include "components/_page_header.html" with breadcrumb=department.name title="Privacy Overview" description="Review personal data, consent decisions and identity relationships." %}
+    {% include "components/_page_header.html" with breadcrumb=department.name title="Datenschutzübersicht" description="Personenbezogene Daten, Einwilligungen und Identitätszuordnungen prüfen." %}
   </header>
   <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
-    <span class="badge text-bg-secondary">Member portal disabled</span>
+    <span class="badge text-bg-secondary">Datenschutzportal deaktiviert</span>
     {% if publication %}
-      <a href="{% url 'privacy-portal-version' department.id publication.id %}">Published form {{ publication.version_number }}</a>
+      <a href="{% url 'privacy-portal-version' department.id publication.id %}">Veröffentlichtes Formular {{ publication.version_number }}</a>
     {% else %}
-      <span class="text-body-secondary">No form published</span>
+      <span class="text-body-secondary">Kein Formular veröffentlicht</span>
     {% endif %}
   </div>
-  <p class="small text-body-secondary mb-4">Member invitations and submissions are unavailable.</p>
+  <p class="small text-body-secondary mb-4">Sie können Personen aufnehmen. Der Versand von Einladungen und die Anmeldung sind bei deaktiviertem Portal gesperrt.</p>
 
   {% if privacy_attention %}
     <section class="mb-4" aria-labelledby="privacy-attention-heading">
-      <h2 class="h5" id="privacy-attention-heading">Requires attention</h2>
+      <h2 class="h5" id="privacy-attention-heading">Handlungsbedarf</h2>
       <ul class="list-group">
         {% for item in privacy_attention %}
           <li class="list-group-item d-flex align-items-baseline gap-2 flex-wrap">
@@ -32,17 +32,27 @@
   {% endif %}
 
   <section class="mb-4">
-    <h2 class="h5">Actions</h2>
+    <h2 class="h5">Aktionen</h2>
     <div class="d-flex gap-2 flex-wrap">
+      <details>
+        <summary class="btn btn-primary">Personen hinzufügen</summary>
+        <ul class="list-unstyled border rounded p-3 mt-2 mb-0">
+          {% url 'privacy-admit-manual' department.id as manual_url %}
+          <li><a href="{{ manual_url }}" hx-get="{{ manual_url }}" hx-target="#privacy-admission-modal">Person manuell hinzufügen</a></li>
+          <li><a href="{% url 'privacy-admit-csv' department.id %}">CSV-Datei importieren</a></li>
+          <li><a href="{% url 'privacy-admit-select' department.id 'person' %}">Personal auswählen</a></li>
+          <li><a href="{% url 'privacy-admit-select' department.id 'phonebook' %}">Telefonbucheinträge auswählen</a></li>
+        </ul>
+      </details>
       <form method="post" action="{% url 'privacy-reconcile' department.id %}">
         {% csrf_token %}
-        <button type="submit" class="btn btn-outline-primary">Reconcile identities</button>
+        <button type="submit" class="btn btn-outline-primary">Identitäten abgleichen</button>
       </form>
     </div>
   </section>
 
   <section aria-labelledby="privacy-results-heading">
-    <h2 class="h5" id="privacy-results-heading">Personal data and consent</h2>
+    <h2 class="h5" id="privacy-results-heading">Personenbezogene Daten und Einwilligungen</h2>
     <form id="privacy-filter-form" method="get" class="row g-2 align-items-start mb-3">
       {% for field in filter_form %}
         <div class="col-sm-6 {% if field.name == 'q' %}col-lg-4{% else %}col-lg-3{% endif %}">
@@ -50,11 +60,12 @@
         </div>
       {% endfor %}
       <div class="col-12 d-flex gap-2 flex-wrap">
-        <button type="submit" class="btn btn-outline-primary">Apply filters</button>
-        <a class="btn btn-outline-secondary" href="{{ overview_url }}">Reset</a>
+        <button type="submit" class="btn btn-outline-primary">Filter anwenden</button>
+        <a class="btn btn-outline-secondary" href="{{ overview_url }}">Zurücksetzen</a>
       </div>
     </form>
     {% include "privacy/_overview_results.html" %}
   </section>
+  {% include "components/_htmx_action_modal.html" with modal_container_id="privacy-admission-modal" %}
 </div>
 {% endblock %}

@@ -1,0 +1,31 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+[Unit]
+Description=Deliver queued FireDash privacy email
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=fire_backend
+Group=fire_backend
+WorkingDirectory=/srv/firedash/current
+Environment=DJANGO_SETTINGS_MODULE=config.settings.production
+EnvironmentFile=/etc/fire-backend/fire-backend.env
+LoadCredential=application-secret-kek-ring:/etc/fire-backend/credentials/application-secret-kek-ring.json
+ExecStart=/srv/firedash/current/venv/bin/python manage.py deliver_privacy_mail
+TimeoutStartSec=120s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

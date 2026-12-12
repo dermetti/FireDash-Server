@@ -29,6 +29,8 @@ from apps.privacy.validators import (
     normalize_subject_email,
 )
 
+SHA256_HEX = r"^[0-9a-f]{64}$"
+
 CONSENT_EXPECTATION_FIELDS = {
     DataScope.PERSONNEL: "expect_personnel_consent",
     DataScope.PHONEBOOK: "expect_phonebook_consent",
@@ -81,10 +83,27 @@ class PrivacyPolicy(models.Model):
             raise ValidationError(errors)
 
 
+class InvitationState(models.TextChoices):
+    UNSENT = "UNSENT", "Nicht versendet"
+    SENDING = "SENDING", "Versand läuft"
+    SENT = "SENT", "Versendet"
+    FAILED = "FAILED", "Versand fehlgeschlagen"
+    UNKNOWN = "UNKNOWN", "Versandstatus unklar"
+
+
 class PrivacySubject(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="+")
-    email = models.EmailField()
+    email = models.EmailField(null=True, blank=True)
+    admitted_at = models.DateTimeField(null=True, blank=True)
+    access_revoked_at = models.DateTimeField(null=True, blank=True)
+    access_changed_at = models.DateTimeField(null=True, blank=True)
+    access_email_digest = models.CharField(max_length=64, null=True, blank=True, editable=False)
+    invitation_state = models.CharField(
+        max_length=7, choices=InvitationState, default=InvitationState.UNSENT
+    )
+    invitation_attempted_at = models.DateTimeField(null=True, blank=True)
+    invitation_sent_at = models.DateTimeField(null=True, blank=True)
     first_name = models.CharField(max_length=150, blank=True)
     last_name = models.CharField(max_length=150, blank=True)
     # PostgreSQL checks this relation together with department_id.
@@ -121,14 +140,39 @@ class PrivacySubject(models.Model):
                 condition=models.Q(email=Lower(Trim("email")), email__regex=r"^[ -~]+$"),
                 name="privacy_subject_email_canonical",
             ),
+            models.UniqueConstraint(
+                fields=["department", "access_email_digest"], name="privacy_subject_access_email"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(invitation_state__in=InvitationState.values),
+                name="privacy_subject_invitation_state",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(access_email_digest__isnull=True)
+                | models.Q(
+                    email__isnull=False,
+                    admitted_at__isnull=False,
+                    access_changed_at__isnull=False,
+                    access_revoked_at__isnull=True,
+                    merged_into__isnull=True,
+                    access_email_digest__regex=SHA256_HEX,
+                ),
+                name="privacy_subject_access_binding",
+            ),
         ]
 
     def clean_fields(self, exclude=None) -> None:
         if not exclude or "email" not in exclude:
-            try:
-                self.email = normalize_subject_email(self.email)
-            except ValidationError as error:
-                raise ValidationError({"email": error}) from error
+            if self.email is None:
+                if self._state.adding:
+                    raise ValidationError(
+                        {"email": "Geben Sie eine dienstliche E-Mail-Adresse ein."}
+                    )
+            else:
+                try:
+                    self.email = normalize_subject_email(self.email)
+                except ValidationError as error:
+                    raise ValidationError({"email": error}) from error
         super().clean_fields(exclude=exclude)
 
     def clean(self) -> None:
@@ -618,5 +662,146 @@ class SubjectDuplicateReview(models.Model):
                     identity_fingerprint__regex=r"^[0-9a-f]{64}$",
                 ),
                 name="privacy_duplicate_review_valid",
+            ),
+        ]
+
+
+class DeliveryState(models.TextChoices):
+    PENDING = "PENDING", "Ausstehend"
+    SENDING = "SENDING", "Versand läuft"
+    SENT = "SENT", "Versendet"
+    FAILED = "FAILED", "Versand fehlgeschlagen"
+    UNKNOWN = "UNKNOWN", "Versandstatus unklar"
+
+
+class PrivacyAccessRequest(models.Model):
+    """Short-lived delivery work, with no mailbox, address history or bearer token."""
+
+    department = models.ForeignKey(Department, on_delete=models.CASCADE)
+    email_digest = models.CharField(max_length=64)
+    requested_at = models.DateTimeField()
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["department", "email_digest"], name="privacy_request_address")
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(email_digest__regex=SHA256_HEX),
+                name="privacy_access_request_digest",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(expires_at__gt=models.F("requested_at")),
+                name="privacy_request_expiry",
+            ),
+        ]
+
+
+class PrivacyRateBucket(models.Model):
+    key = models.CharField(primary_key=True, max_length=64)
+    timestamps = ArrayField(models.DateTimeField())
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(key__regex=SHA256_HEX),
+                name="privacy_rate_bucket_digest",
+            ),
+        ]
+
+
+class PrivacyAccessGrant(models.Model):
+    department = models.ForeignKey(Department, on_delete=models.PROTECT)
+    subject = models.ForeignKey(PrivacySubject, on_delete=models.PROTECT, db_constraint=False)
+    request_sequence = models.PositiveBigIntegerField(unique=True)
+    token_digest = models.CharField(max_length=64, unique=True)
+    email_digest = models.CharField(max_length=64)
+    issued_at = models.DateTimeField()
+    expires_at = models.DateTimeField(db_index=True)
+    consumed_at = models.DateTimeField(null=True)
+    revoked_at = models.DateTimeField(null=True)
+    delivery = models.CharField(max_length=7, choices=DeliveryState, default=DeliveryState.SENDING)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(email_digest__regex=SHA256_HEX),
+                name="privacy_grant_email_digest",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(token_digest__regex=SHA256_HEX),
+                name="privacy_grant_token_digest",
+            ),
+            models.UniqueConstraint(
+                fields=["id", "department", "subject"], name="privacy_grant_tenant_key"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(delivery__in=DeliveryState.values)
+                & ~models.Q(delivery=DeliveryState.PENDING)
+                & models.Q(expires_at__gt=models.F("issued_at"))
+                & (models.Q(consumed_at__isnull=True) | models.Q(delivery=DeliveryState.SENT)),
+                name="privacy_grant_lifecycle",
+            ),
+        ]
+
+
+class PrivacyPortalSession(models.Model):
+    department = models.ForeignKey(Department, on_delete=models.PROTECT)
+    subject = models.ForeignKey(PrivacySubject, on_delete=models.PROTECT, db_constraint=False)
+    grant = models.OneToOneField(PrivacyAccessGrant, on_delete=models.PROTECT, db_constraint=False)
+    session_digest = models.CharField(max_length=64, unique=True)
+    last_seen_at = models.DateTimeField(db_index=True)
+    revoked_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(session_digest__regex=SHA256_HEX),
+                name="privacy_session_secret_digest",
+            ),
+        ]
+
+
+class PrivacyInvitation(models.Model):
+    department = models.ForeignKey(Department, on_delete=models.PROTECT)
+    subject = models.ForeignKey(PrivacySubject, on_delete=models.PROTECT, db_constraint=False)
+    requested_version = models.ForeignKey(
+        PrivacyPortalVersion, on_delete=models.PROTECT, db_constraint=False
+    )
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    batch_id = models.UUIDField()
+    queued_at = models.DateTimeField(db_index=True)
+    finished_at = models.DateTimeField(null=True)
+    delivery = models.CharField(max_length=7, choices=DeliveryState, default=DeliveryState.PENDING)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["subject", "batch_id"], name="privacy_invitation_replay"
+            ),
+            models.UniqueConstraint(
+                fields=["subject"],
+                condition=models.Q(delivery__in=(DeliveryState.PENDING, DeliveryState.SENDING)),
+                name="privacy_invitation_in_progress",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(delivery__in=DeliveryState.values)
+                & (
+                    models.Q(
+                        delivery__in=(DeliveryState.PENDING, DeliveryState.SENDING),
+                        finished_at__isnull=True,
+                    )
+                    | models.Q(
+                        delivery__in=(
+                            DeliveryState.SENT,
+                            DeliveryState.FAILED,
+                            DeliveryState.UNKNOWN,
+                        ),
+                        finished_at__isnull=False,
+                    )
+                ),
+                name="privacy_invitation_lifecycle",
             ),
         ]

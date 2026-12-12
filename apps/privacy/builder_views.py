@@ -35,23 +35,24 @@ from apps.privacy.builder import (
 from apps.privacy.builder_forms import BlockForm, DraftForm, builder_forms
 from apps.privacy.portal_versions import canonical_portal_bytes, verified_portal_snapshot
 from apps.privacy.services import get_privacy_policy
+from apps.privacy.templatetags.privacy_display import privacy_label
 from apps.privacy.types import ConsentVersionChange
 
 BUILDER = "privacy-portal-builder"
 CONFIRM = "privacy-portal-publish"
 STRUCTURE_ACTIONS = {"add_block", "move_up", "move_down", "remove_block"}
 SECTIONS = (
-    ("general", "General information", ("title", "preamble", "controller", "privacy_contact")),
+    ("general", "Allgemeine Informationen", ("title", "preamble", "controller", "privacy_contact")),
     (
         "information",
-        "Privacy information",
+        "Datenschutzinformationen",
         ("privacy_information_version", "privacy_information_content"),
     ),
-    ("blocks", "Consent blocks", ()),
-    ("confirmation", "Confirmation and withdrawal", ("confirmation", "withdrawal")),
+    ("blocks", "Einwilligungsblöcke", ()),
+    ("confirmation", "Bestätigung und Widerruf", ("confirmation", "withdrawal")),
     (
         "email",
-        "Email templates",
+        "E-Mail-Vorlagen",
         (
             "invitation_email_subject",
             "invitation_email_markdown_body",
@@ -92,7 +93,7 @@ def _apply_errors(
 
 def _warning_scopes(request: HttpRequest, department, mapped: set[str]):
     policy = get_privacy_policy(actor=cast(User, request.user), department=department)
-    return [scope.label for scope in policy.expected_consent_scopes if scope not in mapped]
+    return [privacy_label(scope) for scope in policy.expected_consent_scopes if scope not in mapped]
 
 
 def _confirm_url(department_id: UUID, digest: str) -> str:
@@ -115,7 +116,7 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
         if action is None or (
             action[0] == "action" and action[1] not in {"save", "prepare-publish", "replace-stale"}
         ):
-            return HttpResponseBadRequest("Choose a supported builder action.")
+            return HttpResponseBadRequest("Wählen Sie eine verfügbare Aktion aus.")
         key, value = action
         digests = data.getlist("expected_digest")
         # A stale POST retains its submitted values for reference. It cannot
@@ -123,7 +124,7 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
         if len(digests) != 1 or digests[0] != draft.digest:
             draft_form.add_error(
                 None,
-                "The draft or current publication changed. Reload the builder before continuing.",
+                "Der Entwurf oder die Veröffentlichung hat sich geändert. Laden Sie die Seite neu.",
             )
         elif action == ("action", "replace-stale"):
             try:
@@ -135,7 +136,9 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
             except ValidationError as error:
                 _apply_errors(error, draft_form, block_forms)
             else:
-                messages.success(request, "The draft was replaced with the current publication.")
+                messages.success(
+                    request, "Die aktuelle Veröffentlichung wurde als Entwurf übernommen."
+                )
                 return redirect(builder_url)
         else:
             allowed_fields = {
@@ -156,7 +159,7 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
                     "blocks-MAX_NUM_FORMS",
                 }
             ):
-                return HttpResponseBadRequest("Invalid builder form fields.")
+                return HttpResponseBadRequest("Ungültige Formularfelder.")
             if draft_form.is_valid() and formset.is_valid():
                 try:
                     draft = save_builder_draft(
@@ -175,7 +178,7 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
                 else:
                     if value == "prepare-publish":
                         return redirect(_confirm_url(department.id, draft.digest))
-                    messages.success(request, "Privacy form draft saved.")
+                    messages.success(request, "Entwurf gespeichert.")
                     if key in STRUCTURE_ACTIONS:
                         return redirect(f"{builder_url}?section=blocks#builder-blocks")
                     return redirect(builder_url)
@@ -254,7 +257,7 @@ def confirm_publication(request: HttpRequest, department_id: UUID) -> HttpRespon
             if _post_action(request) != ("action", "publish") or request.POST.getlist(
                 "expected_digest"
             ) != [expected]:
-                return HttpResponseBadRequest("Explicit publication confirmation is required.")
+                return HttpResponseBadRequest("Bestätigen Sie ausdrücklich die Veröffentlichung.")
             require_recent_reauthentication(
                 request, return_url=_confirm_url(department.id, expected)
             )
@@ -262,7 +265,8 @@ def confirm_publication(request: HttpRequest, department_id: UUID) -> HttpRespon
                 actor=actor, department=department, expected_digest=expected
             )
             messages.success(
-                request, f"Privacy form version {portal.version_number} was published."
+                request,
+                f"Version {portal.version_number} des Datenschutzformulars wurde veröffentlicht.",
             )
             return redirect(builder_url)
     except ValidationError as error:
@@ -300,7 +304,7 @@ def preview(request: HttpRequest, department_id: UUID) -> HttpResponse:
     actor = cast(User, request.user)
     draft = get_builder_draft(actor=actor, department=department)
     if draft.saved is None:
-        raise Http404("Save a draft before opening the preview.")
+        raise Http404("Speichern Sie den Entwurf vor der Vorschau.")
     return render(
         request,
         "privacy/member_preview.html",
@@ -320,7 +324,7 @@ def publication(request: HttpRequest, department_id: UUID, version_id: UUID) -> 
     actor = cast(User, request.user)
     portal = get_portal_publication(actor=actor, department=department, version_id=version_id)
     if portal is None:
-        raise Http404("Published form not found.")
+        raise Http404("Veröffentlichtes Formular nicht gefunden.")
     snapshot = verified_portal_snapshot(portal)
     context = {
         "department": department,
@@ -343,7 +347,7 @@ def publication(request: HttpRequest, department_id: UUID, version_id: UUID) -> 
             content_type="text/plain; charset=utf-8",
         )
     else:
-        raise Http404("Unknown download format.")
+        raise Http404("Unbekanntes Downloadformat.")
     response.headers["Content-Disposition"] = f'attachment; filename="{filename}.{download}"'
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
@@ -352,45 +356,45 @@ def publication(request: HttpRequest, department_id: UUID, version_id: UUID) -> 
 def _publication_text(snapshot: dict[str, Any], digest: str) -> str:
     content = snapshot["content"]
     sections = [
-        f"Privacy form version {snapshot['version_number']}",
-        f"Publication ID: {snapshot['id']}",
-        f"Department ID: {snapshot['department_id']}",
-        f"Published at: {snapshot['published_at']}",
-        f"Publisher ID: {snapshot['published_by_id']}",
-        f"Canonical SHA-256: {digest}",
+        f"Datenschutzformular, Version {snapshot['version_number']}",
+        f"Veröffentlichungs-ID: {snapshot['id']}",
+        f"Department-ID: {snapshot['department_id']}",
+        f"Veröffentlicht am: {snapshot['published_at']}",
+        f"ID der veröffentlichenden Person: {snapshot['published_by_id']}",
+        f"Kanonischer SHA-256-Prüfwert: {digest}",
         "",
-        f"Form title\n{content['title']}",
-        f"Introduction\n{content['preamble']}",
-        f"Responsible organization\n{content['controller']}",
-        f"Privacy contact\n{content['privacy_contact']}",
-        f"Privacy information ({content['privacy_information_version']})\n"
+        f"Formulartitel\n{content['title']}",
+        f"Einleitung\n{content['preamble']}",
+        f"Verantwortliche Stelle\n{content['controller']}",
+        f"Datenschutzkontakt\n{content['privacy_contact']}",
+        f"Datenschutzinformationen ({content['privacy_information_version']})\n"
         f"{content['privacy_information_content']}",
     ]
     for block in snapshot["blocks"]:
-        scopes = ", ".join(block["scopes"]) or "None"
+        scopes = ", ".join(block["scopes"]) or "Keine"
         sections.extend(
             (
                 "",
-                f"Consent: {block['title']}",
+                f"Einwilligung: {block['title']}",
                 f"Definition: {block['definition_id']}",
-                f"Text version: {block['version_number']}, "
-                f"purpose revision: {block['purpose_revision']}",
-                f"Definition SHA-256: {block['fingerprint']}",
-                f"Technical scopes: {scopes}",
+                f"Textversion: {block['version_number']}, "
+                f"Zweckrevision: {block['purpose_revision']}",
+                f"SHA-256 der Definition: {block['fingerprint']}",
+                f"Technische Datenbereiche: {scopes}",
                 block["markdown_body"],
-                f"Accept: {block['accept_label']}",
-                f"Decline: {block['decline_label']}",
+                f"Zustimmung: {block['accept_label']}",
+                f"Ablehnung: {block['decline_label']}",
             )
         )
     sections.extend(
         (
             "",
-            f"Confirmation\n{content['confirmation']}",
-            f"Withdrawal instructions\n{content['withdrawal']}",
-            f"Invitation subject\n{content['invitation_email']['subject']}",
-            f"Invitation body\n{content['invitation_email']['markdown_body']}",
-            f"Confirmation email subject\n{content['confirmation_email']['subject']}",
-            f"Confirmation email body\n{content['confirmation_email']['markdown_body']}",
+            f"Bestätigung\n{content['confirmation']}",
+            f"Hinweise zum Widerruf\n{content['withdrawal']}",
+            f"Betreff der Einladung\n{content['invitation_email']['subject']}",
+            f"Einladungstext\n{content['invitation_email']['markdown_body']}",
+            f"Betreff der Bestätigungs-E-Mail\n{content['confirmation_email']['subject']}",
+            f"Text der Bestätigungs-E-Mail\n{content['confirmation_email']['markdown_body']}",
         )
     )
     return "\n".join(sections) + "\n"

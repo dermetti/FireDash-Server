@@ -1,0 +1,265 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+
+"""Department-bound member credential lifecycle."""
+
+import hashlib
+import hmac
+import re
+import secrets
+from datetime import timedelta
+from uuid import UUID
+
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.http import HttpRequest
+from django.urls import reverse
+from django.utils import timezone
+from django.views.decorators.debug import sensitive_variables
+
+from apps.audit.services import record_event
+from apps.file_library.locking import lock_department_sources
+from apps.organizations.models import Department
+from apps.privacy.models import (
+    DeliveryState,
+    PrivacyAccessGrant,
+    PrivacyAccessRequest,
+    PrivacyPolicy,
+    PrivacyPortalSession,
+    PrivacyRateBucket,
+    PrivacySubject,
+)
+from apps.privacy.services import _read_policy
+from apps.privacy.validators import normalize_portal_url
+from apps.report_transfer.transfers import digest
+from config.settings.base import validate_public_origin
+
+IDLE = timedelta(minutes=30)
+GRANT_LIFETIME = timedelta(minutes=60)
+REQUEST_LIFETIME = timedelta(minutes=10)
+CREDENTIAL = re.compile(r"[A-Za-z0-9_-]{43}\Z")
+COOKIE = "__Secure-firedash_privacy_session"
+
+
+def fingerprint(purpose: str, *parts: str) -> str:
+    return hmac.new(
+        settings.SECRET_KEY.encode(),
+        "\0".join(("firedash-privacy-v1", purpose, *parts)).encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def address_digest(department_id: UUID, email: str) -> str:
+    return fingerprint("access-address", str(department_id), email)
+
+
+def canonical_origin() -> str:
+    origin = settings.FIREDASH_PUBLIC_ORIGIN
+    validate_public_origin(origin)
+    return normalize_portal_url(origin).rstrip("/")
+
+
+def canonical_portal_url(department_id: UUID) -> str:
+    return canonical_origin() + reverse("privacy-public", args=(department_id,))
+
+
+def portal_available(department: Department, policy: PrivacyPolicy) -> bool:
+    if department.status != Department.Status.ACTIVE or not policy.portal_enabled:
+        return False
+    try:
+        return policy.portal_url == canonical_portal_url(department.id)
+    except (RuntimeError, ValueError, ValidationError):
+        return False
+
+
+def domain_allowed(email: str, policy: PrivacyPolicy) -> bool:
+    return email.rsplit("@", 1)[-1] in policy.portal_email_domains
+
+
+def eligible(subject: PrivacySubject, department: Department, policy: PrivacyPolicy) -> bool:
+    return bool(
+        subject.department_id == department.id
+        and subject.merged_into_id is None
+        and subject.admitted_at
+        and not subject.access_revoked_at
+        and subject.email
+        and domain_allowed(subject.email, policy)
+        and subject.access_email_digest
+        and hmac.compare_digest(
+            subject.access_email_digest, address_digest(department.id, subject.email)
+        )
+        and portal_available(department, policy)
+    )
+
+
+def lock_access_department(department_id: UUID) -> Department | None:
+    lock_department_sources(department_id)
+    return Department.objects.select_for_update(no_key=True).filter(pk=department_id).first()
+
+
+def touch_family_access(department: Department, subject_ids: list[UUID]) -> None:
+    # Updating the epoch also permanently revokes credentials and queued work
+    # in the database, including for a surviving identity with unchanged email.
+    PrivacySubject.objects.filter(department=department, id__in=subject_ids).update(
+        access_changed_at=timezone.now()
+    )
+
+
+@transaction.atomic
+def take_rate_limit(key: str, windows: tuple[tuple[timedelta, int], ...]) -> bool:
+    """One bounded sliding history per keyed identifier, serialized across workers."""
+    now = timezone.now()
+    longest = max(window for window, _ in windows)
+    bucket, _ = PrivacyRateBucket.objects.select_for_update().get_or_create(
+        pk=key, defaults={"timestamps": [], "expires_at": now + longest}
+    )
+    now = timezone.now()
+    recent = [item for item in bucket.timestamps if item > now - longest]
+    if any(sum(item > now - window for item in recent) >= limit for window, limit in windows):
+        return False
+    bucket.timestamps = [*recent, now]
+    bucket.expires_at = now + longest
+    bucket.save(update_fields=("timestamps", "expires_at"))
+    return True
+
+
+@transaction.atomic
+@sensitive_variables()
+def enqueue_magic_request(department_id: UUID, email: str | None, ip: str | None) -> None:
+    lock_department_sources(department_id, shared=True)
+    department = Department.objects.select_for_update(no_key=True).filter(pk=department_id).first()
+    if department is None or not portal_available(department, _read_policy(department, lock=True)):
+        return
+    minute = timedelta(minutes=1)
+    hour = timedelta(hours=1)
+    # This HTTP path never looks up an identity. Work represents validly
+    # formatted addresses uniformly and is capped independently of delivery.
+    if not take_rate_limit(
+        fingerprint("request-ip", ip or "unavailable"),
+        ((minute, settings.PRIVACY_MAGIC_IP_MINUTE),),
+    ):
+        return
+    if not email:
+        return
+    with transaction.atomic():
+        # Bound creation of new address buckets even when requests arrive from
+        # many IPs. Rejected email requests keep their IP charge but take no
+        # pending slot from this Department.
+        if not take_rate_limit(
+            fingerprint("request-capacity", str(department_id)), ((REQUEST_LIFETIME, 2000),)
+        ) or not take_rate_limit(
+            fingerprint("request-address", str(department_id), email),
+            (
+                (minute, settings.PRIVACY_MAGIC_EMAIL_MINUTE),
+                (hour, settings.PRIVACY_MAGIC_EMAIL_HOUR),
+            ),
+        ):
+            transaction.set_rollback(True)
+            return
+        now = timezone.now()
+        PrivacyAccessRequest.objects.create(
+            department_id=department_id,
+            email_digest=address_digest(department_id, email),
+            requested_at=now,
+            expires_at=now + REQUEST_LIFETIME,
+        )
+
+
+def _subject_grant(
+    department_id: UUID, grant_id: int, subject_id: UUID
+) -> tuple[PrivacySubject, PrivacyAccessGrant] | None:
+    department = lock_access_department(department_id)
+    if department is None:
+        return None
+    policy = _read_policy(department, lock=True)
+    subject = (
+        PrivacySubject.objects.select_for_update()
+        .filter(pk=subject_id, department=department)
+        .first()
+    )
+    if subject is None or not eligible(subject, department, policy):
+        return None
+    grant = (
+        PrivacyAccessGrant.objects.select_for_update()
+        .filter(
+            pk=grant_id,
+            department=department,
+            subject=subject,
+            revoked_at__isnull=True,
+            delivery=DeliveryState.SENT,
+            email_digest=subject.access_email_digest,
+        )
+        .first()
+    )
+    return (subject, grant) if grant else None
+
+
+@transaction.atomic
+@sensitive_variables()
+def redeem(department_id: UUID, token: str) -> str | None:
+    if not CREDENTIAL.fullmatch(token):
+        return None
+    candidate = (
+        PrivacyAccessGrant.objects.filter(department_id=department_id, token_digest=digest(token))
+        .values_list("pk", "subject_id")
+        .first()
+    )
+    if candidate is None or (binding := _subject_grant(department_id, *candidate)) is None:
+        return None
+    subject, grant = binding
+    now = timezone.now()
+    if grant.consumed_at is not None or grant.expires_at <= now:
+        return None
+    session_key = secrets.token_urlsafe(32)
+    grant.consumed_at = now
+    grant.save(update_fields=("consumed_at",))
+    PrivacyPortalSession.objects.create(
+        department_id=department_id,
+        subject=subject,
+        grant=grant,
+        session_digest=digest(session_key),
+        last_seen_at=now,
+    )
+    record_event(
+        action="privacy.portal_login",
+        department=subject.department,
+        target_type="privacy_subject",
+        target_uuid=subject.id,
+    )
+    return session_key
+
+
+@transaction.atomic
+@sensitive_variables()
+def member_context(
+    request: HttpRequest, department_id: UUID, *, logout: bool = False
+) -> PrivacySubject | None:
+    key = request.COOKIES.get(COOKIE, "")
+    if not CREDENTIAL.fullmatch(key):
+        return None
+    candidate = (
+        PrivacyPortalSession.objects.filter(department_id=department_id, session_digest=digest(key))
+        .values_list("pk", "grant_id", "subject_id")
+        .first()
+    )
+    if candidate is None:
+        return None
+    session_id, grant_id, subject_id = candidate
+    binding = _subject_grant(department_id, grant_id, subject_id)
+    if binding is None:
+        return None
+    subject, grant = binding
+    session = PrivacyPortalSession.objects.select_for_update().get(pk=session_id)
+    now = timezone.now()
+    if session.revoked_at or not grant.consumed_at or session.last_seen_at <= now - IDLE:
+        return None
+    if logout:
+        session.revoked_at = now
+        session.save(update_fields=("revoked_at",))
+    elif request.method != "HEAD":
+        session.last_seen_at = now
+        session.save(update_fields=("last_seen_at",))
+    return subject

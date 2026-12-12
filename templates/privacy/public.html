@@ -1,0 +1,52 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "accounts/auth_base.html" %}
+{% block auth_messages %}{% endblock %}
+{% block auth_body_attributes %}{% endblock %}
+{% block auth_frameworks %}{% endblock %}
+{% block auth_bootstrap_js %}{% endblock %}
+{% block language %}de{% endblock %}
+{% block title %}Datenschutzportal | FireDash{% endblock %}
+{% block brand_url %}{% if department_id %}{% url 'privacy-public' department_id %}{% else %}/{% endif %}{% endblock %}
+{% block brand_description %}Datenschutzportal{% endblock %}
+{% block auth_content %}
+  <h1 class="h4 mb-3">Datenschutzportal</h1>
+  {% if state == "entry" %}
+    <form method="post">
+      {% csrf_token %}
+      <div class="mb-3">
+        <label for="privacy-email" class="form-label">Dienstliche E-Mail-Adresse</label>
+        <input id="privacy-email" name="email" type="email" autocomplete="email" maxlength="254" class="form-control" required>
+      </div>
+      <button class="btn btn-primary w-100">Zugangslink anfordern</button>
+    </form>
+  {% elif state == "neutral" %}
+    <p>Wenn für diese E-Mail-Adresse ein Zugang besteht, erhalten Sie in Kürze einen persönlichen Zugangslink.</p>
+  {% elif state == "activate" %}
+    <form method="post">
+      {% csrf_token %}
+      <button class="btn btn-primary w-100">Datenschutzportal öffnen</button>
+    </form>
+  {% elif state == "member" %}
+    <p>Sie sind im Datenschutzportal angemeldet.</p>
+    <form method="post" action="{% url 'privacy-public-logout' department_id %}">
+      {% csrf_token %}
+      <button class="btn btn-outline-primary">Abmelden</button>
+    </form>
+  {% elif state == "disabled" %}
+    <p>Das Datenschutzportal ist derzeit nicht verfügbar.</p>
+  {% elif state == "https" %}
+    <p>Öffnen Sie das Datenschutzportal über eine sichere HTTPS-Verbindung.</p>
+  {% elif state == "method" %}
+    <p>Diese Aktion ist auf dieser Seite nicht verfügbar.</p>
+  {% elif state == "csrf" %}
+    <p>Die Anfrage konnte nicht bestätigt werden. Öffnen Sie das Datenschutzportal erneut.</p>
+  {% elif state == "error" %}
+    <p>Das Datenschutzportal ist vorübergehend nicht verfügbar.</p>
+  {% else %}
+    <p>Dieser Zugangslink ist nicht mehr gültig. Bitte fordern Sie einen neuen Link an.</p>
+  {% endif %}
+  {% if department_id and state != "entry" and state != "member" and state != "activate" and state != "disabled" %}
+    <a href="{% url 'privacy-public' department_id %}">Zum Datenschutzportal</a>
+  {% endif %}
+{% endblock %}
+{% block auth_footer %}{% include "accounts/_impressum_link.html" %}{% endblock %}

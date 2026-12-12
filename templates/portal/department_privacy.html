@@ -1,31 +1,31 @@
-{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "base.html" %}
-{% block title %}Privacy Settings{% endblock %}
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "privacy/admin_base.html" %}
+{% block title %}Datenschutzeinstellungen{% endblock %}
 {% block content %}
-{% include "portal/_settings_subpage_header.html" with breadcrumb=department.name title="Privacy Settings" description="Prepare privacy portal settings and manage the department’s personnel retention policy." %}
+{% include "portal/_settings_subpage_header.html" with back_label="Zu den Systemeinstellungen" breadcrumb=department.name title="Datenschutzeinstellungen" description="Datenschutzportal vorbereiten und Aufbewahrung von Personaldaten verwalten." %}
 
 <section class="card mb-4"><div class="card-body">
-  <h2 class="h5">Privacy portal</h2>
-  <p>The portal is disabled. You can prepare its address and email domains before activation becomes available.</p>
-  <p>Published form: {% if privacy_publication %}Version {{ privacy_publication.version_number }}{% else %}No publication{% endif %}</p>
-  <a class="btn btn-outline-primary mb-3" href="{% url 'privacy-portal-builder' department.id %}">Open Portal Builder</a>
+  <h2 class="h5">Datenschutzportal</h2>
+  <p>Das Portal ist deaktiviert. Sie können seine Adresse und die zugelassenen E-Mail-Domains vorbereiten.</p>
+  <p>Veröffentlichtes Formular: {% if privacy_publication %}Version {{ privacy_publication.version_number }}{% else %}Keine Veröffentlichung{% endif %}</p>
+  <a class="btn btn-outline-primary mb-3" href="{% url 'privacy-portal-builder' department.id %}">Portal-Konfiguration öffnen</a>
   <form method="post" action="{{ privacy_url }}" novalidate>
     {% csrf_token %}
     <input type="hidden" name="action" value="portal-settings">
     {% for field in portal_form %}
       {% include "components/_form_field.html" with field=field %}
     {% endfor %}
-    <button class="btn btn-primary" type="submit">Save portal settings</button>
+    <button class="btn btn-primary" type="submit">Portaleinstellungen speichern</button>
   </form>
 </div></section>
 
 <section class="card mb-4"><div class="card-body">
-  <h2 class="h5">Digital consent expectations</h2>
-  <p>These settings indicate where the department expects documented consent. Member submissions and operational enforcement are unavailable.</p>
+  <h2 class="h5">Erwartete digitale Einwilligungen</h2>
+  <p>Legen Sie fest, für welche Bereiche das Department eine dokumentierte Einwilligung erwartet. Das wirkt sich noch nicht auf die laufende Verarbeitung aus.</p>
   <form method="post" action="{{ privacy_url }}">
     {% csrf_token %}
     <input type="hidden" name="action" value="consent-expectations">
     <fieldset class="mb-3">
-      <legend class="h6">Expect digital consent for</legend>
+      <legend class="h6">Digitale Einwilligung erwartet für</legend>
       {% for field in consent_form %}
         <div class="form-check">
           {{ field }}
@@ -34,24 +34,24 @@
         </div>
       {% endfor %}
     </fieldset>
-    <button class="btn btn-primary" type="submit">Save consent expectations</button>
+    <button class="btn btn-primary" type="submit">Erwartungen speichern</button>
   </form>
 </div></section>
 
 <section class="card mb-4"><div class="card-body">
-  <h2 class="h5">Personnel retention</h2>
-  <p class="text-body-secondary">Controls how long a departed person is retained before the existing explicit anonymization workflow may run.</p>
-  {% if not retention_policy %}<p>No personnel retention policy has been saved. Set a retention period before offboarding personnel.</p>{% endif %}
+  <h2 class="h5">Aufbewahrung von Personaldaten</h2>
+  <p class="text-body-secondary">Legt fest, wie lange Daten ausgeschiedener Personen vor einer ausdrücklich veranlassten Anonymisierung aufbewahrt werden.</p>
+  {% if not retention_policy %}<p>Legen Sie vor dem Ausscheiden von Personal eine Aufbewahrungsfrist fest.</p>{% endif %}
   <form method="post" action="{{ privacy_url }}" novalidate>
     {% csrf_token %}
     <input type="hidden" name="action" value="personnel-retention">
     {% include "components/_form_field.html" with field=retention_form.retention_days %}
-    <button class="btn btn-primary" type="submit">Apply personnel retention</button>
+    <button class="btn btn-primary" type="submit">Aufbewahrungsfrist speichern</button>
   </form>
 </div></section>
 
 <section class="card mb-4"><div class="card-body">
-  <h2 class="h5">Privacy retention</h2>
-  <p class="mb-0">Retention settings and cleanup for invitations, privacy identities, and consent, refusal and withdrawal records are unavailable.</p>
+  <h2 class="h5">Datenschutz-Aufbewahrung</h2>
+  <p class="mb-0">Aufbewahrungsfristen für Einladungen, Datenschutzidentitäten und Erklärungsnachweise sind noch nicht verfügbar.</p>
 </div></section>
 {% endblock %}

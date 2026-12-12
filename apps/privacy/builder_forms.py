@@ -12,14 +12,18 @@ from django.http import QueryDict
 
 from apps.privacy.builder import MAX_BLOCKS, MAX_TEXT, BuilderDraft, DraftBlock
 from apps.privacy.portal_versions import PortalContent, PortalEmailTemplate
+from apps.privacy.templatetags.privacy_display import privacy_label
 from apps.privacy.types import ConsentVersionChange, DataScope
 from apps.privacy.validators import normalize_consent_scopes
 
 DIGEST_PATTERN = r"\A[0-9a-f]{64}\Z"
 SCOPE_CHOICES = (
-    (DataScope.PERSONNEL, "Personnel administration and associated publications"),
-    (DataScope.PHONEBOOK, "Personal phonebook records and associated publications"),
-    (DataScope.REPORT_RECIPIENT, "Personal report-recipient email use and report-link access"),
+    (DataScope.PERSONNEL, "Personalverwaltung und zugehörige Veröffentlichungen"),
+    (DataScope.PHONEBOOK, "Personenbezogene Telefonbucheinträge und zugehörige Veröffentlichungen"),
+    (
+        DataScope.REPORT_RECIPIENT,
+        "Dienstliche E-Mail für Berichtsempfang und Zugang über Berichtslinks",
+    ),
 )
 
 
@@ -38,42 +42,48 @@ def text_field(label: str, help_text: str, *, rows: int = 0) -> forms.CharField:
 
 class DraftForm(forms.Form):
     expected_digest = forms.RegexField(DIGEST_PATTERN, widget=forms.HiddenInput, max_length=64)
-    title = text_field("Form title", "Displayed at the top of the member form.")
+    title = text_field("Formulartitel", "Erscheint am Anfang des Formulars.")
     preamble = text_field(
-        "Introduction", "Explain why the department is requesting consent.", rows=3
+        "Einleitung", "Erläutern Sie, warum das Department um Einwilligung bittet.", rows=3
     )
     controller = text_field(
-        "Responsible organization", "Identify the organization responsible for processing.", rows=2
+        "Verantwortliche Stelle",
+        "Nennen Sie die für die Verarbeitung verantwortliche Stelle.",
+        rows=2,
     )
     privacy_contact = text_field(
-        "Privacy contact",
-        "Provide a contact for privacy inquiries and alternative withdrawal.",
+        "Datenschutzkontakt",
+        "Nennen Sie eine Anlaufstelle für Datenschutzfragen und den Widerruf.",
         rows=2,
     )
     privacy_information_version = text_field(
-        "Privacy information version",
-        "Update the privacy information version when changing its content.",
+        "Version der Datenschutzinformationen",
+        "Aktualisieren Sie die Version der Datenschutzinformationen, wenn Sie deren Inhalt ändern.",
     )
     privacy_information_content = text_field(
-        "Privacy information", "Enter the complete versioned text members will see.", rows=8
+        "Datenschutzinformationen", "Geben Sie den vollständigen Text dieser Version ein.", rows=8
     )
     confirmation = text_field(
-        "Confirmation statement", "Explain what members confirm when they submit the form.", rows=3
+        "Bestätigungstext", "Erläutern Sie, was Mitglieder mit dem Absenden bestätigen.", rows=3
     )
     withdrawal = text_field(
-        "Withdrawal instructions", "Explain how members can withdraw their consent.", rows=3
+        "Hinweise zum Widerruf",
+        "Erläutern Sie, wie Mitglieder ihre Einwilligung widerrufen können.",
+        rows=3,
     )
     invitation_email_subject = text_field(
-        "Invitation subject", "Subject for future invitation emails."
+        "Betreff der Einladung", "Betreff für Einladungs-E-Mails."
     )
     invitation_email_markdown_body = text_field(
-        "Invitation body", "Text for future invitation emails.", rows=4
+        "Einladungstext",
+        "Text der Einladungs-E-Mail. Die allgemeine Portaladresse wird automatisch ergänzt.",
+        rows=4,
     )
     confirmation_email_subject = text_field(
-        "Confirmation email subject", "Subject for future confirmation emails."
+        "Betreff der Bestätigungs-E-Mail", "Betreff für spätere Bestätigungs-E-Mails."
     )
     confirmation_email_markdown_body = text_field(
-        "Confirmation email body", "Text for future confirmation emails.", rows=4
+        "Text der Bestätigungs-E-Mail", "Text für spätere Bestätigungs-E-Mails.", rows=4
     )
 
     def content(self) -> PortalContent:
@@ -89,25 +99,28 @@ class DraftForm(forms.Form):
 
 class BlockForm(forms.Form):
     block_id = forms.UUIDField(widget=forms.HiddenInput)
-    title = text_field("Consent title", "Name the specific consent purpose.")
+    title = text_field("Titel der Einwilligung", "Benennen Sie den konkreten Einwilligungszweck.")
     markdown_body = text_field(
-        "Consent text", "Describe the processing covered by this purpose.", rows=4
+        "Einwilligungstext", "Beschreiben Sie, welche Verarbeitung dieser Zweck umfasst.", rows=4
     )
-    accept_label = text_field("Accept answer", "The answer that records a grant.")
-    decline_label = text_field("Decline answer", "The answer that records a refusal.")
+    accept_label = text_field("Antwort für Zustimmung", "Diese Antwort erfasst eine Einwilligung.")
+    decline_label = text_field("Antwort für Ablehnung", "Diese Antwort erfasst eine Ablehnung.")
     scopes = forms.MultipleChoiceField(
         choices=SCOPE_CHOICES,
         required=False,
         widget=forms.CheckboxSelectMultiple(attrs={"class": "form-check-input"}),
     )
     change = forms.ChoiceField(
-        label="Change classification",
-        choices=[("", "Choose a classification"), *ConsentVersionChange.choices],
+        label="Art der Änderung",
+        choices=[
+            ("", "Art der Änderung auswählen"),
+            *((change, privacy_label(change)) for change in ConsentVersionChange),
+        ],
         required=False,
         widget=forms.Select(attrs={"class": "form-select"}),
         help_text=(
-            "Classify edited published text as editorial only when its purpose and reach stay "
-            "the same. A scope change is semantic."
+            "Wählen Sie Redaktionell, wenn Zweck und Umfang gleich bleiben. "
+            "Änderungen an technischen Datenbereichen sind inhaltlich."
         ),
     )
 
@@ -129,12 +142,16 @@ class BaseBlockFormSet(BlockFormSetBase):
         expected_ids = [block["block_id"] for block in self.initial or ()]
         count = len(expected_ids)
         if self.total_form_count() != count or self.initial_form_count() != count:
-            raise ValidationError("Invalid consent block count. Reload the builder and try again.")
+            raise ValidationError(
+                "Ungültige Anzahl an Einwilligungsblöcken. Laden Sie die Portal-Konfiguration neu."
+            )
         if (
             not any(self.errors)
             and [str(form.cleaned_data["block_id"]) for form in self.forms] != expected_ids
         ):
-            raise ValidationError("Invalid consent block identifiers or order. Reload the builder.")
+            raise ValidationError(
+                "Ungültige Blöcke oder Reihenfolge. Laden Sie die Portal-Konfiguration neu."
+            )
 
 
 BlockFormSet = formset_factory(

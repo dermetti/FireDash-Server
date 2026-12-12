@@ -182,11 +182,14 @@ def test_read_only_builder_navigation_and_sections(client, scope):
         },
     )
     privacy_nav = next(
-        item for item in response.context["nav_sections"] if item["label"] == "Privacy"
+        item for item in response.context["nav_sections"] if item["label"] == "Datenschutz"
     )
     assert privacy_nav["children"] == [
-        {"label": "Overview", "url": reverse("privacy-overview", args=(department.id,))},
-        {"label": "Portal Builder", "url": _url(department), "active": True},
+        {
+            "label": "Datenschutzübersicht",
+            "url": reverse("privacy-overview", args=(department.id,)),
+        },
+        {"label": "Portal-Konfiguration", "url": _url(department), "active": True},
     ]
     assert client.get(_url(department, "preview")).status_code == 404
     assert not get_builder_draft(actor=actor, department=department).saved
@@ -222,7 +225,8 @@ def test_incomplete_draft_and_structure_preserve_other_fields(client, scope):
     assert invalid.status_code == 400
     assert invalid.context["draft_form"]["title"].value() == "Kept on screen"
     assert (
-        "Complete this field before publishing." in invalid.context["draft_form"]["preamble"].errors
+        "Füllen Sie dieses Feld vor der Veröffentlichung aus."
+        in invalid.context["draft_form"]["preamble"].errors
     )
     assert "open" in Markup(invalid).find("details", id="builder-information")[0]
     assert "open" not in Markup(invalid).find("details", id="builder-blocks")[0]
@@ -235,7 +239,9 @@ def test_incomplete_draft_and_structure_preserve_other_fields(client, scope):
         action="prepare-publish",
     )
     assert duplicate.status_code == 400
-    assert b"Consent answer labels must be distinct." in duplicate.content
+    assert (
+        "Die beiden Einwilligungsantworten müssen sich unterscheiden.".encode() in duplicate.content
+    )
     assert not ConsentDefinitionVersion.objects.exists()
 
 
@@ -271,9 +277,11 @@ def test_publication_classifies_real_changes_and_reuses_unchanged_versions(clien
     url = _prepare(client, scope, {**VALUES, **_block(1, title="Independent purpose")})
     response = client.get(url)
     assert response.status_code == 200
-    assert b"New or changed purposes require fresh consent." in response.content
-    assert b"Report recipients" in response.content
-    assert b"The member portal stays disabled." in response.content
+    assert (
+        "Neue oder geänderte Zwecke erfordern eine neue Einwilligung.".encode() in response.content
+    )
+    assert "Berichtsempfänger".encode() in response.content
+    assert b"Das Datenschutzportal bleibt deaktiviert." in response.content
     assert not PrivacyPortalVersion.objects.exists()
     _reauth(client)
     assert _confirm(client, scope, url).status_code == 302
@@ -290,22 +298,27 @@ def test_publication_classifies_real_changes_and_reuses_unchanged_versions(clien
     assert not PrivacySubject.objects.exists()
     assert PrivacyPortalDraft.objects.get().base_version_id == first.id
     assert (
-        b"Published form: Version 1"
+        "Veröffentlichtes Formular: Version 1".encode()
         in client.get(reverse("portal-department-privacy", args=(department.id,))).content
     )
     assert (
-        b"Published form: Version 1"
+        "Veröffentlichtes Formular: Version 1".encode()
         in client.get(reverse("portal-department-settings", args=(department.id,))).content
     )
 
     response = _post(client, scope, action="prepare-publish")
     assert response.status_code == 400
-    assert b"This draft already matches the published form." in response.content
+    assert (
+        "Der Entwurf entspricht bereits dem veröffentlichten Formular.".encode() in response.content
+    )
     response = _post(
         client, scope, {"blocks-0-title": "Personnel amended"}, action="prepare-publish"
     )
     assert response.status_code == 400
-    assert b"Classify this change as editorial or semantic." in response.content
+    assert (
+        "Kennzeichnen Sie die Änderung als redaktionell oder inhaltlich.".encode()
+        in response.content
+    )
     markup = Markup(response)
     assert "open" in markup.find("details", id="builder-blocks")[0]
     assert "open" in markup.find("details")[3]
@@ -364,7 +377,9 @@ def test_publication_classifies_real_changes_and_reuses_unchanged_versions(clien
         action="prepare-publish",
     )
     assert response.status_code == 400
-    assert b"A later unpublished purpose revision prevents an editorial append." in response.content
+    assert (
+        "Eine spätere unveröffentlichte Zweckrevision verhindert eine redaktionelle Änderung."
+    ).encode() in response.content
     assert PrivacyPortalVersion.objects.count() == 2
 
     response = _post(
@@ -378,8 +393,13 @@ def test_publication_classifies_real_changes_and_reuses_unchanged_versions(clien
         action="prepare-publish",
     )
     assert response.status_code == 400
-    assert b"Changing the scope mapping is a semantic change." in response.content
-    assert b"Each data scope can appear in only one consent block." in response.content
+    assert (
+        "Eine geänderte Zuordnung von Datenbereichen ist eine inhaltliche Änderung.".encode()
+        in response.content
+    )
+    assert (
+        b"Jeder Datenbereich darf nur einem Einwilligungsblock zugeordnet sein." in response.content
+    )
     url = _prepare(client, scope, {"blocks-0-scopes": [DataScope.PHONEBOOK]})
     assert _confirm(client, scope, url).status_code == 302
     third_blocks = PrivacyPortalVersion.objects.get(version_number=3).content_snapshot["blocks"]
@@ -438,7 +458,9 @@ def test_preview_is_escaped_inert_and_uses_saved_draft(client, scope):
     response = client.get(_url(department, "preview"))
     assert response.status_code == 200
     assert "no-store" in response.headers["Cache-Control"]
-    assert "Administrator preview — no data will be submitted." in response.content.decode()
+    assert (
+        "Administrationsvorschau – es werden keine Daten übermittelt." in response.content.decode()
+    )
     assert b"<p>Welcome.<br>Please read.</p>" in response.content
     assert b"<p>Second paragraph.</p>" in response.content
     assert b"&lt;img" in response.content and b"&lt;script&gt;" in response.content
@@ -473,7 +495,7 @@ def test_history_downloads_and_tenant_boundaries(client, scope):
     assert _post(client, scope, remove_block=draft_block["block_id"]).status_code == 302
     url = _prepare(client, scope, {"preamble": "New form"})
     assert _confirm(client, scope, url).status_code == 302
-    assert b"Historical" in client.get(_url(department)).content
+    assert b"Historisch" in client.get(_url(department)).content
 
     detail = client.get(immutable_url)
     assert detail.status_code == 200 and b"&lt;script&gt;plain&lt;/script&gt;" in detail.content
@@ -533,7 +555,7 @@ def test_portal_history_is_paginated_and_stale_base_can_be_replaced(client, scop
     assert len(page.context["page"]) == 10
     assert page.context["page"][0].version_number == 11
     assert client.get(_url(department) + "?page=2").context["page"][0].version_number == 1
-    assert b"Draft needs review" in page.content
+    assert "Entwurf prüfen".encode() in page.content
     assert _post(client, scope, action="save").status_code == 400
     assert _post(client, scope, action="replace-stale").status_code == 302
     draft = get_builder_draft(actor=actor, department=department)
@@ -576,7 +598,7 @@ def test_non_department_roles_and_persisted_inactive_accounts_are_denied(client,
         assert client.get(_url(department)).status_code == 403
         assert client.get(_url(department, "preview")).status_code == 403
         assert client.post(_url(department, "publish"), {}).status_code == 403
-        assert b"Portal Builder" not in client.get(reverse("dashboard")).content
+        assert b"Portal-Konfiguration" not in client.get(reverse("dashboard")).content
     client.logout()
     assert client.get(_url(department)).status_code == 302
     with pytest.raises(PermissionDenied):

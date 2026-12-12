@@ -1,25 +1,25 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% load static %}<!doctype html>
-<html lang="en">
+<html lang="{% block language %}en{% endblock %}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}FireDash{% endblock %}</title>
   <link href="{% static 'vendor/bootstrap/bootstrap.min.css' %}" rel="stylesheet">
-  <script defer src="{% static 'vendor/alpine/alpine.min.js' %}"></script>
-  <script src="{% static 'vendor/htmx/htmx.min.js' %}"></script>
+  {% block auth_frameworks %}<script defer src="{% static 'vendor/alpine/alpine.min.js' %}"></script>
+  <script src="{% static 'vendor/htmx/htmx.min.js' %}"></script>{% endblock %}
   {% block head %}{% endblock %}
 </head>
-<body class="bg-body-tertiary" hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>
+<body class="bg-body-tertiary" {% block auth_body_attributes %}hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'{% endblock %}>
   <main class="container py-5{% block auth_container_classes %}{% endblock %}" style="max-width:30rem">
     <div class="text-center mb-4">
-      <a class="h2 text-decoration-none text-body" href="{% url 'accounts-login' %}">FireDash</a>
-      <p class="text-body-secondary mb-0">Secure administration</p>
+      <a class="h2 text-decoration-none text-body" href="{% block brand_url %}{% url 'accounts-login' %}{% endblock %}">FireDash</a>
+      <p class="text-body-secondary mb-0">{% block brand_description %}Secure administration{% endblock %}</p>
     </div>
-    {% if messages %}
+    {% block auth_messages %}{% if messages %}
       {% for message in messages %}
         <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags|default:'info' }}{% endif %}" role="alert">{{ message }}</div>
       {% endfor %}
-    {% endif %}
+    {% endif %}{% endblock %}
     <section class="card shadow-sm">
       <div class="card-body p-4">
         {% block auth_content %}{% endblock %}
@@ -27,7 +27,7 @@
     </section>
     {% block auth_footer %}{% endblock %}
   </main>
-  <script src="{% static 'vendor/bootstrap/bootstrap.bundle.min.js' %}"></script>
+  {% block auth_bootstrap_js %}<script src="{% static 'vendor/bootstrap/bootstrap.bundle.min.js' %}"></script>{% endblock %}
   {% block scripts %}{% endblock %}
 </body>
 </html>

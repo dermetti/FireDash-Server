@@ -511,7 +511,7 @@ enforcement and retention remain deferred.
 
 ## PM-05 Privacy Overview and administrative identity workflows
 
-The Department Privacy navigation contains Overview and Portal Builder. The
+The Department Privacy navigation contains Datenschutzübersicht and Portal-Konfiguration. The
 overview uses the shared page header, form fields, pagination, Bootstrap
 management tables and the existing HTMX action modal. Search and all filter
 controls issue server-rendered result requests and retain an ordinary GET
@@ -551,6 +551,10 @@ counts persisted open cases. A review filter shows the related inventory
 records, so one case may be visible on multiple detail pages. Mapping attention
 counts expected scopes absent from the published form and points to Portal
 Builder. Prospective transfer is informational and creates no attention item.
+The Department dashboard and privacy overview compute privacy attention.
+Shared navigation on unrelated routes keeps its original operational attention
+projection. The request cache serves the dashboard and the shell when both need
+the same aggregate. Publication query and payload budgets remain unchanged.
 
 ### Identity review and evidence
 
@@ -576,6 +580,183 @@ JSON attachment contains the canonical bytes used to compute the stored
 digest. Access remains department-scoped and the exports use attachment,
 no-store and nosniff headers.
 
-The member portal remains database-disabled. Invitations, member authentication
-and submission, transfers, operational consent enforcement, automatic identity
-reconciliation triggers and retention remain separate integration work.
+The member portal remains database-disabled. PM-06 adds invitation administration
+and the delivery and authentication boundary described below. Member submission,
+transfers, operational consent enforcement, automatic identity reconciliation
+triggers and retention remain separate integration work.
+
+## PM-06 Invitations, authentication and transactional revocation
+
+The database still enforces `privacy_policy_portal_disabled`. Public pages are
+reachable over HTTPS, and disabled departments cannot send invitations, issue
+grants or authenticate. There is no production enablement override. The
+administrative workflow can prepare identities and published invitation templates
+before activation.
+
+### Official address and explicit admission
+
+FireDash uses one individually assigned official email address per natural
+person. Personnel admission uses `Person.incident_commander_email`. Its broader
+operational semantics, rename to `email`, forms and imports, and general synchronization
+are PM-08 work. `PrivacySubject.email` remains the current authentication address
+and may be NULL after explicit release. Non-null addresses use the existing
+normalization and Department-local uniqueness. An addressless identity retains
+its UUID, operational links and immutable evidence. Existing subjects start
+unadmitted and are never admitted by the schema migration.
+
+The Datenschutzübersicht offers manual admission, CSV preview and confirmation,
+and bounded selection of active personnel and personal phonebook contacts.
+Selection uses existing canonical links first, then current normalized email
+and the established reconciliation evidence. It rejects conflicting links,
+contested matches and stale record fingerprints. Named personal contacts
+without email can be intentionally selected and completed. Functional contacts
+are excluded and no mailbox-prefix heuristic is used. Authority comes from an
+active, persisted Department Administrator membership. The administrator must
+confirm that each address is currently assigned only to that person. Admission
+preserves prior attributes and decisions. Repeated admission does not readmit
+revoked access or send mail.
+
+CSV accepts UTF-8, up to 64 KiB and 100 data rows, with required `email` and
+optional `station` (active station name or short code). Duplicate normalized
+addresses and invalid rows are shown separately. The preview is bound to the
+actor and tenant in a server-side administrator session for 15 minutes. Its
+confirmation revalidates the station, domain policy and identity under the
+source lock and consumes the preview with a Django session row lock. Successful
+and excluded rows can coexist. Only one preview per browser session is held.
+Expired previews cannot be applied; unconsumed staging values follow the
+existing Django session cleanup. Selection and send confirmations use bounded
+signed payloads tied to the actor and Department.
+
+Official address correction, release, access revocation and readmission use
+deliberate CSRF-protected POSTs and recent reauthentication. Correction checks
+the reviewed evidence under locks and updates the subject, linked active Person,
+and linked personal phonebook entries that already carry an address. Conflicting
+current assignments require review. Release removes the address from those
+records and allows a different UUID to be admitted for a new mailbox holder.
+Consolidation retains the old address on the retired identity until deliberately
+released. A released or retired address never redirects authentication or
+moves consent evidence to the next mailbox holder.
+
+FireDash cannot detect a mailbox reassignment that was never reported to it.
+Access proves control of the current mailbox, and an administrator is responsible
+for releasing a known old assignment before admitting the new holder.
+
+### Delivery and rate limits
+
+`PrivacyInvitation` stores a Department-scoped administrative batch/subject
+identity, requested published version and finite delivery outcome. The subject
+holds its latest admission, access and invitation state and timestamps.
+Invitation sending is a separate, explicit action over at most 100 displayed
+subjects. The published immutable invitation template is verified and pinned
+when queued. Its original plain text is used and the canonical general portal
+URL is appended. The URL must match configuration exactly and is derived from
+validated `FIREDASH_PUBLIC_ORIGIN` and Django reversal, independently of request
+headers. Invitation templates may contain only the canonical portal URL as a
+link. Invitation mail never generates a Magic Link. The same outbound provider
+resolution and message boundary used by Report Transfer select the verified
+Department provider. A queued attempt is claimed once. Known rejection has a
+failed outcome, and ambiguous or abandoned sends become unknown. Deliberate
+resend requires a new signed confirmation. The default separate administrative
+ceiling is 2,000 invitations per Department per hour.
+
+Public link requests perform no identity lookup and no provider I/O. Well-formed
+addresses use the same path and neutral response. `PrivacyAccessRequest` holds
+only an opaque keyed address fingerprint, tenant and short-lived timestamps.
+The delivery worker resolves current subject admission and authorization using
+that fingerprint. It reevaluates active Department status, exact canonical
+URL, domain allowlist, current identity and address epoch before issuance.
+Queued requests expire after 10 minutes. A limit of 2,000 accepted requests in
+that window bounds pending work for a Department. Unknown addresses never
+reach the provider. Missing or invalid client IPs use one shared key.
+
+`PrivacyRateBucket` uses row-serialized sliding windows in PostgreSQL. All keys
+are purpose-separated HMACs. Defaults are one request per minute and five per
+hour per normalized address within the Department, 20 per minute per trusted
+client IP, and 1,000 Magic-Link delivery attempts per Department per hour.
+The configuration variables are `PRIVACY_MAGIC_EMAIL_MINUTE`,
+`PRIVACY_MAGIC_EMAIL_HOUR`, `PRIVACY_MAGIC_IP_MINUTE`,
+`PRIVACY_MAGIC_DEPARTMENT_HOUR` and `PRIVACY_INVITATION_DEPARTMENT_HOUR`.
+The reverse-proxy client IP comes from the existing trusted proxy middleware.
+Technical cleanup removes bounded batches of expired queued requests and
+rate records. Grant, session and invitation lifecycle retention is PM-12 work.
+
+The `fire-privacy-delivery.timer` runs the bounded `deliver_privacy_mail` command
+every 30 seconds. It uses the existing backend service identity, PostgreSQL and
+application secret credential to resolve the Department provider. It does not
+have Report Transfer or publication keys. Provider I/O runs after the claim
+transaction and holds no Department source, subject or rate lock. If the
+provider outcome is unknown, the worker never retries automatically. A mail
+already handed to the provider may arrive after revocation, with an unusable
+credential. Native throughput and provider behavior are reviewed at practical
+acceptance.
+
+### Grants, sessions and lock order
+
+`PrivacyAccessGrant` holds the SHA-256 digest of a 256-bit randomly generated
+token, a purpose-separated address HMAC, source request sequence, delivery
+outcome, subject, tenant, issuance and 60-minute expiry, consumption and
+revocation timestamps. Only the delivery process sees the raw token. After
+successful delivery, a newer request revokes older unused grants. A stale
+completion cannot displace a newer successfully delivered grant. Failed or
+uncertain replacement delivery preserves a previous valid grant. Consumed
+grants and their independent sessions survive later delivery.
+
+Opening a link is read-only. Redemption requires a valid CSRF-protected POST
+and atomically consumes the grant while creating a server-side
+`PrivacyPortalSession`. The browser receives a new opaque Secure, HttpOnly,
+SameSite=Lax cookie scoped to `/privacy/`. Redemption also flushes the ambient
+Django session and rotates the CSRF secret. Privacy cookies do not authorize
+administrator, report or tablet actions. A session must match the subject,
+current address fingerprint, canonical identity, current admission and active
+Department and portal policy. The grant must have been consumed and remain
+unrevoked. Sessions have a 30-minute idle timeout and do not inherit the
+redemption expiry. Logout uses POST.
+
+Administrative mutations, publication, worker claim/completion and member
+authorization follow the Department source advisory lock, Department, subject,
+and credential or operational row order. Sensitive administrative actions also
+recheck the persisted actor under the Department lock. Request enqueue uses
+the shared advisory lock with independent bounded rate rows. Three database
+triggers invalidate grants and sessions and discard affected pending access
+requests in the same transaction as subject, Department status or relevant
+privacy policy updates. Subject revocation and identity change also terminate
+administrative invitation attempts for the old identity. Consolidation
+advances the access epoch for both canonical families, including existing
+survivor sessions. Composite foreign keys enforce subject/Department, portal
+version/Department, and grant/subject/Department consistency. Restoring a
+domain, an address or admission cannot restore an invalidated grant or session.
+Replacement of the Django secret fails closed for address fingerprints. A
+subsequent rollout of secret rotation needs an authorized procedure to rebind
+currently admitted addresses.
+
+### Public surface and next packages
+
+Public pages reuse the authentication shell and published SystemImpressum
+validation, with German copy, no external assets, no-store, no-referrer, HTTPS
+and the report portal's request diagnostics and redaction. Secure public
+routing, finite audit results and diagnostic suppression apply to malformed
+and encoded credential paths as well. Production access logging omits the
+request target and referrer. Gunicorn reuses the same credential log filter.
+Public HTTP requests cannot bootstrap a member form or read consent evidence.
+
+PM-07 must use the persisted member boundary again inside each declaration
+transaction. Any presented-form context must be tied to the current session,
+original immutable portal version, expected declaration sequence and identity
+access epoch. PM-08 owns the wider official email migration and operational
+synchronization. PM-12 owns final retention and cleanup for credentials,
+invitation history and immutable privacy evidence.
+
+Native HTTPS form navigation under `no-referrer` can omit the source origin or
+send `Origin: null`. The privacy boundary supplies Django's origin input only
+for a canonical-host POST with browser-controlled Fetch Metadata identifying the
+navigation as exactly same-origin. Django still validates the CSRF cookie and
+form token. Browsers without either an explicit valid Origin or this metadata
+fail closed. See the [Fetch origin-serialization rules](https://fetch.spec.whatwg.org/#append-a-request-origin-header)
+and [Django's CSRF checks](https://docs.djangoproject.com/en/5.2/ref/csrf/).
+
+Public admission limits charge the trusted IP before the Department queue
+budget and address window. Rejected address attempts retain the IP charge and
+do not spend a pending slot. Reserving queue capacity before minting an address
+rate key bounds the number of transient address rows even during distributed
+requests. The worker alternates access and invitation work within a bounded
+runtime, so either delivery lane can progress when both are busy.

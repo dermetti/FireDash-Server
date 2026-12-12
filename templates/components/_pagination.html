@@ -1,21 +1,21 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% if page.has_other_pages %}
-<nav class="d-flex align-items-center gap-2" aria-label="Pagination">
+<nav class="d-flex align-items-center gap-2" aria-label="{{ pagination_label|default:'Pagination' }}">
   {% if page.has_previous %}
     <a class="btn btn-sm btn-outline-primary"
        href="?page={{ page.previous_page_number }}{% if page_query %}&amp;{{ page_query }}{% endif %}"
        {% if hx_target %}hx-get="{{ hx_base }}?page={{ page.previous_page_number }}{% if page_query %}&amp;{{ page_query }}{% endif %}" hx-target="{{ hx_target }}"{% if hx_swap %} hx-swap="{{ hx_swap }}"{% endif %} hx-push-url="true"{% endif %}
-       aria-label="Previous page">Previous</a>
+       aria-label="{{ previous_page_label|default:'Previous page' }}">{{ previous_label|default:"Previous" }}</a>
   {% else %}
-    <span class="btn btn-sm btn-outline-secondary disabled" aria-hidden="true">Previous</span>
+    <span class="btn btn-sm btn-outline-secondary disabled" aria-hidden="true">{{ previous_label|default:"Previous" }}</span>
   {% endif %}
-  <span class="text-body-secondary small">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+  <span class="text-body-secondary small">{{ page_label|default:"Page" }} {{ page.number }} {{ of_label|default:"of" }} {{ page.paginator.num_pages }}</span>
   {% if page.has_next %}
     <a class="btn btn-sm btn-outline-primary"
        href="?page={{ page.next_page_number }}{% if page_query %}&amp;{{ page_query }}{% endif %}"
        {% if hx_target %}hx-get="{{ hx_base }}?page={{ page.next_page_number }}{% if page_query %}&amp;{{ page_query }}{% endif %}" hx-target="{{ hx_target }}"{% if hx_swap %} hx-swap="{{ hx_swap }}"{% endif %} hx-push-url="true"{% endif %}
-       aria-label="Next page">Next</a>
+       aria-label="{{ next_page_label|default:'Next page' }}">{{ next_label|default:"Next" }}</a>
   {% else %}
-    <span class="btn btn-sm btn-outline-secondary disabled" aria-hidden="true">Next</span>
+    <span class="btn btn-sm btn-outline-secondary disabled" aria-hidden="true">{{ next_label|default:"Next" }}</span>
   {% endif %}
 </nav>
 {% endif %}

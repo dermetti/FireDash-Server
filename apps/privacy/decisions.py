@@ -166,7 +166,11 @@ def _record_decisions(
         "request_digest": request_digest,
         "authentication": authentication,
         "recorded_at": _utc_timestamp(declaration.recorded_at),
-        "identity": {"first_name": first_name, "last_name": last_name, "email": subject.email},
+        "identity": {
+            "first_name": first_name,
+            "last_name": last_name,
+            "email": subject.email or "",
+        },
         "station": (
             {"id": str(station.id), "name": station.name, "short_code": station.short_code}
             if station

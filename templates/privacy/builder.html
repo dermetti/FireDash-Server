@@ -1,23 +1,23 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
-{% extends "base.html" %}
-{% block title %}Portal Builder{% endblock %}
+{% extends "privacy/admin_base.html" %}
+{% block title %}Portal-Konfiguration{% endblock %}
 {% block content %}
 <header class="mb-4">
-  <p class="mb-1"><a href="{% url 'portal-department-privacy' department.id %}">Back to Privacy Settings</a></p>
-  {% include "components/_page_header.html" with breadcrumb=department.name title="Portal Builder" description="Configure and publish your department’s privacy form." %}
+  <p class="mb-1"><a href="{% url 'portal-department-privacy' department.id %}">Zu den Datenschutzeinstellungen</a></p>
+  {% include "components/_page_header.html" with breadcrumb=department.name title="Portal-Konfiguration" description="Datenschutzformular Ihres Departments konfigurieren und veröffentlichen." %}
 </header>
 
-<ul class="list-unstyled d-flex gap-2 flex-wrap mb-3" aria-label="Privacy form status">
-  <li><span class="badge text-bg-secondary">Portal disabled</span></li>
-  <li>{% if draft.latest %}<span class="badge text-bg-success">Published version {{ draft.latest.version_number }}</span>{% else %}<span class="badge text-bg-secondary">No publication</span>{% endif %}</li>
+<ul class="list-unstyled d-flex gap-2 flex-wrap mb-3" aria-label="Status des Datenschutzformulars">
+  <li><span class="badge text-bg-secondary">Portal deaktiviert</span></li>
+  <li>{% if draft.latest %}<span class="badge text-bg-success">Veröffentlichte Version {{ draft.latest.version_number }}</span>{% else %}<span class="badge text-bg-secondary">Keine Veröffentlichung</span>{% endif %}</li>
   <li>
-    {% if draft.stale_base %}<span class="badge text-bg-warning">Draft needs review</span>
-    {% elif draft_matches_publication %}<span class="badge text-bg-secondary">Draft matches publication</span>
-    {% elif draft.saved %}<span class="badge text-bg-info">Saved draft</span>
-    {% else %}<span class="badge text-bg-secondary">No saved draft</span>{% endif %}
+    {% if draft.stale_base %}<span class="badge text-bg-warning">Entwurf prüfen</span>
+    {% elif draft_matches_publication %}<span class="badge text-bg-secondary">Entwurf entspricht der Veröffentlichung</span>
+    {% elif draft.saved %}<span class="badge text-bg-info">Gespeicherter Entwurf</span>
+    {% else %}<span class="badge text-bg-secondary">Kein gespeicherter Entwurf</span>{% endif %}
   </li>
 </ul>
-{% include "privacy/_missing_scopes.html" with scope_context="the current publication" %}
+{% include "privacy/_missing_scopes.html" with scope_context="in der aktuellen Veröffentlichung" %}
 
 <form method="post" action="{{ builder_url }}" id="portal-builder-form" novalidate>
   {% csrf_token %}
@@ -26,17 +26,17 @@
   {% for error in draft_form.non_field_errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
   {% for error in draft_form.expected_digest.errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
   {% if draft.stale_base %}
-    <p class="alert alert-warning">A newer form was published outside this draft. Replacing the draft will discard its saved edits and load the current publication.</p>
+    <p class="alert alert-warning">Es wurde ein neueres Formular veröffentlicht. Wenn Sie den Entwurf ersetzen, werden seine gespeicherten Änderungen durch die aktuelle Veröffentlichung ersetzt.</p>
   {% endif %}
   <div class="d-flex gap-2 flex-wrap mb-4">
     {% if draft.stale_base %}
-      <button type="submit" name="action" value="replace-stale" class="btn btn-outline-danger">Replace stale draft</button>
+      <button type="submit" name="action" value="replace-stale" class="btn btn-outline-danger">Veralteten Entwurf ersetzen</button>
     {% else %}
-      <button type="submit" name="action" value="save" class="btn btn-primary">Save draft</button>
+      <button type="submit" name="action" value="save" class="btn btn-primary">Entwurf speichern</button>
       {% if draft.saved %}
-        <a href="{% url 'privacy-portal-preview' department.id %}" class="btn btn-outline-primary">Preview saved draft</a>
+        <a href="{% url 'privacy-portal-preview' department.id %}" class="btn btn-outline-primary">Vorschau des gespeicherten Entwurfs</a>
       {% endif %}
-      <button type="submit" name="action" value="prepare-publish" class="btn btn-outline-primary">Publish version</button>
+      <button type="submit" name="action" value="prepare-publish" class="btn btn-outline-primary">Version veröffentlichen</button>
     {% endif %}
   </div>
 
@@ -47,7 +47,7 @@
         {% if section.id == "blocks" %}
           {% include "privacy/_builder_blocks.html" %}
         {% else %}
-          {% if section.id == "email" %}<p class="text-body-secondary">These templates are saved with the form. Email delivery is unavailable.</p>{% endif %}
+          {% if section.id == "email" %}<p class="text-body-secondary">Die Vorlagen werden mit dem Formular gespeichert. Einladungen verwenden die veröffentlichte Vorlage.</p>{% endif %}
           {% for field in section.fields %}
             {% include "components/_form_field.html" with field=field %}
           {% endfor %}

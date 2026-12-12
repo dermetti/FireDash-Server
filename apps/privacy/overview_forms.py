@@ -9,48 +9,59 @@ from typing import cast
 from django import forms
 
 from apps.organizations.models import Station
-from apps.privacy.overview import ATTENTION
+from apps.privacy.overview import ATTENTION, INVITATION_LABELS
+from apps.privacy.templatetags.privacy_display import privacy_label
 from apps.privacy.types import ConsentState, DataScope
 
 
 class OverviewFilters(forms.Form):
     q = forms.CharField(
-        label="Name or email",
+        label="Name oder E-Mail-Adresse",
         required=False,
         max_length=255,
         widget=forms.TextInput(attrs={"type": "search"}),
     )
     station: forms.ModelChoiceField[Station] = forms.ModelChoiceField(
-        queryset=None, required=False, empty_label="All stations"
+        queryset=None, required=False, empty_label="Alle Wachen"
     )
     scope = forms.ChoiceField(
-        label="Data scope", required=False, choices=[("", "All scopes"), *DataScope.choices]
-    )
-    state = forms.ChoiceField(
-        label="Consent state",
-        required=False,
-        choices=[("", "All states"), *((s, s.label.title()) for s in ConsentState)],
-    )
-    identity = forms.ChoiceField(
-        label="Identity status",
+        label="Datenbereich",
         required=False,
         choices=[
-            ("", "All identities"),
-            ("linked", "Privacy identity"),
-            ("unlinked", "Unlinked record"),
-            ("review", "Review required"),
+            ("", "Alle Datenbereiche"),
+            *((scope, privacy_label(scope)) for scope in DataScope),
+        ],
+    )
+    state = forms.ChoiceField(
+        label="Einwilligungsstatus",
+        required=False,
+        choices=[("", "Alle Status"), *((s, privacy_label(s)) for s in ConsentState)],
+    )
+    identity = forms.ChoiceField(
+        label="Identitätsstatus",
+        required=False,
+        choices=[
+            ("", "Alle Identitäten"),
+            ("linked", "Datenschutzidentität"),
+            ("unlinked", "Nicht verknüpfter Datensatz"),
+            ("review", "Prüfung erforderlich"),
         ],
     )
     attention = forms.ChoiceField(
-        required=False, choices=[("", "All conditions"), *ATTENTION.items()]
+        required=False, choices=[("", "Alle Hinweise"), *ATTENTION.items()]
+    )
+    invitation = forms.ChoiceField(
+        label="Einladungsstatus",
+        required=False,
+        choices=[("", "Alle Einladungsstatus"), *INVITATION_LABELS.items()],
     )
     presence = forms.ChoiceField(
-        label="Operational context",
+        label="Operativer Kontext",
         required=False,
         choices=[
-            ("", "All contexts"),
-            ("present", "Operational record present"),
-            ("transfer", "Available for future transfer"),
+            ("", "Alle Kontexte"),
+            ("present", "Operativer Datensatz vorhanden"),
+            ("transfer", "Für spätere Übernahme verfügbar"),
         ],
     )
 
@@ -77,21 +88,27 @@ class IdentityDecisionForm(forms.Form):
     expected_fingerprint = forms.RegexField(r"^[0-9a-f]{64}$", widget=forms.HiddenInput)
     expected_conflict = forms.CharField(required=False, widget=forms.HiddenInput, max_length=24)
     action = forms.ChoiceField(
-        choices=[("confirm", "Confirm same person"), ("reject", "Mark as different people")]
+        choices=[
+            ("confirm", "Dieselbe Person bestätigen"),
+            ("reject", "Als verschiedene Personen markieren"),
+        ]
     )
 
 
 class OperationConfirmation(forms.Form):
     expected_fingerprint = forms.RegexField(r"^[0-9a-f]{64}$", widget=forms.HiddenInput)
     confirm = forms.BooleanField(
-        label="I confirm this identity action.",
+        label="Ich bestätige diese Identitätsänderung.",
         widget=forms.CheckboxInput(attrs={"class": "form-check-input"}),
     )
 
 
 class DuplicateConfirmation(OperationConfirmation):
     action = forms.ChoiceField(
-        choices=[("consolidate", "Consolidate"), ("reject", "Mark as different people")]
+        choices=[
+            ("consolidate", "Zusammenführen"),
+            ("reject", "Als verschiedene Personen markieren"),
+        ]
     )
     survivor = forms.TypedChoiceField(
         coerce=str, widget=forms.RadioSelect(attrs={"class": "form-check-input"})
@@ -107,7 +124,7 @@ class DuplicateConfirmation(OperationConfirmation):
         data = super().clean() or {}
         if data.get("action") == "consolidate":
             if not data.get("survivor"):
-                self.add_error("survivor", "Select the identity to keep.")
+                self.add_error("survivor", "Wählen Sie die Identität, die bestehen bleibt.")
             if not data.get("confirm"):
-                self.add_error("confirm", "Confirm that you want to consolidate these identities.")
+                self.add_error("confirm", "Bestätigen Sie das Zusammenführen der Identitäten.")
         return data

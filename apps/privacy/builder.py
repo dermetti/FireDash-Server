@@ -172,7 +172,7 @@ def _read(department: Department) -> BuilderDraft:
         return _initial(department.id, latest)
     doc = saved.document
     if doc.get("format") != DRAFT_FORMAT:
-        raise ValidationError("Unsupported privacy draft format.")
+        raise ValidationError("Ungültiges Entwurfsformat.")
     blocks = tuple(
         DraftBlock(**{**block, "scopes": tuple(normalize_consent_scopes(block["scopes"]))})
         for block in doc["blocks"]
@@ -216,7 +216,7 @@ def _lock_current(actor: User, department: Department, expected_digest: str) -> 
     current = _read(_lock_department_admin(actor, department))
     if current.digest != expected_digest:
         raise ValidationError(
-            "The draft or current publication changed. Reload the builder before continuing."
+            "Der Entwurf oder die Veröffentlichung hat sich geändert. Laden Sie die Seite neu."
         )
     return current
 
@@ -268,7 +268,7 @@ def _preserve_content(content: PortalContent, prior: PortalContent) -> PortalCon
 
 def _check_text(value: str, limit: int) -> None:
     if not isinstance(value, str) or len(value) > limit or "\x00" in value:
-        raise ValidationError("Draft text is invalid or exceeds its length limit.")
+        raise ValidationError("Ungültiger oder zu langer Entwurfstext.")
 
 
 @transaction.atomic
@@ -284,11 +284,13 @@ def save_builder_draft(
 ) -> BuilderDraft:
     current = _lock_current(actor, department, expected_digest)
     if current.stale_base:
-        raise ValidationError("Replace the stale draft before editing or publishing.")
+        raise ValidationError(
+            "Ersetzen Sie den veralteten Entwurf vor dem Bearbeiten oder Veröffentlichen."
+        )
     if len(blocks) > MAX_BLOCKS or [b.block_id for b in blocks] != [
         b.block_id for b in current.blocks
     ]:
-        raise ValidationError("Consent blocks changed. Reload the builder before continuing.")
+        raise ValidationError("Die Einwilligungsblöcke wurden geändert. Laden Sie die Seite neu.")
     content = _preserve_content(content, current.content)
     for name, value in asdict(content).items():
         if isinstance(value, dict):
@@ -301,7 +303,7 @@ def save_builder_draft(
     updated: list[DraftBlock] = []
     for block, original in zip(blocks, current.blocks, strict=True):
         if block.change and block.change not in ConsentVersionChange.values:
-            raise ValidationError("Choose a supported change classification.")
+            raise ValidationError("Wählen Sie eine gültige Änderungsart.")
         authored = {}
         for name in ("title", "markdown_body", "accept_label", "decline_label"):
             value = getattr(block, name)
@@ -319,19 +321,23 @@ def save_builder_draft(
         action, block_id = structure
         if action == "add_block":
             if block_id or len(updated) >= MAX_BLOCKS:
-                raise ValidationError(f"A draft can contain at most {MAX_BLOCKS} consent blocks.")
+                raise ValidationError(
+                    f"Ein Entwurf darf höchstens {MAX_BLOCKS} Einwilligungsblöcke enthalten."
+                )
             updated.append(DraftBlock(str(uuid4())))
         else:
             indexes = {block.block_id: index for index, block in enumerate(updated)}
             if block_id not in indexes or action not in {"move_up", "move_down", "remove_block"}:
-                raise ValidationError("Select a valid consent block action.")
+                raise ValidationError(
+                    "Wählen Sie eine gültige Aktion für den Einwilligungsblock aus."
+                )
             index = indexes[block_id]
             if action == "remove_block":
                 updated.pop(index)
             else:
                 target = index + (-1 if action == "move_up" else 1)
                 if not 0 <= target < len(updated):
-                    raise ValidationError("That consent block cannot move further.")
+                    raise ValidationError("Dieser Block kann nicht weiter verschoben werden.")
                 updated[index], updated[target] = updated[target], updated[index]
     draft = replace(current, content=content, blocks=tuple(updated))
     if prepare_publish:
@@ -343,7 +349,7 @@ def save_builder_draft(
 def replace_stale_draft(*, actor: User, department: Department, expected_digest: str) -> None:
     draft = _lock_current(actor, department, expected_digest)
     if not draft.stale_base:
-        raise ValidationError("The draft is already based on the current publication.")
+        raise ValidationError("Der Entwurf basiert bereits auf der aktuellen Veröffentlichung.")
     _persist(actor, _initial(department.id, draft.latest, draft.saved), audit=True)
 
 
@@ -357,7 +363,7 @@ class PlannedBlock:
 def _publication_plan(draft: BuilderDraft) -> tuple[PlannedBlock, ...]:
     if draft.stale_base:
         raise ValidationError(
-            "The published form changed. Replace the stale draft before publishing."
+            "Das veröffentlichte Formular hat sich geändert. Ersetzen Sie den veralteten Entwurf."
         )
     prior_blocks = _verified_blocks(draft.base) if draft.base else []
     previous = {block["definition_id"]: block for block in prior_blocks}
@@ -367,9 +373,11 @@ def _publication_plan(draft: BuilderDraft) -> tuple[PlannedBlock, ...]:
         if isinstance(value, dict):
             for name, text in value.items():
                 if not text.strip():
-                    errors[f"{field}_{name}"] = "Complete this field before publishing."
+                    errors[f"{field}_{name}"] = (
+                        "Füllen Sie dieses Feld vor der Veröffentlichung aus."
+                    )
         elif not value.strip():
-            errors[field] = "Complete this field before publishing."
+            errors[field] = "Füllen Sie dieses Feld vor der Veröffentlichung aus."
     plan = []
     assigned: set[DataScope] = set()
     seen_definitions: set[str] = set()
@@ -377,17 +385,23 @@ def _publication_plan(draft: BuilderDraft) -> tuple[PlannedBlock, ...]:
         key = f"block.{block.block_id}."
         prior = previous.get(block.definition_id) if block.definition_id else None
         if block.definition_id and (prior is None or block.definition_id in seen_definitions):
-            raise ValidationError("A consent block no longer belongs to the current publication.")
+            raise ValidationError(
+                "Ein Einwilligungsblock gehört nicht mehr zur aktuellen Veröffentlichung."
+            )
         if block.definition_id:
             seen_definitions.add(block.definition_id)
         authored = block.authored_content()
         for field in ("title", "markdown_body", "accept_label", "decline_label"):
             if not authored[field].strip():
-                errors[key + field] = "Complete this field before publishing."
+                errors[key + field] = "Füllen Sie dieses Feld vor der Veröffentlichung aus."
         if block.accept_label.strip() and block.accept_label.strip() == block.decline_label.strip():
-            errors[key + "decline_label"] = "Consent answer labels must be distinct."
+            errors[key + "decline_label"] = (
+                "Die beiden Einwilligungsantworten müssen sich unterscheiden."
+            )
         if assigned.intersection(block.scopes):
-            errors[key + "scopes"] = "Each data scope can appear in only one consent block."
+            errors[key + "scopes"] = (
+                "Jeder Datenbereich darf nur einem Einwilligungsblock zugeordnet sein."
+            )
         assigned.update(block.scopes)
         change = None
         if prior is None:
@@ -396,11 +410,15 @@ def _publication_plan(draft: BuilderDraft) -> tuple[PlannedBlock, ...]:
             if prior["scopes"] != authored["scopes"]:
                 change = ConsentVersionChange.SEMANTIC
                 if block.change == ConsentVersionChange.EDITORIAL:
-                    errors[key + "change"] = "Changing the scope mapping is a semantic change."
+                    errors[key + "change"] = (
+                        "Eine geänderte Zuordnung von Datenbereichen ist eine inhaltliche Änderung."
+                    )
             elif block.change:
                 change = ConsentVersionChange(block.change)
             else:
-                errors[key + "change"] = "Classify this change as editorial or semantic."
+                errors[key + "change"] = (
+                    "Kennzeichnen Sie die Änderung als redaktionell oder inhaltlich."
+                )
         plan.append(PlannedBlock(block, prior, change))
     editorial = {
         UUID(item.prior["definition_id"]): (item.block.block_id, item.prior["purpose_revision"])
@@ -420,8 +438,9 @@ def _publication_plan(draft: BuilderDraft) -> tuple[PlannedBlock, ...]:
             block_id, published_revision = editorial[definition_id]
             if revision != published_revision:
                 errors[f"block.{block_id}.change"] = (
-                    "A later unpublished purpose revision prevents an editorial append. "
-                    "Keep the published block unchanged or review the edit as a new purpose."
+                    "Eine spätere unveröffentlichte Zweckrevision verhindert eine "
+                    "redaktionelle Änderung. "
+                    "Behalten Sie den Block bei oder prüfen Sie die Änderung als neuen Zweck."
                 )
     if errors:
         raise ValidationError(errors)
@@ -431,7 +450,7 @@ def _publication_plan(draft: BuilderDraft) -> tuple[PlannedBlock, ...]:
         and not any(item.change for item in plan)
         and [item.prior for item in plan] == prior_blocks
     ):
-        raise ValidationError("This draft already matches the published form.")
+        raise ValidationError("Der Entwurf entspricht bereits dem veröffentlichten Formular.")
     return tuple(plan)
 
 
@@ -441,7 +460,8 @@ def review_builder_publication(
     draft = get_builder_draft(actor=actor, department=department)
     if draft.saved is None or expected_digest != draft.digest:
         raise ValidationError(
-            "The reviewed draft changed. Return to the builder and review it again."
+            "Der geprüfte Entwurf hat sich geändert. "
+            "Prüfen Sie ihn erneut in der Portal-Konfiguration."
         )
     return draft, _publication_plan(draft)
 
@@ -452,7 +472,7 @@ def publish_builder_draft(
 ) -> PrivacyPortalVersion:
     draft = _lock_current(actor, department, expected_digest)
     if draft.saved is None:
-        raise ValidationError("Save the draft before publishing.")
+        raise ValidationError("Speichern Sie den Entwurf vor der Veröffentlichung.")
     plan = _publication_plan(draft)
     version_ids = []
     new_blocks = []
@@ -460,7 +480,9 @@ def publish_builder_draft(
         block = item.block
         if item.change is None:
             if item.prior is None:
-                raise ValidationError("The unchanged consent block has no published version.")
+                raise ValidationError(
+                    "Für den unveränderten Einwilligungsblock fehlt eine veröffentlichte Version."
+                )
             version_ids.append(item.prior["definition_version_id"])
         else:
             version = append_consent_definition_version(
