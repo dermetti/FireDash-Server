@@ -6,8 +6,8 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # Privacy consent domain
 
-PM-02.1, PM-02.2 and PM-03.1 implement the internal identity, versioned forms,
-consent engine and operational identity reconciliation
+PM-02.1 through PM-03.2 implement internal identity, versioned forms, the consent
+engine, operational identity reconciliation and canonical subject families
 for [Privacy Management PRD 2.1](FireDash_Privacy_Management_PRD_2.1.md).
 The PM-01 database constraint continues to keep the portal disabled.
 
@@ -15,7 +15,7 @@ The PM-01 database constraint continues to keep the portal disabled.
 
 | Record | Stored fields and invariants |
 | --- | --- |
-| `PrivacySubject` | UUID, department, current email, optional first and last names, optional station, creation and update timestamps. The database requires a nonempty, lowercase, space-trimmed ASCII representation and makes it unique within the department. Django validates the address, strips surrounding whitespace, lowercases the ASCII local part, and converts the domain to lowercase IDNA ASCII. |
+| `PrivacySubject` | UUID, department, current email, optional first and last names, optional station, optional canonical subject, creation and update timestamps. The database requires a nonempty, lowercase, space-trimmed ASCII representation and makes it unique within the department. Django validates the address, strips surrounding whitespace, lowercases the ASCII local part, and converts the domain to lowercase IDNA ASCII. |
 | `ConsentDefinition` | Stable UUID and department. PostgreSQL prevents changes to this identity and its department. |
 | `ConsentDefinitionVersion` | Internal bigint ID, definition, sequential text version number, semantic purpose revision, title, original Markdown, explicit accept and decline labels, sorted scope array, creation timestamp, responsible user, and lowercase SHA-256 fingerprint. The database checks positive revisions, uniqueness per definition and version number, canonical scope sets, fingerprint format, and append rules. |
 
@@ -27,8 +27,12 @@ definitions, versions or operational records and leave existing records intact.
 
 The internal subject creation and version append services require active,
 explicit Department Administrator membership. They lock the department and
-actor and recheck persisted authorization before writing. Appending to an
-existing definition also locks that definition. A missing or foreign definition
+actor and recheck persisted authorization before writing. Subject creation
+takes the exclusive department source advisory lock first. It returns an
+existing active subject for the same normalized email and leaves its existing
+details intact. A retired email remains reserved in its own department and
+the service refuses to reuse it. Appending to an existing definition also locks
+that definition. A missing or foreign definition
 ID receives the same denial. Audit writes are in the same transaction. Audit
 metadata omits subject email and names and omits the original consent content.
 No subject or definition management views, routes or Django admin registrations
@@ -88,17 +92,20 @@ content hashing to the normal application insertion path.
 | `PrivacyPortalVersion` | UUID, department, sequential version number, publisher, UTC publication time, complete JSON content snapshot and SHA-256 digest. The ordered blocks retain the stable definition UUID, exact definition version ID and version number, purpose revision, original Markdown, labels, scopes, fingerprint and scope applicability start. The general content includes the title, preamble, controller, contact, version and exact content of privacy information, confirmation, withdrawal and both email templates. |
 | `PrivacyDeclaration` | UUID, subject, department, per-subject sequence, kind, previous declaration, portal version for a full submission, UTC server time, authentication method, UUID idempotency key and request digest. The hashed snapshot includes the confirmed names, subject email, station ID, name and short code when assigned, exact form and privacy information for a submission, and the ordered decisions. A withdrawal retains each original granted block, the originating event and declaration identifiers, evidence and portal digests, and original withdrawal text. |
 | `ConsentEvent` | Internal ID, declaration, department, subject, exact definition version, stable definition, purpose revision, position, event kind and exact historical scopes. Submissions record a grant or decline for each block. Withdrawals use a distinct withdrawn event. |
-| `EffectiveConsent` | Unique subject, definition and purpose revision, with a pointer to the latest explicit event for that purpose. |
-| `EffectiveScopeConsent` | Unique subject and technical scope, with a pointer to the latest explicit event covering that scope. |
+| `EffectiveConsent` | Unique active canonical subject, definition and purpose revision, with a pointer to an explicit event for that purpose in the same family. |
+| `EffectiveScopeConsent` | Unique active canonical subject and technical scope, with a pointer to an explicit event covering that scope in the same family. |
 
 The schema uses composite foreign keys to bind subjects, portal versions,
-previous declarations, events and projections to their owning tenant or subject.
-Ordered version and declaration numbers are unique, a declaration must link to the
-preceding sequence for the same subject, and event position and purpose are unique
-within a declaration. Event triggers require the scopes and purpose revision
-of the referenced definition version. A scope projection can only point to an
-event for that subject covering the specified scope. A row trigger makes the
-subject UUID and department immutable even in direct SQL. PM-01's activation
+previous declarations and events to their owning tenant or subject. Ordered
+version and declaration numbers are unique, a declaration must link to the
+preceding sequence for the same original subject, and event position and
+purpose are unique within a declaration. Event triggers require the scopes
+and purpose revision of the referenced definition version. Projection event
+foreign keys preserve the evidence reference. Row triggers validate its
+definition and revision or its covered scope, and check that its originating
+subject and the active projection owner belong to the same canonical family
+and department. The subject UUID and department remain immutable even in
+direct SQL. PM-01's activation
 constraint still applies. These migrations create no evidence, consent decisions,
 subjects or operational records.
 
@@ -148,7 +155,9 @@ IP addresses, link tokens, or reauthentication secrets in evidence.
 
 The department's highest published portal version is authoritative. A standalone
 definition append has no effect until selected for publication. The historical
-purpose read returns the last explicit decision regardless of current applicability.
+purpose read returns the canonical family's effective decision for the purpose
+revision regardless of current scope applicability. The declaration read
+returns the exact original subject's declarations in sequence order.
 Scope refusals, including withdrawals, survive retirement, replacement,
 deactivation and changed expectations. Only a fresh explicit grant in a valid
 current form covering that scope clears the refusal. A grant applies to the same
@@ -161,25 +170,33 @@ resolve to `UNDECIDED` without creating rows.
 Publication and decision writers take the exclusive `lock_department_sources()`
 advisory lock before locking the Department row. Publishing rechecks persisted
 administrator authorization and locks the actor. Decisions lock the department-owned
-subject next. The existing subject and definition management paths take the
-Department lock before their target locks and acquire no advisory lock afterward.
-Consent reads use no advisory lock. Scope reads select the event and current
-publication in a single statement. Future callers that modify consent must
+subject next. Definition append takes the Department lock before its target lock
+and acquires no advisory lock afterward. Consent reads use no advisory lock.
+Scope reads resolve the canonical owner, pointer and current publication in a
+single statement. Future callers that modify consent must
 acquire the exclusive source lock first, including when composing transactions.
 
 With the subject locked, an exact idempotent replay returns the original
 declaration before evaluating staleness. It creates no events, projection changes,
 or audit activity and cannot restore a decision changed later. Reusing the key
-with different request data conflicts. A new full submission must match both
-the current publication UUID and the subject's latest declaration UUID.
+with different request data conflicts. New writes require an active subject.
+The replay lookup remains scoped to the exact original subject and its key,
+including when that subject has since retired. A future caller must
+authenticate and authorize access before invoking any decision writer.
+A new full submission must match both the current publication UUID and the
+active subject's latest declaration UUID.
 Every displayed block, including scope-free blocks, requires an explicit grant
 or decline. In case of conflict the caller must present the form again and request
 fresh confirmation. Publication has no need to change existing projections.
 
 A single withdrawal applies to a granted purpose revision. Full withdrawal
-selects every purpose revision whose last explicit event is a grant, including
-retired and scope-free purposes. Withdrawal uses original scope evidence and
-is independent of the current form. Withdrawal events are ordered by definition
+selects each granted definition and revision in the canonical projection once,
+including retired and scope-free purposes and grants inherited from a retired
+subject. It records the selected authentic grant's exact scope and historical
+form evidence. Withdrawal is independent of the current form. A survivor with
+no earlier declaration begins its own chain at sequence 1. Its identity
+snapshot uses its own stored names where available, and leaves unset names
+blank when it has no prior confirmation of its own. Withdrawal events are ordered by definition
 UUID and purpose revision. If several withdrawn grants cover the same scope,
 the last event in that stable order supplies its projection pointer. All affected
 scopes become declined. The existing audit entry captures the declaration ID,
@@ -248,20 +265,24 @@ the same station, then exact names alone. Name comparison uses NFKC, Unicode
 case folding, and collapsed Unicode whitespace. Different or absent stations
 reduce a name match's priority. For a Person, only an effective HOME assignment
 supplies station context. A temporary assignment has no effect, and conflicting
-effective HOME assignments flag contradictory evidence. Anonymized Person
-records and phonebook contacts without both individual names are excluded from
-natural-person matching. A phonebook contact made functional after linking is
-flagged for review without treating it as a new candidate.
+effective HOME assignments flag contradictory evidence. Records with anonymized personnel data and genuinely organizational phonebook
+contacts are excluded from new natural-person matches. An existing such link
+can be reviewed and detached. A missing name on a personal record with matching
+email can produce a proposal.
 
-Ordinary inventory reconciliation writes proposals and conflicts. The current
-legacy Person email and the phonebook personal email are candidate evidence.
-Neither proves present ownership or the association of the address with the
-operational record. The private verified-email linking primitive requires the
-caller to have independently verified the identity match for the exact pair
-and to supply the verified address. It rechecks current evidence and rejects
-ambiguous, contradictory, ineligible or unchanged rejected matches. PM-03.1
-provides no verifier or caller supplying that assertion. No match creates
-no identity or operational record.
+A reconciliation run automatically links eligible, unlinked records when the
+normalized personal email and both complete normalized names match uniquely
+and current evidence and open cases are conflict-free. Known station conflicts
+block the automatic path. The source lock covers eligibility and evidence
+evaluation as well as the write, and each auto-link has a distinct audit action.
+Multiple phonebook entries can independently match the same identity. Competing
+active Person records require review, including when a single record was
+requested. The current legacy Person email and the phonebook personal email
+are used as identity attributes under D-11, R-13 and R-14. Matching accepts the
+approved corroborating evidence without a mailbox verifier and conveys no
+proof of mailbox ownership or authentication eligibility. Missing names,
+name-only matches, and contradictory or ambiguous evidence require review.
+A missing match creates no identity or operational record.
 
 The fingerprint is SHA-256 over compact UTF-8 JSON with sorted keys, exact
 Unicode encoding and no trailing newline. Its version string is
@@ -273,8 +294,10 @@ record already occupying the subject's link. It excludes telephone numbers,
 job titles and incidental timestamps. An unchanged rejection stays suppressed.
 A change to the fingerprint allows reevaluation. Open conflicts remain visible
 when their original clues disappear, and their current status then requires
-explicit review. The case read API returns persisted results without scanning
-or writing, so callers should refresh cases when they need current evidence.
+explicit review. The case read APIs return persisted results without scanning
+or writing. One query returns unresolved operational candidates whose
+canonical scope projection is a refusal or withdrawal, for future consent
+enforcement. Callers should refresh cases when they need current evidence.
 
 Inventory refresh and resolution require a persisted active Department
 Administrator. Station and System Administrator roles confer no access on
@@ -291,12 +314,85 @@ audit within the same transaction. The audit contains the case UUID, record
 type and whether a link was created. It contains no names or addresses.
 A link never supplies consent or operational authorization.
 
+An explicit correction requires the current linked subject, confirmation, and a
+fingerprint over the current pair and any selected replacement pair. It can
+detach the record or reassign it to an eligible active subject in the same
+department, subject to the active Person limit. The rejected association is
+recorded using the normalized pair evidence without its current link or
+other active Person occupancy. The rejection stays suppressed across link
+changes while the underlying identity attributes remain unchanged. The service
+refreshes remaining proposals and conflicts without automatically reversing a
+detachment. An ordinary candidate rejection leaves any existing link intact.
+The operation changes link metadata and review state and audits subject and
+record identifiers only.
+
 Existing offboarding and anonymization retain their current lifecycle behavior.
-PM-03.1 excludes anonymized Personnel from matching but leaves any existing
-privacy link and review references in place. A future anonymization and
-retention workflow must deliberately detach those references as appropriate
-before treating the record as unlinkable. Evidence and subject history need
-separate retention handling. Subject consolidation and assessment across
-historical subject identities belong to PM-03.2. Automatic reconciliation
-from existing operational CRUD, review UI, member workflows and consent
-enforcement remain deferred.
+A future anonymization and retention workflow must deliberately detach existing
+privacy links and review references as appropriate before treating a record
+as unlinkable. Evidence and subject history need separate retention handling.
+Automatic linking runs through the explicit reconciliation service. Wiring it
+into ordinary CRUD, imports, maintenance or authenticated member workflows
+is deferred, as are review UI and actual consent enforcement.
+
+## Canonical subject families
+
+An active subject is its own canonical identity. A retired subject holds a
+direct nullable self-reference, `merged_into`, to the active survivor.
+A composite foreign key binds both to the same department. A check prevents
+self-links. A deferred constraint trigger validates the final flat family,
+prevents peeling a retired subject away from its family and ensures retired
+rows own neither operational links nor projections. A retired identity cannot
+be reactivated. Database guards reject new operational links and declarations
+addressed to a retired subject. Historical declarations and events remain
+bound to their original UUID and email snapshot.
+
+`SubjectDuplicateReview` stores a UUID, department, ordered pair of distinct
+subjects, status, fingerprint and timestamps. The pair is unique and both
+references are tenant-checked. Exact complete normalized names or shared
+operational identity evidence produce a proposal. Review fingerprints hash
+sorted UUIDs, normalized subject data, current retired member IDs and shared
+or linked operational identity attributes using
+`firedash-subject-duplicate-v1` and the existing compact JSON SHA-256 encoding.
+An unchanged rejected pair stays suppressed. Only explicit confirmation by a
+persisted Department Administrator consolidates two active subjects. The
+administrator can select a pair without a proposal. Stale identity or link
+evidence requires a new review. When either root retires, obsolete open
+duplicate reviews are superseded.
+
+Consolidation takes the exclusive department source advisory lock before
+Department, actor, all affected subject rows, Person rows and phonebook rows.
+Subject and operational rows are locked in UUID order within each model.
+It rejects a combination with two active Person records. It moves the source
+and its retired members directly to the chosen survivor, transfers operational
+links without changing operational attributes and refreshes affected reviews.
+Plausible unresolved candidates can carry forward as conflicts against the
+survivor, including candidates for whom the source family had a refusal.
+The family, links, projections, review and audit changes share one transaction.
+Audit contains UUIDs and link counts. Consolidation preserves both original
+emails, creates no declarations or events and leaves historical evidence hashes
+and sequences intact.
+
+The two current purpose projections are merged by definition and purpose
+revision. For scopes, decisions are also ranked by applicability to the latest
+form. A refusal or withdrawal wins over a grant or an absent decision. An
+applicable scope grant wins over an inapplicable grant. Equal priority uses the
+later declaration UTC time, then the greater event ID. The survivor retains
+pointers to authentic events, and the retired root's projection rows are removed.
+The scope applicability window continues to apply to every selected grant.
+Later explicit survivor decisions update these projections normally. Future
+consolidation uses these current pointers, so it cannot resurrect a refusal
+already superseded by a fresh grant from that family.
+
+Retired subjects are excluded from matching and eligible subject reuse. The
+retired email is not an alias for the survivor's future login. When member
+authentication is implemented, consolidation must invalidate retired access
+and invalidate displayed form contexts affected by the change, including
+survivor forms whose latest declaration ID did not change. This package keeps
+the existing lightweight form and latest-declaration checks and adds no
+session or access-grant infrastructure.
+
+Migration `privacy.0005_canonical_identities` adds nullable family metadata and
+an empty review table, with no backfilled or seeded identity or evidence
+records. It preserves populated PM-03.1 data. Schema reversal is supported
+before any consolidation. Once families exist, reversing the migration would
+discard identity and projection meaning and is rejected.

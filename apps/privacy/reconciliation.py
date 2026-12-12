@@ -19,9 +19,10 @@ from apps.authorization.services import require_department_admin
 from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department
 from apps.personnel.models import Person
-from apps.privacy.models import IdentityReconciliation, PrivacySubject
+from apps.privacy.models import EffectiveScopeConsent, IdentityReconciliation, PrivacySubject
 from apps.privacy.portal_versions import _digest
 from apps.privacy.services import _lock_department_admin
+from apps.privacy.types import ConsentEventKind, DataScope
 from apps.privacy.validators import normalize_subject_email
 from apps.reference_data.models import PhonebookEntry
 
@@ -71,6 +72,7 @@ class _Assessment:
     basis: Basis
     conflict: Conflict | str
     fingerprint: str
+    unlinked_fingerprint: str
 
     @property
     def hard_conflict(self) -> bool:
@@ -142,7 +144,9 @@ class _Inventory:
         self.department = department
         self.subjects = {
             subject.id: _subject_identity(subject)
-            for subject in PrivacySubject.objects.filter(department=department)
+            for subject in PrivacySubject.objects.filter(
+                department=department, merged_into__isnull=True
+            )
         }
         self.records: dict[IdentityTarget, _Identity] = {}
         self.by_record: dict[IdentityTarget, dict[UUID, Basis]] = defaultdict(dict)
@@ -159,31 +163,36 @@ class _Inventory:
         ).values_list("person_id", "station_id"):
             homes[person_id].append(str(station_id))
 
-        for person in Person.objects.filter(department=department).exclude(
-            lifecycle_status=Person.LifecycleStatus.ANONYMIZED
+        for person in Person.objects.filter(department=department).filter(
+            ~Q(lifecycle_status=Person.LifecycleStatus.ANONYMIZED)
+            | Q(privacy_subject__isnull=False)
         ):
+            eligible = person.lifecycle_status != Person.LifecycleStatus.ANONYMIZED
             self.records[IdentityTarget(person.id, Person)] = _Identity(
-                _email(person.incident_commander_email),
+                _email(person.incident_commander_email) if eligible else "",
                 _name(person.first_name),
                 _name(person.last_name),
                 tuple(sorted(homes[person.id])),
                 str(person.privacy_subject_id or ""),
                 person.lifecycle_status,
+                eligible,
             )
             if person.privacy_subject_id and person.active:
                 self.active_links[str(person.privacy_subject_id)] = person.id
 
-        for entry in PhonebookEntry.objects.filter(department=department).filter(
-            Q(station__isnull=True) | Q(station__department=department)
-        ):
+        for entry in PhonebookEntry.objects.filter(department=department).select_related("station"):
             first_name, last_name = _name(entry.first_name), _name(entry.last_name)
-            eligible = bool(first_name and last_name)
+            local_station = entry.station is None or entry.station.department_id == department.id
+            eligible = local_station and (
+                bool(first_name or last_name)
+                or bool(entry.personal_email and not entry.organization_unit.strip())
+            )
             if eligible or entry.privacy_subject_id:
                 self.records[IdentityTarget(entry.id, PhonebookEntry)] = _Identity(
                     _email(entry.personal_email) if eligible else "",
                     first_name,
                     last_name,
-                    (str(entry.station_id),) if entry.station_id else (),
+                    (str(entry.station_id),) if local_station and entry.station_id else (),
                     str(entry.privacy_subject_id or ""),
                     eligible=eligible,
                 )
@@ -195,10 +204,10 @@ class _Inventory:
                 names[identity.name].add(subject_id)
 
         for target, record in self.records.items():
-            matching = set(names.get(record.name, ())) if record.name else set()
+            matching = set(names.get(record.name, ())) if record.eligible and record.name else set()
             if record.email in emails:
                 matching.add(emails[record.email])
-            if record.linked_subject:
+            if record.linked_subject and UUID(record.linked_subject) in self.subjects:
                 matching.add(UUID(record.linked_subject))
             for subject_id in matching:
                 basis = _basis(self.subjects[subject_id], record, subject_id)
@@ -243,33 +252,49 @@ class _Inventory:
                 _RANK[other_basis] <= rank
                 for other_id, other_basis in self.by_record[target].items()
                 if other_id != subject_id
-            ) or any(
-                _RANK[other_basis] <= rank
-                for other, other_basis in self.by_subject[subject_id].items()
-                if other != target
-                and other.model is target.model
-                and self.records[other].lifecycle == record.lifecycle
-                and other_basis != Basis.LINKED
+            ) or (
+                record.lifecycle == Person.LifecycleStatus.ACTIVE
+                and any(
+                    other_basis != Basis.LINKED
+                    for other, other_basis in self.by_subject[subject_id].items()
+                    if other != target
+                    and self.records[other].lifecycle == record.lifecycle
+                    and not self.records[other].linked_subject
+                )
             ):
                 conflict = Conflict.AMBIGUOUS
 
-        fingerprint = _digest(
-            {
-                "format": "firedash-identity-reconciliation-v1",
-                "department_id": str(self.department.id),
-                "subject_id": str(subject_id),
-                "record_type": target.field,
-                "record_id": str(target.id),
-                "subject": asdict(subject),
-                "record": asdict(record),
-                "other_active_person_id": (
-                    str(occupying_person)
-                    if occupying_person and occupying_person != target.id
-                    else ""
-                ),
-            }
-        )
-        return _Assessment(basis, conflict, fingerprint)
+        evidence = {
+            "format": "firedash-identity-reconciliation-v1",
+            "department_id": str(self.department.id),
+            "subject_id": str(subject_id),
+            "record_type": target.field,
+            "record_id": str(target.id),
+            "subject": asdict(subject),
+            "record": asdict(record),
+            "other_active_person_id": (
+                str(occupying_person) if occupying_person and occupying_person != target.id else ""
+            ),
+        }
+        fingerprint = _digest(evidence)
+        unlinked_fingerprint = fingerprint
+        if record.linked_subject or evidence["other_active_person_id"]:
+            unlinked_fingerprint = _digest(
+                evidence
+                | {
+                    "record": asdict(replace(record, linked_subject="")),
+                    "other_active_person_id": "",
+                }
+            )
+        return _Assessment(basis, conflict, fingerprint, unlinked_fingerprint)
+
+    def mark_linked(self, subject_id: UUID, target: IdentityTarget) -> None:
+        record = self.records[target]
+        self.records[target] = replace(record, linked_subject=str(subject_id))
+        self.by_record[target][subject_id] = Basis.LINKED
+        self.by_subject[subject_id][target] = Basis.LINKED
+        if record.lifecycle == Person.LifecycleStatus.ACTIVE:
+            self.active_links[str(subject_id)] = target.id
 
 
 def _lock_inventory_department(actor: User, department: Department) -> Department:
@@ -293,8 +318,12 @@ def _ordered_cases(cases: QuerySet[IdentityReconciliation]) -> tuple[IdentityRec
     return tuple(sorted(cases, key=lambda case: _RANK.get(Basis(case.basis), len(_RANK))))
 
 
-def _require_subject(department: Department, subject_id: UUID, *, lock: bool = False) -> None:
+def _require_subject(
+    department: Department, subject_id: UUID, *, lock: bool = False, active: bool = True
+) -> None:
     subjects = PrivacySubject.objects.filter(department=department, pk=subject_id)
+    if active:
+        subjects = subjects.filter(merged_into__isnull=True)
     if lock:
         subjects = subjects.select_for_update()
     if not subjects.exists():
@@ -320,13 +349,34 @@ def list_identity_reconciliations(
     """Read persisted review cases without refreshing or modifying them."""
     require_department_admin(actor, department)
     if subject_id is not None:
-        _require_subject(department, subject_id)
+        _require_subject(department, subject_id, active=False)
     if target is not None:
         _require_target(department, target)
     cases = _case_queryset(department, subject_id, target)
     if open_only:
-        cases = cases.filter(status__in=(Status.PROPOSED, Status.CONFLICT))
+        cases = cases.filter(
+            status__in=(Status.PROPOSED, Status.CONFLICT), subject__merged_into__isnull=True
+        )
     return _ordered_cases(cases)
+
+
+def list_unresolved_identity_refusals(
+    *, actor: User, department: Department, target: IdentityTarget, scope: DataScope
+) -> tuple[IdentityReconciliation, ...]:
+    """Return open, persisted candidates with a canonical refusal for this scope."""
+    require_department_admin(actor, department)
+    _require_target(department, target)
+    refusals = EffectiveScopeConsent.objects.filter(
+        subject__department=department,
+        scope=DataScope(scope),
+        event__kind__in=(ConsentEventKind.CONSENT_DECLINED, ConsentEventKind.CONSENT_WITHDRAWN),
+    ).values("subject_id")
+    return _ordered_cases(
+        _case_queryset(department, None, target).filter(
+            subject_id__in=refusals,
+            status__in=(Status.PROPOSED, Status.CONFLICT),
+        )
+    )
 
 
 def _set_case(case: IdentityReconciliation, assessment: _Assessment, status: Status) -> None:
@@ -334,6 +384,18 @@ def _set_case(case: IdentityReconciliation, assessment: _Assessment, status: Sta
     case.basis = assessment.basis
     case.conflict = assessment.conflict
     case.identity_fingerprint = assessment.fingerprint
+
+
+def _unchanged_rejection(case: IdentityReconciliation | None, assessment: _Assessment) -> bool:
+    return (
+        case is not None
+        and case.status == Status.REJECTED
+        and case.identity_fingerprint
+        in (
+            assessment.fingerprint,
+            assessment.unlinked_fingerprint,
+        )
+    )
 
 
 def _review_assessment(assessment: _Assessment, case: IdentityReconciliation | None) -> _Assessment:
@@ -358,14 +420,52 @@ def reconcile_identities(
         _require_subject(department, subject_id)
     if target is not None:
         _require_target(department, target)
+    return _refresh_identity_cases(
+        actor=actor,
+        department=department,
+        subject_id=subject_id,
+        target=target,
+        allow_automatic=True,
+    )
+
+
+def _refresh_identity_cases(
+    *,
+    actor: User,
+    department: Department,
+    subject_id: UUID | None = None,
+    target: IdentityTarget | None = None,
+    allow_automatic: bool = False,
+    changed_targets: frozenset[IdentityTarget] = frozenset(),
+) -> tuple[IdentityReconciliation, ...]:
     inventory = _Inventory(department)
-    cases = _case_queryset(department, subject_id, target)
+    active_cases = IdentityReconciliation.objects.filter(
+        department=department, subject__merged_into__isnull=True
+    )
+    conflicts_by_record = (
+        {_target(case) for case in active_cases.filter(status=Status.CONFLICT)}
+        if allow_automatic
+        else set()
+    )
+    if changed_targets:
+        cases = _case_queryset(department, None, None).filter(
+            Q(subject_id=subject_id)
+            | Q(person_id__in=[record.id for record in changed_targets if record.model is Person])
+            | Q(
+                phonebook_entry_id__in=[
+                    record.id for record in changed_targets if record.model is PhonebookEntry
+                ]
+            )
+        )
+    else:
+        cases = _case_queryset(department, subject_id, target)
+    cases = cases.filter(subject__merged_into__isnull=True)
     existing = {(case.subject_id, _target(case)): case for case in cases}
     pairs = {
         (candidate_id, record)
         for candidate_id, candidates in inventory.by_subject.items()
-        if subject_id is None or subject_id == candidate_id
         for record in candidates
+        if subject_id is None or subject_id == candidate_id or record in changed_targets
         if target is None or target == record
     }
     # Keep unresolved cases visible when the evidence that produced them goes away.
@@ -380,14 +480,42 @@ def reconcile_identities(
     ):
         case = existing.get((candidate_id, record))
         assessment = _review_assessment(inventory.assess(candidate_id, record), case)
+        if _unchanged_rejection(case, assessment):
+            continue
+        if (
+            allow_automatic
+            and assessment.basis == Basis.EMAIL
+            and not assessment.conflict
+            and record not in conflicts_by_record
+            and inventory.subjects[candidate_id].name is not None
+            and inventory.subjects[candidate_id].name == inventory.records[record].name
+            and not any(
+                inventory.assess(other_id, record).conflict
+                for other_id in inventory.by_record[record]
+                if other_id != candidate_id
+            )
+        ):
+            _require_subject(department, candidate_id, lock=True)
+            _require_target(department, record, lock=True)
+            _resolve(
+                actor=actor,
+                department=department,
+                inventory=inventory,
+                case=case
+                or IdentityReconciliation(
+                    department=department, subject_id=candidate_id, **{record.field: record.id}
+                ),
+                assessment=assessment,
+                automatic=True,
+            )
+            continue
         if case is None:
             case = IdentityReconciliation(
                 department=department, subject_id=candidate_id, **{record.field: record.id}
             )
             created.append(case)
         elif case.identity_fingerprint == assessment.fingerprint and (
-            case.status == Status.REJECTED
-            or (case.basis == assessment.basis and case.conflict == assessment.conflict)
+            case.basis == assessment.basis and case.conflict == assessment.conflict
         ):
             continue
         else:
@@ -396,6 +524,7 @@ def reconcile_identities(
         status = Status.PROPOSED
         if assessment.conflict:
             status = Status.CONFLICT
+            conflicts_by_record.add(record)
         elif assessment.basis == Basis.LINKED:
             status = Status.CONFIRMED
         _set_case(case, assessment, status)
@@ -429,6 +558,7 @@ def _resolve(
     case: IdentityReconciliation,
     assessment: _Assessment,
     reject: bool = False,
+    automatic: bool = False,
 ) -> IdentityReconciliation:
     target = _target(case)
     subject_id = case.subject_id
@@ -454,13 +584,16 @@ def _resolve(
         target.model.objects.filter(pk=target.id, department=department).update(
             privacy_subject_id=subject_id
         )
-        assessment = _Inventory(department).assess(subject_id, target)
+        inventory.mark_linked(subject_id, target)
+        assessment = inventory.assess(subject_id, target)
 
     _set_case(case, assessment, status)
     case.save()
     if status != Status.CONFLICT:
         record_event(
-            action=(
+            action="privacy.identity_match_auto_linked"
+            if automatic
+            else (
                 "privacy.identity_match_rejected" if reject else "privacy.identity_match_confirmed"
             ),
             actor_user=actor,
@@ -544,28 +677,112 @@ def select_identity_record(
     )
 
 
-@transaction.atomic
-def _link_verified_email(
+def get_identity_link_fingerprint(
     *,
     actor: User,
     department: Department,
-    subject_id: UUID,
     target: IdentityTarget,
-    verified_email: str,
-) -> IdentityReconciliation:
-    """Accept an independently verified identity assertion from a trusted server caller.
+    current_subject_id: UUID,
+    replacement_subject_id: UUID | None = None,
+) -> str:
+    """Read current identity evidence for an explicit link correction."""
+    require_department_admin(actor, department)
+    _require_subject(department, current_subject_id)
+    _require_target(department, target)
+    inventory = _Inventory(department)
+    return _correction_fingerprint(inventory, target, current_subject_id, replacement_subject_id)
 
-    This primitive does not verify a mailbox. Inventory reconciliation never calls it.
-    """
-    department, inventory, case = _resolution_context(actor, department, subject_id, target)
-    assessment = _review_assessment(inventory.assess(subject_id, target), case)
+
+def _correction_fingerprint(
+    inventory: _Inventory,
+    target: IdentityTarget,
+    current_subject_id: UUID,
+    replacement_subject_id: UUID | None,
+) -> str:
+    record = inventory.records.get(target)
     if (
-        assessment.basis != Basis.EMAIL
-        or assessment.conflict
-        or normalize_subject_email(verified_email) != inventory.subjects[subject_id].email
-        or (case.status == Status.REJECTED and case.identity_fingerprint == assessment.fingerprint)
+        record is None
+        or record.linked_subject != str(current_subject_id)
+        or current_subject_id not in inventory.subjects
     ):
-        raise ValidationError("Verified email does not establish a conflict-free identity match.")
-    return _resolve(
-        actor=actor, department=department, inventory=inventory, case=case, assessment=assessment
+        raise ReconciliationChanged("The operational identity link changed. Review it again.")
+    if replacement_subject_id is not None and replacement_subject_id not in inventory.subjects:
+        raise PermissionDenied("Select an active replacement subject in this department.")
+    return _digest(
+        {
+            "format": "firedash-identity-link-correction-v1",
+            "current": inventory.assess(current_subject_id, target).fingerprint,
+            "replacement": inventory.assess(replacement_subject_id, target).fingerprint
+            if replacement_subject_id is not None
+            else None,
+        }
     )
+
+
+@transaction.atomic
+def correct_identity_link(
+    *,
+    actor: User,
+    department: Department,
+    target: IdentityTarget,
+    current_subject_id: UUID,
+    expected_fingerprint: str,
+    confirm: bool,
+    replacement_subject_id: UUID | None = None,
+) -> tuple[IdentityReconciliation, ...]:
+    """Detach or replace a reviewed link without applying operational or consent changes."""
+    department = _lock_inventory_department(actor, department)
+    if confirm is not True or replacement_subject_id == current_subject_id:
+        raise ValidationError("Confirm a correction of the existing identity link.")
+    subjects = {current_subject_id}
+    if replacement_subject_id is not None:
+        subjects.add(replacement_subject_id)
+    for subject_id in sorted(subjects):
+        _require_subject(department, subject_id, lock=True)
+    _require_target(department, target, lock=True)
+    inventory = _Inventory(department)
+    if (
+        _correction_fingerprint(inventory, target, current_subject_id, replacement_subject_id)
+        != expected_fingerprint
+    ):
+        raise ReconciliationChanged("Identity evidence changed. Review the current link.")
+    record = inventory.records[target]
+    if replacement_subject_id is not None:
+        occupying = inventory.active_links.get(str(replacement_subject_id))
+        if not record.eligible or (record.lifecycle == Person.LifecycleStatus.ACTIVE and occupying):
+            raise ValidationError("The replacement identity cannot accept this operational link.")
+
+    target.model.objects.filter(pk=target.id, department=department).update(
+        privacy_subject_id=replacement_subject_id
+    )
+    inventory = _Inventory(department)
+    for candidate_id, status in (
+        (current_subject_id, Status.REJECTED),
+        (replacement_subject_id, Status.CONFIRMED),
+    ):
+        if candidate_id is None:
+            continue
+        case = _case_queryset(department, candidate_id, target).select_for_update().first()
+        if case is None:
+            case = IdentityReconciliation(
+                department=department, subject_id=candidate_id, **{target.field: target.id}
+            )
+        assessment = inventory.assess(candidate_id, target)
+        _set_case(case, assessment, status)
+        if status == Status.REJECTED:
+            case.identity_fingerprint = assessment.unlinked_fingerprint
+        case.save()
+    record_event(
+        action="privacy.identity_link_corrected",
+        actor_user=actor,
+        department=department,
+        target_type="person" if target.model is Person else "phonebook_entry",
+        target_uuid=target.id,
+        metadata={
+            "previous_subject_id": str(current_subject_id),
+            "replacement_subject_id": str(replacement_subject_id)
+            if replacement_subject_id
+            else None,
+        },
+    )
+    return _refresh_identity_cases(actor=actor, department=department, target=target)

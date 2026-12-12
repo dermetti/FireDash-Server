@@ -1,0 +1,323 @@
+{
+  "additions": {
+    "columns": [
+      [
+        "privacy_privacysubject",
+        "merged_into_id",
+        "uuid",
+        false,
+        "",
+        null
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "created_at",
+        "timestamp with time zone",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "department_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "first_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "identity_fingerprint",
+        "character varying(64)",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "second_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "status",
+        "character varying(16)",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "updated_at",
+        "timestamp with time zone",
+        true,
+        "",
+        null
+      ]
+    ],
+    "constraints": [
+      [
+        "privacy_effectiveconsent",
+        "privacy_effective_purpose_family_event_fk",
+        "f",
+        "FOREIGN KEY (event_id) REFERENCES privacy_consentevent(id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacysubject",
+        "privacy_canonical_change_valid",
+        "t",
+        "TRIGGER DEFERRABLE INITIALLY DEFERRED",
+        true,
+        true,
+        true
+      ],
+      [
+        "privacy_privacysubject",
+        "privacy_subject_canonical_tenant_fk",
+        "f",
+        "FOREIGN KEY (merged_into_id, department_id) REFERENCES privacy_privacysubject(id, department_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacysubject",
+        "privacy_subject_no_self_merge",
+        "c",
+        "CHECK ((NOT ((id = merged_into_id) AND (merged_into_id IS NOT NULL))))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "privacy_duplicate_first_tenant_fk",
+        "f",
+        "FOREIGN KEY (first_id, department_id) REFERENCES privacy_privacysubject(id, department_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "privacy_duplicate_pair_order",
+        "c",
+        "CHECK ((first_id < second_id))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "privacy_duplicate_pair_unique",
+        "u",
+        "UNIQUE (first_id, second_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "privacy_duplicate_review_valid",
+        "c",
+        "CHECK ((((identity_fingerprint)::text ~ '^[0-9a-f]{64}$'::text) AND ((status)::text = ANY ((ARRAY['PROPOSED'::character varying, 'REJECTED'::character varying, 'CONSOLIDATED'::character varying, 'SUPERSEDED'::character varying])::text[]))))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "privacy_duplicate_second_tenant_fk",
+        "f",
+        "FOREIGN KEY (second_id, department_id) REFERENCES privacy_privacysubject(id, department_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "privacy_subjectdupli_department_id_073d3cf0_fk_organizat",
+        "f",
+        "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED",
+        true,
+        true,
+        true
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "privacy_subjectduplicatereview_pkey",
+        "p",
+        "PRIMARY KEY (id)",
+        false,
+        false,
+        true
+      ]
+    ],
+    "indexes": [
+      [
+        "privacy_privacysubject",
+        "privacy_privacysubject_merged_into_id_115c86e9",
+        "CREATE INDEX privacy_privacysubject_merged_into_id_115c86e9 ON public.privacy_privacysubject USING btree (merged_into_id)"
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "privacy_duplicate_pair_unique",
+        "CREATE UNIQUE INDEX privacy_duplicate_pair_unique ON public.privacy_subjectduplicatereview USING btree (first_id, second_id)"
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "privacy_subjectduplicatereview_department_id_073d3cf0",
+        "CREATE INDEX privacy_subjectduplicatereview_department_id_073d3cf0 ON public.privacy_subjectduplicatereview USING btree (department_id)"
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "privacy_subjectduplicatereview_first_id_cee1d296",
+        "CREATE INDEX privacy_subjectduplicatereview_first_id_cee1d296 ON public.privacy_subjectduplicatereview USING btree (first_id)"
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "privacy_subjectduplicatereview_pkey",
+        "CREATE UNIQUE INDEX privacy_subjectduplicatereview_pkey ON public.privacy_subjectduplicatereview USING btree (id)"
+      ],
+      [
+        "privacy_subjectduplicatereview",
+        "privacy_subjectduplicatereview_second_id_34a5c6fe",
+        "CREATE INDEX privacy_subjectduplicatereview_second_id_34a5c6fe ON public.privacy_subjectduplicatereview USING btree (second_id)"
+      ]
+    ],
+    "functions": [
+      [
+        "privacy_check_canonical_change",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_check_canonical_change()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n                DECLARE\n                    canonical uuid;\n                BEGIN\n                    SELECT merged_into_id INTO canonical FROM public.privacy_privacysubject\n                        WHERE id = NEW.id;\n                    IF NOT FOUND THEN\n                        RETURN NULL;\n                    END IF;\n                    IF NOT EXISTS (\n                        SELECT 1 FROM public.privacy_privacysubject\n                        WHERE id = canonical AND department_id = NEW.department_id AND merged_into_id IS NULL\n                    ) OR (OLD.merged_into_id IS NOT NULL AND OLD.merged_into_id <> canonical AND NOT EXISTS (\n                        SELECT 1 FROM public.privacy_privacysubject\n                        WHERE id = OLD.merged_into_id AND merged_into_id = canonical\n                    )) OR EXISTS (\n                        SELECT 1 FROM public.privacy_privacysubject WHERE merged_into_id = NEW.id\n                    ) OR EXISTS (\n                        SELECT 1 FROM public.privacy_effectiveconsent WHERE subject_id = NEW.id\n                    ) OR EXISTS (\n                        SELECT 1 FROM public.privacy_effectivescopeconsent WHERE subject_id = NEW.id\n                    ) OR EXISTS (\n                        SELECT 1 FROM public.personnel_person WHERE privacy_subject_id = NEW.id\n                    ) OR EXISTS (\n                        SELECT 1 FROM public.reference_data_phonebookentry WHERE privacy_subject_id = NEW.id\n                    ) THEN\n                        RAISE EXCEPTION 'Retiring a privacy subject requires a flat family and transferred links and projections'\n                            USING ERRCODE = 'check_violation';\n                    END IF;\n                    RETURN NULL;\n                END;\n                $function$\n",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_check_effective_purpose_event",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_check_effective_purpose_event()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n                BEGIN\n                    IF NOT EXISTS (\n                        SELECT 1 FROM public.privacy_consentevent AS event\n                        WHERE event.id = NEW.event_id AND event.definition_id = NEW.definition_id\n                            AND event.purpose_revision = NEW.purpose_revision\n                            AND public.privacy_event_in_canonical_family(\n                                NEW.subject_id, event.subject_id, event.department_id\n                            )\n                    ) THEN\n                        RAISE EXCEPTION 'Purpose decision must reference an event for this canonical family and purpose'\n                            USING ERRCODE = 'check_violation';\n                    END IF;\n                    RETURN NEW;\n                END;\n                $function$\n",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_check_effective_scope_event",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_check_effective_scope_event()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n                BEGIN\n                    IF NOT EXISTS (\n                        SELECT 1 FROM public.privacy_consentevent AS event\n                        WHERE event.id = NEW.event_id AND NEW.scope = ANY(event.scopes)\n                            AND public.privacy_event_in_canonical_family(\n                                NEW.subject_id, event.subject_id, event.department_id\n                            )\n                    ) THEN\n                        RAISE EXCEPTION 'Scope decision must reference an event covering this canonical family and scope'\n                            USING ERRCODE = 'check_violation';\n                    END IF;\n                    RETURN NEW;\n                END;\n                $function$\n",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_event_in_canonical_family",
+        "target_id uuid, origin_id uuid, tenant_id uuid",
+        "CREATE OR REPLACE FUNCTION public.privacy_event_in_canonical_family(target_id uuid, origin_id uuid, tenant_id uuid)\n RETURNS boolean\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n                BEGIN\n                    PERFORM 1\n                        FROM public.privacy_privacysubject AS target\n                        JOIN public.privacy_privacysubject AS origin\n                            ON origin.id = origin_id AND origin.department_id = target.department_id\n                        WHERE target.id = target_id AND target.department_id = tenant_id\n                            AND target.merged_into_id IS NULL\n                            AND COALESCE(origin.merged_into_id, origin.id) = target.id\n                        FOR SHARE OF target, origin;\n                    RETURN FOUND;\n                END;\n                $function$\n",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_require_active_subject",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_require_active_subject()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n                DECLARE\n                    subject uuid;\n                BEGIN\n                    IF TG_TABLE_NAME = 'privacy_privacydeclaration' THEN\n                        subject := NEW.subject_id;\n                    ELSE\n                        subject := NEW.privacy_subject_id;\n                    END IF;\n                    IF subject IS NOT NULL THEN\n                        PERFORM 1 FROM public.privacy_privacysubject\n                            WHERE id = subject AND department_id = NEW.department_id\n                                AND merged_into_id IS NULL\n                            FOR SHARE;\n                        IF NOT FOUND THEN\n                            -- Keep the composite foreign keys responsible for tenant/missing references.\n                            IF EXISTS (\n                                SELECT 1 FROM public.privacy_privacysubject\n                                WHERE id = subject AND department_id = NEW.department_id\n                            ) THEN\n                                RAISE EXCEPTION 'New links and declarations require an active privacy subject'\n                                    USING ERRCODE = 'check_violation';\n                            END IF;\n                        END IF;\n                    END IF;\n                    RETURN NEW;\n                END;\n                $function$\n",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_serialize_canonical_change",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_serialize_canonical_change()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n                BEGIN\n                    IF TG_OP = 'INSERT' THEN\n                        IF NEW.merged_into_id IS NOT NULL THEN\n                            RAISE EXCEPTION 'A new privacy subject must be active'\n                                USING ERRCODE = 'check_violation';\n                        END IF;\n                    ELSIF NEW.merged_into_id IS DISTINCT FROM OLD.merged_into_id THEN\n                        IF NEW.merged_into_id IS NULL THEN\n                            RAISE EXCEPTION 'A retired privacy subject cannot become active'\n                                USING ERRCODE = 'check_violation';\n                        END IF;\n                        PERFORM 1 FROM public.organizations_department\n                            WHERE id = NEW.department_id FOR NO KEY UPDATE;\n                    END IF;\n                    RETURN NEW;\n                END;\n                $function$\n",
+        "$OWNER",
+        null
+      ]
+    ],
+    "triggers": [
+      [
+        "personnel_person",
+        "privacy_person_subject_active",
+        "CREATE TRIGGER privacy_person_subject_active BEFORE INSERT OR UPDATE OF privacy_subject_id, department_id ON public.personnel_person FOR EACH ROW EXECUTE FUNCTION privacy_require_active_subject()",
+        "O"
+      ],
+      [
+        "privacy_effectiveconsent",
+        "privacy_effective_purpose_event_valid",
+        "CREATE TRIGGER privacy_effective_purpose_event_valid BEFORE INSERT OR UPDATE ON public.privacy_effectiveconsent FOR EACH ROW EXECUTE FUNCTION privacy_check_effective_purpose_event()",
+        "O"
+      ],
+      [
+        "privacy_privacydeclaration",
+        "privacy_declaration_subject_active",
+        "CREATE TRIGGER privacy_declaration_subject_active BEFORE INSERT ON public.privacy_privacydeclaration FOR EACH ROW EXECUTE FUNCTION privacy_require_active_subject()",
+        "O"
+      ],
+      [
+        "privacy_privacysubject",
+        "privacy_canonical_change_serialized",
+        "CREATE TRIGGER privacy_canonical_change_serialized BEFORE INSERT OR UPDATE OF merged_into_id ON public.privacy_privacysubject FOR EACH ROW EXECUTE FUNCTION privacy_serialize_canonical_change()",
+        "O"
+      ],
+      [
+        "privacy_privacysubject",
+        "privacy_canonical_change_valid",
+        "CREATE CONSTRAINT TRIGGER privacy_canonical_change_valid AFTER UPDATE OF merged_into_id ON public.privacy_privacysubject DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((old.merged_into_id IS DISTINCT FROM new.merged_into_id)) EXECUTE FUNCTION privacy_check_canonical_change()",
+        "O"
+      ],
+      [
+        "reference_data_phonebookentry",
+        "privacy_phonebook_subject_active",
+        "CREATE TRIGGER privacy_phonebook_subject_active BEFORE INSERT OR UPDATE OF privacy_subject_id, department_id ON public.reference_data_phonebookentry FOR EACH ROW EXECUTE FUNCTION privacy_require_active_subject()",
+        "O"
+      ]
+    ],
+    "ownership": [
+      [
+        "privacy_subjectduplicatereview",
+        "r",
+        "$OWNER",
+        null
+      ]
+    ]
+  },
+  "removals": {
+    "constraints": [
+      [
+        "privacy_effectiveconsent",
+        "privacy_effective_purpose_event_fk",
+        "f",
+        "FOREIGN KEY (event_id, subject_id, definition_id, purpose_revision) REFERENCES privacy_consentevent(id, subject_id, definition_id, purpose_revision)",
+        false,
+        false,
+        true
+      ]
+    ],
+    "functions": [
+      [
+        "privacy_check_effective_scope_event",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_check_effective_scope_event()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n                BEGIN\n                    IF NOT EXISTS (\n                        SELECT 1 FROM public.privacy_consentevent\n                        WHERE id = NEW.event_id AND subject_id = NEW.subject_id AND NEW.scope = ANY(scopes)\n                    ) THEN\n                        RAISE EXCEPTION 'Scope decision must reference an event covering this subject and scope'\n                            USING ERRCODE = 'check_violation';\n                    END IF;\n                    RETURN NEW;\n                END;\n                $function$\n",
+        "$OWNER",
+        null
+      ]
+    ]
+  }
+}

@@ -96,11 +96,23 @@ class PrivacySubject(models.Model):
         db_constraint=False,
         related_name="+",
     )
+    merged_into = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        db_constraint=False,
+        related_name="retired_subjects",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         constraints = [
+            models.CheckConstraint(
+                condition=~models.Q(id=models.F("merged_into")),
+                name="privacy_subject_no_self_merge",
+            ),
             models.UniqueConstraint(fields=["id", "department"], name="privacy_subject_tenant_key"),
             models.UniqueConstraint(
                 fields=["department", "email"], name="privacy_subject_email_uniq"
@@ -127,6 +139,15 @@ class PrivacySubject(models.Model):
             ).exists()
         ):
             raise ValidationError({"station": "Select a station in this department."})
+        if self.merged_into_id is not None and (
+            self.merged_into_id == self.id
+            or not PrivacySubject.objects.filter(
+                pk=self.merged_into_id, department_id=self.department_id, merged_into__isnull=True
+            ).exists()
+        ):
+            raise ValidationError(
+                {"merged_into": "Select another active subject in this department."}
+            )
 
     def save(self, *args, **kwargs) -> None:
         self.full_clean(validate_unique=False, validate_constraints=False)
@@ -527,5 +548,46 @@ class IdentityReconciliation(models.Model):
                 & (~models.Q(status="CONFLICT") | ~models.Q(conflict=""))
                 & (~models.Q(status="PROPOSED") | models.Q(conflict="")),
                 name="privacy_identity_review_valid",
+            ),
+        ]
+
+
+class SubjectDuplicateReview(models.Model):
+    """One bounded review of an unordered pair of department subjects."""
+
+    class Status(models.TextChoices):
+        PROPOSED = "PROPOSED", "Proposed"
+        REJECTED = "REJECTED", "Rejected"
+        CONSOLIDATED = "CONSOLIDATED", "Consolidated"
+        SUPERSEDED = "SUPERSEDED", "Superseded"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="+")
+    first = models.ForeignKey(
+        PrivacySubject, on_delete=models.CASCADE, db_constraint=False, related_name="+"
+    )
+    second = models.ForeignKey(
+        PrivacySubject, on_delete=models.CASCADE, db_constraint=False, related_name="+"
+    )
+    status = models.CharField(max_length=16, choices=Status.choices)
+    identity_fingerprint = models.CharField(max_length=64, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("first", "second"), name="privacy_duplicate_pair_unique"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(first__lt=models.F("second")),
+                name="privacy_duplicate_pair_order",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    status__in=["PROPOSED", "REJECTED", "CONSOLIDATED", "SUPERSEDED"],
+                    identity_fingerprint__regex=r"^[0-9a-f]{64}$",
+                ),
+                name="privacy_duplicate_review_valid",
             ),
         ]

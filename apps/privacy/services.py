@@ -10,6 +10,7 @@ from django.db import transaction
 from apps.accounts.models import User
 from apps.audit.services import record_event
 from apps.authorization.services import require_department_admin
+from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department, Station
 from apps.privacy.models import (
     ConsentDefinition,
@@ -22,6 +23,7 @@ from apps.privacy.validators import (
     normalize_consent_scopes,
     normalize_portal_email_domains,
     normalize_portal_url,
+    normalize_subject_email,
 )
 
 
@@ -114,7 +116,20 @@ def create_privacy_subject(
     last_name: str = "",
     station: Station | None = None,
 ) -> PrivacySubject:
+    require_department_admin(actor, department)
+    lock_department_sources(department.id)
     department = _lock_department_admin(actor, department)
+    email = normalize_subject_email(email)
+    if (
+        station is not None
+        and not Station.objects.filter(pk=station.id, department=department).exists()
+    ):
+        raise ValidationError({"station": "Select a station in this department."})
+    existing = PrivacySubject.objects.filter(department=department, email=email).first()
+    if existing is not None:
+        if existing.merged_into_id is not None:
+            raise ValidationError({"email": "This email belongs to a retired privacy subject."})
+        return existing
     subject = PrivacySubject.objects.create(
         department=department,
         email=email,

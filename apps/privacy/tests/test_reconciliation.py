@@ -29,7 +29,8 @@ from apps.privacy.models import (
 from apps.privacy.reconciliation import (
     IdentityTarget,
     ReconciliationChanged,
-    _link_verified_email,
+    correct_identity_link,
+    get_identity_link_fingerprint,
     list_identity_reconciliations,
     reconcile_identities,
     resolve_identity_reconciliation,
@@ -268,7 +269,7 @@ def test_bidirectional_normalized_names_only_use_effective_home(scope):
     assert AuditEvent.objects.count() == 1
 
 
-def test_inventory_email_is_untrusted_and_verified_caller_requires_consistency(scope):
+def test_missing_names_and_previous_conflicts_require_review(scope):
     actor, department, _ = scope
     subject = _subject(department)
     person = Person.objects.create(
@@ -279,35 +280,17 @@ def test_inventory_email_is_untrusted_and_verified_caller_requires_consistency(s
     assert (case.status, case.basis) == (Status.PROPOSED, Basis.EMAIL)
     assert not Person.objects.get(pk=person.id).privacy_subject_id
     _resolve(actor, department, case, accept=False)
-    parameters = dict(
-        actor=actor,
-        department=department,
-        subject_id=subject.id,
-        target=target,
-        verified_email=subject.email,
-    )
-    with pytest.raises(ValidationError, match="conflict-free"):
-        _link_verified_email(**parameters)
+    assert reconcile_identities(actor=actor, department=department, target=target) == ()
+
     Person.objects.filter(pk=person.id).update(first_name="Another")
     (case,) = reconcile_identities(actor=actor, department=department, target=target)
     assert case.status == Status.CONFLICT
     assert case.conflict == Conflict.CONTRADICTORY
-    with pytest.raises(ValidationError, match="conflict-free"):
-        _link_verified_email(**parameters)
-    Person.objects.filter(pk=person.id).update(first_name="Ada")
+    Person.objects.filter(pk=person.id).update(first_name="Ada", last_name="Lovelace")
     (unchanged_review,) = reconcile_identities(actor=actor, department=department, target=target)
     assert unchanged_review.conflict == Conflict.IDENTITY_CHANGED
-    with pytest.raises(ValidationError, match="conflict-free"):
-        _link_verified_email(**parameters)
     assert _resolve(actor, department, unchanged_review).status == Status.CONFIRMED
-
-    phone = _phonebook(department, personal_email="PERSON@Example.Test")
-    target = IdentityTarget(phone.id, PhonebookEntry)
-    with pytest.raises(ValidationError, match="conflict-free"):
-        _link_verified_email(
-            **(parameters | {"target": target, "verified_email": "wrong@example.test"})
-        )
-    assert _link_verified_email(**(parameters | {"target": target})).status == Status.CONFIRMED
+    assert Person.objects.get(pk=person.id).privacy_subject_id == subject.id
 
 
 def test_link_precedence_preserves_conflicts_and_no_reassignment(scope):
@@ -465,6 +448,7 @@ def test_rejection_stale_confirmation_and_identity_changed_case(scope):
         == rejected.identity_fingerprint
     )
     entry.personal_email = subject.email
+    entry.last_name = "Different"
     entry.save()
     with pytest.raises(ReconciliationChanged):
         _resolve(actor, department, rejected)
@@ -485,10 +469,11 @@ def test_rejection_stale_confirmation_and_identity_changed_case(scope):
 def test_refresh_does_not_authorize_confirmation_of_earlier_conflict_context(scope):
     actor, department, _ = scope
     subject = _subject(department)
-    entry = _phonebook(department)
-    target = IdentityTarget(entry.id, PhonebookEntry)
+    fields = {"department": department, "first_name": "Ada", "last_name": "Lovelace"}
+    entry = Person.objects.create(**fields)
+    target = IdentityTarget(entry.id, Person)
     (preview,) = reconcile_identities(actor=actor, department=department, target=target)
-    _phonebook(department)
+    Person.objects.create(**fields)
     (refreshed,) = reconcile_identities(actor=actor, department=department, target=target)
     assert (refreshed.subject_id, refreshed.conflict) == (subject.id, Conflict.AMBIGUOUS)
     assert refreshed.identity_fingerprint == preview.identity_fingerprint
@@ -619,3 +604,155 @@ def test_concurrent_identity_link_attempts_are_serialized(scope, same_subject):
         }
     assert Person.objects.filter(privacy_subject__isnull=False).count() == 1
     assert AuditEvent.objects.filter(action="privacy.identity_match_confirmed").count() == 1
+
+
+def test_automatic_link_in_both_directions_permits_independent_phonebook_rows(scope):
+    actor, department, other = scope
+    subject = _subject(department, first_name=" ＡDA ", last_name="Straße")
+    person = Person.objects.create(
+        department=department,
+        first_name="ada",
+        last_name="STRASSE",
+        incident_commander_email="PERSON@EXAMPLE.TEST",
+    )
+    choices = {"first_name": "Ada", "last_name": "Strasse", "personal_email": subject.email}
+    first = _phonebook(department, **choices)
+    second = _phonebook(department, **choices)
+    missing = _phonebook(department, **(choices | {"last_name": ""}))
+    other_entry = _phonebook(other, **choices)
+    assert (
+        reconcile_identities(
+            actor=actor, department=department, target=IdentityTarget(person.id, Person)
+        )
+        == ()
+    )
+    (proposal,) = reconcile_identities(actor=actor, department=department, subject_id=subject.id)
+    assert (proposal.phonebook_entry_id, proposal.status) == (missing.id, Status.PROPOSED)
+    for record in (person, first, second):
+        record.refresh_from_db()
+        assert record.privacy_subject_id == subject.id
+    for entry in (missing, other_entry):
+        entry.refresh_from_db()
+        assert entry.privacy_subject_id is None
+    reconcile_identities(actor=actor, department=department)
+    assert AuditEvent.objects.filter(action="privacy.identity_match_auto_linked").count() == 3
+    assert not ConsentEvent.objects.exists()
+
+
+def test_competing_active_persons_block_automatic_link_even_during_targeted_scan(scope):
+    actor, department, _ = scope
+    subject = _subject(department)
+    exact = Person.objects.create(
+        department=department,
+        first_name="Ada",
+        last_name="Lovelace",
+        incident_commander_email=subject.email,
+    )
+    competing = Person.objects.create(department=department, first_name="Ada", last_name="Lovelace")
+    (case,) = reconcile_identities(
+        actor=actor, department=department, target=IdentityTarget(exact.id, Person)
+    )
+    assert case.conflict == Conflict.AMBIGUOUS
+    assert set(
+        Person.objects.filter(pk__in=[exact.id, competing.id]).values_list(
+            "privacy_subject_id", flat=True
+        )
+    ) == {None}
+    assert not AuditEvent.objects.filter(action="privacy.identity_match_auto_linked").exists()
+
+
+def test_explicit_correction_rechecks_replacement_and_suppresses_unchanged_wrong_match(scope):
+    actor, department, other = scope
+    wrong = _subject(department)
+    right = _subject(department, email="right@example.test", first_name="Augusta")
+    foreign = _subject(other)
+    entry = _phonebook(department, personal_email=wrong.email, privacy_subject=wrong)
+    target = IdentityTarget(entry.id, PhonebookEntry)
+    args = {
+        "actor": actor,
+        "department": department,
+        "target": target,
+        "current_subject_id": wrong.id,
+    }
+    with pytest.raises(PermissionDenied):
+        get_identity_link_fingerprint(**args, replacement_subject_id=foreign.id)
+    original = get_identity_link_fingerprint(**args, replacement_subject_id=right.id)
+    PrivacySubject.objects.filter(pk=right.id).update(first_name="Ada")
+    with pytest.raises(ReconciliationChanged):
+        correct_identity_link(
+            **args, replacement_subject_id=right.id, confirm=True, expected_fingerprint=original
+        )
+    fingerprint = get_identity_link_fingerprint(**args, replacement_subject_id=right.id)
+    with pytest.raises(ValidationError, match="Confirm"):
+        correct_identity_link(
+            **args, replacement_subject_id=right.id, confirm=False, expected_fingerprint=fingerprint
+        )
+    with patch("apps.privacy.reconciliation.record_event", side_effect=RuntimeError("audit")):
+        with pytest.raises(RuntimeError, match="audit"):
+            correct_identity_link(
+                **args,
+                replacement_subject_id=right.id,
+                confirm=True,
+                expected_fingerprint=fingerprint,
+            )
+    entry.refresh_from_db()
+    assert entry.privacy_subject_id == wrong.id
+    assert not IdentityReconciliation.objects.exists()
+    correct_identity_link(
+        **args, replacement_subject_id=right.id, confirm=True, expected_fingerprint=fingerprint
+    )
+    entry.refresh_from_db()
+    assert (entry.privacy_subject_id, entry.first_name, entry.personal_email) == (
+        right.id,
+        "Ada",
+        wrong.email,
+    )
+    assert IdentityReconciliation.objects.get(subject=wrong, phonebook_entry=entry).status == (
+        Status.REJECTED
+    )
+    detached = args | {"current_subject_id": right.id}
+    correct_identity_link(
+        **detached, confirm=True, expected_fingerprint=get_identity_link_fingerprint(**detached)
+    )
+    entry.refresh_from_db()
+    assert entry.privacy_subject_id is None
+    assert reconcile_identities(actor=actor, department=department, target=target) == ()
+    entry.refresh_from_db()
+    assert entry.privacy_subject_id is None
+    assert AuditEvent.objects.filter(action="privacy.identity_link_corrected").count() == 2
+
+
+def test_detaching_exact_match_does_not_silently_relink_or_remove_cases(scope):
+    actor, department, _ = scope
+    wrong = _subject(department)
+    entry = _phonebook(department, personal_email=wrong.email, privacy_subject=wrong)
+    args = {
+        "actor": actor,
+        "department": department,
+        "target": IdentityTarget(entry.id, PhonebookEntry),
+    }
+    correction = args | {"current_subject_id": wrong.id}
+    fingerprint = get_identity_link_fingerprint(**correction)
+    assert correct_identity_link(**correction, confirm=True, expected_fingerprint=fingerprint) == ()
+    assert reconcile_identities(**args) == ()
+    entry.refresh_from_db()
+    assert entry.privacy_subject_id is None
+    rejection = IdentityReconciliation.objects.get(phonebook_entry=entry, subject=wrong)
+    assert rejection.status == Status.REJECTED
+    assert not AuditEvent.objects.filter(action="privacy.identity_match_auto_linked").exists()
+    entry.last_name = "Different"
+    entry.save(update_fields=("last_name",))
+    (case,) = reconcile_identities(**args)
+    assert case.id == rejection.id and case.conflict == Conflict.CONTRADICTORY
+
+
+def test_automatic_link_is_atomic_with_audit(scope):
+    actor, department, _ = scope
+    subject = _subject(department)
+    entry = _phonebook(department, personal_email=subject.email)
+    with patch("apps.privacy.reconciliation.record_event", side_effect=RuntimeError("audit")):
+        with pytest.raises(RuntimeError, match="audit"):
+            reconcile_identities(actor=actor, department=department)
+    entry.refresh_from_db()
+    assert entry.privacy_subject_id is None
+    assert not IdentityReconciliation.objects.exists()

@@ -3,13 +3,15 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID, uuid4
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Subquery
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from apps.accounts.models import User
@@ -261,6 +263,8 @@ def _submit_consent(
     replay = _replay(subject, idempotency_key, digest)
     if replay is not None:
         return replay
+    if subject.merged_into_id is not None:
+        raise PermissionDenied("Privacy subject is unavailable for new declarations.")
     if any(not name.strip() or len(name) > 150 for name in (first_name, last_name)):
         raise ValidationError("Confirmed first and last names are required.")
     if any(
@@ -327,6 +331,8 @@ def _withdraw_consent(
     replay = _replay(subject, idempotency_key, digest)
     if replay is not None:
         return replay
+    if subject.merged_into_id is not None:
+        raise PermissionDenied("Privacy subject is unavailable for new declarations.")
 
     granted = EffectiveConsent.objects.filter(
         subject=subject, event__kind=ConsentEventKind.CONSENT_GRANTED
@@ -354,11 +360,11 @@ def _withdraw_consent(
             raise ValidationError("Historical grant scopes are invalid.")
         decisions.append(_Decision(block, ConsentEventKind.CONSENT_WITHDRAWN, grant.event))
     previous = _latest_declaration(subject)
-    if not decisions or previous is None:
+    if not decisions:
         raise ValidationError("There is no matching granted consent to withdraw.")
     # A subject may have been invited with no names. Use their most recent
     # recorded confirmation for any name still unset on the subject.
-    identity = previous.evidence_snapshot["identity"]
+    identity = previous.evidence_snapshot["identity"] if previous else {}
     return _record_decisions(
         subject=subject,
         previous=previous,
@@ -368,8 +374,8 @@ def _withdraw_consent(
         authentication=authentication,
         idempotency_key=idempotency_key,
         request_digest=digest,
-        first_name=subject.first_name or identity["first_name"],
-        last_name=subject.last_name or identity["last_name"],
+        first_name=subject.first_name or identity.get("first_name", ""),
+        last_name=subject.last_name or identity.get("last_name", ""),
     )
 
 
@@ -381,6 +387,14 @@ def _read_subject(*, actor: User, department: Department, subject_id: UUID) -> P
     return subject
 
 
+def list_subject_declarations(
+    *, actor: User, department: Department, subject_id: UUID
+) -> tuple[PrivacyDeclaration, ...]:
+    """Read the exact subject's original evidence in declaration order, even after retirement."""
+    subject = _read_subject(actor=actor, department=department, subject_id=subject_id)
+    return tuple(PrivacyDeclaration.objects.filter(subject=subject).order_by("sequence"))
+
+
 def get_purpose_consent(
     *, actor: User, department: Department, subject_id: UUID, purpose: ConsentPurpose
 ) -> ConsentState:
@@ -388,7 +402,7 @@ def get_purpose_consent(
     decision = (
         EffectiveConsent.objects.select_related("event")
         .filter(
-            subject=subject,
+            subject_id=_canonical_id(subject),
             definition_id=purpose.definition_id,
             purpose_revision=purpose.revision,
         )
@@ -397,26 +411,22 @@ def get_purpose_consent(
     return decision.state if decision else ConsentState.UNDECIDED
 
 
-def _scope_state(subject: PrivacySubject, scope: DataScope) -> ConsentState:
-    # Read the projection and authoritative publication using the same SQL snapshot.
-    decision = (
-        EffectiveScopeConsent.objects.filter(subject=subject, scope=scope)
-        .select_related("event__declaration__portal_version")
-        .annotate(
-            current_form=Subquery(
-                _latest_portal_versions(subject.department_id).values("content_snapshot")[:1]
-            )
-        )
-        .first()
+def _canonical_id(subject: PrivacySubject) -> Subquery:
+    return Subquery(
+        PrivacySubject.objects.filter(pk=subject.id, department_id=subject.department_id)
+        .annotate(canonical_id=Coalesce("merged_into_id", "id"))
+        .values("canonical_id")
     )
-    if decision is None:
-        return ConsentState.UNDECIDED
-    event = decision.event
+
+
+def _applicable_scope_state(
+    event: ConsentEvent, scope: DataScope, blocks: Sequence[PortalBlock]
+) -> ConsentState:
     if event.state == ConsentState.DECLINED:
         return ConsentState.DECLINED
     source_form = event.declaration.portal_version
-    if source_form is not None and decision.current_form is not None:
-        for block in decision.current_form["blocks"]:
+    if source_form is not None:
+        for block in blocks:
             if (
                 block["definition_id"] == str(event.definition_id)
                 and block["purpose_revision"] == event.purpose_revision
@@ -425,6 +435,75 @@ def _scope_state(subject: PrivacySubject, scope: DataScope) -> ConsentState:
             ):
                 return ConsentState.GRANTED
     return ConsentState.UNDECIDED
+
+
+def _scope_state(subject: PrivacySubject, scope: DataScope) -> ConsentState:
+    # Read the projection and authoritative publication using the same SQL snapshot.
+    decision = (
+        EffectiveScopeConsent.objects.filter(subject_id=_canonical_id(subject), scope=scope)
+        .select_related("event__declaration__portal_version")
+        .annotate(
+            current_form=Subquery(
+                _latest_portal_versions(subject.department_id).values("content_snapshot")[:1]
+            )
+        )
+        .first()
+    )
+    return (
+        _applicable_scope_state(
+            decision.event, scope, decision.current_form["blocks"] if decision.current_form else ()
+        )
+        if decision
+        else ConsentState.UNDECIDED
+    )
+
+
+def _merge_family_projections(*, survivor: PrivacySubject, source: PrivacySubject) -> None:
+    """Combine the two current projections while the caller holds the department lock."""
+    roots = (survivor.id, source.id)
+    portal = _latest_portal_versions(survivor.department_id).first()
+    blocks = portal.content_snapshot["blocks"] if portal else ()
+    priority = {ConsentState.UNDECIDED: 0, ConsentState.GRANTED: 1, ConsentState.DECLINED: 2}
+
+    def rank(event: ConsentEvent, state: ConsentState) -> tuple[int, datetime, int]:
+        return priority[state], event.declaration.recorded_at, event.id
+
+    purposes: dict[tuple[UUID, int], ConsentEvent] = {}
+    for row in EffectiveConsent.objects.filter(subject_id__in=roots).select_related(
+        "event__declaration"
+    ):
+        key = (row.definition_id, row.purpose_revision)
+        old = purposes.get(key)
+        if old is None or rank(row.event, row.state) > rank(old, old.state):
+            purposes[key] = row.event
+
+    scopes: dict[DataScope, ConsentEvent] = {}
+    for scope_row in EffectiveScopeConsent.objects.filter(subject_id__in=roots).select_related(
+        "event__declaration__portal_version"
+    ):
+        scope = DataScope(scope_row.scope)
+        old = scopes.get(scope)
+        event = scope_row.event
+        if old is None or rank(event, _applicable_scope_state(event, scope, blocks)) > rank(
+            old, _applicable_scope_state(old, scope, blocks)
+        ):
+            scopes[scope] = event
+
+    EffectiveConsent.objects.filter(subject=source).delete()
+    EffectiveScopeConsent.objects.filter(subject=source).delete()
+    for (definition_id, purpose_revision), event in purposes.items():
+        EffectiveConsent.objects.update_or_create(
+            subject=survivor,
+            definition_id=definition_id,
+            purpose_revision=purpose_revision,
+            defaults={"event": event},
+        )
+    for scope, event in scopes.items():
+        EffectiveScopeConsent.objects.update_or_create(
+            subject=survivor,
+            scope=scope,
+            defaults={"event": event},
+        )
 
 
 def get_scope_consent(

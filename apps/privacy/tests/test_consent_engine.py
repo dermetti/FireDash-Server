@@ -32,6 +32,14 @@ from apps.privacy.decisions import (
     evaluate_subject_consent,
     get_purpose_consent,
     get_scope_consent,
+    list_subject_declarations,
+)
+from apps.privacy.identities import (
+    consolidate_privacy_subjects,
+    get_subject_consolidation_fingerprint,
+    list_subject_duplicate_reviews,
+    reconcile_duplicate_subjects,
+    reject_subject_duplicate,
 )
 from apps.privacy.models import (
     ConsentDefinition,
@@ -43,6 +51,7 @@ from apps.privacy.models import (
     PrivacyPolicy,
     PrivacyPortalVersion,
     PrivacySubject,
+    SubjectDuplicateReview,
 )
 from apps.privacy.portal_versions import (
     PortalContent,
@@ -50,7 +59,17 @@ from apps.privacy.portal_versions import (
     get_latest_privacy_portal_version,
     publish_privacy_portal_version,
 )
-from apps.privacy.services import append_consent_definition_version, update_privacy_policy
+from apps.privacy.reconciliation import (
+    IdentityTarget,
+    ReconciliationChanged,
+    list_unresolved_identity_refusals,
+    reconcile_identities,
+)
+from apps.privacy.services import (
+    append_consent_definition_version,
+    create_privacy_subject,
+    update_privacy_policy,
+)
 from apps.privacy.types import (
     ConsentAuthenticationMethod,
     ConsentEventKind,
@@ -758,3 +777,427 @@ def test_publication_lock_serializes_with_a_submission_for_previous_form(tenant)
         submitting.result(timeout=10)
     assert new.version_number == 2
     assert not PrivacyDeclaration.objects.exists()
+
+
+def _merge_arguments(tenant, source):
+    actor, department, survivor = tenant
+    return {
+        "actor": actor,
+        "department": department,
+        "survivor_id": survivor.id,
+        "source_id": source.id,
+    }
+
+
+def _merge(tenant, source):
+    arguments = _merge_arguments(tenant, source)
+    return consolidate_privacy_subjects(
+        **arguments,
+        expected_fingerprint=get_subject_consolidation_fingerprint(**arguments),
+        confirm=True,
+    )
+
+
+def _subject_declarations(tenant):
+    actor, department, subject = tenant
+    return list_subject_declarations(actor=actor, department=department, subject_id=subject.id)
+
+
+@pytest.mark.parametrize("continue_granting_subject", (False, True))
+def test_consolidation_preserves_refusal_and_evidence_in_both_survivor_directions(
+    tenant,
+    continue_granting_subject,
+):
+    actor, department, first = tenant
+    second = PrivacySubject.objects.create(department=department, email="second@example.test")
+    second_tenant = (actor, department, second)
+    version = _version(tenant, PERSONNEL)
+    portal = _publish(tenant, version)
+    grants = {version.definition_id: GRANTED}
+    declines = {version.definition_id: DECLINED}
+    key = uuid4()
+    grant = _submit(tenant, portal, grants, key=key)
+    refusal = _submit(second_tenant, portal, declines)
+    survivor, source = (
+        (tenant, second_tenant) if continue_granting_subject else (second_tenant, tenant)
+    )
+    survivor_prior = grant if continue_granting_subject else refusal
+    person = Person.objects.create(
+        department=department, first_name="Existing", privacy_subject=source[2]
+    )
+    entry = PhonebookEntry.objects.create(
+        department=department, phone_number="123", privacy_subject=source[2]
+    )
+    evidence = list(PrivacyDeclaration.objects.order_by("pk").values())
+    events = list(ConsentEvent.objects.order_by("pk").values())
+    _merge(survivor, source[2])
+    assert _state(survivor, PERSONNEL) == _state(source, PERSONNEL) == DECLINED
+    assert _purpose_state(survivor, version) == _purpose_state(source, version) == DECLINED
+    assert list(PrivacyDeclaration.objects.order_by("pk").values()) == evidence
+    assert list(ConsentEvent.objects.order_by("pk").values()) == events
+    assert not EffectiveConsent.objects.filter(subject=source[2]).exists()
+    assert not EffectiveScopeConsent.objects.filter(subject=source[2]).exists()
+    assert EffectiveScopeConsent.objects.get(subject=survivor[2]).event == refusal.events.get()
+    assert [row.id for row in _subject_declarations(source)] == [
+        refusal.id if continue_granting_subject else grant.id
+    ]
+    person.refresh_from_db()
+    entry.refresh_from_db()
+    assert (person.privacy_subject_id, person.first_name, person.active) == (
+        survivor[2].id,
+        "Existing",
+        True,
+    )
+    assert (entry.privacy_subject_id, entry.phone_number) == (survivor[2].id, "123")
+    with pytest.raises(PermissionDenied):
+        _submit(source, portal, grants)
+    with pytest.raises(PermissionDenied):
+        _withdraw(source)
+    if not continue_granting_subject:
+        assert _submit(source, portal, grants, key=key).id == grant.id
+        assert _state(survivor, PERSONNEL) == DECLINED
+    fresh = _submit(survivor, portal, grants, previous=survivor_prior)
+    assert (fresh.sequence, fresh.previous_id) == (2, survivor_prior.id)
+    assert _state(survivor, PERSONNEL) == GRANTED
+    final = PrivacySubject.objects.create(department=department, email="final@example.test")
+    final_tenant = (actor, department, final)
+    _merge(final_tenant, survivor[2])
+    assert set(PrivacySubject.objects.filter(merged_into=final).values_list("pk", flat=True)) == {
+        first.id,
+        second.id,
+    }
+    assert _state(tenant, PERSONNEL) == _state(final_tenant, PERSONNEL) == GRANTED
+    assert EffectiveScopeConsent.objects.get(subject=final).event == fresh.events.get()
+    with pytest.raises(ValidationError, match="retired"):
+        create_privacy_subject(actor=actor, department=department, email=first.email)
+
+
+def test_inherited_single_and_full_withdrawal_start_survivor_chain_and_keep_source_scopes(tenant):
+    actor, department, source = tenant
+    another_source = PrivacySubject.objects.create(
+        department=department, email="source2@example.test"
+    )
+    survivor = PrivacySubject.objects.create(department=department, email="survivor@example.test")
+    member = (actor, department, survivor)
+    person = _version(tenant, PERSONNEL)
+    scope_free = _version(tenant)
+    initial = _publish(tenant, person, scope_free)
+    key = uuid4()
+    answers = {person.definition_id: GRANTED, scope_free.definition_id: GRANTED}
+    original = _submit(tenant, initial, answers, key=key)
+    editorial = _version(tenant, editorial=True, previous=scope_free, title="Clarification")
+    editorial_form = _publish(tenant, person, editorial)
+    duplicate = _submit((actor, department, another_source), editorial_form, answers)
+    new = _version(tenant, PERSONNEL, previous=person)
+    newest = _publish(tenant, new)
+    _merge(member, source)
+    _merge(member, another_source)
+    assert _state(member, PERSONNEL) == UNDECIDED
+    assert _purpose_state(member, person) == _purpose_state(member, scope_free) == GRANTED
+    single = _withdraw(member, ConsentPurpose(person.definition_id, 1))
+    assert single.sequence == 1 and single.previous_id is None
+    assert single.evidence_snapshot["identity"] == {
+        "email": survivor.email,
+        "first_name": "",
+        "last_name": "",
+    }
+    assert single.events.get().scopes == [PERSONNEL]
+    assert single.evidence_snapshot["decisions"][0]["original_grant"]["event_id"] == (
+        duplicate.events.get(definition=person.definition).id
+    )
+    assert _state(member, PERSONNEL) == DECLINED
+    full = _withdraw(member)
+    assert (full.sequence, full.previous_id) == (2, single.id)
+    assert full.events.get().definition_version_id == editorial.id
+    assert full.events.get().scopes == []
+    with pytest.raises(ValidationError, match="no matching"):
+        _withdraw(member)
+    assert _submit(tenant, initial, answers, key=key).id == original.id
+    assert _state(member, PERSONNEL) == DECLINED
+    with pytest.raises(ConsentConflict):
+        _submit(member, newest, {new.definition_id: GRANTED})
+    _submit(member, newest, {new.definition_id: GRANTED}, previous=full)
+    assert _state(member, PERSONNEL) == GRANTED
+
+
+def test_identical_cross_department_email_has_independent_decisions_and_evidence(tenant):
+    actor, department, original = tenant
+    other_actor = User.objects.create_user("other-admin@example.test", "Independent admin")
+    other = Department.objects.create(name="Independent", short_code="NEW", created_by=other_actor)
+    DepartmentMembership.objects.create(user=other_actor, department=other, created_by=other_actor)
+    foreign = create_privacy_subject(
+        actor=other_actor, department=other, email=original.email.upper()
+    )
+    other_tenant = (other_actor, other, foreign)
+    same = create_privacy_subject(actor=actor, department=department, email=original.email.upper())
+    assert same.id == original.id and foreign.email == original.email
+    local_version = _version(tenant, PERSONNEL)
+    remote_version = _version(other_tenant, PERSONNEL)
+    local_form = _publish(tenant, local_version)
+    remote_form = _publish(other_tenant, remote_version)
+    _submit(tenant, local_form, {local_version.definition_id: GRANTED})
+    _submit(other_tenant, remote_form, {remote_version.definition_id: DECLINED})
+    survivor = PrivacySubject.objects.create(department=department, email="continue@example.test")
+    remote_before = [
+        list(model.objects.filter(**scope).values())
+        for model, scope in (
+            (PrivacySubject, {"department": other}),
+            (PrivacyDeclaration, {"department": other}),
+            (ConsentEvent, {"department": other}),
+            (EffectiveConsent, {"subject": foreign}),
+            (EffectiveScopeConsent, {"subject": foreign}),
+            (AuditEvent, {"department": other}),
+        )
+    ]
+    member = (actor, department, survivor)
+    with pytest.raises(PermissionDenied):
+        _merge(member, foreign)
+    _merge(member, original)
+    assert _state(member, PERSONNEL) == GRANTED
+    _withdraw(member)
+    assert _state(member, PERSONNEL) == DECLINED
+    assert _state(other_tenant, PERSONNEL) == DECLINED
+    assert [
+        list(model.objects.filter(**scope).values())
+        for model, scope in (
+            (PrivacySubject, {"department": other}),
+            (PrivacyDeclaration, {"department": other}),
+            (ConsentEvent, {"department": other}),
+            (EffectiveConsent, {"subject": foreign}),
+            (EffectiveScopeConsent, {"subject": foreign}),
+            (AuditEvent, {"department": other}),
+        )
+    ] == remote_before
+
+
+def test_duplicate_reviews_rejection_stale_confirmation_and_audit_rollback(tenant):
+    actor, department, survivor = tenant
+    source = PrivacySubject.objects.create(
+        department=department,
+        email="duplicate@example.test",
+        first_name=" INITIAL ",
+        last_name="NAME",
+    )
+    scope = {"actor": actor, "department": department}
+    (review,) = reconcile_duplicate_subjects(**scope)
+    assert reconcile_duplicate_subjects(**scope) == (review,)
+    rejection = dict(scope, review_id=review.id, expected_fingerprint=review.identity_fingerprint)
+    assert reject_subject_duplicate(**rejection).status == SubjectDuplicateReview.Status.REJECTED
+    assert reject_subject_duplicate(**rejection).id == review.id
+    assert reconcile_duplicate_subjects(**scope) == ()
+    PrivacySubject.objects.filter(pk=source.id).update(station=survivor.station)
+    (changed,) = reconcile_duplicate_subjects(**scope)
+    assert changed.id == review.id and changed.identity_fingerprint != review.identity_fingerprint
+    args = _merge_arguments(tenant, source)
+    with pytest.raises(ReconciliationChanged):
+        consolidate_privacy_subjects(
+            **args, expected_fingerprint=review.identity_fingerprint, confirm=True
+        )
+    station_admin = User.objects.create_user("dup-station@example.test", "Station")
+    StationAdminAssignment.objects.create(
+        user=station_admin, created_by=actor, station=survivor.station
+    )
+    system_admin = User.objects.create_user("dup-system@example.test", "System")
+    SystemRole.objects.create(user=system_admin, created_by=actor)
+    for unauthorized in (station_admin, system_admin, cast(User, AnonymousUser())):
+        with pytest.raises(PermissionDenied):
+            consolidate_privacy_subjects(
+                **(args | {"actor": unauthorized}),
+                expected_fingerprint=changed.identity_fingerprint,
+                confirm=True,
+            )
+
+    record = PhonebookEntry.objects.create(
+        department=department, phone_number="123", privacy_subject=source
+    )
+    version = _version(tenant, PHONEBOOK)
+    portal = _publish(tenant, version)
+    declaration = _submit((actor, department, source), portal, {version.definition_id: DECLINED})
+    with patch("apps.privacy.identities.record_event", side_effect=RuntimeError("audit")):
+        with pytest.raises(RuntimeError, match="audit"):
+            _merge(tenant, source)
+    source.refresh_from_db()
+    record.refresh_from_db()
+    assert source.merged_into_id is None and record.privacy_subject_id == source.id
+    assert EffectiveScopeConsent.objects.get().event == declaration.events.get()
+    assert EffectiveScopeConsent.objects.get().subject == source
+    assert (
+        list_subject_duplicate_reviews(**scope)[0].status == SubjectDuplicateReview.Status.PROPOSED
+    )
+    Person.objects.create(department=department, privacy_subject=source)
+    Person.objects.create(department=department, privacy_subject=survivor)
+    with pytest.raises(ValidationError, match="two active Person"):
+        _merge(tenant, source)
+    assert list(
+        Person.objects.order_by("privacy_subject_id").values_list("privacy_subject_id", flat=True)
+    ) == (sorted([source.id, survivor.id]))
+
+
+def test_known_refusal_remains_available_for_unresolved_match_after_consolidation(tenant):
+    actor, department, survivor = tenant
+    source = PrivacySubject.objects.create(
+        department=department, email="other@example.test", first_name="Other", last_name="Name"
+    )
+    entry = PhonebookEntry.objects.create(
+        department=department,
+        phone_number="123",
+        personal_email=source.email,
+        first_name="Different",
+    )
+    scope = dict(
+        actor=actor, department=department, target=IdentityTarget(entry.id, PhonebookEntry)
+    )
+    version = _version(tenant, PHONEBOOK)
+    portal = _publish(tenant, version)
+    _submit((actor, department, source), portal, {version.definition_id: DECLINED})
+    (case,) = reconcile_identities(**scope)
+    assert list_unresolved_identity_refusals(**scope, scope=PHONEBOOK) == (case,)
+    _merge(tenant, source)
+    (carried,) = list_unresolved_identity_refusals(**scope, scope=PHONEBOOK)
+    assert carried.subject_id == survivor.id and carried.phonebook_entry_id == entry.id
+    assert reconcile_identities(**scope) == (carried,)
+    assert PhonebookEntry.objects.get(pk=entry.id).privacy_subject_id is None
+
+
+def test_database_canonical_and_projection_guards(tenant):
+    actor, department, survivor = tenant
+    source = PrivacySubject.objects.create(department=department, email="source@example.test")
+    local = PrivacySubject.objects.create(department=department, email="unrelated@example.test")
+    foreign_department = Department.objects.create(
+        name="Foreign", short_code="EXT", created_by=actor
+    )
+    foreign = PrivacySubject.objects.create(department=foreign_department, email=survivor.email)
+    version = _version(tenant, PERSONNEL)
+    portal = _publish(tenant, version)
+    source_tenant = (actor, department, source)
+    declaration = _submit(source_tenant, portal, {version.definition_id: GRANTED})
+    event = declaration.events.get()
+    for target, constraint in (
+        (source, "privacy_subject_no_self_merge"),
+        (foreign, "privacy_subject_canonical_tenant_fk"),
+    ):
+        with pytest.raises(IntegrityError, match=constraint), transaction.atomic():
+            PrivacySubject.objects.filter(pk=source.id).update(merged_into=target)
+    for target in (foreign, local, survivor):
+        with (
+            pytest.raises(IntegrityError, match="canonical family and purpose"),
+            transaction.atomic(),
+        ):
+            EffectiveConsent.objects.create(
+                subject=target,
+                definition=version.definition,
+                purpose_revision=version.purpose_revision,
+                event=event,
+            )
+        with (
+            pytest.raises(IntegrityError, match="canonical family and scope"),
+            transaction.atomic(),
+        ):
+            EffectiveScopeConsent.objects.create(subject=target, scope=PERSONNEL, event=event)
+    with (
+        pytest.raises(IntegrityError, match="transferred links and projections"),
+        transaction.atomic(),
+    ):
+        PrivacySubject.objects.filter(pk=source.id).update(merged_into=survivor)
+        with connection.cursor() as cursor:
+            cursor.execute("SET CONSTRAINTS privacy_canonical_change_valid IMMEDIATE")
+    _merge(tenant, source)
+    with pytest.raises(IntegrityError, match="cannot become active"), transaction.atomic():
+        PrivacySubject.objects.filter(pk=source.id).update(merged_into=None)
+    with (
+        pytest.raises(IntegrityError, match="transferred links and projections"),
+        transaction.atomic(),
+    ):
+        PrivacySubject.objects.filter(pk=local.id).update(merged_into=source)
+        with connection.cursor() as cursor:
+            cursor.execute("SET CONSTRAINTS privacy_canonical_change_valid IMMEDIATE")
+    with (
+        pytest.raises(IntegrityError, match="transferred links and projections"),
+        transaction.atomic(),
+    ):
+        PrivacySubject.objects.filter(pk=survivor.id).update(merged_into=source)
+        with connection.cursor() as cursor:
+            cursor.execute("SET CONSTRAINTS privacy_canonical_change_valid IMMEDIATE")
+    with pytest.raises(IntegrityError, match="active privacy subject"), transaction.atomic():
+        Person.objects.create(department=department, privacy_subject=source)
+    with pytest.raises(IntegrityError, match="canonical family and scope"), transaction.atomic():
+        EffectiveScopeConsent.objects.create(subject=survivor, scope=PHONEBOOK, event=event)
+    with pytest.raises(IntegrityError, match="canonical family and purpose"), transaction.atomic():
+        EffectiveConsent.objects.create(
+            subject=survivor, definition=version.definition, purpose_revision=2, event=event
+        )
+    with (
+        pytest.raises(
+            IntegrityError,
+            match="privacy_duplicate_second_tenant_fk|privacy_duplicate_first_tenant_fk",
+        ),
+        transaction.atomic(),
+    ):
+        first, second = sorted([foreign.id, local.id])
+        SubjectDuplicateReview.objects.create(
+            department=department,
+            first_id=first,
+            second_id=second,
+            status=SubjectDuplicateReview.Status.PROPOSED,
+            identity_fingerprint="e" * 64,
+        )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_consolidation_of_same_source_commits_one_flat_family(tenant):
+    actor, department, source = tenant
+    first = PrivacySubject.objects.create(department=department, email="first@example.test")
+    second = PrivacySubject.objects.create(department=department, email="second@example.test")
+    barrier = Barrier(2)
+
+    def attempt(survivor):
+        args = _merge_arguments((actor, department, survivor), source)
+        try:
+            fingerprint = get_subject_consolidation_fingerprint(**args)
+            barrier.wait(timeout=10)
+            consolidate_privacy_subjects(**args, expected_fingerprint=fingerprint, confirm=True)
+            return survivor.id
+        except PermissionDenied:
+            return None
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(attempt, (first, second)))
+    assert results.count(None) == 1
+    winner = next(result for result in results if result is not None)
+    source.refresh_from_db()
+    assert source.merged_into_id == winner
+    assert (
+        PrivacySubject.objects.filter(
+            id__in=[first.id, second.id], merged_into__isnull=True
+        ).count()
+        == 2
+    )
+    assert AuditEvent.objects.filter(action="privacy.subjects_consolidated").count() == 1
+    # A member cannot leave an established family on its own, even if it has no evidence.
+    other = first if winner == second.id else second
+    with pytest.raises(IntegrityError, match="flat family"), transaction.atomic():
+        PrivacySubject.objects.filter(pk=source.id).update(merged_into=other)
+
+
+def test_withdrawal_wins_consolidation_until_explicit_survivor_regrant(tenant):
+    actor, department, survivor = tenant
+    retired = PrivacySubject.objects.create(department=department, email="withdrawn@example.test")
+    retired_tenant = (actor, department, retired)
+    version = _version(tenant, PERSONNEL)
+    portal = _publish(tenant, version)
+    answers = {version.definition_id: GRANTED}
+    _submit(retired_tenant, portal, answers)
+    key = uuid4()
+    previous_withdrawal = _withdraw(retired_tenant, key=key)
+    later_grant = _submit(tenant, portal, answers)
+    _merge(tenant, retired)
+    assert _state(tenant, PERSONNEL) == DECLINED
+    assert (
+        EffectiveScopeConsent.objects.get(subject=survivor).event
+        == previous_withdrawal.events.get()
+    )
+    _submit(tenant, portal, answers, previous=later_grant)
+    assert _withdraw(retired_tenant, key=key).id == previous_withdrawal.id
+    assert _state(tenant, PERSONNEL) == GRANTED

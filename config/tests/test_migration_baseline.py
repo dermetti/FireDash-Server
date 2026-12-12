@@ -143,6 +143,7 @@ PRIVACY_STATION_MIGRATION = ("organizations", "0014_consent_domain")
 PRIVACY_CONSENT_MIGRATION = ("privacy", "0002_consent_domain")
 PRIVACY_ENGINE_MIGRATION = ("privacy", "0003_consent_engine")
 PRIVACY_IDENTITY_MIGRATION = ("privacy", "0004_operational_identity")
+PRIVACY_CANONICAL_MIGRATION = ("privacy", "0005_canonical_identities")
 PERSON_IDENTITY_MIGRATION = ("personnel", "0004_operational_identity")
 PHONEBOOK_IDENTITY_MIGRATION = ("reference_data", "0016_operational_identity")
 OPERATIONAL_IDENTITY_MIGRATIONS = {
@@ -151,6 +152,8 @@ OPERATIONAL_IDENTITY_MIGRATIONS = {
     PHONEBOOK_IDENTITY_MIGRATION,
 }
 IDENTITY_RECONCILIATION_TABLE = "privacy_identityreconciliation"
+SUBJECT_DUPLICATE_REVIEW_TABLE = "privacy_subjectduplicatereview"
+CANONICAL_IDENTITY_COLUMNS = {"privacy_privacysubject": ("merged_into_id",)}
 IDENTITY_COLUMNS_BY_TABLE = {
     "personnel_person": ("privacy_subject_id",),
     "reference_data_phonebookentry": ("privacy_subject_id", "personal_email"),
@@ -231,6 +234,7 @@ APPROVED_FORWARD_MIGRATIONS = {
     PRIVACY_STATION_MIGRATION,
     PRIVACY_CONSENT_MIGRATION,
     PRIVACY_ENGINE_MIGRATION,
+    PRIVACY_CANONICAL_MIGRATION,
     REPORT_RETENTION_MIGRATION,
     PERSONNEL_EMAIL_MIGRATION,
     ("tablets", "0010_installation_credential_index"),
@@ -457,6 +461,12 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
         (table, "r", department_owner, None)
         for table in ("privacy_consentdefinition", "privacy_consentdefinitionversion")
     }
+    canonical = privacy_canonical_forward_contract(department_owner)
+    for category, removed in canonical["removals"].items():
+        assert removed <= additions[category]
+        additions[category] -= removed
+    for category, rows in canonical["additions"].items():
+        additions[category] |= rows
     assert after.keys() == before.keys()
     for category, previous in before.items():
         expected = additions.get(category, set())
@@ -472,6 +482,10 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
 
 def forward_contract(filename, owner):
     contract = json.loads((HISTORY_DIR / filename).read_text(encoding="utf-8"))
+    return contract_rows(contract, owner)
+
+
+def contract_rows(contract, owner):
     return {
         category: {
             tuple(cell.replace("$OWNER", owner) if isinstance(cell, str) else cell for cell in row)
@@ -493,6 +507,15 @@ def privacy_engine_forward_additions(owner, *, pg_version=160000):
 
 def privacy_identity_forward_additions(owner):
     return forward_contract("privacy-operational-identity-forward-contract.json", owner)
+
+
+def privacy_canonical_forward_contract(owner):
+    contract = json.loads(
+        (HISTORY_DIR / "privacy-canonical-identities-forward-contract.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    return {change: contract_rows(rows, owner) for change, rows in contract.items()}
 
 
 def departmental_forward_additions(owner, *, pg_version=160000):
@@ -531,8 +554,9 @@ def test_pg17_forward_acl_is_exact_owner_only():
 
 
 def assert_unassigned_upgrade_fingerprints(db, before):
-    assert_null_identity_columns(db)
-    after = business_fingerprints(db, omit_identity_columns=True)
+    new_columns = IDENTITY_COLUMNS_BY_TABLE | CANONICAL_IDENTITY_COLUMNS
+    assert_null_identity_columns(db, new_columns)
+    after = business_fingerprints(db, omit_columns=new_columns)
     assert ASSOCIATION_TABLE not in before
     # No association row means neither a designated department nor inferred acceptance.
     assert after.pop(ASSOCIATION_TABLE) == (0, None)
@@ -552,6 +576,7 @@ def assert_unassigned_upgrade_fingerprints(db, before):
         *PRIVACY_CONSENT_TABLES,
         *PRIVACY_ENGINE_TABLES,
         IDENTITY_RECONCILIATION_TABLE,
+        SUBJECT_DUPLICATE_REVIEW_TABLE,
     ):
         assert table not in before
         assert after.pop(table) == (0, None)
@@ -716,9 +741,9 @@ def make_records(state):
     return user, department, publication
 
 
-def assert_null_identity_columns(db):
+def assert_null_identity_columns(db, columns_by_table):
     with db.cursor() as cursor:
-        for table, columns in IDENTITY_COLUMNS_BY_TABLE.items():
+        for table, columns in columns_by_table.items():
             predicate = " OR ".join(
                 f"{db.ops.quote_name(column)} IS NOT NULL" for column in columns
             )
@@ -726,7 +751,7 @@ def assert_null_identity_columns(db):
             assert cursor.fetchone() == (0,)
 
 
-def business_fingerprints(db, *, omit_identity_columns=False):
+def business_fingerprints(db, *, omit_columns=None):
     """Compare complete synthetic records without emitting their contents."""
     result = {}
     tables = db.introspection.table_names()
@@ -734,7 +759,7 @@ def business_fingerprints(db, *, omit_identity_columns=False):
         for table in tables:
             if table == "django_migrations" or table == "reference_data_hydrantimportpreview":
                 continue
-            columns = IDENTITY_COLUMNS_BY_TABLE.get(table) if omit_identity_columns else None
+            columns = omit_columns.get(table) if omit_columns else None
             row_text = "row_to_json(t)::text"
             if columns:
                 # Project the original fields in physical column order so the old
@@ -896,7 +921,12 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
     with disposable_database() as db:
         executor = MigrationExecutor(db)
         leaves = executor.loader.graph.leaf_nodes()
-        pm022_targets = [key for key in leaves if key not in OPERATIONAL_IDENTITY_MIGRATIONS] + [
+        pm031_targets = [key for key in leaves if key != PRIVACY_CANONICAL_MIGRATION] + [
+            PRIVACY_IDENTITY_MIGRATION
+        ]
+        pm022_targets = [
+            key for key in pm031_targets if key not in OPERATIONAL_IDENTITY_MIGRATIONS
+        ] + [
             PRIVACY_ENGINE_MIGRATION,
             PERSONNEL_EMAIL_MIGRATION,
             ("reference_data", "0001_squashed_0015_beta"),
@@ -943,14 +973,15 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
         assert recorder_rows(db)[: len(history)] == history
 
         state = executor.loader.project_state(pm021_targets).apps
-        state.get_model("privacy", "PrivacySubject").objects.create(
+        subject = state.get_model("privacy", "PrivacySubject").objects.create(
             department_id=department.pk, email="existing-privacy@example.test"
         )
         definition = state.get_model("privacy", "ConsentDefinition").objects.create(
             department_id=department.pk
         )
-        state.get_model("privacy", "ConsentDefinitionVersion").objects.create(
+        version = state.get_model("privacy", "ConsentDefinitionVersion").objects.create(
             definition_id=definition.pk,
+            scopes=["PERSONNEL"],
             created_by_id=user.pk,
             version_number=1,
             purpose_revision=1,
@@ -979,18 +1010,80 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
         executor = MigrationExecutor(db)
         assert {
             (migration.app_label, migration.name, backwards)
-            for migration, backwards in executor.migration_plan(leaves)
+            for migration, backwards in executor.migration_plan(pm031_targets)
         } == {(*key, False) for key in OPERATIONAL_IDENTITY_MIGRATIONS}
-        executor.migrate(leaves)
-        assert_null_identity_columns(db)
-        after = business_fingerprints(db, omit_identity_columns=True)
+        executor.migrate(pm031_targets)
+        assert_null_identity_columns(db, IDENTITY_COLUMNS_BY_TABLE)
+        after = business_fingerprints(db, omit_columns=IDENTITY_COLUMNS_BY_TABLE)
         assert IDENTITY_RECONCILIATION_TABLE not in before
         assert after.pop(IDENTITY_RECONCILIATION_TABLE) == (0, None)
+        assert after == before
+        assert recorder_rows(db)[: len(history)] == history
+        state = executor.loader.project_state(pm031_targets).apps
+        portal = state.get_model("privacy", "PrivacyPortalVersion").objects.create(
+            department_id=department.pk,
+            published_by_id=user.pk,
+            version_number=1,
+            published_at=timezone.now(),
+            content_snapshot={},
+            content_digest="b" * 64,
+        )
+        declaration = state.get_model("privacy", "PrivacyDeclaration").objects.create(
+            department_id=department.pk,
+            subject_id=subject.pk,
+            sequence=1,
+            portal_version_id=portal.pk,
+            kind="SUBMISSION",
+            authentication_method="MAGIC_LINK",
+            recorded_at=timezone.now(),
+            idempotency_key=uuid4(),
+            request_digest="c" * 64,
+            evidence_digest="d" * 64,
+            evidence_snapshot={},
+        )
+        event = state.get_model("privacy", "ConsentEvent").objects.create(
+            department_id=department.pk,
+            subject_id=subject.pk,
+            declaration_id=declaration.pk,
+            definition_id=definition.pk,
+            definition_version_id=version.pk,
+            purpose_revision=1,
+            position=1,
+            kind="CONSENT_GRANTED",
+            scopes=["PERSONNEL"],
+        )
+        state.get_model("privacy", "EffectiveConsent").objects.create(
+            subject_id=subject.pk,
+            definition_id=definition.pk,
+            purpose_revision=1,
+            event_id=event.pk,
+        )
+        state.get_model("privacy", "EffectiveScopeConsent").objects.create(
+            subject_id=subject.pk,
+            scope="PERSONNEL",
+            event_id=event.pk,
+        )
+        before = business_fingerprints(db)
+        previous_catalog = catalog(db)
+        history = recorder_rows(db)
+        executor = MigrationExecutor(db)
+        assert [
+            (migration.app_label, migration.name, backwards)
+            for migration, backwards in executor.migration_plan(leaves)
+        ] == [(*PRIVACY_CANONICAL_MIGRATION, False)]
+        executor.migrate(leaves)
+        assert_null_identity_columns(db, CANONICAL_IDENTITY_COLUMNS)
+        after = business_fingerprints(db, omit_columns=CANONICAL_IDENTITY_COLUMNS)
+        assert after.pop(SUBJECT_DUPLICATE_REVIEW_TABLE) == (0, None)
         assert after == before
         assert recorder_rows(db)[: len(history)] == history
         with pytest.raises(DatabaseError), transaction.atomic():
             with db.cursor() as cursor:
                 cursor.execute("UPDATE privacy_privacypolicy SET portal_enabled = TRUE")
+        executor = MigrationExecutor(db)
+        executor.migrate(pm031_targets)
+        assert catalog(db) == previous_catalog
+        assert business_fingerprints(db) == before
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1044,6 +1137,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
                 | privacy_consent_forward_additions("")["indexes"]
                 | privacy_engine_forward_additions("")["indexes"]
                 | privacy_identity_forward_additions("")["indexes"]
+                | privacy_canonical_forward_contract("")["additions"]["indexes"]
             )
         }
         for table, indexes in (
@@ -1072,6 +1166,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
             privacy_consent_forward_additions("")["indexes"]
             | privacy_engine_forward_additions("")["indexes"]
             | privacy_identity_forward_additions("")["indexes"]
+            | privacy_canonical_forward_contract("")["additions"]["indexes"]
         ):
             owner = next(owner for name, _, owner, _ in upgraded["ownership"] if name == table)
             assert current_owners[index] == (owner, None)
