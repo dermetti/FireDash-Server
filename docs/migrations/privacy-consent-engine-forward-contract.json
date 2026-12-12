@@ -1,0 +1,1041 @@
+{
+  "columns": [
+    [
+      "privacy_consentevent",
+      "declaration_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_consentevent",
+      "definition_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_consentevent",
+      "definition_version_id",
+      "bigint",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_consentevent",
+      "department_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_consentevent",
+      "id",
+      "bigint",
+      true,
+      "d",
+      null
+    ],
+    [
+      "privacy_consentevent",
+      "kind",
+      "character varying(17)",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_consentevent",
+      "position",
+      "integer",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_consentevent",
+      "purpose_revision",
+      "integer",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_consentevent",
+      "scopes",
+      "character varying(16)[]",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_consentevent",
+      "subject_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_effectiveconsent",
+      "definition_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_effectiveconsent",
+      "event_id",
+      "bigint",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_effectiveconsent",
+      "id",
+      "bigint",
+      true,
+      "d",
+      null
+    ],
+    [
+      "privacy_effectiveconsent",
+      "purpose_revision",
+      "integer",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_effectiveconsent",
+      "subject_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_effectivescopeconsent",
+      "event_id",
+      "bigint",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_effectivescopeconsent",
+      "id",
+      "bigint",
+      true,
+      "d",
+      null
+    ],
+    [
+      "privacy_effectivescopeconsent",
+      "scope",
+      "character varying(16)",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_effectivescopeconsent",
+      "subject_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacydeclaration",
+      "authentication_method",
+      "character varying(16)",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacydeclaration",
+      "department_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacydeclaration",
+      "evidence_digest",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacydeclaration",
+      "evidence_snapshot",
+      "jsonb",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacydeclaration",
+      "id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacydeclaration",
+      "idempotency_key",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacydeclaration",
+      "kind",
+      "character varying(10)",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacydeclaration",
+      "portal_version_id",
+      "uuid",
+      false,
+      "",
+      null
+    ],
+    [
+      "privacy_privacydeclaration",
+      "previous_id",
+      "uuid",
+      false,
+      "",
+      null
+    ],
+    [
+      "privacy_privacydeclaration",
+      "recorded_at",
+      "timestamp with time zone",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacydeclaration",
+      "request_digest",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacydeclaration",
+      "sequence",
+      "integer",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacydeclaration",
+      "subject_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacyportalversion",
+      "content_digest",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacyportalversion",
+      "content_snapshot",
+      "jsonb",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacyportalversion",
+      "department_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacyportalversion",
+      "id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacyportalversion",
+      "published_at",
+      "timestamp with time zone",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacyportalversion",
+      "published_by_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacyportalversion",
+      "version_number",
+      "integer",
+      true,
+      "",
+      null
+    ]
+  ],
+  "constraints": [
+    [
+      "privacy_consentdefinition",
+      "privacy_definition_tenant_key",
+      "u",
+      "UNIQUE (id, department_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_consentevent_definition_version_i_2f06cf1f_fk_privacy_c",
+      "f",
+      "FOREIGN KEY (definition_version_id) REFERENCES privacy_consentdefinitionversion(id) DEFERRABLE INITIALLY DEFERRED",
+      true,
+      true,
+      true
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_consentevent_pkey",
+      "p",
+      "PRIMARY KEY (id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_consentevent_position_check",
+      "c",
+      "CHECK ((\"position\" >= 0))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_consentevent_purpose_revision_check",
+      "c",
+      "CHECK ((purpose_revision >= 0))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_event_canonical",
+      "c",
+      "CHECK (((\"position\" >= 1) AND (purpose_revision >= 1) AND ((((((((scopes = '{}'::character varying[]) OR (scopes = '{PERSONNEL}'::character varying[])) OR (scopes = '{PHONEBOOK}'::character varying[])) OR (scopes = '{REPORT_RECIPIENT}'::character varying[])) OR (scopes = '{PERSONNEL,PHONEBOOK}'::character varying[])) OR (scopes = '{PERSONNEL,REPORT_RECIPIENT}'::character varying[])) OR (scopes = '{PHONEBOOK,REPORT_RECIPIENT}'::character varying[])) OR (scopes = '{PERSONNEL,PHONEBOOK,REPORT_RECIPIENT}'::character varying[]))))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_event_declaration_fk",
+      "f",
+      "FOREIGN KEY (declaration_id, subject_id, department_id) REFERENCES privacy_privacydeclaration(id, subject_id, department_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_event_definition_fk",
+      "f",
+      "FOREIGN KEY (definition_id, department_id) REFERENCES privacy_consentdefinition(id, department_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_event_kind_valid",
+      "c",
+      "CHECK (((kind)::text = ANY ((ARRAY['CONSENT_GRANTED'::character varying, 'CONSENT_DECLINED'::character varying, 'CONSENT_WITHDRAWN'::character varying])::text[])))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_event_position_uniq",
+      "u",
+      "UNIQUE (declaration_id, \"position\")",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_event_purpose_key",
+      "u",
+      "UNIQUE (id, subject_id, definition_id, purpose_revision)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_event_purpose_uniq",
+      "u",
+      "UNIQUE (declaration_id, definition_id, purpose_revision)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_effectiveconsent",
+      "privacy_effective_purpose_event_fk",
+      "f",
+      "FOREIGN KEY (event_id, subject_id, definition_id, purpose_revision) REFERENCES privacy_consentevent(id, subject_id, definition_id, purpose_revision)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_effectiveconsent",
+      "privacy_effective_purpose_uniq",
+      "u",
+      "UNIQUE (subject_id, definition_id, purpose_revision)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_effectiveconsent",
+      "privacy_effectiveconsent_pkey",
+      "p",
+      "PRIMARY KEY (id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_effectiveconsent",
+      "privacy_effectiveconsent_purpose_revision_check",
+      "c",
+      "CHECK ((purpose_revision >= 0))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_effectivescopeconsent",
+      "privacy_effective_scope_event_fk",
+      "f",
+      "FOREIGN KEY (event_id) REFERENCES privacy_consentevent(id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_effectivescopeconsent",
+      "privacy_effective_scope_uniq",
+      "u",
+      "UNIQUE (subject_id, scope)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_effectivescopeconsent",
+      "privacy_effective_scope_valid",
+      "c",
+      "CHECK (((scope)::text = ANY ((ARRAY['PERSONNEL'::character varying, 'PHONEBOOK'::character varying, 'REPORT_RECIPIENT'::character varying])::text[])))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_effectivescopeconsent",
+      "privacy_effectivesco_event_id_fa4f527d_fk_privacy_c",
+      "f",
+      "FOREIGN KEY (event_id) REFERENCES privacy_consentevent(id) DEFERRABLE INITIALLY DEFERRED",
+      true,
+      true,
+      true
+    ],
+    [
+      "privacy_effectivescopeconsent",
+      "privacy_effectivescopeconsent_pkey",
+      "p",
+      "PRIMARY KEY (id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_declaration_auth_valid",
+      "c",
+      "CHECK (((authentication_method)::text = 'MAGIC_LINK'::text))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_declaration_chain_shape",
+      "c",
+      "CHECK ((((previous_id IS NULL) AND (sequence = 1)) OR ((previous_id IS NOT NULL) AND (sequence > 1))))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_declaration_digest_format",
+      "c",
+      "CHECK ((((evidence_digest)::text ~ '^[0-9a-f]{64}$'::text) AND ((request_digest)::text ~ '^[0-9a-f]{64}$'::text)))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_declaration_form_required",
+      "c",
+      "CHECK (((((kind)::text = 'SUBMISSION'::text) AND (portal_version_id IS NOT NULL)) OR (((kind)::text = 'WITHDRAWAL'::text) AND (portal_version_id IS NULL))))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_declaration_portal_fk",
+      "f",
+      "FOREIGN KEY (portal_version_id, department_id) REFERENCES privacy_privacyportalversion(id, department_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_declaration_previous_fk",
+      "f",
+      "FOREIGN KEY (previous_id, subject_id, department_id) REFERENCES privacy_privacydeclaration(id, subject_id, department_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_declaration_replay_uniq",
+      "u",
+      "UNIQUE (subject_id, idempotency_key)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_declaration_sequence_uniq",
+      "u",
+      "UNIQUE (subject_id, sequence)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_declaration_subject_fk",
+      "f",
+      "FOREIGN KEY (subject_id, department_id) REFERENCES privacy_privacysubject(id, department_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_declaration_subject_key",
+      "u",
+      "UNIQUE (id, subject_id, department_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_privacydecla_department_id_0f97d6de_fk_organizat",
+      "f",
+      "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED",
+      true,
+      true,
+      true
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_privacydeclaration_pkey",
+      "p",
+      "PRIMARY KEY (id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_privacydeclaration_sequence_check",
+      "c",
+      "CHECK ((sequence >= 0))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacyportalversion",
+      "privacy_portal_digest_format",
+      "c",
+      "CHECK (((content_digest)::text ~ '^[0-9a-f]{64}$'::text))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacyportalversion",
+      "privacy_portal_tenant_key",
+      "u",
+      "UNIQUE (id, department_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacyportalversion",
+      "privacy_portal_version_positive",
+      "c",
+      "CHECK ((version_number >= 1))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacyportalversion",
+      "privacy_portal_version_uniq",
+      "u",
+      "UNIQUE (department_id, version_number)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacyportalversion",
+      "privacy_privacyporta_department_id_4533bb0f_fk_organizat",
+      "f",
+      "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED",
+      true,
+      true,
+      true
+    ],
+    [
+      "privacy_privacyportalversion",
+      "privacy_privacyporta_published_by_id_2ae0805c_fk_accounts_",
+      "f",
+      "FOREIGN KEY (published_by_id) REFERENCES accounts_user(id) DEFERRABLE INITIALLY DEFERRED",
+      true,
+      true,
+      true
+    ],
+    [
+      "privacy_privacyportalversion",
+      "privacy_privacyportalversion_pkey",
+      "p",
+      "PRIMARY KEY (id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacyportalversion",
+      "privacy_privacyportalversion_version_number_check",
+      "c",
+      "CHECK ((version_number >= 0))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacysubject",
+      "privacy_subject_tenant_key",
+      "u",
+      "UNIQUE (id, department_id)",
+      false,
+      false,
+      true
+    ]
+  ],
+  "indexes": [
+    [
+      "privacy_consentdefinition",
+      "privacy_definition_tenant_key",
+      "CREATE UNIQUE INDEX privacy_definition_tenant_key ON public.privacy_consentdefinition USING btree (id, department_id)"
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_consentevent_declaration_id_bbacd309",
+      "CREATE INDEX privacy_consentevent_declaration_id_bbacd309 ON public.privacy_consentevent USING btree (declaration_id)"
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_consentevent_definition_id_29ae0dae",
+      "CREATE INDEX privacy_consentevent_definition_id_29ae0dae ON public.privacy_consentevent USING btree (definition_id)"
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_consentevent_definition_version_id_2f06cf1f",
+      "CREATE INDEX privacy_consentevent_definition_version_id_2f06cf1f ON public.privacy_consentevent USING btree (definition_version_id)"
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_consentevent_department_id_a4029e48",
+      "CREATE INDEX privacy_consentevent_department_id_a4029e48 ON public.privacy_consentevent USING btree (department_id)"
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_consentevent_pkey",
+      "CREATE UNIQUE INDEX privacy_consentevent_pkey ON public.privacy_consentevent USING btree (id)"
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_consentevent_subject_id_79db23c2",
+      "CREATE INDEX privacy_consentevent_subject_id_79db23c2 ON public.privacy_consentevent USING btree (subject_id)"
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_event_position_uniq",
+      "CREATE UNIQUE INDEX privacy_event_position_uniq ON public.privacy_consentevent USING btree (declaration_id, \"position\")"
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_event_purpose_key",
+      "CREATE UNIQUE INDEX privacy_event_purpose_key ON public.privacy_consentevent USING btree (id, subject_id, definition_id, purpose_revision)"
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_event_purpose_uniq",
+      "CREATE UNIQUE INDEX privacy_event_purpose_uniq ON public.privacy_consentevent USING btree (declaration_id, definition_id, purpose_revision)"
+    ],
+    [
+      "privacy_effectiveconsent",
+      "privacy_effective_purpose_uniq",
+      "CREATE UNIQUE INDEX privacy_effective_purpose_uniq ON public.privacy_effectiveconsent USING btree (subject_id, definition_id, purpose_revision)"
+    ],
+    [
+      "privacy_effectiveconsent",
+      "privacy_effectiveconsent_definition_id_e4275082",
+      "CREATE INDEX privacy_effectiveconsent_definition_id_e4275082 ON public.privacy_effectiveconsent USING btree (definition_id)"
+    ],
+    [
+      "privacy_effectiveconsent",
+      "privacy_effectiveconsent_event_id_5d5facfc",
+      "CREATE INDEX privacy_effectiveconsent_event_id_5d5facfc ON public.privacy_effectiveconsent USING btree (event_id)"
+    ],
+    [
+      "privacy_effectiveconsent",
+      "privacy_effectiveconsent_pkey",
+      "CREATE UNIQUE INDEX privacy_effectiveconsent_pkey ON public.privacy_effectiveconsent USING btree (id)"
+    ],
+    [
+      "privacy_effectiveconsent",
+      "privacy_effectiveconsent_subject_id_338cda58",
+      "CREATE INDEX privacy_effectiveconsent_subject_id_338cda58 ON public.privacy_effectiveconsent USING btree (subject_id)"
+    ],
+    [
+      "privacy_effectivescopeconsent",
+      "privacy_effective_scope_uniq",
+      "CREATE UNIQUE INDEX privacy_effective_scope_uniq ON public.privacy_effectivescopeconsent USING btree (subject_id, scope)"
+    ],
+    [
+      "privacy_effectivescopeconsent",
+      "privacy_effectivescopeconsent_event_id_fa4f527d",
+      "CREATE INDEX privacy_effectivescopeconsent_event_id_fa4f527d ON public.privacy_effectivescopeconsent USING btree (event_id)"
+    ],
+    [
+      "privacy_effectivescopeconsent",
+      "privacy_effectivescopeconsent_pkey",
+      "CREATE UNIQUE INDEX privacy_effectivescopeconsent_pkey ON public.privacy_effectivescopeconsent USING btree (id)"
+    ],
+    [
+      "privacy_effectivescopeconsent",
+      "privacy_effectivescopeconsent_subject_id_d011a334",
+      "CREATE INDEX privacy_effectivescopeconsent_subject_id_d011a334 ON public.privacy_effectivescopeconsent USING btree (subject_id)"
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_declaration_replay_uniq",
+      "CREATE UNIQUE INDEX privacy_declaration_replay_uniq ON public.privacy_privacydeclaration USING btree (subject_id, idempotency_key)"
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_declaration_sequence_uniq",
+      "CREATE UNIQUE INDEX privacy_declaration_sequence_uniq ON public.privacy_privacydeclaration USING btree (subject_id, sequence)"
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_declaration_subject_key",
+      "CREATE UNIQUE INDEX privacy_declaration_subject_key ON public.privacy_privacydeclaration USING btree (id, subject_id, department_id)"
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_privacydeclaration_department_id_0f97d6de",
+      "CREATE INDEX privacy_privacydeclaration_department_id_0f97d6de ON public.privacy_privacydeclaration USING btree (department_id)"
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_privacydeclaration_pkey",
+      "CREATE UNIQUE INDEX privacy_privacydeclaration_pkey ON public.privacy_privacydeclaration USING btree (id)"
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_privacydeclaration_portal_version_id_cd86e818",
+      "CREATE INDEX privacy_privacydeclaration_portal_version_id_cd86e818 ON public.privacy_privacydeclaration USING btree (portal_version_id)"
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_privacydeclaration_previous_id_67bdad72",
+      "CREATE INDEX privacy_privacydeclaration_previous_id_67bdad72 ON public.privacy_privacydeclaration USING btree (previous_id)"
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_privacydeclaration_subject_id_7cf7b498",
+      "CREATE INDEX privacy_privacydeclaration_subject_id_7cf7b498 ON public.privacy_privacydeclaration USING btree (subject_id)"
+    ],
+    [
+      "privacy_privacyportalversion",
+      "privacy_portal_tenant_key",
+      "CREATE UNIQUE INDEX privacy_portal_tenant_key ON public.privacy_privacyportalversion USING btree (id, department_id)"
+    ],
+    [
+      "privacy_privacyportalversion",
+      "privacy_portal_version_uniq",
+      "CREATE UNIQUE INDEX privacy_portal_version_uniq ON public.privacy_privacyportalversion USING btree (department_id, version_number)"
+    ],
+    [
+      "privacy_privacyportalversion",
+      "privacy_privacyportalversion_department_id_4533bb0f",
+      "CREATE INDEX privacy_privacyportalversion_department_id_4533bb0f ON public.privacy_privacyportalversion USING btree (department_id)"
+    ],
+    [
+      "privacy_privacyportalversion",
+      "privacy_privacyportalversion_pkey",
+      "CREATE UNIQUE INDEX privacy_privacyportalversion_pkey ON public.privacy_privacyportalversion USING btree (id)"
+    ],
+    [
+      "privacy_privacyportalversion",
+      "privacy_privacyportalversion_published_by_id_2ae0805c",
+      "CREATE INDEX privacy_privacyportalversion_published_by_id_2ae0805c ON public.privacy_privacyportalversion USING btree (published_by_id)"
+    ],
+    [
+      "privacy_privacysubject",
+      "privacy_subject_tenant_key",
+      "CREATE UNIQUE INDEX privacy_subject_tenant_key ON public.privacy_privacysubject USING btree (id, department_id)"
+    ]
+  ],
+  "functions": [
+    [
+      "privacy_check_declaration_chain",
+      "",
+      "CREATE OR REPLACE FUNCTION public.privacy_check_declaration_chain()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n                BEGIN\n                    IF NEW.previous_id IS NOT NULL AND NOT EXISTS (\n                        SELECT 1 FROM public.privacy_privacydeclaration\n                        WHERE id = NEW.previous_id AND subject_id = NEW.subject_id\n                            AND department_id = NEW.department_id AND sequence::bigint + 1 = NEW.sequence\n                    ) THEN\n                        RAISE EXCEPTION 'Invalid previous privacy declaration'\n                            USING ERRCODE = 'check_violation';\n                    END IF;\n                    RETURN NEW;\n                END;\n                $function$\n",
+      "$OWNER",
+      null
+    ],
+    [
+      "privacy_check_definition_labels",
+      "",
+      "CREATE OR REPLACE FUNCTION public.privacy_check_definition_labels()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n                BEGIN\n                    IF NEW.accept_label !~ '\\S' OR NEW.decline_label !~ '\\S'\n                        OR regexp_replace(NEW.accept_label, '^\\s+|\\s+$', '', 'g')\n                            = regexp_replace(NEW.decline_label, '^\\s+|\\s+$', '', 'g')\n                    THEN\n                        RAISE EXCEPTION 'Consent answer labels must be distinct and nonblank'\n                            USING ERRCODE = 'check_violation';\n                    END IF;\n                    RETURN NEW;\n                END;\n                $function$\n",
+      "$OWNER",
+      null
+    ],
+    [
+      "privacy_check_effective_scope_event",
+      "",
+      "CREATE OR REPLACE FUNCTION public.privacy_check_effective_scope_event()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n                BEGIN\n                    IF NOT EXISTS (\n                        SELECT 1 FROM public.privacy_consentevent\n                        WHERE id = NEW.event_id AND subject_id = NEW.subject_id AND NEW.scope = ANY(scopes)\n                    ) THEN\n                        RAISE EXCEPTION 'Scope decision must reference an event covering this subject and scope'\n                            USING ERRCODE = 'check_violation';\n                    END IF;\n                    RETURN NEW;\n                END;\n                $function$\n",
+      "$OWNER",
+      null
+    ],
+    [
+      "privacy_check_event_evidence",
+      "",
+      "CREATE OR REPLACE FUNCTION public.privacy_check_event_evidence()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n                BEGIN\n                    IF NOT EXISTS (\n                        SELECT 1 FROM public.privacy_consentdefinitionversion\n                        WHERE id = NEW.definition_version_id AND definition_id = NEW.definition_id\n                            AND purpose_revision = NEW.purpose_revision AND scopes = NEW.scopes\n                    ) OR NOT EXISTS (\n                        SELECT 1 FROM public.privacy_privacydeclaration\n                        WHERE id = NEW.declaration_id\n                            AND ((kind = 'WITHDRAWAL') = (NEW.kind = 'CONSENT_WITHDRAWN'))\n                    ) THEN\n                        RAISE EXCEPTION 'Consent event must match its declaration and versioned purpose'\n                            USING ERRCODE = 'check_violation';\n                    END IF;\n                    RETURN NEW;\n                END;\n                $function$\n",
+      "$OWNER",
+      null
+    ],
+    [
+      "privacy_check_portal_sequence",
+      "",
+      "CREATE OR REPLACE FUNCTION public.privacy_check_portal_sequence()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n                BEGIN\n                    -- Writers take the department advisory lock before allocating. The unique\n                    -- index prevents a concurrent direct insert from committing the same number.\n                    IF NEW.version_number::bigint <> COALESCE((\n                        SELECT version_number FROM public.privacy_privacyportalversion\n                        WHERE department_id = NEW.department_id ORDER BY version_number DESC LIMIT 1\n                    ), 0)::bigint + 1 THEN\n                        RAISE EXCEPTION 'Portal versions must be published sequentially'\n                            USING ERRCODE = 'check_violation';\n                    END IF;\n                    RETURN NEW;\n                END;\n                $function$\n",
+      "$OWNER",
+      null
+    ],
+    [
+      "privacy_guard_evidence",
+      "",
+      "CREATE OR REPLACE FUNCTION public.privacy_guard_evidence()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n                BEGIN\n                    IF TG_OP = 'UPDATE' OR current_user <> (\n                        SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = TG_RELID\n                    ) THEN\n                        RAISE EXCEPTION 'Privacy evidence is immutable'\n                            USING ERRCODE = 'object_not_in_prerequisite_state';\n                    END IF;\n                    RETURN NULL;\n                END;\n                $function$\n",
+      "$OWNER",
+      null
+    ],
+    [
+      "privacy_guard_subject_identity",
+      "",
+      "CREATE OR REPLACE FUNCTION public.privacy_guard_subject_identity()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n                BEGIN\n                    IF NEW.id IS DISTINCT FROM OLD.id OR NEW.department_id IS DISTINCT FROM OLD.department_id THEN\n                        RAISE EXCEPTION 'Privacy subject identity and department are immutable'\n                            USING ERRCODE = 'check_violation';\n                    END IF;\n                    RETURN NEW;\n                END;\n                $function$\n",
+      "$OWNER",
+      null
+    ]
+  ],
+  "triggers": [
+    [
+      "privacy_consentdefinitionversion",
+      "privacy_definition_labels_valid",
+      "CREATE TRIGGER privacy_definition_labels_valid BEFORE INSERT ON public.privacy_consentdefinitionversion FOR EACH ROW EXECUTE FUNCTION privacy_check_definition_labels()",
+      "O"
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_event_evidence_valid",
+      "CREATE TRIGGER privacy_event_evidence_valid BEFORE INSERT ON public.privacy_consentevent FOR EACH ROW EXECUTE FUNCTION privacy_check_event_evidence()",
+      "O"
+    ],
+    [
+      "privacy_consentevent",
+      "privacy_event_immutable",
+      "CREATE TRIGGER privacy_event_immutable BEFORE DELETE OR UPDATE OR TRUNCATE ON public.privacy_consentevent FOR EACH STATEMENT EXECUTE FUNCTION privacy_guard_evidence()",
+      "O"
+    ],
+    [
+      "privacy_effectivescopeconsent",
+      "privacy_effective_scope_event_valid",
+      "CREATE TRIGGER privacy_effective_scope_event_valid BEFORE INSERT OR UPDATE ON public.privacy_effectivescopeconsent FOR EACH ROW EXECUTE FUNCTION privacy_check_effective_scope_event()",
+      "O"
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_declaration_chain_valid",
+      "CREATE TRIGGER privacy_declaration_chain_valid BEFORE INSERT ON public.privacy_privacydeclaration FOR EACH ROW EXECUTE FUNCTION privacy_check_declaration_chain()",
+      "O"
+    ],
+    [
+      "privacy_privacydeclaration",
+      "privacy_declaration_immutable",
+      "CREATE TRIGGER privacy_declaration_immutable BEFORE DELETE OR UPDATE OR TRUNCATE ON public.privacy_privacydeclaration FOR EACH STATEMENT EXECUTE FUNCTION privacy_guard_evidence()",
+      "O"
+    ],
+    [
+      "privacy_privacyportalversion",
+      "privacy_portal_version_append",
+      "CREATE TRIGGER privacy_portal_version_append BEFORE INSERT ON public.privacy_privacyportalversion FOR EACH ROW EXECUTE FUNCTION privacy_check_portal_sequence()",
+      "O"
+    ],
+    [
+      "privacy_privacyportalversion",
+      "privacy_portal_version_immutable",
+      "CREATE TRIGGER privacy_portal_version_immutable BEFORE DELETE OR UPDATE OR TRUNCATE ON public.privacy_privacyportalversion FOR EACH STATEMENT EXECUTE FUNCTION privacy_guard_evidence()",
+      "O"
+    ],
+    [
+      "privacy_privacysubject",
+      "privacy_subject_identity_immutable",
+      "CREATE TRIGGER privacy_subject_identity_immutable BEFORE UPDATE ON public.privacy_privacysubject FOR EACH ROW EXECUTE FUNCTION privacy_guard_subject_identity()",
+      "O"
+    ]
+  ],
+  "ownership": [
+    [
+      "privacy_consentdefinition",
+      "r",
+      "$OWNER",
+      "{$OWNER=arwdDxt/$OWNER,application_runtime=ar/$OWNER}"
+    ],
+    [
+      "privacy_consentdefinitionversion",
+      "r",
+      "$OWNER",
+      "{$OWNER=arwdDxt/$OWNER,application_runtime=ar/$OWNER}"
+    ],
+    [
+      "privacy_consentevent",
+      "r",
+      "$OWNER",
+      "{$OWNER=arwdDxt/$OWNER,application_runtime=ar/$OWNER}"
+    ],
+    [
+      "privacy_consentevent_id_seq",
+      "S",
+      "$OWNER",
+      null
+    ],
+    [
+      "privacy_effectiveconsent",
+      "r",
+      "$OWNER",
+      null
+    ],
+    [
+      "privacy_effectiveconsent_id_seq",
+      "S",
+      "$OWNER",
+      null
+    ],
+    [
+      "privacy_effectivescopeconsent",
+      "r",
+      "$OWNER",
+      null
+    ],
+    [
+      "privacy_effectivescopeconsent_id_seq",
+      "S",
+      "$OWNER",
+      null
+    ],
+    [
+      "privacy_privacydeclaration",
+      "r",
+      "$OWNER",
+      "{$OWNER=arwdDxt/$OWNER,application_runtime=ar/$OWNER}"
+    ],
+    [
+      "privacy_privacyportalversion",
+      "r",
+      "$OWNER",
+      "{$OWNER=arwdDxt/$OWNER,application_runtime=ar/$OWNER}"
+    ]
+  ]
+}

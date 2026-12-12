@@ -92,3 +92,15 @@ GRANT SELECT ON TABLE publications_datasettyperegistry TO application_runtime;
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE django_migrations
     FROM application_runtime;
 GRANT SELECT ON TABLE django_migrations TO application_runtime;
+
+-- Consent history is append-only. A column-level privilege allows the explicit
+-- parent row lock used by the consent definition version append trigger.
+REVOKE ALL ON TABLE privacy_privacyportalversion, privacy_privacydeclaration,
+    privacy_consentevent, privacy_consentdefinitionversion, privacy_consentdefinition FROM PUBLIC;
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE privacy_privacyportalversion, privacy_privacydeclaration,
+    privacy_consentevent, privacy_consentdefinitionversion, privacy_consentdefinition
+    FROM application_runtime;
+GRANT SELECT, INSERT ON TABLE privacy_privacyportalversion, privacy_privacydeclaration,
+    privacy_consentevent, privacy_consentdefinitionversion, privacy_consentdefinition
+    TO application_runtime;
+GRANT UPDATE (id) ON privacy_consentdefinition TO application_runtime;

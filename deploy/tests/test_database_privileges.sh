@@ -42,6 +42,18 @@ expect_sqlstate database_owner "$OWNER_PW" P0001 'UPDATE public.organizations_de
 expect_sqlstate database_owner "$OWNER_PW" P0001 'DELETE FROM public.audit_event WHERE false'
 expect_sqlstate database_owner "$OWNER_PW" P0001 'UPDATE public.audit_event SET id = id WHERE false'
 expect_sqlstate database_owner "$OWNER_PW" P0001 'TRUNCATE public.audit_event'
+for table in privacy_privacyportalversion privacy_privacydeclaration privacy_consentevent privacy_consentdefinitionversion; do
+    expect_sqlstate application_runtime "$RUNTIME_PW" 42501 "UPDATE public.$table SET id = id"
+    expect_sqlstate application_runtime "$RUNTIME_PW" 42501 "DELETE FROM public.$table"
+    expect_sqlstate application_runtime "$RUNTIME_PW" 42501 "TRUNCATE public.$table"
+    expect_sqlstate database_owner "$OWNER_PW" 55000 "UPDATE public.$table SET id = id WHERE false"
+    owner -c "DELETE FROM public.$table WHERE false"
+done
+expect_sqlstate application_runtime "$RUNTIME_PW" 55000 'UPDATE public.privacy_consentdefinition SET id = id'
+expect_sqlstate application_runtime "$RUNTIME_PW" 42501 'UPDATE public.privacy_consentdefinition SET department_id = department_id'
+expect_sqlstate application_runtime "$RUNTIME_PW" 42501 'DELETE FROM public.privacy_consentdefinition'
+PGPASSWORD="$RUNTIME_PW" psql -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -U application_runtime -d fire_backend \
+    -c 'SELECT id FROM public.privacy_consentdefinition FOR NO KEY UPDATE'
 for table in django_migrations publications_datasettyperegistry; do
     for verb in "UPDATE public.$table SET id = id" "DELETE FROM public.$table" "TRUNCATE public.$table"; do
         # Use the registry's actual column so syntax errors cannot mask denial.
@@ -90,6 +102,11 @@ broken 'GRANT UPDATE ON public.organizations_departmentacceptance TO application
 broken 'GRANT UPDATE (method) ON public.organizations_departmentacceptance TO application_runtime'
 broken 'GRANT TRUNCATE ON public.organizations_departmentacceptance TO application_runtime'
 broken 'ALTER TABLE public.organizations_departmentacceptance DISABLE TRIGGER department_acceptance_immutable'
+broken 'GRANT UPDATE (recorded_at) ON public.privacy_privacydeclaration TO application_runtime'
+broken 'GRANT UPDATE (department_id) ON public.privacy_consentdefinition TO application_runtime'
+broken 'REVOKE UPDATE (id) ON public.privacy_consentdefinition FROM application_runtime'
+broken 'ALTER TABLE public.privacy_consentevent DISABLE TRIGGER privacy_event_immutable'
+broken 'ALTER TABLE public.privacy_privacysubject DISABLE TRIGGER privacy_subject_identity_immutable'
 broken 'GRANT USAGE ON SEQUENCE public.fd_security_sequence TO backup_role'
 broken 'GRANT UPDATE ON public.fd_security_probe TO backup_role'
 broken 'GRANT CREATE ON SCHEMA public TO application_runtime'

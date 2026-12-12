@@ -26,3 +26,12 @@ class ConsentEventKind(models.TextChoices):
 class ConsentVersionChange(models.TextChoices):
     EDITORIAL = "EDITORIAL"
     SEMANTIC = "SEMANTIC"
+
+
+class DeclarationKind(models.TextChoices):
+    SUBMISSION = "SUBMISSION", "Full submission"
+    WITHDRAWAL = "WITHDRAWAL", "Withdrawal"
+
+
+class ConsentAuthenticationMethod(models.TextChoices):
+    MAGIC_LINK = "MAGIC_LINK", "Magic link"

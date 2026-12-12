@@ -141,6 +141,14 @@ PERSONNEL_EMAIL_REMOVALS: dict[str, Set[tuple[object, ...]]] = {
 PRIVACY_POLICY_MIGRATION = ("privacy", "0001_initial")
 PRIVACY_STATION_MIGRATION = ("organizations", "0014_consent_domain")
 PRIVACY_CONSENT_MIGRATION = ("privacy", "0002_consent_domain")
+PRIVACY_ENGINE_MIGRATION = ("privacy", "0003_consent_engine")
+PRIVACY_ENGINE_TABLES = (
+    "privacy_privacyportalversion",
+    "privacy_privacydeclaration",
+    "privacy_consentevent",
+    "privacy_effectiveconsent",
+    "privacy_effectivescopeconsent",
+)
 PRIVACY_CONSENT_TABLES = (
     "privacy_privacysubject",
     "privacy_consentdefinition",
@@ -209,6 +217,7 @@ APPROVED_FORWARD_MIGRATIONS = {
     PRIVACY_POLICY_MIGRATION,
     PRIVACY_STATION_MIGRATION,
     PRIVACY_CONSENT_MIGRATION,
+    PRIVACY_ENGINE_MIGRATION,
     REPORT_RETENTION_MIGRATION,
     PERSONNEL_EMAIL_MIGRATION,
     ("tablets", "0010_installation_credential_index"),
@@ -423,9 +432,17 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
         | {(PRIVACY_POLICY_SEQUENCE, "S", department_owner, None)},
     }
     departmental = departmental_forward_additions(department_owner, pg_version=pg_version)
-    for contract in (departmental, privacy_consent_forward_additions(department_owner)):
+    for contract in (
+        departmental,
+        privacy_consent_forward_additions(department_owner),
+        privacy_engine_forward_additions(department_owner, pg_version=pg_version),
+    ):
         for category, rows in contract.items():
             additions[category] = additions.get(category, set()) | rows
+    additions["ownership"] -= {
+        (table, "r", department_owner, None)
+        for table in ("privacy_consentdefinition", "privacy_consentdefinitionversion")
+    }
     assert after.keys() == before.keys()
     for category, previous in before.items():
         expected = additions.get(category, set())
@@ -454,8 +471,19 @@ def privacy_consent_forward_additions(owner):
     return forward_contract("privacy-consent-domain-forward-contract.json", owner)
 
 
+def privacy_engine_forward_additions(owner, *, pg_version=160000):
+    return owner_maintenance_acl(
+        forward_contract("privacy-consent-engine-forward-contract.json", owner), owner, pg_version
+    )
+
+
 def departmental_forward_additions(owner, *, pg_version=160000):
-    additions = forward_contract("departmental-evidence-forward-contract.json", owner)
+    return owner_maintenance_acl(
+        forward_contract("departmental-evidence-forward-contract.json", owner), owner, pg_version
+    )
+
+
+def owner_maintenance_acl(additions, owner, pg_version):
     if pg_version >= 170000:
         # PostgreSQL 17 adds owner MAINTAIN to ALL. Permit precisely that owner
         # privilege on this new table, never any extra application-runtime grant.
@@ -500,7 +528,7 @@ def assert_unassigned_upgrade_fingerprints(db, before):
     ):
         assert table not in before
         assert after.pop(table) == (0, None)
-    for table in (PRIVACY_POLICY_TABLE, *PRIVACY_CONSENT_TABLES):
+    for table in (PRIVACY_POLICY_TABLE, *PRIVACY_CONSENT_TABLES, *PRIVACY_ENGINE_TABLES):
         assert table not in before
         assert after.pop(table) == (0, None)
     assert after == before
@@ -729,6 +757,9 @@ def test_permanent_graph_and_accepted_source_are_unchanged():
     assert {PRIVACY_POLICY_MIGRATION, PRIVACY_STATION_MIGRATION} <= set(
         loader.disk_migrations[PRIVACY_CONSENT_MIGRATION].dependencies
     )
+    assert (
+        PRIVACY_CONSENT_MIGRATION in loader.disk_migrations[PRIVACY_ENGINE_MIGRATION].dependencies
+    )
     personnel_email = loader.disk_migrations[PERSONNEL_EMAIL_MIGRATION]
     assert personnel_email.dependencies == [("personnel", "0001_squashed_0002_beta")]
     assert len(personnel_email.operations) == 2
@@ -812,14 +843,15 @@ def test_fresh_baseline_matches_accepted_phase_one_schema():
 
 
 @pytest.mark.django_db(transaction=True)
-def test_pm01_to_consent_domain_upgrade_preserves_privacy_and_operational_records():
+def test_consent_upgrades_preserve_privacy_and_operational_records():
     with disposable_database() as db:
         executor = MigrationExecutor(db)
         leaves = executor.loader.graph.leaf_nodes()
         pm01_targets = [
             key
             for key in leaves
-            if key not in {PRIVACY_CONSENT_MIGRATION, PRIVACY_STATION_MIGRATION}
+            if key
+            not in {PRIVACY_CONSENT_MIGRATION, PRIVACY_STATION_MIGRATION, PRIVACY_ENGINE_MIGRATION}
         ] + [PRIVACY_POLICY_MIGRATION, STATION_LIFECYCLE_MIGRATION]
         executor.migrate(pm01_targets)
         state = executor.loader.project_state(pm01_targets).apps
@@ -840,14 +872,50 @@ def test_pm01_to_consent_domain_upgrade_preserves_privacy_and_operational_record
         before = business_fingerprints(db)
         history = recorder_rows(db)
 
+        pm021_targets = [key for key in leaves if key != PRIVACY_ENGINE_MIGRATION] + [
+            PRIVACY_CONSENT_MIGRATION
+        ]
         executor = MigrationExecutor(db)
         assert {
             (migration.app_label, migration.name, backwards)
-            for migration, backwards in executor.migration_plan(leaves)
+            for migration, backwards in executor.migration_plan(pm021_targets)
         } == {(*key, False) for key in (PRIVACY_STATION_MIGRATION, PRIVACY_CONSENT_MIGRATION)}
-        executor.migrate(leaves)
+        executor.migrate(pm021_targets)
         after = business_fingerprints(db)
         for table in PRIVACY_CONSENT_TABLES:
+            assert table not in before
+            assert after.pop(table) == (0, None)
+        assert after == before
+        assert recorder_rows(db)[: len(history)] == history
+
+        state = executor.loader.project_state(pm021_targets).apps
+        state.get_model("privacy", "PrivacySubject").objects.create(
+            department_id=department.pk, email="existing-privacy@example.test"
+        )
+        definition = state.get_model("privacy", "ConsentDefinition").objects.create(
+            department_id=department.pk
+        )
+        state.get_model("privacy", "ConsentDefinitionVersion").objects.create(
+            definition_id=definition.pk,
+            created_by_id=user.pk,
+            version_number=1,
+            purpose_revision=1,
+            title="Previously accepted definition",
+            markdown_body="Exact text",
+            accept_label="Same label",
+            decline_label="Same label",
+            content_fingerprint="a" * 64,
+        )
+        before = business_fingerprints(db)
+        history = recorder_rows(db)
+        executor = MigrationExecutor(db)
+        assert [
+            (migration.app_label, migration.name, backwards)
+            for migration, backwards in executor.migration_plan(leaves)
+        ] == [(*PRIVACY_ENGINE_MIGRATION, False)]
+        executor.migrate(leaves)
+        after = business_fingerprints(db)
+        for table in PRIVACY_ENGINE_TABLES:
             assert table not in before
             assert after.pop(table) == (0, None)
         assert after == before
@@ -906,6 +974,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
             for row in (
                 departmental_forward_additions("")["indexes"]
                 | privacy_consent_forward_additions("")["indexes"]
+                | privacy_engine_forward_additions("")["indexes"]
             )
         }
         for table, indexes in (
@@ -930,7 +999,10 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
                 for row in departmental_forward_additions(owner)["indexes"]
                 if row[0] == table
             )
-        for table, index, _ in privacy_consent_forward_additions("")["indexes"]:
+        for table, index, _ in (
+            privacy_consent_forward_additions("")["indexes"]
+            | privacy_engine_forward_additions("")["indexes"]
+        ):
             owner = next(owner for name, _, owner, _ in upgraded["ownership"] if name == table)
             assert current_owners[index] == (owner, None)
         assert_unassigned_upgrade_fingerprints(db, before)

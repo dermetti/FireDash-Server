@@ -374,10 +374,15 @@ def test_non_owner_cannot_delete_or_truncate_consent_history(scope):
         cursor.execute(
             "GRANT DELETE, TRUNCATE ON privacy_consentdefinitionversion TO pg_database_owner"
         )
+        cursor.execute(
+            "GRANT TRUNCATE ON privacy_consentevent, privacy_effectiveconsent, "
+            "privacy_effectivescopeconsent TO pg_database_owner"
+        )
         cursor.execute("SET LOCAL ROLE pg_database_owner")
         for statement in (
             "DELETE FROM privacy_consentdefinitionversion",
-            "TRUNCATE privacy_consentdefinitionversion",
+            "TRUNCATE privacy_consentdefinitionversion, privacy_consentevent, "
+            "privacy_effectiveconsent, privacy_effectivescopeconsent",
         ):
             with pytest.raises(DatabaseError, match="history is immutable"), transaction.atomic():
                 cursor.execute(statement)

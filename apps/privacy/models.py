@@ -15,7 +15,13 @@ from django.db import models
 from django.db.models.functions import Lower, Trim
 
 from apps.organizations.models import Department, Station
-from apps.privacy.types import DataScope
+from apps.privacy.types import (
+    ConsentAuthenticationMethod,
+    ConsentEventKind,
+    ConsentState,
+    DataScope,
+    DeclarationKind,
+)
 from apps.privacy.validators import (
     normalize_consent_scopes,
     normalize_portal_email_domains,
@@ -95,6 +101,7 @@ class PrivacySubject(models.Model):
 
     class Meta:
         constraints = [
+            models.UniqueConstraint(fields=["id", "department"], name="privacy_subject_tenant_key"),
             models.UniqueConstraint(
                 fields=["department", "email"], name="privacy_subject_email_uniq"
             ),
@@ -129,6 +136,13 @@ class PrivacySubject(models.Model):
 class ConsentDefinition(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="+")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["id", "department"], name="privacy_definition_tenant_key"
+            )
+        ]
 
 
 _scope_sets = [
@@ -177,6 +191,12 @@ class ConsentDefinitionVersion(models.Model):
         ]
 
     def clean(self) -> None:
+        if (
+            self.accept_label
+            and self.decline_label
+            and self.accept_label.strip() == self.decline_label.strip()
+        ):
+            raise ValidationError({"decline_label": "Consent answer labels must be distinct."})
         try:
             self.scopes = normalize_consent_scopes(self.scopes)
         except ValidationError as error:
@@ -213,3 +233,208 @@ class ConsentDefinitionVersion(models.Model):
         self.full_clean(validate_unique=False, validate_constraints=False)
         self.content_fingerprint = hashlib.sha256(self.canonical_content()).hexdigest()
         super().save(force_insert=True, using=using)
+
+
+class _ImmutableEvidence(models.Model):
+    class Meta:
+        abstract = True
+
+    def save(
+        self, *, force_insert=False, force_update=False, using=None, update_fields=None
+    ) -> None:
+        if not self._state.adding or force_update or update_fields is not None:
+            raise ValidationError("Privacy evidence is immutable.")
+        super().save(force_insert=True, using=using)
+
+
+class PrivacyPortalVersion(_ImmutableEvidence):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="+")
+    version_number = models.PositiveIntegerField()
+    published_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+    published_at = models.DateTimeField()
+    content_snapshot = models.JSONField()
+    content_digest = models.CharField(max_length=64, editable=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["department", "version_number"], name="privacy_portal_version_uniq"
+            ),
+            models.UniqueConstraint(fields=["id", "department"], name="privacy_portal_tenant_key"),
+            models.CheckConstraint(
+                condition=models.Q(version_number__gte=1), name="privacy_portal_version_positive"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(content_digest__regex=r"^[0-9a-f]{64}$"),
+                name="privacy_portal_digest_format",
+            ),
+        ]
+
+
+class PrivacyDeclaration(_ImmutableEvidence):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="+")
+    # Composite foreign keys cover every link that carries tenant or subject scope.
+    subject = models.ForeignKey(
+        PrivacySubject, on_delete=models.PROTECT, db_constraint=False, related_name="+"
+    )
+    sequence = models.PositiveIntegerField()
+    kind = models.CharField(max_length=10, choices=DeclarationKind.choices)
+    portal_version = models.ForeignKey(
+        PrivacyPortalVersion,
+        null=True,
+        on_delete=models.PROTECT,
+        db_constraint=False,
+        related_name="+",
+    )
+    previous = models.ForeignKey(
+        "self", null=True, on_delete=models.PROTECT, db_constraint=False, related_name="+"
+    )
+    authentication_method = models.CharField(
+        max_length=16, choices=ConsentAuthenticationMethod.choices
+    )
+    recorded_at = models.DateTimeField()
+    evidence_snapshot = models.JSONField()
+    evidence_digest = models.CharField(max_length=64, editable=False)
+    idempotency_key = models.UUIDField()
+    request_digest = models.CharField(max_length=64, editable=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["subject", "sequence"], name="privacy_declaration_sequence_uniq"
+            ),
+            models.UniqueConstraint(
+                fields=["subject", "idempotency_key"], name="privacy_declaration_replay_uniq"
+            ),
+            models.UniqueConstraint(
+                fields=["id", "subject", "department"], name="privacy_declaration_subject_key"
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(sequence=1, previous__isnull=True)
+                    | models.Q(sequence__gt=1, previous__isnull=False)
+                ),
+                name="privacy_declaration_chain_shape",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(kind=DeclarationKind.SUBMISSION, portal_version__isnull=False)
+                    | models.Q(kind=DeclarationKind.WITHDRAWAL, portal_version__isnull=True)
+                ),
+                name="privacy_declaration_form_required",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(authentication_method__in=ConsentAuthenticationMethod.values),
+                name="privacy_declaration_auth_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    evidence_digest__regex=r"^[0-9a-f]{64}$",
+                    request_digest__regex=r"^[0-9a-f]{64}$",
+                ),
+                name="privacy_declaration_digest_format",
+            ),
+        ]
+
+
+class ConsentEvent(_ImmutableEvidence):
+    declaration = models.ForeignKey(
+        PrivacyDeclaration, on_delete=models.PROTECT, db_constraint=False, related_name="events"
+    )
+    subject = models.ForeignKey(
+        PrivacySubject, on_delete=models.PROTECT, db_constraint=False, related_name="+"
+    )
+    department = models.ForeignKey(
+        Department, on_delete=models.PROTECT, db_constraint=False, related_name="+"
+    )
+    definition_version = models.ForeignKey(
+        ConsentDefinitionVersion, on_delete=models.PROTECT, related_name="+"
+    )
+    definition = models.ForeignKey(
+        ConsentDefinition, on_delete=models.PROTECT, db_constraint=False, related_name="+"
+    )
+    purpose_revision = models.PositiveIntegerField()
+    position = models.PositiveIntegerField()
+    kind = models.CharField(max_length=17, choices=ConsentEventKind.choices)
+    scopes = ArrayField(models.CharField(max_length=16, choices=DataScope.choices), blank=True)
+
+    @property
+    def state(self) -> ConsentState:
+        return (
+            ConsentState.GRANTED
+            if self.kind == ConsentEventKind.CONSENT_GRANTED
+            else ConsentState.DECLINED
+        )
+
+    class Meta:
+        ordering = ["position"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["declaration", "position"], name="privacy_event_position_uniq"
+            ),
+            models.UniqueConstraint(
+                fields=["declaration", "definition", "purpose_revision"],
+                name="privacy_event_purpose_uniq",
+            ),
+            models.UniqueConstraint(
+                fields=["id", "subject", "definition", "purpose_revision"],
+                name="privacy_event_purpose_key",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    scopes__in=_scope_sets, position__gte=1, purpose_revision__gte=1
+                ),
+                name="privacy_event_canonical",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(kind__in=ConsentEventKind.values),
+                name="privacy_event_kind_valid",
+            ),
+        ]
+
+
+class EffectiveConsent(models.Model):
+    subject = models.ForeignKey(
+        PrivacySubject, on_delete=models.PROTECT, db_constraint=False, related_name="+"
+    )
+    definition = models.ForeignKey(
+        ConsentDefinition, on_delete=models.PROTECT, db_constraint=False, related_name="+"
+    )
+    purpose_revision = models.PositiveIntegerField()
+    event = models.ForeignKey(
+        ConsentEvent, on_delete=models.PROTECT, db_constraint=False, related_name="+"
+    )
+
+    @property
+    def state(self) -> ConsentState:
+        return self.event.state
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["subject", "definition", "purpose_revision"],
+                name="privacy_effective_purpose_uniq",
+            ),
+        ]
+
+
+class EffectiveScopeConsent(models.Model):
+    subject = models.ForeignKey(
+        PrivacySubject, on_delete=models.PROTECT, db_constraint=False, related_name="+"
+    )
+    scope = models.CharField(max_length=16, choices=DataScope.choices)
+    event = models.ForeignKey(ConsentEvent, on_delete=models.PROTECT, related_name="+")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["subject", "scope"], name="privacy_effective_scope_uniq"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(scope__in=DataScope.values), name="privacy_effective_scope_valid"
+            ),
+        ]

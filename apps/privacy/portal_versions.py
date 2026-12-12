@@ -1,0 +1,219 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from typing import TypedDict, cast
+from uuid import UUID, uuid4
+
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
+from django.db.models import QuerySet
+from django.utils import timezone
+
+from apps.accounts.models import User
+from apps.audit.services import record_event
+from apps.authorization.services import require_department_admin
+from apps.file_library.locking import lock_department_sources
+from apps.organizations.models import Department
+from apps.privacy.models import ConsentDefinitionVersion, PrivacyPortalVersion
+from apps.privacy.services import _lock_department_admin
+
+
+@dataclass(frozen=True)
+class PortalEmailTemplate:
+    subject: str
+    markdown_body: str
+
+
+@dataclass(frozen=True)
+class PortalContent:
+    title: str
+    preamble: str
+    controller: str
+    privacy_contact: str
+    privacy_information_version: str
+    privacy_information_content: str
+    confirmation: str
+    withdrawal: str
+    invitation_email: PortalEmailTemplate
+    confirmation_email: PortalEmailTemplate
+
+
+class PortalBlock(TypedDict):
+    definition_id: str
+    definition_version_id: int
+    version_number: int
+    purpose_revision: int
+    title: str
+    markdown_body: str
+    accept_label: str
+    decline_label: str
+    scopes: list[str]
+    fingerprint: str
+    applicable_since: int
+
+
+def _digest(document: object) -> str:
+    canonical = json.dumps(
+        document, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _utc_timestamp(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def _block(version: ConsentDefinitionVersion, applicable_since: int) -> PortalBlock:
+    version.full_clean(validate_unique=False, validate_constraints=False)
+    fingerprint = hashlib.sha256(version.canonical_content()).hexdigest()
+    if fingerprint != version.content_fingerprint:
+        raise ValidationError("Consent definition fingerprint is invalid.")
+    return {
+        "definition_id": str(version.definition_id),
+        "definition_version_id": version.id,
+        "version_number": version.version_number,
+        "purpose_revision": version.purpose_revision,
+        "title": version.title,
+        "markdown_body": version.markdown_body,
+        "accept_label": version.accept_label,
+        "decline_label": version.decline_label,
+        "scopes": version.scopes,
+        "fingerprint": fingerprint,
+        "applicable_since": applicable_since,
+    }
+
+
+def _latest_portal_versions(department_id: UUID) -> QuerySet[PrivacyPortalVersion]:
+    return PrivacyPortalVersion.objects.filter(department_id=department_id).order_by(
+        "-version_number"
+    )
+
+
+def get_latest_privacy_portal_version(
+    *, actor: User, department: Department
+) -> PrivacyPortalVersion | None:
+    require_department_admin(actor, department)
+    return _latest_portal_versions(department.id).first()
+
+
+def _verified_blocks(portal: PrivacyPortalVersion) -> list[PortalBlock]:
+    snapshot = portal.content_snapshot
+    if (
+        not isinstance(snapshot, dict)
+        or _digest(snapshot) != portal.content_digest
+        or any(snapshot.get(field) != value for field, value in _portal_identity(portal).items())
+    ):
+        raise ValidationError("Portal version digest or identity is invalid.")
+    raw_blocks = snapshot.get("blocks")
+    if not isinstance(raw_blocks, list) or not all(
+        isinstance(block, dict)
+        and type(block.get("definition_version_id")) is int
+        and type(block.get("applicable_since")) is int
+        and 1 <= block["applicable_since"] <= portal.version_number
+        for block in raw_blocks
+    ):
+        raise ValidationError("Portal version contains invalid consent content.")
+    blocks = cast(list[PortalBlock], raw_blocks)
+    versions = ConsentDefinitionVersion.objects.filter(
+        definition__department_id=portal.department_id
+    ).in_bulk(block["definition_version_id"] for block in blocks)
+    for block in blocks:
+        version = versions.get(block["definition_version_id"])
+        if version is None or block != _block(version, block["applicable_since"]):
+            raise ValidationError("Portal version contains invalid consent content.")
+    _validate_block_assignment(blocks)
+    return blocks
+
+
+def _validate_block_assignment(blocks: list[PortalBlock]) -> None:
+    definitions = {block["definition_id"] for block in blocks}
+    scopes = [scope for block in blocks for scope in block["scopes"]]
+    if len(definitions) != len(blocks) or len(set(scopes)) != len(scopes):
+        raise ValidationError(
+            "Each definition and technical scope may occur only once per portal version."
+        )
+
+
+def _portal_identity(portal: PrivacyPortalVersion) -> dict[str, str | int]:
+    return {
+        "format": "firedash-privacy-portal-v1",
+        "id": str(portal.id),
+        "department_id": str(portal.department_id),
+        "version_number": portal.version_number,
+        "published_by_id": str(portal.published_by_id),
+        "published_at": _utc_timestamp(portal.published_at),
+    }
+
+
+@transaction.atomic
+def publish_privacy_portal_version(
+    *,
+    actor: User,
+    department: Department,
+    content: PortalContent,
+    definition_version_ids: tuple[int, ...],
+) -> PrivacyPortalVersion:
+    """Publish internally while the member portal is disabled."""
+    require_department_admin(actor, department)
+    lock_department_sources(department.id)
+    department = _lock_department_admin(actor, department)
+    fields = asdict(content)
+    for text in (
+        content.title,
+        content.privacy_information_version,
+        content.privacy_information_content,
+        content.confirmation,
+        content.withdrawal,
+    ):
+        if not text.strip():
+            raise ValidationError(
+                "Portal title, privacy information, confirmation and withdrawal text are required."
+            )
+    versions = ConsentDefinitionVersion.objects.filter(definition__department=department).in_bulk(
+        definition_version_ids
+    )
+    if len(versions) != len(set(definition_version_ids)):
+        raise PermissionDenied("Consent definition version is unavailable in this department.")
+
+    previous = _latest_portal_versions(department.id).first()
+    previous_blocks = (
+        {block["definition_id"]: block for block in _verified_blocks(previous)} if previous else {}
+    )
+    number = previous.version_number + 1 if previous else 1
+    blocks = []
+    for version_id in definition_version_ids:
+        block = _block(versions[version_id], number)
+        prior = previous_blocks.get(block["definition_id"])
+        if prior and (prior["purpose_revision"], prior["scopes"]) == (
+            block["purpose_revision"],
+            block["scopes"],
+        ):
+            block["applicable_since"] = prior["applicable_since"]
+        blocks.append(block)
+    _validate_block_assignment(blocks)
+
+    portal = PrivacyPortalVersion(
+        id=uuid4(),
+        department=department,
+        version_number=number,
+        published_by=actor,
+        published_at=timezone.now(),
+    )
+    portal.content_snapshot = {**_portal_identity(portal), "content": fields, "blocks": blocks}
+    portal.content_digest = _digest(portal.content_snapshot)
+    portal.save()
+    record_event(
+        action="privacy.portal_version_published",
+        actor_user=actor,
+        department=department,
+        target_type="privacy_portal_version",
+        target_uuid=portal.id,
+        metadata={"version_number": number, "block_count": len(blocks)},
+    )
+    return portal

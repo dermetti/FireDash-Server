@@ -8,6 +8,7 @@ DO $$
 DECLARE
     role_name text;
     relation record;
+    evidence record;
 BEGIN
     IF NOT has_table_privilege('application_runtime', 'public.organizations_departmentacceptance', 'SELECT')
         OR NOT has_table_privilege('application_runtime', 'public.organizations_departmentacceptance', 'INSERT')
@@ -24,6 +25,48 @@ BEGIN
           AND t.tgtype=26
     ) THEN
         RAISE EXCEPTION 'Departmental acceptance append-only trigger missing or unsafe';
+    END IF;
+    FOR evidence IN
+        SELECT * FROM (VALUES
+            ('privacy_privacyportalversion', 'privacy_portal_version_immutable', 'privacy_guard_evidence'),
+            ('privacy_privacydeclaration', 'privacy_declaration_immutable', 'privacy_guard_evidence'),
+            ('privacy_consentevent', 'privacy_event_immutable', 'privacy_guard_evidence'),
+            ('privacy_consentdefinitionversion', 'privacy_consent_version_immutable', 'privacy_guard_consent_history'),
+            ('privacy_consentdefinition', 'privacy_consent_definition_immutable', 'privacy_guard_consent_history')
+        ) AS guarded(table_name, trigger_name, function_name)
+    LOOP
+        SELECT c.oid, c.relowner INTO relation FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relname = evidence.table_name;
+        IF NOT FOUND OR relation.relowner <> 'database_owner'::regrole
+            OR NOT has_table_privilege('application_runtime', relation.oid, 'SELECT')
+            OR NOT has_table_privilege('application_runtime', relation.oid, 'INSERT')
+            OR has_table_privilege('application_runtime', relation.oid, 'UPDATE,DELETE,TRUNCATE')
+            OR EXISTS (
+                SELECT FROM pg_attribute a WHERE a.attrelid = relation.oid
+                    AND a.attnum > 0 AND NOT a.attisdropped
+                    AND has_column_privilege('application_runtime', relation.oid, a.attnum, 'UPDATE')
+                    AND NOT (evidence.table_name = 'privacy_consentdefinition' AND a.attname = 'id')
+            )
+            OR NOT EXISTS (
+                SELECT FROM pg_trigger t WHERE t.tgrelid = relation.oid
+                    AND t.tgname = evidence.trigger_name AND t.tgenabled = 'O' AND t.tgtype = 58
+                    AND t.tgfoid = to_regprocedure('public.' || evidence.function_name || '()')
+            )
+        THEN
+            RAISE EXCEPTION 'Unsafe consent evidence privileges or trigger: %', evidence.table_name;
+        END IF;
+    END LOOP;
+    IF NOT has_column_privilege('application_runtime', 'public.privacy_consentdefinition', 'id', 'UPDATE') THEN
+        RAISE EXCEPTION 'Missing consent definition row lock privilege';
+    END IF;
+    IF NOT EXISTS (
+        SELECT FROM pg_trigger
+        WHERE tgrelid = 'public.privacy_privacysubject'::regclass
+            AND tgname = 'privacy_subject_identity_immutable' AND tgenabled = 'O' AND tgtype = 19
+            AND tgfoid = 'public.privacy_guard_subject_identity()'::regprocedure
+    ) THEN
+        RAISE EXCEPTION 'Privacy subject identity trigger missing or unsafe';
     END IF;
     FOREACH role_name IN ARRAY ARRAY['application_runtime', 'backup_role'] LOOP
         IF NOT EXISTS (
