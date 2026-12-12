@@ -3,14 +3,44 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 import re
+from collections.abc import Sequence
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 import idna
 from django.core.exceptions import ValidationError
-from django.core.validators import DomainNameValidator, URLValidator
+from django.core.validators import DomainNameValidator, URLValidator, validate_email
+
+from apps.privacy.types import DataScope
 
 _validate_domain = DomainNameValidator()
 _validate_https = URLValidator(schemes=["https"])
+
+
+def normalize_subject_email(value: str) -> str:
+    if not isinstance(value, str):
+        raise ValidationError("Enter a valid personal portal email address.")
+    try:
+        local, domain = value.strip().rsplit("@", 1)
+        domain = idna.encode(domain, uts46=True).decode("ascii")
+        if not local.isascii() or domain.endswith(".") or "." not in domain:
+            raise ValueError
+        email = f"{local.lower()}@{domain}"
+        validate_email(email)
+    except (ValueError, ValidationError) as error:
+        raise ValidationError("Enter a valid personal portal email address.") from error
+    return email
+
+
+def normalize_consent_scopes(values: Sequence[str]) -> list[DataScope]:
+    if not isinstance(values, list | tuple):
+        raise ValidationError("Enter a list of data scopes.")
+    try:
+        scopes = sorted(DataScope(value) for value in values)
+    except ValueError as error:
+        raise ValidationError("Select supported data scopes only.") from error
+    if len(scopes) != len(set(scopes)):
+        raise ValidationError("Each data scope can be selected only once.")
+    return scopes
 
 
 def normalize_portal_email_domains(values: list[str] | tuple[str, ...]) -> list[str]:

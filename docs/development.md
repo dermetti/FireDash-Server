@@ -151,9 +151,9 @@ intact and avoid bulk database removal, forced drops, or terminating sessions.
 
 ## CI release gates and isolation
 
-Keep the four JSON fixtures under `docs/migrations/`. Migration regressions read
+Keep the JSON fixtures under `docs/migrations/`. Migration regressions read
 the accepted name mapping, pinned baseline source fingerprints, PostgreSQL
-reference contract and departmental-evidence forward contract. Fresh and
+reference contract and additive forward contracts. Fresh and
 accepted-upgrade graphs must agree at the current leaves. Preserve historical
 recorder rows, unchanged synthetic records, and exact catalog and normalized
 dump checks for the accepted baseline and approved forward migrations. Run

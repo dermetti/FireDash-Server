@@ -1,0 +1,73 @@
+{
+  "columns": [
+    ["privacy_consentdefinition", "department_id", "uuid", true, "", null],
+    ["privacy_consentdefinition", "id", "uuid", true, "", null],
+    ["privacy_consentdefinitionversion", "accept_label", "character varying(255)", true, "", null],
+    ["privacy_consentdefinitionversion", "content_fingerprint", "character varying(64)", true, "", null],
+    ["privacy_consentdefinitionversion", "created_at", "timestamp with time zone", true, "", null],
+    ["privacy_consentdefinitionversion", "created_by_id", "uuid", true, "", null],
+    ["privacy_consentdefinitionversion", "decline_label", "character varying(255)", true, "", null],
+    ["privacy_consentdefinitionversion", "definition_id", "uuid", true, "", null],
+    ["privacy_consentdefinitionversion", "id", "bigint", true, "d", null],
+    ["privacy_consentdefinitionversion", "markdown_body", "text", true, "", null],
+    ["privacy_consentdefinitionversion", "purpose_revision", "integer", true, "", null],
+    ["privacy_consentdefinitionversion", "scopes", "character varying(16)[]", true, "", null],
+    ["privacy_consentdefinitionversion", "title", "character varying(255)", true, "", null],
+    ["privacy_consentdefinitionversion", "version_number", "integer", true, "", null],
+    ["privacy_privacysubject", "created_at", "timestamp with time zone", true, "", null],
+    ["privacy_privacysubject", "department_id", "uuid", true, "", null],
+    ["privacy_privacysubject", "email", "character varying(254)", true, "", null],
+    ["privacy_privacysubject", "first_name", "character varying(150)", true, "", null],
+    ["privacy_privacysubject", "id", "uuid", true, "", null],
+    ["privacy_privacysubject", "last_name", "character varying(150)", true, "", null],
+    ["privacy_privacysubject", "station_id", "uuid", false, "", null],
+    ["privacy_privacysubject", "updated_at", "timestamp with time zone", true, "", null]
+  ],
+  "constraints": [
+    ["organizations_station", "station_id_department_uniq", "u", "UNIQUE (id, department_id)", false, false, true],
+    ["privacy_consentdefinition", "privacy_consentdefin_department_id_cb691232_fk_organizat", "f", "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED", true, true, true],
+    ["privacy_consentdefinition", "privacy_consentdefinition_pkey", "p", "PRIMARY KEY (id)", false, false, true],
+    ["privacy_consentdefinitionversion", "privacy_consent_fingerprint_format", "c", "CHECK (((content_fingerprint)::text ~ '^[0-9a-f]{64}$'::text))", false, false, true],
+    ["privacy_consentdefinitionversion", "privacy_consent_revisions_positive", "c", "CHECK (((purpose_revision >= 1) AND (version_number >= 1)))", false, false, true],
+    ["privacy_consentdefinitionversion", "privacy_consent_scopes_canonical", "c", "CHECK (((((((((scopes = '{}'::character varying[]) OR (scopes = '{PERSONNEL}'::character varying[])) OR (scopes = '{PHONEBOOK}'::character varying[])) OR (scopes = '{REPORT_RECIPIENT}'::character varying[])) OR (scopes = '{PERSONNEL,PHONEBOOK}'::character varying[])) OR (scopes = '{PERSONNEL,REPORT_RECIPIENT}'::character varying[])) OR (scopes = '{PHONEBOOK,REPORT_RECIPIENT}'::character varying[])) OR (scopes = '{PERSONNEL,PHONEBOOK,REPORT_RECIPIENT}'::character varying[])))", false, false, true],
+    ["privacy_consentdefinitionversion", "privacy_consent_version_uniq", "u", "UNIQUE (definition_id, version_number)", false, false, true],
+    ["privacy_consentdefinitionversion", "privacy_consentdefin_created_by_id_55b60380_fk_accounts_", "f", "FOREIGN KEY (created_by_id) REFERENCES accounts_user(id) DEFERRABLE INITIALLY DEFERRED", true, true, true],
+    ["privacy_consentdefinitionversion", "privacy_consentdefin_definition_id_331f0e24_fk_privacy_c", "f", "FOREIGN KEY (definition_id) REFERENCES privacy_consentdefinition(id) DEFERRABLE INITIALLY DEFERRED", true, true, true],
+    ["privacy_consentdefinitionversion", "privacy_consentdefinitionversion_pkey", "p", "PRIMARY KEY (id)", false, false, true],
+    ["privacy_consentdefinitionversion", "privacy_consentdefinitionversion_purpose_revision_check", "c", "CHECK ((purpose_revision >= 0))", false, false, true],
+    ["privacy_consentdefinitionversion", "privacy_consentdefinitionversion_version_number_check", "c", "CHECK ((version_number >= 0))", false, false, true],
+    ["privacy_privacysubject", "privacy_privacysubje_department_id_9c678397_fk_organizat", "f", "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED", true, true, true],
+    ["privacy_privacysubject", "privacy_privacysubject_pkey", "p", "PRIMARY KEY (id)", false, false, true],
+    ["privacy_privacysubject", "privacy_subject_email_canonical", "c", "CHECK ((((email)::text = lower(TRIM(BOTH FROM email))) AND ((email)::text ~ '^[ -~]+$'::text)))", false, false, true],
+    ["privacy_privacysubject", "privacy_subject_email_uniq", "u", "UNIQUE (department_id, email)", false, false, true],
+    ["privacy_privacysubject", "privacy_subject_station_department_fk", "f", "FOREIGN KEY (station_id, department_id) REFERENCES organizations_station(id, department_id)", false, false, true]
+  ],
+  "indexes": [
+    ["organizations_station", "station_id_department_uniq", "CREATE UNIQUE INDEX station_id_department_uniq ON public.organizations_station USING btree (id, department_id)"],
+    ["privacy_consentdefinition", "privacy_consentdefinition_department_id_cb691232", "CREATE INDEX privacy_consentdefinition_department_id_cb691232 ON public.privacy_consentdefinition USING btree (department_id)"],
+    ["privacy_consentdefinition", "privacy_consentdefinition_pkey", "CREATE UNIQUE INDEX privacy_consentdefinition_pkey ON public.privacy_consentdefinition USING btree (id)"],
+    ["privacy_consentdefinitionversion", "privacy_consent_version_uniq", "CREATE UNIQUE INDEX privacy_consent_version_uniq ON public.privacy_consentdefinitionversion USING btree (definition_id, version_number)"],
+    ["privacy_consentdefinitionversion", "privacy_consentdefinitionversion_created_by_id_55b60380", "CREATE INDEX privacy_consentdefinitionversion_created_by_id_55b60380 ON public.privacy_consentdefinitionversion USING btree (created_by_id)"],
+    ["privacy_consentdefinitionversion", "privacy_consentdefinitionversion_definition_id_331f0e24", "CREATE INDEX privacy_consentdefinitionversion_definition_id_331f0e24 ON public.privacy_consentdefinitionversion USING btree (definition_id)"],
+    ["privacy_consentdefinitionversion", "privacy_consentdefinitionversion_pkey", "CREATE UNIQUE INDEX privacy_consentdefinitionversion_pkey ON public.privacy_consentdefinitionversion USING btree (id)"],
+    ["privacy_privacysubject", "privacy_privacysubject_department_id_9c678397", "CREATE INDEX privacy_privacysubject_department_id_9c678397 ON public.privacy_privacysubject USING btree (department_id)"],
+    ["privacy_privacysubject", "privacy_privacysubject_pkey", "CREATE UNIQUE INDEX privacy_privacysubject_pkey ON public.privacy_privacysubject USING btree (id)"],
+    ["privacy_privacysubject", "privacy_privacysubject_station_id_4528ccaa", "CREATE INDEX privacy_privacysubject_station_id_4528ccaa ON public.privacy_privacysubject USING btree (station_id)"],
+    ["privacy_privacysubject", "privacy_subject_email_uniq", "CREATE UNIQUE INDEX privacy_subject_email_uniq ON public.privacy_privacysubject USING btree (department_id, email)"]
+  ],
+  "functions": [
+    ["privacy_check_consent_version_append", "", "CREATE OR REPLACE FUNCTION public.privacy_check_consent_version_append()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\n                DECLARE\n                    previous public.privacy_consentdefinitionversion%ROWTYPE;\n                BEGIN\n                    PERFORM 1 FROM public.privacy_consentdefinition\n                        WHERE id = NEW.definition_id FOR NO KEY UPDATE;\n                    IF NOT FOUND THEN\n                        RAISE EXCEPTION 'Consent definition must exist before appending a version'\n                            USING ERRCODE = 'foreign_key_violation';\n                    END IF;\n                    SELECT * INTO previous FROM public.privacy_consentdefinitionversion\n                        WHERE definition_id = NEW.definition_id\n                        ORDER BY version_number DESC LIMIT 1;\n\n                    IF NOT FOUND THEN\n                        IF NEW.version_number <> 1 OR NEW.purpose_revision <> 1 THEN\n                            RAISE EXCEPTION 'Initial consent version and revision must be 1'\n                                USING ERRCODE = 'check_violation';\n                        END IF;\n                    ELSIF NEW.version_number::bigint <> previous.version_number::bigint + 1\n                        OR NEW.purpose_revision::bigint NOT BETWEEN previous.purpose_revision\n                            AND previous.purpose_revision::bigint + 1\n                        OR (NEW.scopes IS DISTINCT FROM previous.scopes\n                            AND NEW.purpose_revision = previous.purpose_revision)\n                    THEN\n                        RAISE EXCEPTION 'Invalid consent version or purpose revision progression'\n                            USING ERRCODE = 'check_violation';\n                    END IF;\n\n                    RETURN NEW;\n                END;\n                $function$\n", "$OWNER", null],
+    ["privacy_guard_consent_history", "", "CREATE OR REPLACE FUNCTION public.privacy_guard_consent_history()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\n                BEGIN\n                    IF TG_OP = 'UPDATE' OR current_user <> (\n                        SELECT pg_get_userbyid(relowner) FROM pg_catalog.pg_class WHERE oid = TG_RELID\n                    ) THEN\n                        RAISE EXCEPTION 'Consent definition history is immutable'\n                            USING ERRCODE = 'object_not_in_prerequisite_state';\n                    END IF;\n                    RETURN NULL;\n                END;\n                $function$\n", "$OWNER", null]
+  ],
+  "triggers": [
+    ["privacy_consentdefinition", "privacy_consent_definition_immutable", "CREATE TRIGGER privacy_consent_definition_immutable BEFORE DELETE OR UPDATE OR TRUNCATE ON public.privacy_consentdefinition FOR EACH STATEMENT EXECUTE FUNCTION privacy_guard_consent_history()", "O"],
+    ["privacy_consentdefinitionversion", "privacy_consent_version_append", "CREATE TRIGGER privacy_consent_version_append BEFORE INSERT ON public.privacy_consentdefinitionversion FOR EACH ROW EXECUTE FUNCTION privacy_check_consent_version_append()", "O"],
+    ["privacy_consentdefinitionversion", "privacy_consent_version_immutable", "CREATE TRIGGER privacy_consent_version_immutable BEFORE DELETE OR UPDATE OR TRUNCATE ON public.privacy_consentdefinitionversion FOR EACH STATEMENT EXECUTE FUNCTION privacy_guard_consent_history()", "O"]
+  ],
+  "ownership": [
+    ["privacy_consentdefinition", "r", "$OWNER", null],
+    ["privacy_consentdefinitionversion", "r", "$OWNER", null],
+    ["privacy_consentdefinitionversion_id_seq", "S", "$OWNER", null],
+    ["privacy_privacysubject", "r", "$OWNER", null]
+  ]
+}

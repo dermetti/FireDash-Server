@@ -2,15 +2,40 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
+from uuid import UUID
+
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 
 from apps.accounts.models import User
 from apps.audit.services import record_event
 from apps.authorization.services import require_department_admin
-from apps.organizations.models import Department
-from apps.privacy.models import PrivacyPolicy
-from apps.privacy.validators import normalize_portal_email_domains, normalize_portal_url
+from apps.organizations.models import Department, Station
+from apps.privacy.models import (
+    ConsentDefinition,
+    ConsentDefinitionVersion,
+    PrivacyPolicy,
+    PrivacySubject,
+)
+from apps.privacy.types import ConsentVersionChange, DataScope
+from apps.privacy.validators import (
+    normalize_consent_scopes,
+    normalize_portal_email_domains,
+    normalize_portal_url,
+)
+
+
+def _lock_department_admin(actor: User, department: Department) -> Department:
+    require_department_admin(actor, department)
+    # Administrator lifecycle changes take the Department lock first.
+    locked_department = Department.objects.select_for_update().filter(pk=department.pk).first()
+    if (
+        locked_department is None
+        or not User.objects.select_for_update().filter(pk=actor.pk, is_active=True).exists()
+    ):
+        raise PermissionDenied("Department administrator scope is required.")
+    require_department_admin(actor, locked_department)
+    return locked_department
 
 
 def _read_policy(department: Department) -> PrivacyPolicy:
@@ -37,16 +62,7 @@ def update_privacy_policy(
     expect_report_recipient_consent: bool | None = None,
 ) -> PrivacyPolicy:
     """Update draft settings only. Omitted values retain the persisted configuration."""
-    require_department_admin(actor, department)
-    # Share the Department-first lock order with administrator lifecycle changes.
-    # This also serializes first writes and independent form submissions.
-    locked_department = Department.objects.select_for_update().filter(pk=department.pk).first()
-    if (
-        locked_department is None
-        or not User.objects.select_for_update().filter(pk=actor.pk, is_active=True).exists()
-    ):
-        raise PermissionDenied("Department administrator scope is required.")
-    require_department_admin(actor, locked_department)
+    locked_department = _lock_department_admin(actor, department)
 
     if portal_enabled is not False:
         raise ValidationError("The privacy portal cannot be enabled yet.")
@@ -86,3 +102,97 @@ def update_privacy_policy(
         metadata={f"{field}_changed": True for field in changed_fields},
     )
     return policy
+
+
+@transaction.atomic
+def create_privacy_subject(
+    *,
+    actor: User,
+    department: Department,
+    email: str,
+    first_name: str = "",
+    last_name: str = "",
+    station: Station | None = None,
+) -> PrivacySubject:
+    department = _lock_department_admin(actor, department)
+    subject = PrivacySubject.objects.create(
+        department=department,
+        email=email,
+        first_name=first_name,
+        last_name=last_name,
+        station=station,
+    )
+    record_event(
+        action="privacy.subject_created",
+        actor_user=actor,
+        department=department,
+        target_type="privacy_subject",
+        target_uuid=subject.id,
+    )
+    return subject
+
+
+@transaction.atomic
+def append_consent_definition_version(
+    *,
+    actor: User,
+    department: Department,
+    definition_id: UUID | None = None,
+    change: ConsentVersionChange,
+    title: str,
+    markdown_body: str,
+    accept_label: str,
+    decline_label: str,
+    scopes: list[DataScope] | tuple[DataScope, ...],
+) -> ConsentDefinitionVersion:
+    """Append immutable consent content with an explicitly classified purpose change."""
+    department = _lock_department_admin(actor, department)
+    if change not in ConsentVersionChange.values:
+        raise ValidationError({"change": "Classify the change as editorial or semantic."})
+    normalized_scopes = normalize_consent_scopes(scopes)
+    definition: ConsentDefinition | None
+    if definition_id is None:
+        definition = ConsentDefinition.objects.create(department=department)
+        previous = None
+    else:
+        definition = (
+            ConsentDefinition.objects.select_for_update()
+            .filter(pk=definition_id, department=department)
+            .first()
+        )
+        if definition is None:
+            raise PermissionDenied("Consent definition is unavailable in this department.")
+        previous = definition.versions.order_by("-version_number").first()
+
+    scopes_changed = previous is not None and previous.scopes != normalized_scopes
+    if change == ConsentVersionChange.EDITORIAL and (previous is None or scopes_changed):
+        raise ValidationError(
+            {"change": "An initial version or changed scope mapping is semantic."}
+        )
+    version = ConsentDefinitionVersion.objects.create(
+        definition=definition,
+        version_number=previous.version_number + 1 if previous else 1,
+        purpose_revision=(
+            previous.purpose_revision + (change == ConsentVersionChange.SEMANTIC) if previous else 1
+        ),
+        title=title,
+        markdown_body=markdown_body,
+        accept_label=accept_label,
+        decline_label=decline_label,
+        scopes=normalized_scopes,
+        created_by=actor,
+    )
+    record_event(
+        action="privacy.consent_definition_version_created",
+        actor_user=actor,
+        department=department,
+        target_type="consent_definition",
+        target_uuid=definition.id,
+        metadata={
+            "version_number": version.version_number,
+            "purpose_revision": version.purpose_revision,
+            "change": change,
+            "scopes_changed": scopes_changed,
+        },
+    )
+    return version

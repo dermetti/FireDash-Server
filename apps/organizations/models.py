@@ -185,10 +185,11 @@ class Station(models.Model):
 
     class Meta:
         constraints = [
+            models.UniqueConstraint(fields=["id", "department"], name="station_id_department_uniq"),
             models.CheckConstraint(
                 condition=models.Q(retired_at__isnull=True) | models.Q(active=False),
                 name="station_retired_requires_inactive",
-            )
+            ),
         ]
 
     @property

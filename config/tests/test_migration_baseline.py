@@ -139,6 +139,13 @@ PERSONNEL_EMAIL_REMOVALS: dict[str, Set[tuple[object, ...]]] = {
     },
 }
 PRIVACY_POLICY_MIGRATION = ("privacy", "0001_initial")
+PRIVACY_STATION_MIGRATION = ("organizations", "0014_consent_domain")
+PRIVACY_CONSENT_MIGRATION = ("privacy", "0002_consent_domain")
+PRIVACY_CONSENT_TABLES = (
+    "privacy_privacysubject",
+    "privacy_consentdefinition",
+    "privacy_consentdefinitionversion",
+)
 PRIVACY_POLICY_TABLE = "privacy_privacypolicy"
 PRIVACY_POLICY_SEQUENCE = f"{PRIVACY_POLICY_TABLE}_id_seq"
 PRIVACY_POLICY_COLUMNS = {
@@ -200,6 +207,8 @@ PRIVACY_POLICY_INDEXES = {
 }
 APPROVED_FORWARD_MIGRATIONS = {
     PRIVACY_POLICY_MIGRATION,
+    PRIVACY_STATION_MIGRATION,
+    PRIVACY_CONSENT_MIGRATION,
     REPORT_RETENTION_MIGRATION,
     PERSONNEL_EMAIL_MIGRATION,
     ("tablets", "0010_installation_credential_index"),
@@ -372,7 +381,8 @@ def historical_targets(loader):
     ] + [
         key
         for key in loader.graph.leaf_nodes()
-        if key[0] not in {k[0] for k in HISTORICAL_MIGRATIONS} and key != PRIVACY_POLICY_MIGRATION
+        if key[0] not in {k[0] for k in HISTORICAL_MIGRATIONS}
+        and key not in APPROVED_FORWARD_MIGRATIONS
     ]
 
 
@@ -413,8 +423,9 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
         | {(PRIVACY_POLICY_SEQUENCE, "S", department_owner, None)},
     }
     departmental = departmental_forward_additions(department_owner, pg_version=pg_version)
-    for category, rows in departmental.items():
-        additions[category] = additions.get(category, set()) | rows
+    for contract in (departmental, privacy_consent_forward_additions(department_owner)):
+        for category, rows in contract.items():
+            additions[category] = additions.get(category, set()) | rows
     assert after.keys() == before.keys()
     for category, previous in before.items():
         expected = additions.get(category, set())
@@ -428,17 +439,23 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
         ], category
 
 
-def departmental_forward_additions(owner, *, pg_version=160000):
-    contract = json.loads(
-        (HISTORY_DIR / "departmental-evidence-forward-contract.json").read_text(encoding="utf-8")
-    )
-    additions = {
+def forward_contract(filename, owner):
+    contract = json.loads((HISTORY_DIR / filename).read_text(encoding="utf-8"))
+    return {
         category: {
             tuple(cell.replace("$OWNER", owner) if isinstance(cell, str) else cell for cell in row)
             for row in rows
         }
         for category, rows in contract.items()
     }
+
+
+def privacy_consent_forward_additions(owner):
+    return forward_contract("privacy-consent-domain-forward-contract.json", owner)
+
+
+def departmental_forward_additions(owner, *, pg_version=160000):
+    additions = forward_contract("departmental-evidence-forward-contract.json", owner)
     if pg_version >= 170000:
         # PostgreSQL 17 adds owner MAINTAIN to ALL. Permit precisely that owner
         # privilege on this new table, never any extra application-runtime grant.
@@ -483,8 +500,9 @@ def assert_unassigned_upgrade_fingerprints(db, before):
     ):
         assert table not in before
         assert after.pop(table) == (0, None)
-    assert PRIVACY_POLICY_TABLE not in before
-    assert after.pop(PRIVACY_POLICY_TABLE) == (0, None)
+    for table in (PRIVACY_POLICY_TABLE, *PRIVACY_CONSENT_TABLES):
+        assert table not in before
+        assert after.pop(table) == (0, None)
     assert after == before
 
 
@@ -705,6 +723,12 @@ def test_permanent_graph_and_accepted_source_are_unchanged():
     assert impressum.operations[0].name == "SystemImpressum"
     lifecycle = loader.disk_migrations[STATION_LIFECYCLE_MIGRATION]
     assert lifecycle.dependencies == [SYSTEM_IMPRESSUM_MIGRATION]
+    assert loader.disk_migrations[PRIVACY_STATION_MIGRATION].dependencies == [
+        STATION_LIFECYCLE_MIGRATION
+    ]
+    assert {PRIVACY_POLICY_MIGRATION, PRIVACY_STATION_MIGRATION} <= set(
+        loader.disk_migrations[PRIVACY_CONSENT_MIGRATION].dependencies
+    )
     personnel_email = loader.disk_migrations[PERSONNEL_EMAIL_MIGRATION]
     assert personnel_email.dependencies == [("personnel", "0001_squashed_0002_beta")]
     assert len(personnel_email.operations) == 2
@@ -788,6 +812,52 @@ def test_fresh_baseline_matches_accepted_phase_one_schema():
 
 
 @pytest.mark.django_db(transaction=True)
+def test_pm01_to_consent_domain_upgrade_preserves_privacy_and_operational_records():
+    with disposable_database() as db:
+        executor = MigrationExecutor(db)
+        leaves = executor.loader.graph.leaf_nodes()
+        pm01_targets = [
+            key
+            for key in leaves
+            if key not in {PRIVACY_CONSENT_MIGRATION, PRIVACY_STATION_MIGRATION}
+        ] + [PRIVACY_POLICY_MIGRATION, STATION_LIFECYCLE_MIGRATION]
+        executor.migrate(pm01_targets)
+        state = executor.loader.project_state(pm01_targets).apps
+        user, department, _ = make_records(state)
+        state.get_model("privacy", "PrivacyPolicy").objects.create(
+            department_id=department.pk,
+            updated_by_id=user.pk,
+            portal_email_domains=["example.test"],
+            portal_url="https://portal.example.test/members",
+            expect_phonebook_consent=True,
+        )
+        state.get_model("personnel", "Person").objects.create(
+            department_id=department.pk, first_name="Existing", last_name="Person"
+        )
+        state.get_model("reference_data", "PhonebookEntry").objects.create(
+            department_id=department.pk, organization_unit="Office", phone_number="123"
+        )
+        before = business_fingerprints(db)
+        history = recorder_rows(db)
+
+        executor = MigrationExecutor(db)
+        assert {
+            (migration.app_label, migration.name, backwards)
+            for migration, backwards in executor.migration_plan(leaves)
+        } == {(*key, False) for key in (PRIVACY_STATION_MIGRATION, PRIVACY_CONSENT_MIGRATION)}
+        executor.migrate(leaves)
+        after = business_fingerprints(db)
+        for table in PRIVACY_CONSENT_TABLES:
+            assert table not in before
+            assert after.pop(table) == (0, None)
+        assert after == before
+        assert recorder_rows(db)[: len(history)] == history
+        with pytest.raises(DatabaseError), transaction.atomic():
+            with db.cursor() as cursor:
+                cursor.execute("UPDATE privacy_privacypolicy SET portal_enabled = TRUE")
+
+
+@pytest.mark.django_db(transaction=True)
 def test_established_phase_one_forward_upgrade_preserves_schema_records_and_history():
     with disposable_database() as db:
         migrate_all(db)
@@ -831,7 +901,13 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
             | PRESENTATION_INDEXES
             | IMPRESSUM_INDEXES
             | PRIVACY_POLICY_INDEXES
-        } | {row[1] for row in departmental_forward_additions("")["indexes"]}
+        } | {
+            row[1]
+            for row in (
+                departmental_forward_additions("")["indexes"]
+                | privacy_consent_forward_additions("")["indexes"]
+            )
+        }
         for table, indexes in (
             ("tablets_appinstallation", TABLET_INDEXES),
             (ASSOCIATION_TABLE, ASSOCIATION_INDEXES),
@@ -854,6 +930,9 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
                 for row in departmental_forward_additions(owner)["indexes"]
                 if row[0] == table
             )
+        for table, index, _ in privacy_consent_forward_additions("")["indexes"]:
+            owner = next(owner for name, _, owner, _ in upgraded["ownership"] if name == table)
+            assert current_owners[index] == (owner, None)
         assert_unassigned_upgrade_fingerprints(db, before)
         current_records = MigrationRecorder(db).applied_migrations()
         assert current_records.keys() == records.keys() | APPROVED_FORWARD_MIGRATIONS

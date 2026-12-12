@@ -20,6 +20,7 @@ their design document.
 | Security boundaries and incident response | [Security](security.md) |
 | Tablet wire contracts | [Tablet API](tablet-api.md) and [versioned formats](formats/) |
 | Report Transfer | [Report Transfer](report-transfer.md) |
+| Privacy consent domain | [Implemented schema and policy](privacy-consent-domain.md) and [PRD 2.1](FireDash_Privacy_Management_PRD_2.1.md) |
 | Configuration settings and defaults | [Configuration](configuration.md) |
 | Installation and upgrades | [Deployment](deployment.md) |
 | Runtime operations and troubleshooting | [Operations](operations.md) |

@@ -15,3 +15,14 @@ class ConsentState(models.TextChoices):
     UNDECIDED = "UNDECIDED"
     GRANTED = "GRANTED"
     DECLINED = "DECLINED"
+
+
+class ConsentEventKind(models.TextChoices):
+    CONSENT_GRANTED = "CONSENT_GRANTED"
+    CONSENT_DECLINED = "CONSENT_DECLINED"
+    CONSENT_WITHDRAWN = "CONSENT_WITHDRAWN"
+
+
+class ConsentVersionChange(models.TextChoices):
+    EDITORIAL = "EDITORIAL"
+    SEMANTIC = "SEMANTIC"
