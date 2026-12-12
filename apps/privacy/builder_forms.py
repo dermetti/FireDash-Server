@@ -52,8 +52,8 @@ class DraftForm(forms.Form):
         rows=2,
     )
     privacy_contact = text_field(
-        "Datenschutzkontakt",
-        "Nennen Sie eine Anlaufstelle für Datenschutzfragen und den Widerruf.",
+        "Bisheriger Datenschutzkontakt (optional)",
+        "Geben Sie den Datenschutzkontakt im Text der Datenschutzinformationen an.",
         rows=2,
     )
     privacy_information_version = text_field(

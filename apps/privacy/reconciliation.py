@@ -439,9 +439,14 @@ def reconcile_identities(
     )
 
 
+def review_confirmed_identity(subject: PrivacySubject) -> None:
+    """Refresh administrative cases without automatically linking member-supplied data."""
+    _refresh_identity_cases(actor=None, department=subject.department, subject_id=subject.id)
+
+
 def _refresh_identity_cases(
     *,
-    actor: User,
+    actor: User | None,
     department: Department,
     subject_id: UUID | None = None,
     target: IdentityTarget | None = None,
@@ -494,6 +499,7 @@ def _refresh_identity_cases(
             continue
         if (
             allow_automatic
+            and actor is not None
             and assessment.basis == Basis.EMAIL
             and not assessment.conflict
             and record not in conflicts_by_record

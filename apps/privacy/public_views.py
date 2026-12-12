@@ -15,7 +15,7 @@ from django.utils import timezone
 from django.views.csrf import csrf_failure as default_csrf_failure
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
-from django.views.decorators.http import require_http_methods, require_POST, require_safe
+from django.views.decorators.http import require_http_methods, require_POST
 
 from apps.accounts.views import published_impressum_url
 from apps.organizations.models import Department
@@ -134,15 +134,6 @@ def activate(request: HttpRequest, department_id: UUID, token: str) -> HttpRespo
         COOKIE, session_key, path="/privacy/", secure=True, httponly=True, samesite="Lax"
     )
     return response
-
-
-@require_safe
-def member(request: HttpRequest, department_id: UUID) -> HttpResponse:
-    if member_context(request, department_id) is None:
-        response = page(request, "invalid", department_id)
-        response.delete_cookie(COOKIE, path="/privacy/", samesite="Lax")
-        return response
-    return page(request, "member", department_id)
 
 
 @require_POST

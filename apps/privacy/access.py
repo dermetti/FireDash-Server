@@ -234,9 +234,9 @@ def redeem(department_id: UUID, token: str) -> str | None:
 
 @transaction.atomic
 @sensitive_variables()
-def member_context(
+def authenticated_member(
     request: HttpRequest, department_id: UUID, *, logout: bool = False
-) -> PrivacySubject | None:
+) -> tuple[PrivacySubject, PrivacyPortalSession] | None:
     key = request.COOKIES.get(COOKIE, "")
     if not CREDENTIAL.fullmatch(key):
         return None
@@ -252,9 +252,18 @@ def member_context(
     if binding is None:
         return None
     subject, grant = binding
-    session = PrivacyPortalSession.objects.select_for_update().get(pk=session_id)
+    session = (
+        PrivacyPortalSession.objects.select_for_update()
+        .filter(pk=session_id, department_id=department_id, subject=subject, grant=grant)
+        .first()
+    )
     now = timezone.now()
-    if session.revoked_at or not grant.consumed_at or session.last_seen_at <= now - IDLE:
+    if (
+        session is None
+        or session.revoked_at
+        or not grant.consumed_at
+        or session.last_seen_at <= now - IDLE
+    ):
         return None
     if logout:
         session.revoked_at = now
@@ -262,4 +271,11 @@ def member_context(
     elif request.method != "HEAD":
         session.last_seen_at = now
         session.save(update_fields=("last_seen_at",))
-    return subject
+    return subject, session
+
+
+def member_context(
+    request: HttpRequest, department_id: UUID, *, logout: bool = False
+) -> PrivacySubject | None:
+    binding = authenticated_member(request, department_id, logout=logout)
+    return binding[0] if binding else None

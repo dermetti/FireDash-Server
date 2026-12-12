@@ -799,3 +799,91 @@ do not spend a pending slot. Reserving queue capacity before minting an address
 rate key bounds the number of transient address rows even during distributed
 requests. The worker alternates access and invitation work within a bounded
 runtime, so either delivery lane can progress when both are busy.
+
+## PM-07 member declarations and evidence
+
+The following approved decisions supersede conflicting text in PRD 2.1,
+particularly sections 6, 12–14 and 17.
+
+| Decision | PM-07 contract |
+| --- | --- |
+| D-20 | The anonymous Department entry shows only FireDash branding, the official-email Magic-Link request and the published Impressum. Current and historical privacy information and their downloads require a valid member session. |
+| D-21 | The administrator authors the contact in the privacy information. The legacy contact field is optional. Historical snapshots retain its exact original value. |
+| D-22 | Only the authenticated member can record a digital withdrawal. An administrative or public workflow for externally declared withdrawals is out of scope. The organization must have an appropriate process for external withdrawal requests before release. |
+| D-23 | Confirmation email has one automatic attempt. A separate resend or retry workflow is out of scope. |
+| D-24 | The member manually enters both required names on every declaration. The authenticated address supplies the read-only official email. |
+| D-25 | Station is optional. The valid currently assigned station is preselected, followed by a choice among active stations in the Department or no assignment. An invalid previous assignment requires a deliberate selection. |
+| D-26 | A fresh confirmed declaration may repeat every previous answer. An exact POST replay returns its existing declaration without creating another event, audit entry or delivery attempt. |
+| D-27 | Up to five confirmation attempts per rolling 24 hours are reserved across the entire canonical identity family in its Department. Quota exhaustion never prevents a declaration or access to evidence. |
+
+The dedicated privacy session supplies the member identity and authenticating
+grant. Each request checks the persisted Department, portal policy, canonical
+identity, admission, address binding, grant, session and inactivity deadline.
+Member mutations keep the Department source advisory lock, Department, policy,
+subject, grant and session row locks through validation and recording. They
+recheck authentication inside that transaction. The database portal-disabled
+guard and service activation restriction remain in force. The public request
+path still avoids identity lookup and synchronous delivery. Native member POSTs
+use the same CSRF and same-origin Fetch Metadata handling as link redemption.
+
+Each presentation has a short-lived signed context containing Department and
+canonical subject, session identifier and access epoch, publication ID and hash,
+latest declaration, effective event-set digest and operation-specific target.
+Submission additionally binds the active station choices and prior selection.
+The idempotency key lives in the signed context. The request fingerprint covers
+that context, explicit answers, station and confirmed names. Stale contexts
+require a fresh GET and deliberate confirmation. An authorized exact replay
+returns the original result before live-state conflict checks and cannot undo a
+later decision. Nothing in the context acts as an authentication credential.
+
+Editorial versions retain preselection where purpose revision, publication
+continuity and scope projections make it applicable. New and materially changed
+purposes require explicit answers. The member approves the whole published
+form, including scope-free blocks. Choosing the decline label for an applicable
+prior grant records a withdrawal event, retains the actual selected label and
+links the authentic original grant. Standalone withdrawal may target a current
+or historical grant, including a scope-free grant. Complete withdrawal binds the
+presented grant set. It preserves unanswered purposes and refusals. The existing
+conservative scope projections also cover overlaps with historical grants.
+A new grant only changes future applicability.
+
+Confirmed names and station, administrative review case refresh, evidence,
+events, projections, audit and any eligible outbox row commit together.
+Member identity confirmation opens or updates review cases without automatically
+linking or changing operational records. The member’s own canonical family
+authorizes bounded newest-first evidence access. Document views and downloads
+use immutable, verified snapshots and verify declaration, original-subject,
+Department, and form references. TXT uses the shared human-readable renderer.
+JSON preserves the existing canonical format. Authenticated privacy information
+is taken from the verified latest publication or the relevant original evidence.
+
+Migration `0009_member_confirmations` adds a one-attempt outbox with composite
+foreign keys tying the declaration and authorizing grant to the same subject and
+Department and the template to the same Department. The existing evidence
+trigger additionally accepts a full-declaration withdrawal with authentic grant
+evidence for the same canonical purpose and scopes. Existing evidence and
+reviewed schema artifacts remain unchanged. Submission uses its exact displayed
+publication for email. Standalone withdrawal uses the verified publication
+current at confirmation, when one supplies a valid template. Historical grants
+continue to supply withdrawal evidence independently of that template.
+
+The existing delivery service resolves the Department provider after claiming
+the outbox row. It checks the original grant and address under the source lock,
+never persists a body or token, and appends only the canonical general portal URL
+to the configured plain-text email. The body does not include personalized
+evidence attachments or decisions. Nominal queue expiry is one hour. Reservations
+and actual claims count conservatively toward quota, including failed and
+ambiguous provider calls. Both counts follow retired family members after
+consolidation and stay with the identity after address correction. Revoked
+grants prevent pending work from sending after eligibility is restored. A
+provider call already in progress cannot be recalled. Failed and uncertain
+attempts are terminal. An expired claimed attempt becomes unknown and is never
+retried. Quota and provider availability are independent of evidence recording.
+Final retention and technical cleanup remain PM-12 work.
+
+PM-08 through PM-12 retain the operational integration, report transfer,
+publication enforcement, tablet and retention work. PM-13 includes practical
+browser, mailbox, systemd and tablet acceptance on the Proxmox test server.
+Browser checks must include native declaration, withdrawal and logout POSTs with
+the deployed HTTPS, CSRF and no-referrer behavior. Production access remains
+disabled.

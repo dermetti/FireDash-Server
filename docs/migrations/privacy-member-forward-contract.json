@@ -1,0 +1,232 @@
+{
+  "additions": {
+    "columns": [
+      [
+        "privacy_privacyconfirmation",
+        "claimed_at",
+        "timestamp with time zone",
+        false,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "declaration_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "delivery",
+        "character varying(7)",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "department_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "finished_at",
+        "timestamp with time zone",
+        false,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "grant_id",
+        "bigint",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "id",
+        "bigint",
+        true,
+        "d",
+        null
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "queued_at",
+        "timestamp with time zone",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "subject_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "template_version_id",
+        "uuid",
+        true,
+        "",
+        null
+      ]
+    ],
+    "constraints": [
+      [
+        "privacy_privacyconfirmation",
+        "privacy_confirmation_declaration_fk",
+        "f",
+        "FOREIGN KEY (declaration_id, subject_id, department_id) REFERENCES privacy_privacydeclaration(id, subject_id, department_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "privacy_confirmation_grant_fk",
+        "f",
+        "FOREIGN KEY (grant_id, department_id, subject_id) REFERENCES privacy_privacyaccessgrant(id, department_id, subject_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "privacy_confirmation_lifecycle",
+        "c",
+        "CHECK (((((claimed_at IS NULL) AND ((delivery)::text = 'PENDING'::text) AND (finished_at IS NULL)) OR ((claimed_at IS NOT NULL) AND ((delivery)::text = 'SENDING'::text) AND (finished_at IS NULL)) OR (((delivery)::text = 'FAILED'::text) AND (finished_at IS NOT NULL)) OR ((claimed_at IS NOT NULL) AND ((delivery)::text = ANY ((ARRAY['SENT'::character varying, 'UNKNOWN'::character varying])::text[])) AND (finished_at IS NOT NULL))) AND ((claimed_at IS NULL) OR (claimed_at >= queued_at)) AND ((finished_at IS NULL) OR (finished_at >= queued_at))))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "privacy_confirmation_template_fk",
+        "f",
+        "FOREIGN KEY (template_version_id, department_id) REFERENCES privacy_privacyportalversion(id, department_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "privacy_privacyconfi_department_id_203e9277_fk_organizat",
+        "f",
+        "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED",
+        true,
+        true,
+        true
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "privacy_privacyconfirmation_declaration_id_key",
+        "u",
+        "UNIQUE (declaration_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "privacy_privacyconfirmation_pkey",
+        "p",
+        "PRIMARY KEY (id)",
+        false,
+        false,
+        true
+      ]
+    ],
+    "indexes": [
+      [
+        "privacy_privacyconfirmation",
+        "privacy_confirmation_claims",
+        "CREATE INDEX privacy_confirmation_claims ON public.privacy_privacyconfirmation USING btree (subject_id, claimed_at)"
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "privacy_confirmation_quota",
+        "CREATE INDEX privacy_confirmation_quota ON public.privacy_privacyconfirmation USING btree (subject_id, queued_at)"
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "privacy_confirmation_work",
+        "CREATE INDEX privacy_confirmation_work ON public.privacy_privacyconfirmation USING btree (delivery, id)"
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "privacy_privacyconfirmation_declaration_id_key",
+        "CREATE UNIQUE INDEX privacy_privacyconfirmation_declaration_id_key ON public.privacy_privacyconfirmation USING btree (declaration_id)"
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "privacy_privacyconfirmation_department_id_203e9277",
+        "CREATE INDEX privacy_privacyconfirmation_department_id_203e9277 ON public.privacy_privacyconfirmation USING btree (department_id)"
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "privacy_privacyconfirmation_grant_id_e2459b8f",
+        "CREATE INDEX privacy_privacyconfirmation_grant_id_e2459b8f ON public.privacy_privacyconfirmation USING btree (grant_id)"
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "privacy_privacyconfirmation_pkey",
+        "CREATE UNIQUE INDEX privacy_privacyconfirmation_pkey ON public.privacy_privacyconfirmation USING btree (id)"
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "privacy_privacyconfirmation_subject_id_6b2289f2",
+        "CREATE INDEX privacy_privacyconfirmation_subject_id_6b2289f2 ON public.privacy_privacyconfirmation USING btree (subject_id)"
+      ],
+      [
+        "privacy_privacyconfirmation",
+        "privacy_privacyconfirmation_template_version_id_4605dbe6",
+        "CREATE INDEX privacy_privacyconfirmation_template_version_id_4605dbe6 ON public.privacy_privacyconfirmation USING btree (template_version_id)"
+      ]
+    ],
+    "functions": [
+      [
+        "privacy_check_event_evidence",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_check_event_evidence()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n                BEGIN\n                    IF NOT EXISTS (\n                        SELECT 1 FROM public.privacy_consentdefinitionversion\n                        WHERE id = NEW.definition_version_id AND definition_id = NEW.definition_id\n                            AND purpose_revision = NEW.purpose_revision AND scopes = NEW.scopes\n                    ) OR NOT EXISTS (\n                        SELECT 1 FROM public.privacy_privacydeclaration\n                        WHERE id = NEW.declaration_id\n                            AND (\n                                (kind = 'WITHDRAWAL' AND NEW.kind = 'CONSENT_WITHDRAWN')\n                                OR (kind = 'SUBMISSION' AND (\n                                    NEW.kind <> 'CONSENT_WITHDRAWN'\n                                    OR EXISTS (\n                                        SELECT 1\n                                        FROM public.privacy_consentevent AS original\n                                        JOIN public.privacy_privacysubject AS original_subject\n                                            ON original_subject.id = original.subject_id\n                                        WHERE original.id = (evidence_snapshot #>> ARRAY[\n                                                'decisions', (NEW.position - 1)::text,\n                                                'original_grant', 'event_id'\n                                            ])::bigint\n                                            AND original.kind = 'CONSENT_GRANTED'\n                                            AND original.department_id = NEW.department_id\n                                            AND original.declaration_id <> NEW.declaration_id\n                                            AND original.definition_id = NEW.definition_id\n                                            AND original.purpose_revision = NEW.purpose_revision\n                                            AND original.scopes = NEW.scopes\n                                            AND COALESCE(original_subject.merged_into_id,\n                                                original_subject.id) = NEW.subject_id\n                                    )\n                                ))\n                            )\n                    ) THEN\n                        RAISE EXCEPTION 'Consent event must match its declaration and versioned purpose'\n                            USING ERRCODE = 'check_violation';\n                    END IF;\n                    RETURN NEW;\n                END;\n                $function$\n",
+        "$OWNER",
+        null
+      ]
+    ],
+    "ownership": [
+      [
+        "privacy_privacyconfirmation",
+        "r",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_privacyconfirmation_id_seq",
+        "S",
+        "$OWNER",
+        null
+      ]
+    ]
+  },
+  "removals": {
+    "functions": [
+      [
+        "privacy_check_event_evidence",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_check_event_evidence()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n                BEGIN\n                    IF NOT EXISTS (\n                        SELECT 1 FROM public.privacy_consentdefinitionversion\n                        WHERE id = NEW.definition_version_id AND definition_id = NEW.definition_id\n                            AND purpose_revision = NEW.purpose_revision AND scopes = NEW.scopes\n                    ) OR NOT EXISTS (\n                        SELECT 1 FROM public.privacy_privacydeclaration\n                        WHERE id = NEW.declaration_id\n                            AND ((kind = 'WITHDRAWAL') = (NEW.kind = 'CONSENT_WITHDRAWN'))\n                    ) THEN\n                        RAISE EXCEPTION 'Consent event must match its declaration and versioned purpose'\n                            USING ERRCODE = 'check_violation';\n                    END IF;\n                    RETURN NEW;\n                END;\n                $function$\n",
+        "$OWNER",
+        null
+      ]
+    ]
+  }
+}

@@ -4,14 +4,26 @@
   {{ content.preamble|linebreaks }}
   <dl class="mb-4">
     <dt>Verantwortliche Stelle</dt><dd>{{ content.controller|linebreaksbr }}</dd>
-    <dt>Datenschutzkontakt</dt><dd>{{ content.privacy_contact|linebreaksbr }}</dd>
+    {% if content.privacy_contact and not form and not preview %}<dt>Datenschutzkontakt</dt><dd>{{ content.privacy_contact|linebreaksbr }}</dd>{% endif %}
   </dl>
   <section class="mb-4">
     <h2 class="h5">Datenschutzinformationen</h2>
     <p class="small text-body-secondary mb-2">Version {{ content.privacy_information_version }}</p>
     {{ content.privacy_information_content|linebreaks }}
+    {% if form %}<a href="{% url 'privacy-member-information' department_id %}?download=txt&amp;version={{ displayed_version }}">Datenschutzinformationen herunterladen (TXT)</a>{% endif %}
   </section>
-  {% if preview %}
+  {% if form %}
+    <section class="mb-4">
+      <h2 class="h5">Persönliche Angaben</h2>
+      <div class="mb-3">
+        <label for="member-email" class="form-label">Dienstliche E-Mail-Adresse</label>
+        <input id="member-email" class="form-control" type="email" value="{{ subject.email }}" readonly>
+      </div>
+      {% include "components/_form_field.html" with field=form.first_name %}
+      {% include "components/_form_field.html" with field=form.last_name %}
+      {% include "components/_form_field.html" with field=form.station %}
+    </section>
+  {% elif preview %}
     <section class="mb-4">
       <h2 class="h5">Beispielhafte Mitgliedsdaten</h2>
       <dl class="mb-0">
@@ -22,11 +34,25 @@
       </dl>
     </section>
   {% endif %}
-  {% for block in blocks %}
-    <fieldset class="mb-4">
+  {% for row in blocks %}
+    {% with block=row.block|default:row %}
+    <fieldset class="mb-4"{% if form and row.answer_field.errors %} aria-describedby="{{ row.answer_field.auto_id }}_error"{% endif %}>
       <legend class="h5">{{ block.title|default:"Einwilligungsblock ohne Titel" }}</legend>
       {{ block.markdown_body|linebreaks }}
-      {% if preview %}
+      {% if form %}
+        <p class="small text-body-secondary">Bisherige Entscheidung · {{ row.label }}</p>
+        {% for choice in row.answer_field %}
+          <div class="form-check mb-2">
+            {{ choice.tag }}
+            <label class="form-check-label" for="{{ choice.id_for_label }}">{{ choice.choice_label }}</label>
+          </div>
+        {% endfor %}
+        {% if row.answer_field.errors %}
+          <div class="invalid-feedback d-block" id="{{ row.answer_field.auto_id }}_error">
+            {% for error in row.answer_field.errors %}<div>{{ error }}</div>{% endfor %}
+          </div>
+        {% endif %}
+      {% elif preview %}
         <div class="form-check mb-2">
           <input class="form-check-input" id="preview-{{ forloop.counter }}-grant" name="preview-{{ forloop.counter }}" type="radio" disabled>
           <label class="form-check-label" for="preview-{{ forloop.counter }}-grant">{{ block.accept_label }}</label>
@@ -44,6 +70,7 @@
         </dl>
       {% endif %}
     </fieldset>
+    {% endwith %}
   {% endfor %}
   <section class="mb-4">
     <h2 class="h5">Bestätigung</h2>

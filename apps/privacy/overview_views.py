@@ -8,6 +8,7 @@ from uuid import UUID
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Q, QuerySet
@@ -20,14 +21,12 @@ from django.views.decorators.vary import vary_on_headers
 
 from apps.accounts.models import User
 from apps.portal.views import _department_or_403
+from apps.privacy.evidence import evidence_decisions, evidence_download, verified_evidence
 from apps.privacy.identities import reconcile_duplicate_subjects
 from apps.privacy.models import EffectiveConsent, PrivacyDeclaration, PrivacySubject
 from apps.privacy.overview import OVERVIEW, PAGE_SIZE, RowKind, overview_for_request
 from apps.privacy.overview_forms import OverviewFilters
-from apps.privacy.portal_versions import _digest, canonical_portal_bytes
 from apps.privacy.reconciliation import reconcile_identities
-from apps.privacy.templatetags.privacy_display import privacy_label
-from apps.privacy.types import ConsentEventKind
 
 
 def is_fragment(request: HttpRequest) -> bool:
@@ -189,25 +188,13 @@ def evidence(
         ),
         pk=declaration_id,
     )
-    snapshot = declaration.evidence_snapshot
-    if _digest(snapshot) != declaration.evidence_digest:
+    try:
+        snapshot = verified_evidence(declaration)
+    except ValidationError:
         return HttpResponse(
             "Der gespeicherte Erklärungsnachweis konnte nicht geprüft werden.", status=409
         )
-    decisions = [
-        {
-            **decision,
-            "answer": (
-                decision["block"]["accept_label"]
-                if decision["event_kind"] == ConsentEventKind.CONSENT_GRANTED
-                else decision["block"]["decline_label"]
-                if decision["event_kind"] == ConsentEventKind.CONSENT_DECLINED
-                else "Einwilligung widerrufen"
-            ),
-            "label": privacy_label(ConsentEventKind(decision["event_kind"])),
-        }
-        for decision in snapshot["decisions"]
-    ]
+    decisions = evidence_decisions(snapshot)
     context = {
         "department": department,
         "subject": subject,
@@ -217,19 +204,13 @@ def evidence(
     }
     download = request.GET.get("download")
     if download in ("txt", "json"):
-        response = (
-            HttpResponse(
-                _evidence_text(snapshot, declaration.evidence_digest, decisions),
-                content_type="text/plain; charset=utf-8",
-            )
-            if download == "txt"
-            else HttpResponse(canonical_portal_bytes(snapshot), content_type="application/json")
+        return evidence_download(
+            declaration,
+            snapshot,
+            decisions,
+            download,
+            filename=f"privacy-declaration-{declaration.id}",
         )
-        response["Content-Disposition"] = (
-            f'attachment; filename="privacy-declaration-{declaration.id}.{download}"'
-        )
-        response["X-Content-Type-Options"] = "nosniff"
-        return response
 
     return render(
         request,
@@ -240,69 +221,3 @@ def evidence(
             "json_query": urlencode({"download": "json"}),
         },
     )
-
-
-def _evidence_text(snapshot: dict[str, Any], digest: str, decisions: list[dict[str, Any]]) -> str:
-    identity = snapshot["identity"]
-    parts = [
-        f"Datenschutzerklärung {snapshot['id']}",
-        f"SHA-256 des Nachweises {digest}",
-        f"Department {snapshot['department_id']}",
-        f"Aufgezeichnet am {snapshot['recorded_at']} · {snapshot['kind']}",
-        f"Ursprüngliche Identität {identity['first_name']} {identity['last_name']} · "
-        f"{identity['email']}",
-        f"ID der ursprünglichen Identität {snapshot['subject_id']}",
-        f"Authentifizierung {snapshot['authentication']}",
-    ]
-    if station := snapshot["station"]:
-        parts.append(f"Ursprüngliche Wache {station['name']} · {station['short_code']}")
-    if previous := snapshot["previous_id"]:
-        parts.append(f"Vorherige Erklärung {previous}")
-    if portal := snapshot["portal"]:
-        form = portal["snapshot"]
-        parts.extend(
-            (
-                f"Ursprüngliche Formularversion {form['version_number']} · {form['id']}",
-                f"SHA-256 des Formulars {portal['digest']}",
-            )
-        )
-        content = form["content"]
-        for key, label in (
-            ("title", "Formulartitel"),
-            ("preamble", "Einleitung"),
-            ("controller", "Verantwortliche Stelle"),
-            ("privacy_contact", "Datenschutzkontakt"),
-            ("privacy_information_version", "Version der Datenschutzinformationen"),
-            ("privacy_information_content", "Datenschutzinformationen"),
-            ("confirmation", "Bestätigung"),
-            ("withdrawal", "Widerruf"),
-        ):
-            parts.extend(("", label, content[key]))
-    for decision in decisions:
-        block = decision["block"]
-        parts.extend(
-            (
-                "",
-                block["title"],
-                block["markdown_body"],
-                f"Textversion {block['version_number']} · "
-                f"Zweckrevision {block['purpose_revision']}",
-                f"SHA-256 der Einwilligungsdefinition {block['fingerprint']}",
-                "Technische Datenbereiche "
-                + (", ".join(block["scopes"]) or "Kein technischer Datenbereich"),
-                f"Antwort für Zustimmung {block['accept_label']}",
-                f"Antwort für Ablehnung {block['decline_label']}",
-                f"Erfasste Antwort {decision['answer']} · {decision['event_kind']}",
-            )
-        )
-        if grant := decision.get("original_grant"):
-            parts.extend(
-                (
-                    f"Ursprüngliche Einwilligung declaration {grant['declaration_id']}",
-                    f"Original form {grant['portal_version_id']} · "
-                    f"SHA-256 {grant['portal_digest']}",
-                    "Ursprüngliche Hinweise zum Widerruf",
-                    grant["withdrawal_text"],
-                )
-            )
-    return "\n".join(parts) + "\n"

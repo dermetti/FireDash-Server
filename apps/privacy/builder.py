@@ -376,7 +376,7 @@ def _publication_plan(draft: BuilderDraft) -> tuple[PlannedBlock, ...]:
                     errors[f"{field}_{name}"] = (
                         "Füllen Sie dieses Feld vor der Veröffentlichung aus."
                     )
-        elif not value.strip():
+        elif field != "privacy_contact" and not value.strip():
             errors[field] = "Füllen Sie dieses Feld vor der Veröffentlichung aus."
     plan = []
     assigned: set[DataScope] = set()

@@ -805,3 +805,59 @@ class PrivacyInvitation(models.Model):
                 name="privacy_invitation_lifecycle",
             ),
         ]
+
+
+class PrivacyConfirmation(models.Model):
+    """One bounded delivery attempt for an immutable member operation."""
+
+    department = models.ForeignKey(Department, on_delete=models.PROTECT)
+    subject = models.ForeignKey(PrivacySubject, on_delete=models.PROTECT, db_constraint=False)
+    declaration = models.OneToOneField(
+        PrivacyDeclaration, on_delete=models.PROTECT, db_constraint=False
+    )
+    grant = models.ForeignKey(PrivacyAccessGrant, on_delete=models.PROTECT, db_constraint=False)
+    template_version = models.ForeignKey(
+        PrivacyPortalVersion, on_delete=models.PROTECT, db_constraint=False
+    )
+    queued_at = models.DateTimeField()
+    claimed_at = models.DateTimeField(null=True)
+    finished_at = models.DateTimeField(null=True)
+    delivery = models.CharField(max_length=7, choices=DeliveryState, default=DeliveryState.PENDING)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["subject", "queued_at"], name="privacy_confirmation_quota"),
+            models.Index(fields=["subject", "claimed_at"], name="privacy_confirmation_claims"),
+            models.Index(fields=["delivery", "id"], name="privacy_confirmation_work"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        delivery=DeliveryState.PENDING,
+                        claimed_at__isnull=True,
+                        finished_at__isnull=True,
+                    )
+                    | models.Q(
+                        delivery=DeliveryState.SENDING,
+                        claimed_at__isnull=False,
+                        finished_at__isnull=True,
+                    )
+                    | models.Q(delivery=DeliveryState.FAILED, finished_at__isnull=False)
+                    | models.Q(
+                        delivery__in=(DeliveryState.SENT, DeliveryState.UNKNOWN),
+                        claimed_at__isnull=False,
+                        finished_at__isnull=False,
+                    )
+                )
+                & (
+                    models.Q(claimed_at__isnull=True)
+                    | models.Q(claimed_at__gte=models.F("queued_at"))
+                )
+                & (
+                    models.Q(finished_at__isnull=True)
+                    | models.Q(finished_at__gte=models.F("queued_at"))
+                ),
+                name="privacy_confirmation_lifecycle",
+            )
+        ]

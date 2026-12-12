@@ -16,6 +16,7 @@ from uuid import UUID
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
@@ -42,7 +43,10 @@ from apps.privacy.models import (
     InvitationState,
     PrivacyAccessGrant,
     PrivacyAccessRequest,
+    PrivacyConfirmation,
+    PrivacyDeclaration,
     PrivacyInvitation,
+    PrivacyPortalSession,
     PrivacyPortalVersion,
     PrivacyRateBucket,
     PrivacySubject,
@@ -56,10 +60,11 @@ INVITATION_LIFETIME = timedelta(hours=1)
 UNCERTAIN_AFTER = timedelta(minutes=5)
 
 
-def _template(version: PrivacyPortalVersion) -> tuple[str, str]:
+def _template(version: PrivacyPortalVersion, *, confirmation: bool = False) -> tuple[str, str]:
     try:
         url = canonical_portal_url(version.department_id)
-        template = verified_portal_snapshot(version)["content"]["invitation_email"]
+        key = "confirmation_email" if confirmation else "invitation_email"
+        template = verified_portal_snapshot(version)["content"][key]
         subject, body = template["subject"], template["markdown_body"]
         if not (
             isinstance(subject, str) and subject.strip() and isinstance(body, str) and body.strip()
@@ -75,7 +80,9 @@ def _template(version: PrivacyPortalVersion) -> tuple[str, str]:
             raise ValueError
     except (ValidationError, TypeError, KeyError, RuntimeError, ValueError):
         raise ValidationError(
-            "Die veröffentlichte Einladungsvorlage ist ungültig oder fehlt."
+            "Die veröffentlichte Bestätigungsvorlage ist ungültig oder fehlt."
+            if confirmation
+            else "Die veröffentlichte Einladungsvorlage ist ungültig oder fehlt."
         ) from None
     return subject, body
 
@@ -386,6 +393,134 @@ def deliver_invitation(attempt_id: int, department_id: UUID) -> None:
         _finish_invitation_delivery(attempt_id, department_id, _send(*claimed))
 
 
+CONFIRMATION_QUOTA = 5
+CONFIRMATION_WINDOW = timedelta(hours=24)
+
+
+def queue_confirmation(
+    *,
+    declaration: PrivacyDeclaration,
+    subject: PrivacySubject,
+    session: PrivacyPortalSession,
+    template: PrivacyPortalVersion | None,
+) -> str:
+    """Reserve one slot while the caller still owns the Department source lock."""
+    if template is None:
+        return "unavailable"
+    try:
+        _template(template, confirmation=True)
+    except ValidationError:
+        return "unavailable"
+    cutoff = timezone.now() - CONFIRMATION_WINDOW
+    attempts = PrivacyConfirmation.objects.filter(
+        department_id=subject.department_id,
+    ).filter(Q(subject=subject) | Q(subject__merged_into=subject))
+    if (
+        attempts.filter(Q(queued_at__gt=cutoff) | Q(claimed_at__gt=cutoff)).count()
+        >= CONFIRMATION_QUOTA
+    ):
+        return "quota"
+    PrivacyConfirmation.objects.create(
+        department_id=subject.department_id,
+        subject=subject,
+        declaration=declaration,
+        grant_id=session.grant_id,
+        template_version=template,
+        queued_at=timezone.now(),
+    )
+    return "queued"
+
+
+@transaction.atomic
+@sensitive_variables()
+def _claim_confirmation(
+    attempt_id: int, department_id: UUID
+) -> tuple[Department, str, str, str] | None:
+    department = lock_access_department(department_id)
+    if department is None:
+        return None
+    policy = _read_policy(department, lock=True)
+    candidate = PrivacyConfirmation.objects.filter(
+        pk=attempt_id, department=department, delivery=DeliveryState.PENDING
+    ).first()
+    if candidate is None:
+        return None
+    subject = PrivacySubject.objects.select_for_update().get(
+        pk=candidate.subject_id, department=department
+    )
+    grant = PrivacyAccessGrant.objects.select_for_update().get(
+        pk=candidate.grant_id, department=department, subject=subject
+    )
+    attempt = PrivacyConfirmation.objects.select_for_update().get(pk=candidate.pk)
+    if attempt.delivery != DeliveryState.PENDING:
+        return None
+    now = timezone.now()
+    # Claim time is also charged, including uncertain or failed provider attempts.
+    # This prevents delayed reservations or a newly consolidated family from
+    # sending more than five in any rolling day.
+    over_quota = (
+        PrivacyConfirmation.objects.filter(
+            Q(subject=subject) | Q(subject__merged_into=subject),
+            department=department,
+            claimed_at__gt=now - CONFIRMATION_WINDOW,
+        ).count()
+        >= CONFIRMATION_QUOTA
+    )
+    if (
+        not subject.email
+        or not eligible(subject, department, policy)
+        or grant.revoked_at is not None
+        or not grant.consumed_at
+        or grant.email_digest != subject.access_email_digest
+        or (
+            attempt.declaration.portal_version_id is not None
+            and attempt.template_version_id != attempt.declaration.portal_version_id
+        )
+        or attempt.queued_at <= now - INVITATION_LIFETIME
+        or over_quota
+    ):
+        _finish_confirmation(attempt, DeliveryState.FAILED)
+        return None
+    try:
+        title, body = _template(attempt.template_version, confirmation=True)
+        url = canonical_portal_url(department.id)
+    except (ValidationError, RuntimeError, ValueError):
+        _finish_confirmation(attempt, DeliveryState.FAILED)
+        return None
+    attempt.delivery = DeliveryState.SENDING
+    attempt.claimed_at = now
+    attempt.save(update_fields=("delivery", "claimed_at"))
+    return department, subject.email, title, body + "\n\n" + url
+
+
+def _finish_confirmation(attempt: PrivacyConfirmation, state: DeliveryState) -> None:
+    attempt.delivery = state
+    attempt.finished_at = timezone.now()
+    attempt.save(update_fields=("delivery", "finished_at"))
+
+
+@transaction.atomic
+def _finish_confirmation_delivery(
+    attempt_id: int, department_id: UUID, state: DeliveryState
+) -> None:
+    if lock_access_department(department_id) is None:
+        return
+    attempt = (
+        PrivacyConfirmation.objects.select_for_update()
+        .filter(pk=attempt_id, department_id=department_id, delivery=DeliveryState.SENDING)
+        .first()
+    )
+    if attempt is not None:
+        _finish_confirmation(attempt, state)
+
+
+@sensitive_variables()
+def deliver_confirmation(attempt_id: int, department_id: UUID) -> None:
+    claimed = _claim_confirmation(attempt_id, department_id)
+    if claimed is not None:
+        _finish_confirmation_delivery(attempt_id, department_id, _send(*claimed))
+
+
 @transaction.atomic
 def cleanup_transient() -> None:
     now = timezone.now()
@@ -424,10 +559,25 @@ def run_delivery_batch(limit: int = 50) -> None:
         .order_by("pk")
         .values_list("pk", "department_id")[:limit]
     )
-    for request, invitation in zip_longest(magic, invitations):
+    for attempt_id, department_id in (
+        PrivacyConfirmation.objects.filter(
+            delivery=DeliveryState.SENDING, claimed_at__lte=now - UNCERTAIN_AFTER
+        )
+        .order_by("pk")
+        .values_list("pk", "department_id")[:limit]
+    ):
+        _finish_confirmation_delivery(attempt_id, department_id, DeliveryState.UNKNOWN)
+    confirmations = list(
+        PrivacyConfirmation.objects.filter(delivery=DeliveryState.PENDING)
+        .order_by("pk")
+        .values_list("pk", "department_id")[:limit]
+    )
+    for request, invitation, confirmation in zip_longest(magic, invitations, confirmations):
         if request is not None and monotonic() < deadline:
             deliver_magic(*request)
         if invitation is not None and monotonic() < deadline:
             deliver_invitation(*invitation)
+        if confirmation is not None and monotonic() < deadline:
+            deliver_confirmation(*confirmation)
         if monotonic() >= deadline:
             return

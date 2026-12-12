@@ -10,7 +10,7 @@
   {% block head %}{% endblock %}
 </head>
 <body class="bg-body-tertiary" {% block auth_body_attributes %}hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'{% endblock %}>
-  <main class="container py-5{% block auth_container_classes %}{% endblock %}" style="max-width:30rem">
+  <main class="container py-5{% block auth_container_classes %}{% endblock %}" {% block auth_container_sizing %}style="max-width:30rem"{% endblock %}>
     <div class="text-center mb-4">
       <a class="h2 text-decoration-none text-body" href="{% block brand_url %}{% url 'accounts-login' %}{% endblock %}">FireDash</a>
       <p class="text-body-secondary mb-0">{% block brand_description %}Secure administration{% endblock %}</p>

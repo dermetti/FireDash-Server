@@ -3,7 +3,7 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID, uuid4
@@ -35,6 +35,7 @@ from apps.privacy.portal_versions import (
     _utc_timestamp,
     _verified_blocks,
 )
+from apps.privacy.reconciliation import review_confirmed_identity
 from apps.privacy.services import _read_policy
 from apps.privacy.types import (
     ConsentAuthenticationMethod,
@@ -56,9 +57,12 @@ class _Decision:
     block: PortalBlock
     kind: ConsentEventKind
     original_event: ConsentEvent | None = None
+    answer_label: str | None = None
 
     def snapshot(self) -> dict[str, object]:
         data: dict[str, object] = {"block": self.block, "event_kind": self.kind}
+        if self.answer_label is not None:
+            data["answer_label"] = self.answer_label
         if self.original_event is not None:
             declaration = self.original_event.declaration
             original_portal = declaration.evidence_snapshot["portal"]
@@ -233,6 +237,67 @@ def _record_decisions(
     return declaration
 
 
+def _purpose_decisions(subject: PrivacySubject) -> dict[ConsentPurpose, ConsentEvent]:
+    return {
+        ConsentPurpose(row.definition_id, row.purpose_revision): row.event
+        for row in EffectiveConsent.objects.filter(subject=subject).select_related(
+            "event__declaration__portal_version"
+        )
+    }
+
+
+def _applicable_purpose_decisions(
+    subject: PrivacySubject, blocks: Sequence[PortalBlock]
+) -> dict[str, ConsentEvent]:
+    purposes = _purpose_decisions(subject)
+    scopes = {
+        row.scope: row.event
+        for row in EffectiveScopeConsent.objects.filter(subject=subject).select_related(
+            "event__declaration__portal_version"
+        )
+    }
+    applicable = {}
+    for block in blocks:
+        event = purposes.get(
+            ConsentPurpose(UUID(block["definition_id"]), block["purpose_revision"])
+        )
+        if event is None:
+            continue
+        source = event.declaration.portal_version
+        if (
+            source is None
+            or source.version_number < block["applicable_since"]
+            or event.scopes != block["scopes"]
+        ):
+            continue
+        if event.state == ConsentState.GRANTED and any(
+            scope not in scopes
+            or _applicable_scope_state(scopes[scope], DataScope(scope), blocks)
+            != ConsentState.GRANTED
+            for scope in block["scopes"]
+        ):
+            continue
+        applicable[block["definition_id"]] = event
+    return applicable
+
+
+def _historical_grant_block(
+    event: ConsentEvent, forms: dict[UUID, dict[int, PortalBlock]]
+) -> PortalBlock:
+    source = event.declaration
+    portal = source.portal_version
+    if portal is None or _digest(source.evidence_snapshot) != source.evidence_digest:
+        raise ValidationError("Historical grant evidence is invalid.")
+    if portal.id not in forms:
+        forms[portal.id] = {
+            block["definition_version_id"]: block for block in _verified_blocks(portal)
+        }
+    block = forms[portal.id].get(event.definition_version_id)
+    if block is None or block["scopes"] != event.scopes:
+        raise ValidationError("Historical grant scopes are invalid.")
+    return block
+
+
 @transaction.atomic
 def _submit_consent(
     *,
@@ -245,6 +310,9 @@ def _submit_consent(
     answers: Mapping[UUID, ConsentState],
     first_name: str,
     last_name: str,
+    station_id: UUID | None = None,
+    presentation_digest: str | None = None,
+    validate_presentation: Callable[[], None] | None = None,
 ) -> PrivacyDeclaration:
     """Private write primitive. Caller must authenticate the exact subject and confirm the form."""
     submitted_answers = {str(definition_id): state for definition_id, state in answers.items()}
@@ -261,6 +329,14 @@ def _submit_consent(
             "answers": submitted_answers,
             "first_name": first_name,
             "last_name": last_name,
+            **(
+                {
+                    "station_id": str(station_id) if station_id else None,
+                    "presentation": presentation_digest,
+                }
+                if presentation_digest
+                else {}
+            ),
         },
     )
     subject = _lock_subject(department_id, subject_id)
@@ -289,15 +365,43 @@ def _submit_consent(
     blocks = _verified_blocks(portal)
     if submitted_answers.keys() != {block["definition_id"] for block in blocks}:
         raise ValidationError("Exactly one explicit answer is required for every displayed block.")
-    decisions = [
-        _Decision(
-            block,
-            ConsentEventKind.CONSENT_GRANTED
-            if submitted_answers[block["definition_id"]] == ConsentState.GRANTED
-            else ConsentEventKind.CONSENT_DECLINED,
+    if validate_presentation is not None:
+        validate_presentation()
+    if presentation_digest is not None and (
+        subject.first_name,
+        subject.last_name,
+        subject.station_id,
+    ) != (first_name, last_name, station_id):
+        if (
+            station_id
+            and not Station.objects.filter(
+                pk=station_id, department_id=department_id, active=True
+            ).exists()
+        ):
+            raise ConsentConflict("Station selection changed.")
+        subject.first_name, subject.last_name, subject.station_id = (
+            first_name,
+            last_name,
+            station_id,
         )
-        for block in blocks
-    ]
+        subject.save(update_fields=("first_name", "last_name", "station", "updated_at"))
+        review_confirmed_identity(subject)
+
+    applicable = _applicable_purpose_decisions(subject, blocks)
+    decisions = []
+    historical_forms: dict[UUID, dict[int, PortalBlock]] = {}
+    for block in blocks:
+        definition = block["definition_id"]
+        old = applicable.get(definition)
+        if submitted_answers[definition] == ConsentState.GRANTED:
+            decisions.append(_Decision(block, ConsentEventKind.CONSENT_GRANTED))
+        elif old is not None and old.kind == ConsentEventKind.CONSENT_GRANTED:
+            _historical_grant_block(old, historical_forms)
+            decisions.append(
+                _Decision(block, ConsentEventKind.CONSENT_WITHDRAWN, old, block["decline_label"])
+            )
+        else:
+            decisions.append(_Decision(block, ConsentEventKind.CONSENT_DECLINED))
     return _record_decisions(
         subject=subject,
         previous=previous,
@@ -320,6 +424,8 @@ def _withdraw_consent(
     idempotency_key: UUID,
     authentication: ConsentAuthenticationMethod,
     purpose: ConsentPurpose | None = None,
+    presentation_digest: str | None = None,
+    validate_presentation: Callable[[], None] | None = None,
 ) -> PrivacyDeclaration:
     """Withdraw one granted purpose or every granted purpose after member authentication."""
     digest = _request_digest(
@@ -329,6 +435,7 @@ def _withdraw_consent(
             "purpose": {"definition_id": str(purpose.definition_id), "revision": purpose.revision}
             if purpose
             else None,
+            **({"presentation": presentation_digest} if presentation_digest else {}),
         },
     )
     subject = _lock_subject(department_id, subject_id)
@@ -338,6 +445,8 @@ def _withdraw_consent(
     if subject.merged_into_id is not None:
         raise PermissionDenied("Privacy subject is unavailable for new declarations.")
 
+    if validate_presentation is not None:
+        validate_presentation()
     granted = EffectiveConsent.objects.filter(
         subject=subject, event__kind=ConsentEventKind.CONSENT_GRANTED
     )
@@ -351,17 +460,7 @@ def _withdraw_consent(
     historical_forms: dict[UUID, dict[int, PortalBlock]] = {}
     decisions = []
     for grant in grants:
-        source = grant.event.declaration
-        portal = source.portal_version
-        if portal is None or _digest(source.evidence_snapshot) != source.evidence_digest:
-            raise ValidationError("Historical grant evidence is invalid.")
-        if portal.id not in historical_forms:
-            historical_forms[portal.id] = {
-                block["definition_version_id"]: block for block in _verified_blocks(portal)
-            }
-        block = historical_forms[portal.id].get(grant.event.definition_version_id)
-        if block is None or block["scopes"] != grant.event.scopes:
-            raise ValidationError("Historical grant scopes are invalid.")
+        block = _historical_grant_block(grant.event, historical_forms)
         decisions.append(_Decision(block, ConsentEventKind.CONSENT_WITHDRAWN, grant.event))
     previous = _latest_declaration(subject)
     if not decisions:
