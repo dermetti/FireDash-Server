@@ -252,7 +252,20 @@ PRIVACY_POLICY_INDEXES = {
         (f"{PRIVACY_POLICY_TABLE}_updated_by_id_1bf8763f", "", "updated_by_id"),
     )
 }
+OFFICIAL_EMAIL_MIGRATION = ("personnel", "0005_person_official_email")
+PERSONNEL_SCHEMA_MIGRATION = ("publications", "0034_personnel_schema_v2")
+OLD_OFFICIAL_EMAIL = (
+    "personnel_person",
+    "incident_commander_email",
+    "character varying(254)",
+    False,
+    "",
+    None,
+)
+NEW_OFFICIAL_EMAIL = ("personnel_person", "email", "character varying(254)", False, "", None)
 APPROVED_FORWARD_MIGRATIONS = {
+    OFFICIAL_EMAIL_MIGRATION,
+    PERSONNEL_SCHEMA_MIGRATION,
     PRIVACY_POLICY_MIGRATION,
     PRIVACY_STATION_MIGRATION,
     PRIVACY_CONSENT_MIGRATION,
@@ -452,7 +465,8 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
         | IMPRESSUM_COLUMNS
         | STATION_LIFECYCLE_COLUMNS
         | REPORT_RETENTION_COLUMNS
-        | PRIVACY_POLICY_COLUMNS,
+        | PRIVACY_POLICY_COLUMNS
+        | {NEW_OFFICIAL_EMAIL},
         "constraints": ASSOCIATION_CONSTRAINTS
         | PRESENTATION_CONSTRAINTS
         | IMPRESSUM_CONSTRAINTS
@@ -517,6 +531,8 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
         removed = PERSONNEL_EMAIL_REMOVALS.get(category, set()) | REPORT_RETENTION_REMOVALS.get(
             category, set()
         )
+        if category == "columns":
+            removed = removed | {OLD_OFFICIAL_EMAIL}
         assert set(previous) - set(after[category]) == removed, category
         assert [row for row in after[category] if row not in expected] == [
             row for row in previous if row not in removed
@@ -623,7 +639,13 @@ def test_pg17_forward_acl_is_exact_owner_only():
 def assert_unassigned_upgrade_fingerprints(db, before):
     new_columns = IDENTITY_COLUMNS_BY_TABLE | CANONICAL_IDENTITY_COLUMNS
     assert_null_identity_columns(db, new_columns)
-    after = business_fingerprints(db, omit_columns=new_columns)
+    after = business_fingerprints(db, omit_columns=new_columns, compare_pre_official_email=True)
+    with db.cursor() as cursor:
+        cursor.execute(
+            "SELECT current_schema_version, supported_schema_versions::text "
+            "FROM publications_datasettyperegistry WHERE code = 'station_personnel'"
+        )
+        assert cursor.fetchone() == (2, "[1, 2]")
     assert ASSOCIATION_TABLE not in before
     # No association row means neither a designated department nor inferred acceptance.
     assert after.pop(ASSOCIATION_TABLE) == (0, None)
@@ -725,8 +747,10 @@ def assert_seeds(state):
             row.feature_code,
         ) == (
             definition.scope,
-            definition.current_schema_version,
-            list(definition.supported_schema_versions),
+            1 if definition.code == "station_personnel" else definition.current_schema_version,
+            [1]
+            if definition.code == "station_personnel"
+            else list(definition.supported_schema_versions),
             definition.required,
             definition.feature_code,
         )
@@ -821,7 +845,7 @@ def assert_null_identity_columns(db, columns_by_table):
             assert cursor.fetchone() == (0,)
 
 
-def business_fingerprints(db, *, omit_columns=None):
+def business_fingerprints(db, *, omit_columns=None, compare_pre_official_email=False):
     """Compare complete synthetic records without emitting their contents."""
     result = {}
     tables = db.introspection.table_names()
@@ -840,10 +864,25 @@ def business_fingerprints(db, *, omit_columns=None):
                     "ORDER BY attnum",
                     [table, list(columns)],
                 )
-                projection = ", ".join(db.ops.quote_name(name) for (name,) in cursor.fetchall())
+                projection = ", ".join(
+                    "email AS incident_commander_email"
+                    if compare_pre_official_email
+                    and table == "personnel_person"
+                    and name == "email"
+                    else db.ops.quote_name(name)
+                    for (name,) in cursor.fetchall()
+                )
                 source = f"(SELECT {projection} FROM {db.ops.quote_name(table)})"
             else:
                 source = db.ops.quote_name(table)
+            if compare_pre_official_email and table == "publications_datasettyperegistry":
+                # Normalize the single explicitly changed seed to compare all other values.
+                source = """(SELECT code, scope,
+                    CASE WHEN code = 'station_personnel' THEN 1 ELSE current_schema_version END
+                        AS current_schema_version,
+                    CASE WHEN code = 'station_personnel' THEN '[1]'::jsonb
+                         ELSE supported_schema_versions END AS supported_schema_versions,
+                    required, feature_code FROM publications_datasettyperegistry)"""
             cursor.execute(
                 f"SELECT count(*), md5(string_agg({row_text}, '' ORDER BY {row_text})) "
                 f"FROM {source} t"
@@ -990,7 +1029,12 @@ def test_fresh_baseline_matches_accepted_phase_one_schema():
 def test_consent_upgrades_preserve_privacy_and_operational_records():
     with disposable_database() as db:
         executor = MigrationExecutor(db)
-        leaves = executor.loader.graph.leaf_nodes()
+        leaves = [
+            key
+            for key in executor.loader.graph.leaf_nodes()
+            if key not in {OFFICIAL_EMAIL_MIGRATION, PERSONNEL_SCHEMA_MIGRATION}
+        ]
+        leaves += [PERSON_IDENTITY_MIGRATION, ("publications", "0031_squashed_0033_beta")]
         pm061_targets = [key for key in leaves if key != PRIVACY_MEMBER_MIGRATION] + [
             PRIVACY_INVITATION_INVALIDATION_MIGRATION
         ]

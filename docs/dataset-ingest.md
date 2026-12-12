@@ -26,7 +26,7 @@ enabled.
 
 Personnel add/update never offboards someone or ends an assignment due to
 absence. New people require an explicit active home station. An omitted or
-blank optional `incident_commander_email` preserves an existing address.
+blank optional `email` preserves an existing address.
 Correct any Station identifier that also matches a retired Station and create
 a new preview. Imports cannot reactivate it or alter its historical identity.
 
@@ -43,9 +43,13 @@ Versioned input formats
 Versioned files above describe administrator input, not tablet ciphertext.
 Hydrants support CSV/GeoJSON Merge only (manual Add one uses the same service);
 absence does not deactivate. Personnel and Station/Vehicle CSV use staged Upsert.
-Phonebook CSV uses exact header
-`first_name,last_name,organization_unit,function,phone_number,scope` and staged
-Upsert in the authorized department/station context; see the downloadable
+Phonebook CSV uses required columns
+`first_name,last_name,organization_unit,function,phone_number,scope` and optional
+`personal_email` for the individually assigned official email of a named contact.
+A blank or omitted address preserves existing values on update. Address conflicts
+appear in the existing duplicate review and authentication-linked corrections
+use the authorized Datenschutzübersicht workflow. Functional contacts can omit
+names and email as before. Start staged Upsert with the downloadable
 [phonebook template](../apps/ingestion/static/ingestion/templates/phonebook-v1.csv).
 Fire Plan/KLGV ZIP manifests are transport input and never become the tablet
 publication format. Fire Plans also accept one PDF with form metadata; all PDFs

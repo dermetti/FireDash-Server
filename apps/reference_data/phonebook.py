@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations
 
 from apps.reference_data.models import PhonebookDuplicateDecision, PhonebookEntry
@@ -39,6 +39,11 @@ def entry_fingerprint(entry: PhonebookEntry) -> str:
         entry.phone_number,
     )
     return hashlib.sha256("\x1f".join(map(str, values)).encode()).hexdigest()
+
+
+def entry_review_fingerprint(entry: PhonebookEntry) -> str:
+    fields = (entry_fingerprint(entry), entry.personal_email or "", str(entry.privacy_subject_id))
+    return hashlib.sha256("\x1f".join(fields).encode()).hexdigest()
 
 
 def _signals(entry: PhonebookEntry) -> dict[str, str]:
@@ -105,16 +110,31 @@ def find_entry_duplicate_candidates(
     Import reconciliation and manual creation both use this adapter around the
     canonical comparison rule so their candidate ordering cannot drift.
     """
-    candidates = [
-        candidate
-        for candidate in (
-            compare_phonebook_entries(entry, existing)
-            for existing in PhonebookEntry.objects.filter(department=department)
-            .select_related("station")
-            .order_by("id")
+    candidates = []
+    for existing in (
+        PhonebookEntry.objects.filter(department=department)
+        .select_related("station")
+        .order_by("id")
+    ):
+        candidate = compare_phonebook_entries(entry, existing)
+        if candidate is None:
+            continue
+        conflicts = candidate.conflicts
+        if (
+            entry.personal_email
+            and existing.personal_email
+            and entry.personal_email != existing.personal_email
+        ):
+            conflicts += ("Official email address",)
+        candidates.append(
+            replace(
+                candidate,
+                conflicts=conflicts,
+                exact=not conflicts,
+                first_fingerprint=entry_review_fingerprint(entry),
+                second_fingerprint=entry_review_fingerprint(existing),
+            )
         )
-        if candidate is not None
-    ]
     return sorted(
         candidates,
         key=lambda candidate: (

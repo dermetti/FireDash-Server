@@ -1,9 +1,36 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}<div id="import-review-region">
+  {% if review_error %}<p class="alert alert-danger" role="alert">{{ review_error }}</p>{% endif %}
   {% if review.current %}
     <section class="card mb-3">
       <div class="card-body">
         <h2 class="h5">Review {{ review.index|add:"1" }} of {{ review.summary.total }}</h2>
-        {% if personnel_resolution_form %}
+        {% if review.current.kind == "personnel_identity" %}
+          <p>Identity review for <strong>{{ review.current.display_name }}</strong>
+            {% if review.current.email %}<span class="text-break">({{ review.current.email }})</span>{% endif %}.
+          </p>
+          {% if review.current.number_conflict %}<p class="alert alert-warning">The personnel number belongs to another active record.</p>{% endif %}
+          {% if review.current.batch_conflict %}<p class="alert alert-warning">Another CSV row shares this identity evidence. Skip overlapping rows before applying.</p>{% endif %}
+          {% if review.current.candidates or review.current.allow_new %}
+            <form method="post" class="mb-3" action="{% url 'ingestion-review-approve' department.id batch.id review.current.key %}">
+              {% csrf_token %}
+              <label class="form-label" for="personnel-identity-choice">Identity decision</label>
+              <select id="personnel-identity-choice" name="personnel_identity" class="form-select" required aria-describedby="personnel-identity-help">
+                <option value="">Select a decision</option>
+                {% for candidate in review.current.candidates %}
+                  <option value="{{ candidate.id }}">{{ candidate.name }}{% if candidate.email %} · {{ candidate.email }}{% endif %}{% if candidate.personnel_number %} · {{ candidate.personnel_number }}{% endif %}{% if candidate.home_station %} · {{ candidate.home_station }}{% endif %}</option>
+                {% endfor %}
+                {% if review.current.allow_new %}<option value="new">Confirm a separate new person</option>{% endif %}
+              </select>
+              <div id="personnel-identity-help" class="form-text mb-2">Selecting an existing record preserves its recorded name, personnel number and assigned address. A new person requires an active Home Station.</div>
+              <button type="submit" class="btn btn-success">Confirm identity decision</button>
+            </form>
+          {% else %}
+            <p>Resolve the conflicting source data before creating a new preview, or skip this row.</p>
+          {% endif %}
+          <form method="post" action="{% url 'ingestion-review-skip' department.id batch.id review.current.key %}">
+            {% csrf_token %}<button type="submit" class="btn btn-outline-secondary">Skip row</button>
+          </form>
+        {% elif personnel_resolution_form %}
           <p class="text-body-secondary mb-3"><strong>{{ review.current.display_name }}</strong> ({{ review.current.personnel_number }}) has an ambiguous Home Station reference: <strong>{{ review.current.reference }}</strong>.</p>
           <p class="alert alert-warning">Select the intended active Department Station. This remains staged until final Apply.</p>
           <div class="d-flex gap-2 mb-3">

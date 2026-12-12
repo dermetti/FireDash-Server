@@ -336,7 +336,7 @@ def test_transfer_filtering_limits_historical_scope_and_no_silent_truncation(
         department=first.department,
         display_name="TEST Other",
         incident_commander_eligible=True,
-        incident_commander_email="other@example.test",
+        email="other@example.test",
     )
     foreign_recipient = add_submission(submitted, report_key, recipient=other)
     expired = add_submission(submitted, report_key)

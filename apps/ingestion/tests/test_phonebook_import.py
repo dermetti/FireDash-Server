@@ -303,7 +303,7 @@ def test_phonebook_preview_has_no_coordinate_requirement_and_template_placement(
     template = finders.find("ingestion/templates/phonebook-v1.csv")
     assert template is not None
     assert Path(template).read_text(encoding="utf-8") == (
-        "first_name,last_name,organization_unit,function,phone_number,scope\n"
+        "first_name,last_name,organization_unit,function,phone_number,scope,personal_email\n"
     )
 
 
@@ -355,3 +355,37 @@ def test_phonebook_review_scope_reasons_and_progress_are_resolved_and_stable(sco
     assert next_review["progress"] == {"current": 2, "total": 2}
     assert "Scope" not in next_review["current"]["candidate"]["reasons"]
     assert next_review["current"]["candidate"]["id"] == str(existing.id)
+
+
+def test_phonebook_optional_address_normalizes_preserves_blanks_and_flags_conflicts(scope):
+    actor, department, _, _ = scope
+    fields = [
+        "first_name",
+        "last_name",
+        "organization_unit",
+        "function",
+        "phone_number",
+        "scope",
+        "personal_email",
+    ]
+    row = {
+        "first_name": "Ada",
+        "last_name": "Nord",
+        "phone_number": "123",
+        "scope": "department",
+        "personal_email": " ADA@EXAMPLE.TEST ",
+    }
+    create = preview(actor, department, [row], fields)
+    apply_preview(actor=actor, batch_id=create.pk)
+    entry = PhonebookEntry.objects.get(department=department)
+    assert entry.personal_email == "ada@example.test"
+    conflict = preview(actor, department, [row | {"personal_email": "other@example.test"}], fields)
+    candidate = phonebook_review_context(conflict)["current"]["candidate"]
+    assert candidate["personal_email"] == entry.personal_email
+    assert "Official email address" in candidate["conflicts"]
+    for headers in (None, fields):
+        batch = preview(actor, department, [row | {"personal_email": ""}], headers)
+        set_phonebook_reconciliation(actor=actor, batch_id=batch.pk, row_index=0, action="update")
+        apply_preview(actor=actor, batch_id=batch.pk)
+        entry.refresh_from_db()
+        assert entry.personal_email == "ada@example.test"

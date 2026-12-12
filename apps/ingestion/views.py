@@ -9,6 +9,7 @@ from typing import Any, cast
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.paginator import Paginator
 from django.db import transaction
 from django.forms import ChoiceField, ModelChoiceField
 from django.http import HttpRequest, HttpResponse
@@ -24,6 +25,7 @@ from apps.ingestion.forms import (
     StationVehicleResolutionForm,
 )
 from apps.ingestion.models import ImportBatch
+from apps.ingestion.parsers import ImportValidationError
 from apps.ingestion.services import (
     ImportError,
     apply_dangerous_goods_preview,
@@ -32,6 +34,7 @@ from apps.ingestion.services import (
     cancel_preview,
     create_dangerous_goods_preview,
     create_preview,
+    personnel_preview_rows,
     phonebook_review_context,
     review_context,
     set_personnel_home_station_resolution,
@@ -375,9 +378,9 @@ def imports(request: HttpRequest, department_id) -> HttpResponse:
             "formats": ((ImportBatch.Format.CSV, "CSV"),),
             "mode": ImportBatch.Mode.UPSERT,
             "help": (
-                "CSV uses a Home Station Short Code or full Station name. Upsert creates or "
-                "updates stable personnel-number matches; absence never offboards people or "
-                "ends assignments."
+                "Use an active Home Station Short Code or full Station name. "
+                "Official email and complete names identify proposed updates. "
+                "Review uncertain matches before applying."
             ),
             "template": "ingestion/personnel_import.html",
         },
@@ -413,8 +416,8 @@ def imports(request: HttpRequest, department_id) -> HttpResponse:
             "formats": ((ImportBatch.Format.CSV, "CSV"),),
             "mode": ImportBatch.Mode.UPSERT,
             "help": (
-                "CSV rows are staged for sequential duplicate reconciliation. Scope accepts "
-                "'department' or the Short Code or full name of an active Station."
+                "Stage contacts for duplicate review. Personal contacts can include an "
+                "official email address. Scope accepts 'department' or an active Station."
             ),
             "template": "ingestion/phonebook_import.html",
         },
@@ -486,7 +489,7 @@ def preview(request: HttpRequest, department_id, batch_id) -> HttpResponse:
     if request.method == "POST":
         try:
             applied = apply_preview(actor=request.user, batch_id=batch.id)
-        except ImportError as error:
+        except (ImportError, ImportValidationError) as error:
             messages.error(request, str(error))
             batch.refresh_from_db()
         else:
@@ -515,6 +518,13 @@ def preview(request: HttpRequest, department_id, batch_id) -> HttpResponse:
 def _render_preview_page(
     request: HttpRequest, department: Department, *, batch: ImportBatch, **context
 ) -> HttpResponse:
+    if (
+        batch.domain == ImportBatch.Domain.PERSONNEL
+        and batch.status == ImportBatch.Status.PREVIEW_READY
+    ):
+        context["personnel_page"] = Paginator(list(personnel_preview_rows(batch)), 50).get_page(
+            request.GET.get("page")
+        )
     return render(
         request,
         "ingestion/phonebook_preview.html"
@@ -635,12 +645,21 @@ def _review_region_context(
 
 
 def _render_review_region(
-    request: HttpRequest, department: Department, batch: ImportBatch, **kwargs
+    request: HttpRequest,
+    department: Department,
+    batch: ImportBatch,
+    *,
+    review_error: str = "",
+    **kwargs,
 ) -> HttpResponse:
     return render(
         request,
         "ingestion/partials/_review_region.html",
-        {"department": department, **_review_region_context(batch, **kwargs)},
+        {
+            "department": department,
+            "review_error": review_error,
+            **_review_region_context(batch, **kwargs),
+        },
     )
 
 
@@ -684,9 +703,16 @@ def _review_decide(request, department_id, batch_id, key, decision) -> HttpRespo
                     latitude=coordinate_form.cleaned_data["latitude"],
                 )
             batch = set_review_decision(
-                actor=request.user, batch_id=batch.id, key=key, decision=decision
+                actor=request.user,
+                batch_id=batch.id,
+                key=key,
+                decision=decision,
+                personnel_identity=request.POST.get("personnel_identity", ""),
             )
     except ImportError as error:
+        if request.headers.get("HX-Request") == "true":
+            batch.refresh_from_db()
+            return _render_review_region(request, department, batch, review_error=str(error))
         messages.error(request, str(error))
     if request.headers.get("HX-Request") == "true":
         batch.refresh_from_db()

@@ -31,13 +31,12 @@ from apps.privacy.reconciliation import (
     IdentityTarget,
     _Inventory,
     _lock_inventory_department,
-    _name,
     _unchanged_rejection,
     reconcile_identities,
     select_identity_record,
 )
 from apps.privacy.services import _read_policy, create_privacy_subject
-from apps.privacy.validators import normalize_subject_email
+from apps.privacy.validators import normalize_identity_name, normalize_subject_email
 from apps.reference_data.models import PhonebookEntry
 from apps.reference_data.services import update_phonebook_official_email
 
@@ -122,7 +121,7 @@ def candidate_for(
                 .distinct()
             )
             record = person
-            address = person.incident_commander_email or ""
+            address = person.email or ""
         else:
             raise ValidationError("Der Personaldatensatz steht nicht mehr zur Auswahl.")
     elif target.model is PhonebookEntry:
@@ -162,8 +161,8 @@ def _assert_matches(subject: PrivacySubject, row: Admission) -> None:
     if any(
         left and right and left != right
         for left, right in (
-            (_name(subject.first_name), _name(row.first_name)),
-            (_name(subject.last_name), _name(row.last_name)),
+            (normalize_identity_name(subject.first_name), normalize_identity_name(row.first_name)),
+            (normalize_identity_name(subject.last_name), normalize_identity_name(row.last_name)),
             (subject.station_id, row.station_id),
         )
     ):
@@ -193,14 +192,14 @@ def _resolve_existing(
         matches = PrivacySubject.objects.filter(department=department, merged_into__isnull=True)
         if existing is not None:
             matches = matches.exclude(pk=existing.pk)
-        names = (_name(row.first_name), _name(row.last_name))
+        names = (normalize_identity_name(row.first_name), normalize_identity_name(row.last_name))
         if any(
-            (_name(first), _name(last)) == names
+            (normalize_identity_name(first), normalize_identity_name(last)) == names
             for first, last in matches.values_list("first_name", "last_name").iterator()
         ):
             raise ValidationError(IDENTITY_CONFLICT)
     for records, address_field in (
-        (operational_people(department), "incident_commander_email"),
+        (operational_people(department), "email"),
         (personal_contacts(department), "personal_email"),
     ):
         linked = records.filter(
@@ -374,7 +373,7 @@ def access_change_fingerprint(
             str(subject.merged_into_id),
             str(subject.access_changed_at),
             str(subject.access_revoked_at),
-            [(str(p.id), p.incident_commander_email) for p in people],
+            [(str(p.id), p.email) for p in people],
             [(str(e.id), e.personal_email) for e in entries],
         ]
     )
@@ -431,7 +430,7 @@ def change_access(
             new_address
             and operational_people(department)
             .exclude(privacy_subject=subject)
-            .filter(incident_commander_email__iexact=new_address)
+            .filter(email__iexact=new_address)
             .exists()
         ):
             raise ValidationError(IDENTITY_CONFLICT)
@@ -444,9 +443,7 @@ def change_access(
         ):
             raise ValidationError(IDENTITY_CONFLICT)
         people, entries = _linked_email_records(department, subject, lock=True)
-        for existing in [p.incident_commander_email for p in people] + [
-            e.personal_email for e in entries
-        ]:
+        for existing in [p.email for p in people] + [e.personal_email for e in entries]:
             if existing:
                 try:
                     value = normalize_subject_email(existing)
@@ -454,18 +451,6 @@ def change_access(
                     raise ValidationError(IDENTITY_CONFLICT) from None
                 if value not in (subject.email, new_address):
                     raise ValidationError(IDENTITY_CONFLICT)
-        try:
-            for person in people:
-                if person.incident_commander_email != new_address:
-                    update_person_official_email(actor=actor, person=person, email=new_address)
-            for entry in entries:
-                if entry.personal_email != new_address:
-                    update_phonebook_official_email(actor=actor, entry=entry, email=new_address)
-        except (PersonnelError, PermissionDenied, ValidationError):
-            raise ValidationError(
-                "Die dienstliche E-Mail-Adresse kann in einem verknüpften Datensatz "
-                "nicht geändert werden. Prüfen Sie den Datensatz in der Verwaltung."
-            ) from None
         subject.email = new_address
     elif operation == "revoke":
         if subject.access_revoked_at is not None:
@@ -496,6 +481,19 @@ def change_access(
             "admitted_at",
         )
     )
+    if operation in {"correct", "release"}:
+        try:
+            for person in people:
+                if person.email != new_address:
+                    update_person_official_email(actor=actor, person=person, email=new_address)
+            for entry in entries:
+                if entry.personal_email != new_address:
+                    update_phonebook_official_email(actor=actor, entry=entry, email=new_address)
+        except (PersonnelError, PermissionDenied, ValidationError):
+            raise ValidationError(
+                "Die dienstliche E-Mail-Adresse kann in einem verknüpften Datensatz "
+                "nicht geändert werden. Prüfen Sie den Datensatz in der Verwaltung."
+            ) from None
     record_event(
         action="privacy.identity_access_changed",
         actor_user=actor,

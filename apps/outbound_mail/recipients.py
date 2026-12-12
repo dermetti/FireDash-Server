@@ -68,7 +68,7 @@ def resolve_report_recipient(
             "active",
             "lifecycle_status",
             "incident_commander_eligible",
-            "incident_commander_email",
+            "email",
         )
         .first()
     )
@@ -84,7 +84,7 @@ def report_recipient_email(*, person: Person, policy: DepartmentRecipientPolicyS
     """Check a personnel record already loaded within the policy's department scope."""
     if any(getattr(person, field) != value for field, value in _RECIPIENT_ELIGIBILITY.items()):
         raise ReportRecipientError("recipient_not_authorized")
-    email = _normalized_valid_email(person.incident_commander_email)
+    email = _normalized_valid_email(person.email)
     if email is None:
         raise ReportRecipientError("recipient_email_unavailable")
     if not policy.allows(email):
@@ -109,18 +109,16 @@ def authorized_report_recipient_records(department: Department) -> QuerySet[Pers
     Uses the same active/eligible, Django email and exact-domain requirements as
     delivery. It is an observational query, independent of delivery authorization.
     """
-    email = "incident_commander_email"
+    email = "email"
     records = (
-        Person.objects.filter(
-            department=department, **_RECIPIENT_ELIGIBILITY, incident_commander_email__isnull=False
-        )
+        Person.objects.filter(department=department, **_RECIPIENT_ELIGIBILITY, email__isnull=False)
         .alias(
             address_length=Length(email),
             local_part=RegexpReplace(email, Value(r"@[^@]*\Z"), Value("")),
             domain_part=Lower(RegexpReplace(email, Value(r"^.*@"), Value(""))),
         )
-        .filter(address_length__lte=320, incident_commander_email__contains="@")
-        .exclude(incident_commander_email__regex=f"^[{_EDGE_WHITESPACE}]|[{_EDGE_WHITESPACE}]\\Z")
+        .filter(address_length__lte=320, email__contains="@")
+        .exclude(email__regex=f"^[{_EDGE_WHITESPACE}]|[{_EDGE_WHITESPACE}]\\Z")
         .filter(local_part__iregex=validate_email.user_regex.pattern)
     )
     policy = get_department_recipient_policy(department=department)
@@ -128,7 +126,7 @@ def authorized_report_recipient_records(department: Department) -> QuerySet[Pers
         return records.filter(
             domain_part__in=policy.approved_domains,
             domain_part__iregex=validate_email.domain_regex.pattern,
-        ).exclude(incident_commander_email__regex=r"@.*@")
+        ).exclude(email__regex=r"@.*@")
 
     literal = RegexpReplace("domain_part", Value(r"^\[|\]\Z"), Value(""), Value("g"))
     # PostgreSQL inet accepts abbreviated IPv4 input. Restrict its syntax to

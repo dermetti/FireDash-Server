@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
+from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, close_old_connections, connection, transaction
 from django.test import Client
@@ -294,9 +295,7 @@ def test_csv_confirmation_rejects_changed_identity_but_imports_unchanged_rows(
         other = create_privacy_subject(
             actor=actor, department=department, email="other@example.test"
         )
-        Person.objects.create(
-            department=department, privacy_subject=other, incident_commander_email=address
-        )
+        Person.objects.create(department=department, privacy_subject=other, email=address)
     identity_states = list(
         PrivacySubject.objects.exclude(email="unchanged@example.test")
         .order_by("pk")
@@ -328,7 +327,7 @@ def test_csv_preview_shows_conflicts_revocation_and_invalid_rows_without_writes(
     Person.objects.create(
         department=department,
         privacy_subject=other,
-        incident_commander_email="conflict@example.test",
+        email="conflict@example.test",
     )
     client.force_login(actor)
     _reauth(client)
@@ -358,7 +357,7 @@ def test_operational_selection_and_explicit_missing_address(client, scope, kind)
             department=department,
             first_name="Tessa",
             last_name="Nord",
-            incident_commander_email="member@example.test",
+            email="member@example.test",
         )
     else:
         record = PhonebookEntry.objects.create(
@@ -599,7 +598,7 @@ def test_release_reassignment_preserves_original_evidence_and_revokes(client, en
     person = Person.objects.create(
         department=department,
         privacy_subject=subject,
-        incident_commander_email=subject.email,
+        email=subject.email,
         first_name="Tessa",
     )
     with_address = PhonebookEntry.objects.create(
@@ -629,7 +628,7 @@ def test_release_reassignment_preserves_original_evidence_and_revokes(client, en
     person.refresh_from_db()
     with_address.refresh_from_db()
     no_address.refresh_from_db()
-    assert person.incident_commander_email is None
+    assert person.email is None
     assert with_address.personal_email is None and no_address.personal_email is None
     assert (
         PrivacyPortalSession.objects.get().revoked_at and not PrivacyAccessRequest.objects.exists()
@@ -646,7 +645,7 @@ def _operational_identity(scope, subject):
     person = Person.objects.create(
         department=department,
         privacy_subject=subject,
-        incident_commander_email=subject.email,
+        email=subject.email,
         first_name="Tessa",
         last_name="Nord",
         display_name="Originaler Anzeigename",
@@ -683,7 +682,7 @@ def _operational_identity(scope, subject):
     return person, stations, contacts
 
 
-def test_email_correction_and_release_dirty_all_current_personnel_scopes(client, scope):
+def test_email_correction_and_release_leave_tablet_sources_unchanged(client, scope):
     actor, department = scope
     subject = _admit(scope)
     person, stations, contacts = _operational_identity(scope, subject)
@@ -698,9 +697,9 @@ def test_email_correction_and_release_dirty_all_current_personnel_scopes(client,
     ]
     client.force_login(actor)
     _reauth(client)
-    for operation, address, revision in (
-        ("correct", "new@example.test", 1),
-        ("release", None, 2),
+    for operation, address in (
+        ("correct", "new@example.test"),
+        ("release", None),
     ):
         assert (
             _change(client, department, subject, operation, email=address or "").status_code == 302
@@ -709,22 +708,24 @@ def test_email_correction_and_release_dirty_all_current_personnel_scopes(client,
         person.refresh_from_db()
         for entry in contacts:
             entry.refresh_from_db()
-        assert subject.email == person.incident_commander_email == address
+        assert subject.email == person.email == address
         assert person.display_name == "Originaler Anzeigename"
         assert [entry.personal_email for entry in contacts] == [address, address, None]
         assert contacts[-1].updated_at == untouched_at
-        assert set(
-            DatasetScopeState.objects.filter(department=department).values_list(
-                "station_id", "dataset_type_code", "source_revision"
-            )
-        ) == {(station.id, "station_personnel", revision) for station in stations[:2]}
+        assert not DatasetScopeState.objects.filter(department=department).exists()
         for station in stations[:2]:
             payload = build_source_payload(
                 definition=get_dataset_definition("station_personnel"),
                 department=department,
                 station=station,
             )
-            assert [row["commander_email"] for row in payload["people"]] == [address]
+            assert payload["people"] == [
+                {
+                    "id": str(person.pk),
+                    "display_name": person.display_name,
+                    "incident_commander_eligible": person.incident_commander_eligible,
+                }
+            ]
         assert [
             build_source_payload(definition=definition, department=department, station=station)
             for definition, station in phonebook_scopes
@@ -1144,7 +1145,7 @@ def test_access_change_rolls_back_credentials_and_addresses_on_audit_failure(
     subject.refresh_from_db()
     assert subject.email == "member@example.test"
     person.refresh_from_db()
-    assert person.incident_commander_email == subject.email
+    assert person.email == subject.email
     for entry in contacts[:2]:
         entry.refresh_from_db()
         assert entry.personal_email == subject.email
@@ -1154,3 +1155,29 @@ def test_access_change_rolls_back_credentials_and_addresses_on_audit_failure(
         action__in=("personnel.updated", "reference_data.phonebook_updated")
     ).exists()
     assert PrivacyAccessGrant.objects.get().revoked_at is None
+
+
+def test_ordinary_operational_email_changes_cannot_bypass_identity_correction(scope):
+    from apps.personnel.services import PersonnelError, update_person
+    from apps.reference_data.services import update_phonebook_entry
+
+    actor, _ = scope
+    subject = _admit(scope)
+    person, _, contacts = _operational_identity(scope, subject)
+    for address in ("another@example.test", ""):
+        with pytest.raises(PersonnelError, match="Datenschutzübersicht"):
+            update_person(
+                actor=actor,
+                person=person,
+                personnel_number=person.personnel_number,
+                first_name=person.first_name,
+                last_name=person.last_name,
+                email=address,
+            )
+        with pytest.raises(ValidationError, match="Datenschutzübersicht"):
+            update_phonebook_entry(actor=actor, entry=contacts[0], personal_email=address)
+    subject.refresh_from_db()
+    person.refresh_from_db()
+    contacts[0].refresh_from_db()
+    assert person.email == subject.email == contacts[0].personal_email
+    assert not AuditEvent.objects.filter(action="personnel.updated", target_uuid=person.pk).exists()

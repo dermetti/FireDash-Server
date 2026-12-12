@@ -859,8 +859,6 @@ def set_department_recipient_policy(
     approved_domains: list[str] | tuple[str, ...],
 ) -> DepartmentRecipientPolicy:
     from apps.file_library.locking import lock_department_sources
-    from apps.organizations.models import Station
-    from apps.publications.services import mark_dirty
 
     _require_department_mail_manager(actor=actor, department=department)
     lock_department_sources(department.pk)
@@ -881,7 +879,6 @@ def set_department_recipient_policy(
     )
     if policy.restriction_enabled == restriction_enabled and existing_domains == normalized_domains:
         return policy
-    policy_restriction_before = policy.restriction_enabled
     policy.restriction_enabled = restriction_enabled
     policy.updated_by = actor
     policy.save(update_fields=("restriction_enabled", "updated_by", "updated_at"))
@@ -900,21 +897,6 @@ def set_department_recipient_policy(
             "approved_domain_count": len(normalized_domains),
         },
     )
-    if restriction_enabled != policy_restriction_before or restriction_enabled:
-        # Only existing station scopes can have a snapshot affected by this change.
-        stations = Station.objects.filter(
-            department=department,
-            active=True,
-            dataset_scopes__department=department,
-            dataset_scopes__dataset_type_code="station_personnel",
-        ).order_by("pk")
-        for station in stations:
-            mark_dirty(
-                department=department,
-                station=station,
-                dataset_type_code="station_personnel",
-                actor=actor,
-            )
     from apps.file_library.services import revoke_temporary_access
 
     revoke_temporary_access(actor=actor, reason="department_mutation")

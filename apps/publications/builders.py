@@ -16,8 +16,6 @@ from apps.assignments.models import (
     PersonnelStationAssignment,
     effective_personnel_assignment_at,
 )
-from apps.outbound_mail.recipients import ReportRecipientError, report_recipient_email
-from apps.outbound_mail.services import get_department_recipient_policy
 from apps.personnel.models import Person
 from apps.publications.models import DatasetSourceRevision
 from apps.publications.registry import DatasetTypeDefinition
@@ -219,8 +217,6 @@ def summarize_personnel_snapshot(
         "person_count": len(people),
         "station_id": snapshot["station_id"],
         "commander_eligible_count": sum(row["incident_commander_eligible"] for row in people),
-        # Historical persisted summary key, now counting usable recipient addresses.
-        "verified_commander_email_count": sum(row["commander_email"] is not None for row in people),
         "source_revision": source_revision,
     }
 
@@ -311,6 +307,11 @@ def _artifact_personnel(
         if source_snapshot is not None
         else _personnel_source_payload(department=department, station=station)
     )
+    if set(payload) != {"station_id", "people"} or any(
+        set(row) != {"id", "display_name", "incident_commander_eligible"}
+        for row in payload["people"]
+    ):
+        raise PublicationBuildError("Personnel source does not match schema 2.")
     return _json_bytes(payload | {"source_revision": source_revision})
 
 
@@ -381,22 +382,19 @@ def _hydrant_source_payload(*, department, station) -> dict[str, Any]:
 
 def _personnel_source_payload(*, department, station) -> dict[str, Any]:
     people = _station_personnel(department=department, station=station).order_by("id")
-    policy = get_department_recipient_policy(department=department)
-    rows = []
-    for person in people:
-        try:
-            email = report_recipient_email(person=person, policy=policy)
-        except ReportRecipientError:
-            email = None
-        rows.append(
+    return {
+        "station_id": str(station.id),
+        "people": [
             {
-                "id": str(person.id),
-                "display_name": person.display_name,
-                "incident_commander_eligible": person.incident_commander_eligible,
-                "commander_email": email,
+                "id": str(person_id),
+                "display_name": display_name,
+                "incident_commander_eligible": eligible,
             }
-        )
-    return {"station_id": str(station.id), "people": rows}
+            for person_id, display_name, eligible in people.values_list(
+                "id", "display_name", "incident_commander_eligible"
+            )
+        ],
+    }
 
 
 def _fire_plan_source_manifest(*, department, station) -> list[dict[str, Any]]:
@@ -595,7 +593,6 @@ def build_change_summary(
         "station_personnel": (
             "person_count",
             "commander_eligible_count",
-            "verified_commander_email_count",
         ),
         "department_klgv_plans": ("document_count", "total_accepted_bytes", "total_pages"),
         "department_phonebook": ("entry_count",),

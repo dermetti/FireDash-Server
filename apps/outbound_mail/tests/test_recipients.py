@@ -23,7 +23,7 @@ def report_scope(db):
         department=department,
         display_name="Commander",
         incident_commander_eligible=True,
-        incident_commander_email="commander@example.test",
+        email="commander@example.test",
     )
     return admin, department, other_department, person
 
@@ -37,7 +37,7 @@ def test_recipient_policy_resolves_only_current_eligible_scoped_personnel(report
         department=other_department,
         display_name="Other commander",
         incident_commander_eligible=True,
-        incident_commander_email="other@example.test",
+        email="other@example.test",
     )
     for personnel_id in (foreign.id, person.id):
         if personnel_id == person.id:
@@ -63,8 +63,8 @@ def test_recipient_policy_uses_persisted_email_and_exact_domain_policy(report_sc
         resolve_report_recipient(department=department, recipient_personnel_id=person.id).email
         == "commander@example.test"
     )
-    person.incident_commander_email = "commander@sub.example.test"
-    person.save(update_fields=("incident_commander_email",))
+    person.email = "commander@sub.example.test"
+    person.save(update_fields=("email",))
     with pytest.raises(ReportRecipientError) as error:
         resolve_report_recipient(department=department, recipient_personnel_id=person.id)
     assert error.value.code == "recipient_domain_not_allowed"
@@ -75,14 +75,14 @@ def test_recipient_policy_uses_persisted_email_and_exact_domain_policy(report_sc
     [
         ({"lifecycle_status": Person.LifecycleStatus.DEPARTED}, "recipient_not_authorized"),
         ({"incident_commander_eligible": False}, "recipient_not_authorized"),
-        ({"incident_commander_email": ""}, "recipient_email_unavailable"),
-        ({"incident_commander_email": "private invalid email"}, "recipient_email_unavailable"),
+        ({"email": ""}, "recipient_email_unavailable"),
+        ({"email": "private invalid email"}, "recipient_email_unavailable"),
     ],
 )
 def test_recipient_policy_fails_closed_on_fresh_persisted_state(report_scope, mutation, code):
     _, department, _, person = report_scope
     admitted = resolve_report_recipient(department=department, recipient_personnel_id=person.pk)
-    assert person.incident_commander_email not in f"{admitted!r} {admitted!s}"
+    assert person.email not in f"{admitted!r} {admitted!s}"
     if mutation.get("lifecycle_status") == Person.LifecycleStatus.DEPARTED:
         mutation = {**mutation, "active": False, "departed_at": timezone.now()}
     Person.objects.filter(pk=person.pk).update(**mutation)

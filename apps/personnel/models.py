@@ -40,7 +40,7 @@ class Person(models.Model):
     )
     active = models.BooleanField(default=True)
     incident_commander_eligible = models.BooleanField(default=False)
-    incident_commander_email = models.EmailField(null=True, blank=True)
+    email = models.EmailField(null=True, blank=True)
     departed_at = models.DateTimeField(null=True, blank=True)
     retention_until = models.DateTimeField(null=True, blank=True)
     anonymized_at = models.DateTimeField(null=True, blank=True)

@@ -136,14 +136,12 @@ def test_edit_contact_validates_normalizes_and_preserves_noop(client, department
     original_revision = scope.source_revision
     original_updated_at = person.updated_at
     payload = {"personnel_number": "42", "first_name": "Alex", "last_name": "Member"}
-    invalid = client.post(
-        edit, payload | {"incident_commander_email": "bad"}, HTTP_HX_REQUEST="true"
-    )
+    invalid = client.post(edit, payload | {"email": "bad"}, HTTP_HX_REQUEST="true")
     assert invalid.status_code == 200
-    assert "incident_commander_email" in invalid.context["form"].errors
-    assert invalid.context["form"]["incident_commander_email"].value() == "bad"
+    assert "email" in invalid.context["form"].errors
+    assert invalid.context["form"]["email"].value() == "bad"
     person.refresh_from_db()
-    assert person.incident_commander_email is None
+    assert person.email is None
     assert person.updated_at == original_updated_at
 
     for address, stored in (
@@ -151,29 +149,27 @@ def test_edit_contact_validates_normalizes_and_preserves_noop(client, department
         ("second@example.test", "second@example.test"),
         ("", None),
     ):
-        response = client.post(
-            edit, payload | {"incident_commander_email": address}, HTTP_HX_REQUEST="true"
-        )
+        response = client.post(edit, payload | {"email": address}, HTTP_HX_REQUEST="true")
         assert response.status_code == 204 and response["HX-Redirect"] == detail
         person.refresh_from_db()
-        assert person.incident_commander_email == stored
+        assert person.email == stored
         assert not person.incident_commander_eligible
         form = client.get(edit).context["form"]
-        assert form["incident_commander_email"].value() == stored
-        assert list(form.fields) == list(payload) + ["incident_commander_email"]
+        assert form["email"].value() == stored
+        assert list(form.fields) == list(payload) + ["email"]
     scope.refresh_from_db()
-    assert scope.source_revision == original_revision + 3
+    assert scope.source_revision == original_revision
     events = AuditEvent.objects.filter(
         action="personnel.updated", actor_user=actor, target_uuid=person.id
     )
     assert events.count() == 3
     assert all(not event.metadata for event in events)
     updated_at = person.updated_at
-    assert client.post(edit, payload | {"incident_commander_email": ""}).status_code == 302
+    assert client.post(edit, payload | {"email": ""}).status_code == 302
     person.refresh_from_db()
     scope.refresh_from_db()
     assert person.updated_at == updated_at
-    assert scope.source_revision == original_revision + 3
+    assert scope.source_revision == original_revision
     assert events.count() == 3
 
 
@@ -331,7 +327,7 @@ def test_explicit_eligibility_confirmation_and_recipient_authorization(departmen
         personnel_number="48",
         first_name="Quinn",
         last_name="Member",
-        incident_commander_email="cmd@example.test",
+        email="cmd@example.test",
     )
     client = Client(enforce_csrf_checks=True)
     client.force_login(actor)
@@ -357,7 +353,7 @@ def test_explicit_eligibility_confirmation_and_recipient_authorization(departmen
         assert response.status_code == 204 and response["HX-Redirect"] == detail
         person.refresh_from_db()
         assert person.incident_commander_eligible is eligible
-        assert person.incident_commander_email == "cmd@example.test"
+        assert person.email == "cmd@example.test"
         if eligible:
             recipient = resolve_report_recipient(
                 department=department, recipient_personnel_id=person.id
@@ -385,8 +381,8 @@ def test_explicit_eligibility_confirmation_and_recipient_authorization(departmen
         ("missing", b"No email address set for report delivery.", b""),
         ("disallowed", b"Email domain not permitted for report delivery.", b"person@example.test"),
         ("invalid", b"Email address is invalid.", b"invalid&lt;address"),
-        ("ineligible", b"Not eligible for report delivery.", b""),
-        ("inactive", b"Not eligible for report delivery.", b""),
+        ("ineligible", b"Not eligible for report delivery.", b"person@example.test"),
+        ("inactive", b"Not eligible for report delivery.", b"person@example.test"),
     ],
 )
 def test_detail_cards_and_delivery_state(client, department_admin, state, message, visible_address):
@@ -399,7 +395,7 @@ def test_detail_cards_and_delivery_state(client, department_admin, state, messag
         first_name="Casey",
         last_name="Member",
         incident_commander_eligible=state != "ineligible",
-        incident_commander_email="" if state == "missing" else "person@example.test",
+        email="" if state == "missing" else "person@example.test",
     )
     if state == "disallowed":
         set_department_recipient_policy(
@@ -409,7 +405,7 @@ def test_detail_cards_and_delivery_state(client, department_admin, state, messag
             approved_domains=["other.test"],
         )
     elif state == "invalid":
-        Person.objects.filter(pk=person.pk).update(incident_commander_email="invalid<address")
+        Person.objects.filter(pk=person.pk).update(email="invalid<address")
     elif state == "inactive":
         Person.objects.filter(pk=person.pk).update(
             active=False,
@@ -470,7 +466,7 @@ def test_permission_denied_is_not_converted_to_302(client, department_admin):
     client.force_login(station_admin)
     response = client.post(
         reverse("personnel-edit", args=(department.id, person.id)),
-        {"incident_commander_email": "cmd@example.test"},
+        {"email": "cmd@example.test"},
     )
     assert response.status_code == 403
     assert response.status_code != 302
@@ -573,7 +569,7 @@ def test_email_and_eligibility_reject_inactive_or_foreign_authority(
         personnel_number="91",
         first_name="Alex",
         last_name="Member",
-        incident_commander_email="person@example.test",
+        email="person@example.test",
     )
     user = User.objects.create_user("other@example.test", "Other", "safe-password")
     if role == "foreign":
@@ -600,14 +596,14 @@ def test_email_and_eligibility_reject_inactive_or_foreign_authority(
                 "personnel_number": "91",
                 "first_name": "Alex",
                 "last_name": "Member",
-                "incident_commander_email": "forged@example.test",
+                "email": "forged@example.test",
             },
         ).status_code
         == status
     )
     assert client.post(grant).status_code == status
     person.refresh_from_db()
-    assert person.incident_commander_email == "person@example.test"
+    assert person.email == "person@example.test"
     assert not person.incident_commander_eligible
 
 
@@ -621,7 +617,7 @@ def test_departed_person_contact_cannot_be_edited(client, department_admin):
         personnel_number="92",
         first_name="Alex",
         last_name="Member",
-        incident_commander_email="person@example.test",
+        email="person@example.test",
     )
     offboard_person(actor=actor, person=person)
     client.force_login(actor)
@@ -632,10 +628,10 @@ def test_departed_person_contact_cannot_be_edited(client, department_admin):
             "personnel_number": "92",
             "first_name": "Alex",
             "last_name": "Member",
-            "incident_commander_email": "updated@example.test",
+            "email": "updated@example.test",
         },
     )
     assert response.status_code == 200
     assert "Only active personnel can be edited." in response.context["form"].non_field_errors()
     person.refresh_from_db()
-    assert person.incident_commander_email is None
+    assert person.email is None

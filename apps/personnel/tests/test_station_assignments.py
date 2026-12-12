@@ -70,7 +70,7 @@ def scope(db):
         first_name="Ada",
         last_name="Lovelace",
         incident_commander_eligible=True,
-        incident_commander_email="commander@example.test",
+        email="commander@example.test",
     )
     return AssignmentScope(
         actor, department, person, person.station_assignments.get(), receiving, third
@@ -168,7 +168,6 @@ def test_transfer_preserves_person_and_temporary_membership_and_dirties_both_sta
             "id": str(scope.person.pk),
             "display_name": "Ada Lovelace",
             "incident_commander_eligible": True,
-            "commander_email": "commander@example.test",
         }
     ]
     assert _published_people(scope, scope.receiving) == expected
@@ -248,13 +247,11 @@ def test_legacy_overlaps_publish_unique_ordered_people_and_keep_remaining_member
         last_name="Hopper",
         personnel_number="10043",
         incident_commander_eligible=True,
-        incident_commander_email="another@example.test",
+        email="another@example.test",
     )
     people = _published_people(scope, scope.receiving)
     assert [row["id"] for row in people] == sorted((str(scope.person.pk), str(second.pk)))
-    assert next(row for row in people if row["id"] == str(second.pk))["commander_email"] == (
-        "another@example.test"
-    )
+    assert all(set(row) == {"id", "display_name", "incident_commander_eligible"} for row in people)
     summary = build_summary(
         definition=get_dataset_definition("station_personnel"),
         department=scope.department,
@@ -263,7 +260,6 @@ def test_legacy_overlaps_publish_unique_ordered_people_and_keep_remaining_member
     )
     assert summary["person_count"] == 2
     assert summary["commander_eligible_count"] == 2
-    assert summary["verified_commander_email_count"] == 2
 
     assert end_temporary_assignment(assignment=temporary, actor=scope.actor)
     assert _published_people(scope, scope.receiving) == people
@@ -693,7 +689,7 @@ def test_expired_history_stays_in_database_but_off_detail_page(client, scope):
         assert dict(history.values_list("pk", "valid_until")) == expiries
 
 
-def test_contact_and_commander_changes_refresh_home_and_temporary_publications(scope):
+def test_contact_only_stays_clean_and_eligibility_refreshes_visible_publications(scope):
     _temporary(scope)
     before = _revisions(scope)
     stations = (scope.home.station, scope.receiving)
@@ -703,19 +699,22 @@ def test_contact_and_commander_changes_refresh_home_and_temporary_publications(s
         personnel_number=scope.person.personnel_number,
         first_name=scope.person.first_name or "",
         last_name=scope.person.last_name or "",
-        incident_commander_email="changed@example.test",
+        email="changed@example.test",
     )
     after_email = _revisions(scope)
-    assert after_email == {station_id: revision + 1 for station_id, revision in before.items()}
+    assert after_email == before
     for station in stations:
-        assert _published_people(scope, station)[0]["commander_email"] == "changed@example.test"
+        assert set(_published_people(scope, station)[0]) == {
+            "id",
+            "display_name",
+            "incident_commander_eligible",
+        }
 
     person = set_commander_eligibility(actor=scope.actor, person=person, eligible=False)
-    assert person.incident_commander_email == "changed@example.test"
+    assert person.email == "changed@example.test"
     assert _revisions(scope) == {
         station_id: revision + 1 for station_id, revision in after_email.items()
     }
     for station in stations:
         row = _published_people(scope, station)[0]
         assert row["incident_commander_eligible"] is False
-        assert row["commander_email"] is None

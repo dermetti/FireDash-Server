@@ -44,6 +44,6 @@ def request_context(db):
         department=department,
         display_name="Commander",
         incident_commander_eligible=True,
-        incident_commander_email="commander@example.test",
+        email="commander@example.test",
     )
     return installation, person, credential

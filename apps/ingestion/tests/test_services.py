@@ -403,6 +403,7 @@ def test_single_and_batch_personnel_inputs_share_identity_and_noop_rules(context
             "personnel_number": "P-1",
             "first_name": "Alex",
             "last_name": "Member",
+            "email": "alex@example.test",
             "incident_commander_eligible": False,
         },
     )
@@ -415,8 +416,8 @@ def test_single_and_batch_personnel_inputs_share_identity_and_noop_rules(context
         import_mode=ImportBatch.Mode.UPSERT,
         filename="personnel.csv",
         payload=(
-            b"personnel_number,first_name,last_name,home_station,incident_commander_eligible\n"
-            b"P-1,Alex,Member,ST,false\n"
+            b"personnel_number,first_name,last_name,home_station,incident_commander_eligible,email\n"
+            b"P-1,Alex,Member,ST,false,alex@example.test\n"
         ),
     )
     apply_preview(actor=actor, batch_id=batch.id)
@@ -726,13 +727,14 @@ def test_disabled_klgv_apply_preview_completes_without_server_error(context, san
 
 
 @pytest.mark.django_db
-def test_personnel_repeat_is_semantic_noop_for_manual_csv_and_json(context):
+def test_personnel_repeat_is_semantic_noop_for_manual_and_csv(context):
     actor, department = context
     station = Station.objects.create(department=department, name="Home", short_code="HOM")
     values = {
         "personnel_number": "P-1",
         "first_name": "Ada",
         "last_name": "Lovelace",
+        "email": "ada@example.test",
         "incident_commander_eligible": True,
     }
     first = create_single_preview(
@@ -751,8 +753,8 @@ def test_personnel_repeat_is_semantic_noop_for_manual_csv_and_json(context):
     for import_format, payload in (
         (
             ImportBatch.Format.CSV,
-            b"personnel_number,first_name,last_name,home_station,incident_commander_eligible\n"
-            b"P-1,Ada,Lovelace,HOM,true\n",
+            b"personnel_number,first_name,last_name,home_station,incident_commander_eligible,email\n"
+            b"P-1,Ada,Lovelace,HOM,true,ada@example.test\n",
         ),
     ):
         repeat = create_preview(
@@ -824,8 +826,8 @@ def test_identical_pdf_reimport_skips_sanitizer_and_noop_dirtying(
 @pytest.mark.parametrize(
     "change",
     [
-        {"first_name": "Grace"},
-        {"last_name": "Hopper"},
+        {"first_name": "ADA"},
+        {"last_name": "LOVELACE"},
         {"incident_commander_eligible": False},
     ],
 )
@@ -836,6 +838,7 @@ def test_personnel_managed_field_changes_are_updates_and_stale_previews_fail(con
         "personnel_number": "P-2",
         "first_name": "Ada",
         "last_name": "Lovelace",
+        "email": "ada@example.test",
         "incident_commander_eligible": True,
     }
     apply_preview(

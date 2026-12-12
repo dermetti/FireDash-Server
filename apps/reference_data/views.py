@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Q
@@ -67,6 +67,7 @@ PHONEBOOK_ENTRY_FIELDS = (
     "organization_unit",
     "function",
     "phone_number",
+    "personal_email",
 )
 PHONEBOOK_MANUAL_REVIEW_SESSION_KEY = "phonebook_manual_duplicate_review"
 
@@ -221,21 +222,27 @@ def phonebook_create_duplicate_review(request: HttpRequest, department_id) -> Ht
                     fingerprint=candidate.second_fingerprint,
                 )
                 if action == "update":
-                    update_phonebook_entry(actor=request.user, entry=entry, **values)
+                    update_phonebook_entry(
+                        actor=request.user,
+                        entry=entry,
+                        **{k: v for k, v in values.items() if k != "personal_email" or v},
+                    )
                     message = "Phonebook entry updated after duplicate review."
                 elif action == "create":
                     create_phonebook_entry(actor=request.user, department=department, **values)
                     message = "Phonebook entry added as a distinct contact."
                 else:
                     raise ValueError("Choose a Phonebook reconciliation action.")
-        except ValueError as error:
+        except (ValueError, ValidationError) as error:
             return _render_phonebook_manual_review(
                 request=request,
                 department=department,
                 proposed=proposed,
                 candidates=candidates,
                 candidate_index=candidate_index,
-                error=str(error),
+                error=" ".join(error.messages)
+                if isinstance(error, ValidationError)
+                else str(error),
                 status=409,
             )
         _clear_phonebook_manual_review(request)
@@ -268,8 +275,17 @@ def phonebook_edit_modal(request: HttpRequest, entry_id) -> HttpResponse:
         raise PermissionDenied("Retired Station entries are historical records.")
     form = PhonebookEntryForm(request.POST or None, instance=entry, department=entry.department)
     if request.method == "POST" and form.is_valid():
-        update_phonebook_entry(actor=request.user, entry=entry, **form.cleaned_data)
-        return _modal_redirect(request, reverse("reference-data-phonebook-detail", args=[entry.id]))
+        values = form.cleaned_data.copy()
+        if "personal_email" not in request.POST:
+            values.pop("personal_email", None)
+        try:
+            update_phonebook_entry(actor=request.user, entry=entry, **values)
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            return _modal_redirect(
+                request, reverse("reference-data-phonebook-detail", args=[entry.id])
+            )
     return _modal(
         request,
         "reference_data/_phonebook_form_modal.html",
@@ -351,6 +367,7 @@ def _modal_redirect(request: HttpRequest, url: str) -> HttpResponse:
 
 def _phonebook_form_values(form: PhonebookEntryForm) -> dict[str, object]:
     values = {field: form.cleaned_data[field] for field in PHONEBOOK_ENTRY_FIELDS}
+    values["personal_email"] = form.instance.personal_email
     values["phone_number"] = normalize_phone_number(str(values["phone_number"]))
     return values
 

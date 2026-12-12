@@ -39,7 +39,7 @@ SUPPORTED_DATASETS = MappingProxyType(
     {
         "department_hydrants": frozenset({("geojson", 1)}),
         "department_fire_plans": frozenset({("document-manifest-v2", 2)}),
-        "station_personnel": frozenset({("json", 1)}),
+        "station_personnel": frozenset({("json", 1), ("json", 2)}),
         "dangerous_goods": frozenset({("json", 1)}),
         "department_phonebook": frozenset({("json", 1)}),
         "station_phonebook": frozenset({("json", 1)}),
@@ -159,32 +159,31 @@ def validate_personnel(
     if not isinstance(doc["people"], list):
         fail("station_personnel: people must be array")
 
+    if dataset["schema_version"] not in (1, 2):
+        fail("station_personnel: unsupported schema version")
     commanders = 0
-    verified_email_count = 0
+    fields = {"id", "display_name", "incident_commander_eligible"}
+    if dataset["schema_version"] == 1:
+        fields.add("commander_email")
     for index, person in enumerate(doc["people"]):
         if not isinstance(person, dict):
             fail(f"station_personnel.people[{index}] must be object")
-        require_keys(
-            person,
-            ["id", "display_name", "incident_commander_eligible", "commander_email"],
-            label=f"station_personnel.people[{index}]",
-        )
+        if set(person) != fields:
+            fail(f"station_personnel.people[{index}] fields differ from the manifest schema")
         require_uuid(person["id"], label=f"station_personnel.people[{index}].id")
         if not isinstance(person["display_name"], str):
             fail(f"station_personnel.people[{index}].display_name must be string")
         if not isinstance(person["incident_commander_eligible"], bool):
             fail(f"station_personnel.people[{index}].incident_commander_eligible must be boolean")
-        if person["commander_email"] is not None and not isinstance(person["commander_email"], str):
+        if dataset["schema_version"] == 1 and not isinstance(person["commander_email"], str | None):
             fail(f"station_personnel.people[{index}].commander_email must be string or null")
         commanders += int(person["incident_commander_eligible"])
-        verified_email_count += int(person["commander_email"] is not None)
 
     out.line("\n  [STATION PERSONNEL JSON]")
     out.line(f"    station:          {doc['station_id']}")
     out.line(f"    source revision:  {doc['source_revision']}")
     out.line(f"    people:           {len(doc['people'])}")
     out.line(f"    commander eligible:{commanders}")
-    out.line(f"    commander emails: {verified_email_count}")
 
     return {
         "source_revision": doc["source_revision"],

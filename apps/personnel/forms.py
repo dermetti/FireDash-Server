@@ -16,7 +16,7 @@ from apps.personnel.models import Person
 
 class PersonForm(forms.Form):
     personnel_number = forms.CharField(
-        max_length=128, widget=forms.TextInput(attrs={"class": "form-control"})
+        required=False, max_length=128, widget=forms.TextInput(attrs={"class": "form-control"})
     )
     first_name = forms.CharField(
         max_length=128, widget=forms.TextInput(attrs={"class": "form-control"})
@@ -25,12 +25,12 @@ class PersonForm(forms.Form):
         max_length=128, widget=forms.TextInput(attrs={"class": "form-control"})
     )
 
-    incident_commander_email = forms.EmailField(
+    email = forms.EmailField(
         required=False,
         max_length=254,
-        label="Email address",
+        label="Official email address",
         widget=forms.EmailInput(attrs={"class": "form-control", "placeholder": "name@example.com"}),
-        help_text="Optional. Used for report delivery when commander eligible.",
+        help_text="Optional. Enter the official address assigned to this person.",
     )
 
 

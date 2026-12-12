@@ -114,7 +114,7 @@ def _station_can_manage_visible_person(*, user, person: Person, station: Station
     )
 
 
-def _normalize_email(value: str) -> str | None:
+def normalize_personnel_email(value: str) -> str | None:
     normalized = value.strip().casefold()
     if not normalized:
         return None
@@ -127,17 +127,33 @@ def _normalize_email(value: str) -> str | None:
     return normalized
 
 
+def _personnel_number(value: str | None, *, department_id, person_id=None) -> str | None:
+    normalized = (value or "").strip() or None
+    if (
+        normalized
+        and Person.objects.filter(
+            department_id=department_id,
+            lifecycle_status=Person.LifecycleStatus.ACTIVE,
+            personnel_number=normalized,
+        )
+        .exclude(pk=person_id)
+        .exists()
+    ):
+        raise PersonnelError("This personnel number belongs to another active person.")
+    return normalized
+
+
 @transaction.atomic
 def create_person(
     *,
     actor,
     department: Department,
     home_station: Station,
-    personnel_number: str | None,
+    personnel_number: str | None = None,
     first_name: str,
     last_name: str,
     incident_commander_eligible: bool = False,
-    incident_commander_email: str = "",
+    email: str = "",
 ) -> Person:
     lock_department_sources(department.pk)
     home_station = Station.objects.get(pk=home_station.pk)
@@ -150,12 +166,12 @@ def create_person(
         raise PersonnelError("Personnel display name is required.")
     person = Person.objects.create(
         department=department,
-        personnel_number=personnel_number or None,
+        personnel_number=_personnel_number(personnel_number, department_id=department.id),
         first_name=first_name.strip(),
         last_name=last_name.strip(),
         display_name=display_name,
         incident_commander_eligible=incident_commander_eligible,
-        incident_commander_email=_normalize_email(incident_commander_email),
+        email=normalize_personnel_email(email),
     )
     PersonnelStationAssignment.objects.create(
         person=person,
@@ -190,11 +206,13 @@ def update_person(
     personnel_number: str | None,
     first_name: str,
     last_name: str,
-    incident_commander_email: str | None = None,
+    email: str | None = None,
 ) -> Person:
     person = _lock_person_for_edit(actor=actor, person=person)
     changes = {
-        "personnel_number": personnel_number or None,
+        "personnel_number": _personnel_number(
+            personnel_number, department_id=person.department_id, person_id=person.pk
+        ),
         "first_name": first_name.strip(),
         "last_name": last_name.strip(),
         "display_name": f"{first_name.strip()} {last_name.strip()}".strip(),
@@ -202,8 +220,19 @@ def update_person(
     if not changes["display_name"]:
         raise PersonnelError("Personnel display name is required.")
     # Omitted values preserve contact data; an explicitly empty form value clears it.
-    if incident_commander_email is not None:
-        changes["incident_commander_email"] = _normalize_email(incident_commander_email)
+    if email is not None:
+        changes["email"] = normalize_personnel_email(email)
+    if (
+        "email" in changes
+        and changes["email"] != person.email
+        and person.privacy_subject is not None
+        and (
+            person.email or not changes["email"] or changes["email"] != person.privacy_subject.email
+        )
+    ):
+        raise PersonnelError(
+            "Ändern oder entfernen Sie diese verknüpfte E-Mail-Adresse in der Datenschutzübersicht."
+        )
     return _save_person_update(actor=actor, person=person, changes=changes)
 
 
@@ -211,11 +240,10 @@ def update_person(
 def update_person_official_email(*, actor, person: Person, email: str | None) -> Person:
     """Update only the official address, including its operational side effects."""
     person = _lock_person_for_edit(actor=actor, person=person)
-    return _save_person_update(
-        actor=actor,
-        person=person,
-        changes={"incident_commander_email": _normalize_email(email or "")},
-    )
+    normalized = normalize_personnel_email(email or "")
+    if person.privacy_subject is None or person.privacy_subject.email != normalized:
+        raise PersonnelError("The linked privacy identity must authorize this address.")
+    return _save_person_update(actor=actor, person=person, changes={"email": normalized})
 
 
 def _lock_person_for_edit(*, actor, person: Person) -> Person:
@@ -243,7 +271,8 @@ def _save_person_update(*, actor, person: Person, changes: dict[str, str | None]
         target_type="person",
         target_uuid=person.id,
     )
-    _mark_visible_station_scopes(person=person, actor=actor)
+    if "display_name" in changed_fields:
+        _mark_visible_station_scopes(person=person, actor=actor)
     return person
 
 
@@ -373,7 +402,7 @@ def offboard_person(*, actor, person: Person) -> Person:
     person.departed_at = now
     person.retention_until = now + policy.retention_period
     person.incident_commander_eligible = False
-    person.incident_commander_email = None
+    person.email = None
     person.save()
     record_event(
         action="personnel.offboarded",
@@ -411,7 +440,7 @@ def anonymize_person(*, actor, person: Person) -> Person:
     person.last_name = None
     person.display_name = "Former member"
     person.incident_commander_eligible = False
-    person.incident_commander_email = None
+    person.email = None
     person.lifecycle_status = Person.LifecycleStatus.ANONYMIZED
     person.active = False
     person.anonymized_at = timezone.now()

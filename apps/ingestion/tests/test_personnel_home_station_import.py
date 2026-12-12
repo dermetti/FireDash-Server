@@ -4,7 +4,11 @@
 
 """Personnel CSV Home Station contract and staged review integration."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import pytest
+from django.db import close_old_connections
 from django.urls import reverse
 
 from apps.accounts.models import User
@@ -12,7 +16,7 @@ from apps.assignments.models import PersonnelStationAssignment
 from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership
 from apps.ingestion.models import ImportBatch
-from apps.ingestion.services import ImportError, apply_preview, create_preview
+from apps.ingestion.services import ImportError, apply_preview, create_preview, set_review_decision
 from apps.organizations.models import Department, Station
 from apps.personnel.models import Person
 from apps.publications.models import DatasetScopeState
@@ -202,8 +206,15 @@ def test_existing_person_blank_home_station_retains_assignment_and_noop_does_not
         created_by=actor,
     )
     batch = preview(actor, department, personnel_csv("P-1,Ada,Lovelace,,false"))
-    apply_preview(actor=actor, batch_id=batch.id)
-    assert batch.unchanged_count == 1
+    set_review_decision(
+        actor=actor,
+        batch_id=batch.id,
+        key="personnel-identity:0",
+        decision="approved",
+        personnel_identity=str(person.pk),
+    )
+    applied = apply_preview(actor=actor, batch_id=batch.id)
+    assert applied.unchanged_count == 1
     assert not DatasetScopeState.objects.filter(department=department).exists()
     assert (
         PersonnelStationAssignment.objects.get(person=person, ended_at__isnull=True).station_id
@@ -222,6 +233,7 @@ def test_new_and_changed_personnel_dirty_only_affected_home_scopes(personnel_imp
         first_name="Ada",
         last_name="Lovelace",
         display_name="Ada Lovelace",
+        email="ada@example.test",
     )
     PersonnelStationAssignment.objects.create(
         person=person,
@@ -233,7 +245,9 @@ def test_new_and_changed_personnel_dirty_only_affected_home_scopes(personnel_imp
     batch = preview(
         actor,
         department,
-        personnel_csv("P-1,Ada,Byron,F2,true", "P-2,Grace,Hopper,F2,false"),
+        personnel_csv_with_email(
+            "P-1,Ada,Lovelace,F2,true,ada@example.test", "P-2,Grace,Hopper,F2,false,"
+        ),
     )
     apply_preview(actor=actor, batch_id=batch.id)
     assert DatasetScopeState.objects.filter(
@@ -243,12 +257,12 @@ def test_new_and_changed_personnel_dirty_only_affected_home_scopes(personnel_imp
         department=department, dataset_type_code="station_personnel", station=new_station
     ).exists()
     person.refresh_from_db()
-    assert person.display_name == "Ada Byron"
+    assert person.display_name == "Ada Lovelace"
     assert person.incident_commander_eligible is True
 
 
 def personnel_csv_with_email(*rows: str) -> bytes:
-    return (HEADER.rstrip("\n") + ",incident_commander_email\n" + "\n".join(rows) + "\n").encode()
+    return (HEADER.rstrip("\n") + ",email\n" + "\n".join(rows) + "\n").encode()
 
 
 def test_import_contact_email_preview_apply_and_noops(personnel_import_context):
@@ -261,20 +275,27 @@ def test_import_contact_email_preview_apply_and_noops(personnel_import_context):
     assert not Person.objects.filter(department=department).exists()
     apply_preview(actor=actor, batch_id=batch.id)
     person = Person.objects.get(department=department, personnel_number="P-1")
-    assert person.incident_commander_email == "ada@example.test"
+    assert person.email == "ada@example.test"
     assert not person.incident_commander_eligible
     home = person.station_assignments.get()
 
     batch = preview(
         actor, department, personnel_csv_with_email("P-1,Ada,Lovelace,,true,updated@other.test")
     )
-    assert batch.update_count == 1
+    assert batch.validation_summary["review_items"][0]["kind"] == "personnel_identity"
+    set_review_decision(
+        actor=actor,
+        batch_id=batch.id,
+        key="personnel-identity:0",
+        decision="approved",
+        personnel_identity=str(person.pk),
+    )
     person.refresh_from_db()
-    assert person.incident_commander_email == "ada@example.test"
+    assert person.email == "ada@example.test"
     assert not person.incident_commander_eligible
     apply_preview(actor=actor, batch_id=batch.id)
     person.refresh_from_db()
-    assert person.incident_commander_email == "updated@other.test"
+    assert person.email == "ada@example.test"
     assert person.incident_commander_eligible
     assert person.station_assignments.get() == home
     scope = DatasetScopeState.objects.get(department=department, station=station)
@@ -283,16 +304,23 @@ def test_import_contact_email_preview_apply_and_noops(personnel_import_context):
     events = AuditEvent.objects.filter(target_type="person", target_uuid=person.id)
     audit_count = events.count()
     for payload in (
-        personnel_csv_with_email("P-1,Ada,Lovelace,,true, Updated@OTHER.test "),
+        personnel_csv_with_email("P-1,Ada,Lovelace,,true, ADA@EXAMPLE.test "),
         personnel_csv_with_email("P-1,Ada,Lovelace,,true,"),
         personnel_csv("P-1,Ada,Lovelace,,true"),
     ):
         batch = preview(actor, department, payload)
-        assert batch.unchanged_count == 1
+        if batch.validation_summary["review_items"]:
+            set_review_decision(
+                actor=actor,
+                batch_id=batch.id,
+                key="personnel-identity:0",
+                decision="approved",
+                personnel_identity=str(person.pk),
+            )
         assert apply_preview(actor=actor, batch_id=batch.id).unchanged_count == 1
     person.refresh_from_db()
     scope.refresh_from_db()
-    assert person.incident_commander_email == "updated@other.test"
+    assert person.email == "ada@example.test"
     assert person.updated_at == updated_at
     assert scope.source_revision == revision and events.count() == audit_count
 
@@ -300,20 +328,19 @@ def test_import_contact_email_preview_apply_and_noops(personnel_import_context):
         actor, department, personnel_csv_with_email("P-1,Ada,Lovelace,,false,invalid-address")
     )
     assert invalid.status == ImportBatch.Status.INVALID
-    assert "incident_commander_email is invalid" in invalid.validation_errors[0]["message"]
+    assert "email is invalid" in invalid.validation_errors[0]["message"]
     with pytest.raises(ImportError, match="not confirmable"):
         apply_preview(actor=actor, batch_id=invalid.id)
     person.refresh_from_db()
-    assert (
-        person.incident_commander_eligible
-        and person.incident_commander_email == "updated@other.test"
-    )
+    assert person.incident_commander_eligible and person.email == "ada@example.test"
 
 
-def test_failed_personnel_apply_rolls_back_contact_changes(personnel_import_context):
+def test_failed_personnel_apply_rolls_back_updates_and_scope_changes(
+    personnel_import_context, monkeypatch
+):
     actor, department, _ = personnel_import_context
     first = Station.objects.create(department=department, short_code="F1", name="First")
-    second = Station.objects.create(department=department, short_code="F2", name="Second")
+    Station.objects.create(department=department, short_code="F2", name="Second")
     initial = preview(
         actor,
         department,
@@ -325,18 +352,174 @@ def test_failed_personnel_apply_rolls_back_contact_changes(personnel_import_cont
         actor,
         department,
         personnel_csv_with_email(
-            "P-1,Ada,Lovelace,,true,changed@example.test",
+            "P-1,Ada,Lovelace,,true,ada@example.test",
             "P-2,Grace,Hopper,F2,false,grace@example.test",
         ),
     )
-    # The second row's reviewed station disappears after preview. The first
-    # row would already have updated the email and eligibility at apply time.
-    second.delete()
-    with pytest.raises(ImportError, match="Home Station is no longer active"):
+
+    def fail_create(**kwargs):
+        raise ImportError("Second row failed.")
+
+    monkeypatch.setattr("apps.ingestion.services.create_person", fail_create)
+    with pytest.raises(ImportError, match="Second row failed"):
         apply_preview(actor=actor, batch_id=batch.id)
     person.refresh_from_db()
-    assert person.incident_commander_email == "ada@example.test"
+    assert person.email == "ada@example.test"
     assert not person.incident_commander_eligible
     assert DatasetScopeState.objects.get(station=first).source_revision == 1
     assert not AuditEvent.objects.filter(target_uuid=person.id, action="personnel.updated").exists()
     assert Person.objects.filter(department=department).count() == 1
+
+
+def test_optional_columns_and_obsolete_column(personnel_import_context):
+    actor, department, _ = personnel_import_context
+    Station.objects.create(department=department, short_code="F25", name="Station")
+    payload = (
+        b"first_name,last_name,home_station,incident_commander_eligible\n"
+        b"Ada,Lovelace,F25,false\nGrace,Hopper,F25,false\n"
+    )
+    preview_batch = preview(actor, department, payload)
+    set_review_decision(
+        actor=actor, batch_id=preview_batch.id, key="personnel:1", decision="skipped"
+    )
+    apply_preview(actor=actor, batch_id=preview_batch.id)
+    person = Person.objects.get(department=department)
+    assert person.personnel_number is None and person.email is None
+    invalid = preview(
+        actor,
+        department,
+        payload.replace(b"eligible\n", b"eligible,incident_commander_email\n"),
+    )
+    assert invalid.status == ImportBatch.Status.INVALID
+
+
+def test_conflicting_names_numbers_and_batch_duplicates_require_review(
+    client, personnel_import_context
+):
+    actor, department, _ = personnel_import_context
+    Station.objects.create(department=department, short_code="F25", name="Station")
+    first = preview(
+        actor, department, personnel_csv_with_email("P-1,Ada,Lovelace,F25,false,ada@example.test")
+    )
+    apply_preview(actor=actor, batch_id=first.id)
+    person = Person.objects.get(department=department)
+    conflict = preview(
+        actor,
+        department,
+        personnel_csv_with_email(
+            "P-1,Grace,Hopper,F25,false,",
+            ",Not,Ada,F25,true,ada@example.test",
+            ",Ada,Lovelace,F25,false,",
+            ",Ada,Lovelace,F25,false,",
+        ),
+    )
+    reviews = [
+        row
+        for row in conflict.validation_summary["review_items"]
+        if row["kind"] == "personnel_identity"
+    ]
+    assert reviews[0]["number_conflict"] and not reviews[0]["candidates"]
+    assert reviews[1]["candidates"][0]["id"] == str(person.pk)
+    assert all(row["batch_conflict"] for row in reviews[2:])
+    client.force_login(actor)
+    rendered = client.get(reverse("ingestion-preview", args=(department.id, conflict.id)))
+    assert b"Identity review required" in rendered.content and b"Personnel rows" in rendered.content
+    for row in (reviews[0], *reviews[2:]):
+        set_review_decision(actor=actor, batch_id=conflict.id, key=row["key"], decision="skipped")
+    set_review_decision(
+        actor=actor,
+        batch_id=conflict.id,
+        key=reviews[1]["key"],
+        decision="approved",
+        personnel_identity=str(person.pk),
+    )
+    apply_preview(actor=actor, batch_id=conflict.id)
+    person.refresh_from_db()
+    assert person.display_name == "Ada Lovelace" and person.incident_commander_eligible
+    assert Person.objects.filter(department=department).count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_independent_concurrent_previews_cannot_create_duplicate_person(personnel_import_context):
+    actor, department, _ = personnel_import_context
+    Station.objects.create(department=department, short_code="F25", name="Station")
+    data = personnel_csv_with_email(",Ada,Lovelace,F25,false,ada@example.test")
+    batches = [preview(actor, department, data) for _ in range(2)]
+    start = Barrier(2)
+
+    def apply(batch_id):
+        close_old_connections()
+        try:
+            start.wait(timeout=10)
+            apply_preview(actor=actor, batch_id=batch_id)
+            return "applied"
+        except ImportError as error:
+            assert "re-preview" in str(error)
+            return "stale"
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert sorted(executor.map(apply, [batch.id for batch in batches])) == ["applied", "stale"]
+    assert Person.objects.filter(department=department).count() == 1
+
+
+def test_pre_rename_preview_cannot_be_applied(personnel_import_context):
+    actor, department, _ = personnel_import_context
+    Station.objects.create(department=department, short_code="F25", name="Station")
+    batch = preview(actor, department, personnel_csv(",Ada,Lovelace,F25,false"))
+    batch.normalized_intent.pop("personnel_contract")
+    batch.save(update_fields=("normalized_intent",))
+    with pytest.raises(ImportError, match="re-preview"):
+        apply_preview(actor=actor, batch_id=batch.id)
+    assert not Person.objects.filter(department=department).exists()
+
+
+def test_distinct_same_name_requires_explicit_review_and_stale_links_require_preview(
+    personnel_import_context,
+):
+    from apps.privacy.models import PrivacySubject
+
+    actor, department, other = personnel_import_context
+    Station.objects.create(department=department, short_code="F25", name="Station")
+    first = preview(
+        actor, department, personnel_csv_with_email(",Ada,Lovelace,F25,false,ada@example.test")
+    )
+    apply_preview(actor=actor, batch_id=first.pk)
+    person = Person.objects.get(department=department)
+    foreign = Person.objects.create(department=other, first_name="Ada", last_name="Lovelace")
+    payload = personnel_csv_with_email(",Ada,Lovelace,F25,false,second@example.test")
+    candidate = preview(actor, department, payload)
+    key = candidate.validation_summary["review_items"][0]["key"]
+    with pytest.raises(ImportError, match="Select an eligible existing person"):
+        set_review_decision(
+            actor=actor,
+            batch_id=candidate.pk,
+            key=key,
+            decision="approved",
+            personnel_identity=str(foreign.pk),
+        )
+    set_review_decision(
+        actor=actor,
+        batch_id=candidate.pk,
+        key=key,
+        decision="approved",
+        personnel_identity="new",
+    )
+    subject = PrivacySubject.objects.create(department=department, email=person.email)
+    Person.objects.filter(pk=person.pk).update(privacy_subject=subject)
+    with pytest.raises(ImportError, match="re-preview"):
+        apply_preview(actor=actor, batch_id=candidate.pk)
+    candidate = preview(actor, department, payload)
+    set_review_decision(
+        actor=actor,
+        batch_id=candidate.pk,
+        key=key,
+        decision="approved",
+        personnel_identity="new",
+    )
+    apply_preview(actor=actor, batch_id=candidate.pk)
+    assert set(Person.objects.filter(department=department).values_list("email", flat=True)) == {
+        "ada@example.test",
+        "second@example.test",
+    }

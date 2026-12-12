@@ -268,7 +268,7 @@ def test_observed_lifecycle_audit_and_safe_metadata(submitted, mail):
         assert not event.source_ip and not event.user_agent
         serialized = json.dumps(event.metadata)
         for secret in (
-            person.incident_commander_email,
+            person.email,
             person.display_name,
             url.split("/")[-2],
             ReportTransfer.objects.get(pk=first.json()["transfer_id"]).token_digest,

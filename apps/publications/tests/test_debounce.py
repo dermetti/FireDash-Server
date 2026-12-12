@@ -46,7 +46,6 @@ def _personnel_summary(revision, station):
         "person_count": 0,
         "station_id": str(station.id),
         "commander_eligible_count": 0,
-        "verified_commander_email_count": 0,
         "source_revision": revision,
     }
 
@@ -371,7 +370,9 @@ def test_multiple_changes_during_running_failure_coalesce_into_one_follow_up(deb
 
 
 @pytest.mark.django_db(transaction=True)
-def test_domain_policy_tightening_obsoletes_running_personnel_artifact(debounce_context):
+def test_domain_policy_tightening_leaves_running_email_free_personnel_artifact_current(
+    debounce_context,
+):
     actor, department, station, _ = debounce_context
     create_person(
         actor=actor,
@@ -381,7 +382,7 @@ def test_domain_policy_tightening_obsoletes_running_personnel_artifact(debounce_
         first_name="Ada",
         last_name="Example",
         incident_commander_eligible=True,
-        incident_commander_email="person@example.test",
+        email="person@example.test",
     )
     PublicationJob.objects.filter(department=department).update(
         not_before=timezone.now() - timedelta(seconds=1)
@@ -389,11 +390,15 @@ def test_domain_policy_tightening_obsoletes_running_personnel_artifact(debounce_
     job = claim_next_job()
     assert job is not None and job.build_publication is not None
     snapshot = job.build_publication.source_snapshot
-    assert (
-        snapshot is not None and snapshot["people"][0]["commander_email"] == "person@example.test"
-    )
+    assert snapshot is not None
+    assert set(snapshot["people"][0]) == {"id", "display_name", "incident_commander_eligible"}
     summary = summarize_personnel_snapshot(snapshot=snapshot, source_revision=job.source_revision)
-    assert summary["verified_commander_email_count"] == 1
+    assert set(summary) == {
+        "person_count",
+        "station_id",
+        "commander_eligible_count",
+        "source_revision",
+    }
 
     set_department_recipient_policy(
         actor=actor,
@@ -406,10 +411,10 @@ def test_domain_policy_tightening_obsoletes_running_personnel_artifact(debounce_
         summary=summary,
         artifact=_artifact_metadata(department.id, job.build_publication_id),
     )
-    assert finalized.status == PublicationJob.Status.OBSOLETE
+    assert finalized.status == PublicationJob.Status.SUCCEEDED
     scope = DatasetScopeState.objects.get(department=department, station=station)
-    assert scope.current_published_publication is None
-    successor = PublicationJob.objects.get(scope_state=scope, status=PublicationJob.Status.PENDING)
-    assert successor.build_publication is not None
-    assert successor.build_publication.source_snapshot is not None
-    assert successor.build_publication.source_snapshot["people"][0]["commander_email"] is None
+    assert scope.current_published_publication_id == job.build_publication_id
+    assert scope.source_revision == job.source_revision
+    assert not PublicationJob.objects.filter(
+        scope_state=scope, status=PublicationJob.Status.PENDING
+    ).exists()

@@ -147,7 +147,7 @@ def _identity_summary(inventory, entity):
         return {
             "name": f"{entity.first_name or ''} {entity.last_name or ''}".strip()
             or entity.display_name,
-            "email": entity.incident_commander_email,
+            "email": entity.email,
             "station": ", ".join(homes),
             "function": function,
             "identifier": entity.id,
@@ -270,7 +270,7 @@ def _candidate_page(request: HttpRequest, department, operation: str, anchor_id:
         records = Person.objects.filter(department=department).exclude(
             lifecycle_status=Person.LifecycleStatus.ANONYMIZED
         )
-        email = "incident_commander_email"
+        email = "email"
     elif kind == RowKind.PHONEBOOK:
         records = personal_contacts(department)
         email = "personal_email"

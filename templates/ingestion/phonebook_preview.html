@@ -10,9 +10,9 @@
   <section class="card"><div class="card-body">
     <h2 class="h5">{% if review.current.candidate %}Review possible duplicate{% else %}Review imported entry{% endif %}</h2>
     <p class="text-body-secondary"><strong>{{ review.progress.current }} / {{ review.progress.total }}</strong> incoming rows requiring review</p>
-    <p><strong>Incoming:</strong> {{ review.current.first_name }} {{ review.current.last_name }} {{ review.current.organization_unit }} &middot; {{ review.current.function|default:"—" }} &middot; {{ review.current.phone_number }} &middot; {{ review.current.scope_label }}</p>
+    <p><strong>Incoming:</strong> {{ review.current.first_name }} {{ review.current.last_name }} {{ review.current.organization_unit }} &middot; {{ review.current.function|default:"—" }} &middot; {{ review.current.phone_number }} &middot; {{ review.current.scope_label }}{% if review.current.personal_email %} &middot; <span class="text-break">{{ review.current.personal_email }}</span>{% endif %}</p>
     {% if review.current.candidate %}
-    <p><strong>Candidate:</strong> {{ review.current.candidate.name }} &middot; {{ review.current.candidate.function|default:"—" }} &middot; {{ review.current.candidate.phone_number }} &middot; {{ review.current.candidate.scope }}</p>
+    <p><strong>Candidate:</strong> {{ review.current.candidate.name }} &middot; {{ review.current.candidate.function|default:"—" }} &middot; {{ review.current.candidate.phone_number }} &middot; {{ review.current.candidate.scope }}{% if review.current.candidate.personal_email %} &middot; <span class="text-break">{{ review.current.candidate.personal_email }}</span>{% endif %}</p>
     <p>Matching: {{ review.current.candidate.reasons|join:", " }}{% if review.current.candidate.conflicts %}; differs: {{ review.current.candidate.conflicts|join:", " }}{% endif %}</p>
     {% endif %}
     <form method="post" action="{% url 'ingestion-review-phonebook' department.id batch.id review.current.row_index %}">{% csrf_token %}

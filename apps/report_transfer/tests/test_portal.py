@@ -137,9 +137,7 @@ def test_issue_replay_neutral_mail_and_hash_only(submitted, mail, caplog):
     assert token not in json.dumps(response.json()) and token not in caplog.text
     assert token not in str(row.__dict__)
     message = mail.send.call_args.args[0]
-    assert (
-        not message.attachments and message.recipient.email == submitted[1].incident_commander_email
-    )
+    assert not message.attachments and message.recipient.email == submitted[1].email
     assert submitted[3].report_id.hex not in message.body
     assert submitted[1].display_name not in message.body
     replay, _ = issue(submitted, mail, request_id=request_id)
@@ -254,11 +252,11 @@ def test_live_authorization_on_each_portal_access(submitted, mail, mutation, rep
         person.lifecycle_status = "DEPARTED"
         person.departed_at = timezone.now()
     elif mutation == "invalid_email":
-        person.incident_commander_email = "invalid-address"
+        person.email = "invalid-address"
     elif mutation == "ineligible":
         person.incident_commander_eligible = False
     elif mutation == "mailbox":
-        person.incident_commander_email = "other@example.test"
+        person.email = "other@example.test"
     elif mutation == "revoked_installation":
         installation.status = installation.Status.REVOKED
         installation.revoked_at = timezone.now()
@@ -415,11 +413,11 @@ def test_issue_rechecks_authorization(submitted, mail, invalid):
         person.lifecycle_status = "DEPARTED"
         person.departed_at = timezone.now()
     elif invalid == "invalid_email":
-        person.incident_commander_email = "invalid-address"
+        person.email = "invalid-address"
     elif invalid == "ineligible":
         person.incident_commander_eligible = False
     elif invalid == "missing_email":
-        person.incident_commander_email = ""
+        person.email = ""
     elif invalid == "expired":
         row.expires_at = timezone.now()
         row.save()
@@ -807,7 +805,7 @@ def test_distinct_recipients_isolated_and_mixed_request_rejected(submitted, mail
         department=submitted[3].department,
         display_name="Other commander",
         incident_commander_eligible=True,
-        incident_commander_email="other@example.test",
+        email="other@example.test",
     )
     second = add_submission(submitted, report_key, recipient=other)
     _, first_url = issue(submitted, mail)
@@ -906,7 +904,7 @@ def test_logout_revokes_all_sessions_without_touching_reports(submitted, mail, r
         department=submitted[3].department,
         display_name="Other commander",
         incident_commander_eligible=True,
-        incident_commander_email="other@example.test",
+        email="other@example.test",
     )
     add_submission(submitted, report_key, recipient=other)
     unrelated, unrelated_url = issue(submitted, mail, recipient_id=other.pk)

@@ -101,7 +101,7 @@ def test_link_constraints_and_optional_email(scope):
     entry.personal_email = "  "
     entry.save()
     assert entry.personal_email is None
-    assert "personal_email" not in PhonebookEntryForm.Meta.fields
+    assert "personal_email" in PhonebookEntryForm.Meta.fields
     assert "privacy_subject" not in PhonebookEntryForm.Meta.fields
 
     person.privacy_subject = subject
@@ -272,9 +272,7 @@ def test_bidirectional_normalized_names_only_use_effective_home(scope):
 def test_missing_names_and_previous_conflicts_require_review(scope):
     actor, department, _ = scope
     subject = _subject(department)
-    person = Person.objects.create(
-        department=department, incident_commander_email="PERSON@Example.Test"
-    )
+    person = Person.objects.create(department=department, email="PERSON@Example.Test")
     target = IdentityTarget(person.id, Person)
     (case,) = reconcile_identities(actor=actor, department=department, target=target)
     assert (case.status, case.basis) == (Status.PROPOSED, Basis.EMAIL)
@@ -301,7 +299,7 @@ def test_link_precedence_preserves_conflicts_and_no_reassignment(scope):
         department=department,
         first_name="Ada",
         last_name="Lovelace",
-        incident_commander_email=rival.email,
+        email=rival.email,
         privacy_subject=linked,
     )
     target = IdentityTarget(person.id, Person)
@@ -375,7 +373,7 @@ def test_no_match_no_records_and_excluded_contacts(scope):
         department=department,
         first_name="Ada",
         last_name="Lovelace",
-        incident_commander_email=subject.email,
+        email=subject.email,
         active=False,
         lifecycle_status=Person.LifecycleStatus.ANONYMIZED,
         anonymized_at=timezone.now(),
@@ -613,7 +611,7 @@ def test_automatic_link_in_both_directions_permits_independent_phonebook_rows(sc
         department=department,
         first_name="ada",
         last_name="STRASSE",
-        incident_commander_email="PERSON@EXAMPLE.TEST",
+        email="PERSON@EXAMPLE.TEST",
     )
     choices = {"first_name": "Ada", "last_name": "Strasse", "personal_email": subject.email}
     first = _phonebook(department, **choices)
@@ -646,7 +644,7 @@ def test_competing_active_persons_block_automatic_link_even_during_targeted_scan
         department=department,
         first_name="Ada",
         last_name="Lovelace",
-        incident_commander_email=subject.email,
+        email=subject.email,
     )
     competing = Person.objects.create(department=department, first_name="Ada", last_name="Lovelace")
     (case,) = reconcile_identities(

@@ -255,7 +255,7 @@ class PrivacyOverview:
         elif kind == RowKind.PERSON:
             base = operational_people(department).filter(privacy_subject__isnull=True)
             name = Coalesce(NullIf(record_name(), Value("")), "display_name")
-            email = F("incident_commander_email")
+            email = F("email")
             annotations.update(
                 in_personnel=Value(True),
                 in_reports=Exists(self.recipients.filter(pk=OuterRef("pk"))),
@@ -336,7 +336,7 @@ class PrivacyOverview:
                                 department=self.department, privacy_subject_id=OuterRef("pk")
                             ).exclude(lifecycle_status=Person.LifecycleStatus.ANONYMIZED),
                             query,
-                            "incident_commander_email",
+                            "email",
                         )
                     )
                 )

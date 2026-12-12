@@ -257,7 +257,10 @@ class PhonebookEntryForm(_PhonebookEntryModelForm):
             "organization_unit",
             "function",
             "phone_number",
+            "personal_email",
         )
+        labels = {"personal_email": "Official email address"}
+        help_texts = {"personal_email": "Optional. Use the address assigned to this person."}
 
     def __init__(self, *args, department, **kwargs):
         # ModelForm calls PhonebookEntry.clean() during is_valid(). Bind the
@@ -270,6 +273,16 @@ class PhonebookEntryForm(_PhonebookEntryModelForm):
         ).queryset = department.stations.filter(active=True).order_by("short_code", "name")
         self.fields["station"].required = False
         _bootstrap_fields(self)
+
+    def clean(self):
+        values = super().clean() or {}
+        if (
+            "personal_email" in self.changed_data
+            and values.get("personal_email")
+            and not (values.get("first_name") and values.get("last_name"))
+        ):
+            self.add_error("personal_email", "An official address requires a personal contact.")
+        return values
 
 
 class PhonebookFilterForm(forms.Form):

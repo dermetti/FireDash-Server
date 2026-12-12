@@ -4,7 +4,6 @@
 
 from collections import defaultdict
 from dataclasses import asdict, dataclass, replace
-from unicodedata import normalize
 from uuid import UUID
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -23,7 +22,7 @@ from apps.privacy.models import EffectiveScopeConsent, IdentityReconciliation, P
 from apps.privacy.portal_versions import _digest
 from apps.privacy.services import _lock_department_admin
 from apps.privacy.types import ConsentEventKind, DataScope
-from apps.privacy.validators import normalize_subject_email
+from apps.privacy.validators import normalize_identity_name, normalize_subject_email
 from apps.reference_data.models import PhonebookEntry
 
 Basis = IdentityReconciliation.Basis
@@ -79,10 +78,6 @@ class _Assessment:
         return self.conflict in {Conflict.OTHER_SUBJECT, Conflict.ACTIVE_PERSON}
 
 
-def _name(value: str | None) -> str:
-    return " ".join(normalize("NFKC", normalize("NFKC", value or "").casefold()).split())
-
-
 def _email(value: str | None) -> str:
     if value:
         try:
@@ -95,8 +90,8 @@ def _email(value: str | None) -> str:
 def _subject_identity(subject: PrivacySubject) -> _Identity:
     return _Identity(
         subject.email or "",
-        _name(subject.first_name),
-        _name(subject.last_name),
+        normalize_identity_name(subject.first_name),
+        normalize_identity_name(subject.last_name),
         (str(subject.station_id),) if subject.station_id else (),
     )
 
@@ -169,9 +164,9 @@ class _Inventory:
         ):
             eligible = person.lifecycle_status != Person.LifecycleStatus.ANONYMIZED
             self.records[IdentityTarget(person.id, Person)] = _Identity(
-                _email(person.incident_commander_email) if eligible else "",
-                _name(person.first_name),
-                _name(person.last_name),
+                _email(person.email) if eligible else "",
+                normalize_identity_name(person.first_name),
+                normalize_identity_name(person.last_name),
                 tuple(sorted(homes[person.id])),
                 str(person.privacy_subject_id or ""),
                 person.lifecycle_status,
@@ -181,7 +176,10 @@ class _Inventory:
                 self.active_links[str(person.privacy_subject_id)] = person.id
 
         for entry in PhonebookEntry.objects.filter(department=department).select_related("station"):
-            first_name, last_name = _name(entry.first_name), _name(entry.last_name)
+            first_name, last_name = (
+                normalize_identity_name(entry.first_name),
+                normalize_identity_name(entry.last_name),
+            )
             local_station = entry.station is None or entry.station.department_id == department.id
             eligible = local_station and (
                 bool(first_name or last_name)

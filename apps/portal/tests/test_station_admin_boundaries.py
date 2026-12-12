@@ -44,7 +44,7 @@ def station_admin_scope(db):
         personnel_number="1",
         first_name="One",
         last_name="Person",
-        incident_commander_email="contact@example.test",
+        email="contact@example.test",
     )
     person_two = create_person(
         actor=department_admin,
@@ -129,7 +129,7 @@ def test_station_admin_eligibility_is_station_scoped(client, station_admin_scope
         assert response.status_code == 302
         person_one.refresh_from_db()
         assert person_one.incident_commander_eligible is eligible
-        assert person_one.incident_commander_email == "contact@example.test"
+        assert person_one.email == "contact@example.test"
     foreign = reverse("personnel-eligibility", args=(department.id, person_two.id, "grant"))
     assert client.get(foreign).status_code == 404
     assert client.post(foreign, {"station_id": station_one.id}).status_code == 404
@@ -184,7 +184,7 @@ def test_station_admin_is_denied_department_wide_routes_and_personnel_mutations(
     assert (
         client.post(
             reverse("personnel-edit", args=(department.id, person.id)),
-            {"incident_commander_email": "person@example.test"},
+            {"email": "person@example.test"},
         ).status_code
         == 403
     )

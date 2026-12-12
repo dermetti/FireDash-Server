@@ -101,7 +101,7 @@ def test_personnel_create_modal_and_detail_update_preview(
             "last_name": " Member ",
             "home_station": station.id,
             "incident_commander_eligible": "on",
-            "incident_commander_email": "commander@example.test",
+            "email": "commander@example.test",
         },
     )
 
@@ -114,7 +114,7 @@ def test_personnel_create_modal_and_detail_update_preview(
         True,
     )
     assert person.incident_commander_eligible is True
-    assert person.incident_commander_email == "commander@example.test"
+    assert person.email == "commander@example.test"
 
     response = client.post(
         reverse("personnel-edit", args=(department.id, person.id)),

@@ -472,3 +472,26 @@ def test_phonebook_pagination_preserves_filters_and_resets_for_live_filtering(
     assert reset_response.context["page"].number == 1
     ids = [entry.id for entry in reset_response.context["entries"]]
     assert ids == sorted(ids, key=str)
+
+
+def test_manual_phonebook_email_is_optional_normalized_and_displayed(client, phonebook_scope):
+    actor, department, _, _ = phonebook_scope
+    client.force_login(actor)
+    create_url = reverse("reference-data-phonebook-create", args=[department.pk])
+    data = {"first_name": "Ada", "last_name": "Nord", "phone_number": "123"}
+    invalid = client.post(create_url, data | {"personal_email": "bad"})
+    assert "personal_email" in invalid.context["form"].errors
+    result = client.post(create_url, data | {"personal_email": "ADA@Example.Test"})
+    assert result.status_code == 302
+    entry = PhonebookEntry.objects.get(department=department)
+    assert entry.personal_email == "ada@example.test"
+    detail_url = reverse("reference-data-phonebook-detail", args=[entry.pk])
+    assert b"ada@example.test" in client.get(detail_url).content
+
+    edit_url = reverse("reference-data-phonebook-edit", args=[entry.pk])
+    assert client.post(edit_url, data).status_code == 302
+    entry.refresh_from_db()
+    assert entry.personal_email == "ada@example.test"
+    assert client.post(edit_url, data | {"personal_email": ""}).status_code == 302
+    entry.refresh_from_db()
+    assert entry.personal_email is None

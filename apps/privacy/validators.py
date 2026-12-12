@@ -4,6 +4,7 @@
 
 import re
 from collections.abc import Sequence
+from unicodedata import normalize
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 import idna
@@ -14,6 +15,10 @@ from apps.privacy.types import DataScope
 
 _validate_domain = DomainNameValidator()
 _validate_https = URLValidator(schemes=["https"])
+
+
+def normalize_identity_name(value: str | None) -> str:
+    return " ".join(normalize("NFKC", normalize("NFKC", value or "").casefold()).split())
 
 
 def normalize_subject_email(value: str) -> str:

@@ -546,7 +546,7 @@ def test_completion_cannot_cross_recipient_or_department(submitted, mail, report
         department=department,
         display_name="Other IC",
         incident_commander_eligible=True,
-        incident_commander_email="other@example.test",
+        email="other@example.test",
     )
     foreign = Department.objects.create(
         name="Other Department",
@@ -644,8 +644,8 @@ def test_completion_denies_ended_or_invalid_session(submitted, mail, state):  # 
     elif state == "replaced":
         assert issue(submitted, mail)[0].status_code == 201
     else:
-        person.incident_commander_email = "changed@example.test"
-        person.save(update_fields=["incident_commander_email"])
+        person.email = "changed@example.test"
+        person.save(update_fields=["email"])
     assert browser.post(completion_url(row), {"confirm": "yes"}).status_code == 403
     assert storage.payload_path(row.payload_key).exists()
     assert not purge_events(row).exists()

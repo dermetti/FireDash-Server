@@ -40,7 +40,7 @@ def test_create_person_modal_has_bootstrap_fields_and_bound_validation(
     assert response.status_code == 200
     assert b'type="email"' in response.content
     assert b'placeholder="name@example.com"' in response.content
-    assert b"Optional. Used for report delivery when commander eligible." in response.content
+    assert b"Optional. Enter the official address assigned to this person." in response.content
 
     response = client.post(
         url,
@@ -49,28 +49,28 @@ def test_create_person_modal_has_bootstrap_fields_and_bound_validation(
             "first_name": "Ada",
             "last_name": "Lovelace",
             "home_station": str(foreign_station.id),
-            "incident_commander_email": "not-an-email",
+            "email": "not-an-email",
         },
         HTTP_HX_REQUEST="true",
     )
     assert response.status_code == 200
-    assert {"home_station", "incident_commander_email"} <= response.context["form"].errors.keys()
+    assert {"home_station", "email"} <= response.context["form"].errors.keys()
     assert response.context["form"]["personnel_number"].value() == "P-1"
     assert not Person.objects.filter(department=department).exists()
 
     response = client.post(
         url,
         {
-            "personnel_number": "P-1",
             "first_name": "Ada",
             "last_name": "Lovelace",
             "home_station": str(station.id),
             "incident_commander_eligible": "on" if eligible else "",
-            "incident_commander_email": email,
+            "email": email,
         },
         HTTP_HX_REQUEST="true",
     )
     assert response.status_code == 204
-    person = Person.objects.get(department=department, personnel_number="P-1")
+    person = Person.objects.get(department=department)
+    assert person.personnel_number is None
     assert person.incident_commander_eligible is eligible
-    assert person.incident_commander_email == (email or None)
+    assert person.email == (email or None)

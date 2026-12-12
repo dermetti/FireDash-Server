@@ -19,7 +19,11 @@ from apps.reference_data.models import (
     PhonebookDuplicateDecision,
     PhonebookEntry,
 )
-from apps.reference_data.phonebook import entry_fingerprint, normalize_phone_number
+from apps.reference_data.phonebook import (
+    entry_fingerprint,
+    entry_review_fingerprint,
+    normalize_phone_number,
+)
 from apps.reference_data.storage import retire_plan_content
 
 
@@ -61,28 +65,45 @@ def create_phonebook_entry(*, actor, department, **values) -> PhonebookEntry:
 @transaction.atomic
 def update_phonebook_entry(*, actor, entry: PhonebookEntry, **values) -> PhonebookEntry:
     entry = _lock_phonebook_entry_for_edit(actor=actor, entry=entry)
-    old_department, old_station = (
-        entry.department,
-        entry.station,
-    )  # retained for later publication dirtying.
-    for field in (
+    old_station = entry.station
+    published_fields = (
         "station",
         "first_name",
         "last_name",
         "organization_unit",
         "function",
         "phone_number",
-    ):
-        if field in values:
-            setattr(entry, field, values[field])
+    )
+    original = {field: getattr(entry, field) for field in (*published_fields, "personal_email")}
+    for field in original.keys() & values.keys():
+        setattr(entry, field, values[field])
     _require_active_phonebook_station(entry)
     entry.phone_number = normalize_phone_number(entry.phone_number)
     entry.full_clean()
-    entry.save()
-    _audit_phonebook_update(actor=actor, entry=entry, old_station=old_station)
-    _mark_phonebook_scope_dirty(department=old_department, station=old_station, actor=actor)
-    if old_department.id != entry.department_id or old_station != entry.station:
-        _mark_phonebook_scope_dirty(department=entry.department, station=entry.station, actor=actor)
+    if (
+        entry.personal_email != original["personal_email"]
+        and entry.privacy_subject is not None
+        and (
+            original["personal_email"]
+            or not entry.personal_email
+            or entry.personal_email != entry.privacy_subject.email
+        )
+    ):
+        raise ValidationError(
+            "Ändern oder entfernen Sie diese verknüpfte E-Mail-Adresse in der Datenschutzübersicht."
+        )
+    changes = [field for field, value in original.items() if getattr(entry, field) != value]
+    if changes:
+        entry.save(update_fields=(*changes, "updated_at"))
+        _audit_phonebook_update(actor=actor, entry=entry, old_station=old_station)
+        if set(changes).intersection(published_fields):
+            _mark_phonebook_scope_dirty(
+                department=entry.department, station=old_station, actor=actor
+            )
+            if old_station != entry.station:
+                _mark_phonebook_scope_dirty(
+                    department=entry.department, station=entry.station, actor=actor
+                )
     return entry
 
 
@@ -94,6 +115,8 @@ def update_phonebook_official_email(*, actor, entry: PhonebookEntry, email: str 
     previous_email = entry.personal_email
     entry.personal_email = email
     entry.full_clean()
+    if entry.privacy_subject is None or entry.privacy_subject.email != entry.personal_email:
+        raise ValidationError("The linked privacy identity must authorize this address.")
     if entry.personal_email != previous_email:
         entry.save(update_fields=("personal_email", "updated_at"))
         _audit_phonebook_update(actor=actor, entry=entry, old_station=entry.station)
@@ -148,7 +171,7 @@ def require_current_phonebook_reconciliation_candidate(
         raise ValueError("Selected Phonebook entry is no longer available.") from error
     if entry.department_id != department.id:
         raise ValueError("Selected Phonebook entry is outside this department.")
-    if entry_fingerprint(entry) != fingerprint:
+    if entry_review_fingerprint(entry) != fingerprint:
         raise ValueError("Selected Phonebook entry changed; review it again.")
     return entry
 

@@ -14,7 +14,6 @@ from django.utils import timezone
 
 from apps.audit.services import record_event
 from apps.authorization.services import require_department_admin, require_publication_scope
-from apps.outbound_mail.services import get_department_recipient_policy
 from apps.publications.artifacts import (
     ArtifactError,
     build_encrypted_artifact,
@@ -256,6 +255,12 @@ def _scope_is_dirty(*, scope: DatasetScopeState, fingerprint: str | None = None)
     """Compare stored logical source fingerprints without rebuilding canonical data."""
     current = scope.current_published_publication
     if current is None:
+        return True
+    if (
+        scope.dataset_type_code == "station_personnel"
+        and current.schema_version
+        != get_dataset_definition(scope.dataset_type_code).current_schema_version
+    ):
         return True
     current_fingerprint = fingerprint or scope.current_source_fingerprint
     # Existing scopes remain conservatively dirty until a locked mutation or
@@ -762,6 +767,8 @@ def build_claimed_job(*, job_id) -> PublicationJob:
 
             summary = library_summary(publication.source_snapshot, publication.source_revision)
         elif publication.dataset_type_code == "station_personnel":
+            if publication.schema_version != definition.current_schema_version:
+                raise PublicationBuildError("Personnel schema changed; stage a new build.")
             summary = summarize_personnel_snapshot(
                 snapshot=publication.source_snapshot, source_revision=publication.source_revision
             )
@@ -999,17 +1006,11 @@ def finalize_publication_job(
         and scope.source_revision != publication.source_revision
     ):
         obsolete_reason = "source_revision_changed"
-    elif publication.dataset_type_code == "station_personnel" and publication.source_snapshot:
-        # A domain policy change can commit while ciphertext is being built.
-        # Check under the same department source lock used by the policy writer.
-        if job.department is None:
-            raise PublicationError("Station personnel publication requires a department.")
-        policy = get_department_recipient_policy(department=job.department)
-        if any(
-            row["commander_email"] is not None and not policy.allows(row["commander_email"])
-            for row in publication.source_snapshot["people"]
-        ):
-            obsolete_reason = "recipient_domain_policy_changed"
+    elif (
+        publication.dataset_type_code == "station_personnel"
+        and publication.schema_version != definition.current_schema_version
+    ):
+        obsolete_reason = "personnel_schema_changed"
     if obsolete_reason:
         _schedule_artifact_removal(str(artifact.get("artifact_path", "")))
         publication.status = DatasetPublication.Status.OBSOLETE
@@ -1043,6 +1044,7 @@ def finalize_publication_job(
     # Its persisted intent bypasses only deduplication.
     if (
         previous_current is not None
+        and previous_current.schema_version == publication.schema_version
         and previous_current.source_fingerprint
         and publication_source_fingerprint(previous_current) == source_fingerprint_value
         and not job.allow_clean_rebuild
@@ -1315,6 +1317,12 @@ def publish_publication(*, actor, publication: DatasetPublication) -> DatasetPub
         and scope.source_revision != publication.source_revision
     ):
         raise PublicationError("Publication source revision changed; build the current source.")
+    if (
+        publication.dataset_type_code == "station_personnel"
+        and publication.schema_version
+        != get_dataset_definition("station_personnel").current_schema_version
+    ):
+        raise PublicationError("Personnel schema changed; build the current source.")
     previous = scope.current_published_publication
     if previous is not None:
         revoke_publication_dataset_key_grants(publication=previous)

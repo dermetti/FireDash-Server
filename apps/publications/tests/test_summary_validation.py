@@ -33,7 +33,6 @@ def _summary(code: str) -> dict[str, object]:
             "person_count": 1,
             "station_id": str(uuid.uuid4()),
             "commander_eligible_count": 1,
-            "verified_commander_email_count": 1,
             "source_revision": 1,
         },
         "test_department_incidents": {"incident_count": 1, "source_revision": 1},
@@ -61,7 +60,6 @@ def test_registered_summary_schema_distinguishes_counts_from_metrics():
         "person_count": "item_count",
         "station_id": "uuid",
         "commander_eligible_count": "item_count",
-        "verified_commander_email_count": "item_count",
         "source_revision": "non_negative_integer",
     }
     assert get_dataset_definition("test_department_incidents").summary_schema == {
@@ -90,7 +88,6 @@ def test_fire_plan_summary_allows_large_non_count_metrics():
         ("department_fire_plans", "active_document_count"),
         ("station_personnel", "person_count"),
         ("station_personnel", "commander_eligible_count"),
-        ("station_personnel", "verified_commander_email_count"),
         ("test_department_incidents", "incident_count"),
     ),
 )

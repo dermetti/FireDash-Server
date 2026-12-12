@@ -430,9 +430,9 @@ def test_invalid_credential_and_nondisclosing_foreign_status(context, report_key
 def test_recipient_authorization(context, report_key, change):
     installation, person, client, header = context
     if change == "missing":
-        person.incident_commander_email = None
+        person.email = None
     elif change == "invalid_email":
-        person.incident_commander_email = "invalid-address"
+        person.email = "invalid-address"
     elif change == "ineligible":
         person.incident_commander_eligible = False
     elif change == "foreign":

@@ -361,7 +361,7 @@ def _selection_rows(department, kind, filters):
                 .filter(station=station)
                 .values("person_id")
             )
-        email_field = "incident_commander_email"
+        email_field = "email"
     else:
         queryset = personal_contacts(department)
         if station:

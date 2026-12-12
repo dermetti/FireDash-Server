@@ -128,8 +128,8 @@ class Delivery:
         )
         return info, encrypted
 
-    def add_v1(self, kind, plaintext, fmt="json"):
-        descriptor = self.descriptor(kind, 1, fmt)
+    def add_v1(self, kind, plaintext, fmt="json", *, schema=1):
+        descriptor = self.descriptor(kind, schema, fmt)
         cek, nonce = os.urandom(32), os.urandom(12)
         ciphertext = AESGCM(cek).encrypt(nonce, plaintext, None)
         digest = sha256_hex(ciphertext)
@@ -158,7 +158,7 @@ class Delivery:
             "encryption_algorithm": "AES-256-GCM",
             "kek_version": "1",
             "nonce": b64(nonce),
-            "schema_version": 1,
+            "schema_version": schema,
             "scope": {"dataset_type_code": kind, **descriptor["scope"]},
             "version_number": 1,
             "wrapped_cek": descriptor["content_key_wrapped_for_kek"],
@@ -1130,3 +1130,45 @@ def test_document_hpke_uses_exact_canonical_authenticated_info(delivery, monkeyp
     delivery.seal_main()
     delivery.client.verify()
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("schema", [1, 2])
+def test_signed_personnel_schema_reads_current_and_historical_rows(delivery, schema):
+    person = {"id": uid(), "display_name": "Ada Member", "incident_commander_eligible": True}
+    if schema == 1:
+        person["commander_email"] = "historical@example.invalid"
+    delivery.add_v1(
+        "station_personnel",
+        json.dumps(
+            {"station_id": delivery.config["station_id"], "source_revision": 1, "people": [person]}
+        ).encode(),
+        schema=schema,
+    )
+    delivery.seal_main()
+    result = delivery.client.verify()["datasets"]["station_personnel"]
+    assert result == {"source_revision": 1, "people": 1, "commander_eligible": 1}
+    assert b"historical@example.invalid" not in delivery.state.manifest_path.read_bytes()
+
+
+def test_signed_schema_two_rejects_an_extra_address_field(delivery):
+    delivery.add_v1(
+        "station_personnel",
+        json.dumps(
+            {
+                "station_id": delivery.config["station_id"],
+                "source_revision": 1,
+                "people": [
+                    {
+                        "id": uid(),
+                        "display_name": "Ada Member",
+                        "incident_commander_eligible": True,
+                        "email": "extra@example.invalid",
+                    }
+                ],
+            }
+        ).encode(),
+        schema=2,
+    )
+    delivery.seal_main()
+    with pytest.raises(ClientError, match="fields differ from the manifest schema"):
+        delivery.client.verify()

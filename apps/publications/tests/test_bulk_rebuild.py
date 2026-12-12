@@ -34,7 +34,7 @@ def bulk_context(db):
     return admin, department, station, station_b
 
 
-def _published(department, scope, station=None, version_number=1):
+def _published(department, scope, station=None, version_number=1, schema_version=None):
     publication_id = uuid.uuid4()
     source_fingerprint = source_fingerprint_for_payload(
         build_source_payload(
@@ -51,7 +51,8 @@ def _published(department, scope, station=None, version_number=1):
         dataset_type_code=scope.dataset_type_code,
         scope_state=scope,
         version_number=version_number,
-        schema_version=1,
+        schema_version=schema_version
+        or get_dataset_definition(scope.dataset_type_code).current_schema_version,
         source_revision=1,
         source_fingerprint=source_fingerprint,
         status=DatasetPublication.Status.PUBLISHED,
@@ -245,3 +246,25 @@ def test_bulk_rebuild_reauthentication_returns_to_list_before_second_post(client
     assert second_action_response.status_code == 302
     assert second_action_response.url == return_url
     assert PublicationJob.objects.filter(scope_state__department=department).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_empty_historical_personnel_still_stages_schema_two_without_rewriting_history(bulk_context):
+    admin, department, station, _ = bulk_context
+    scope = DatasetScopeState.objects.create(
+        scope_type="STATION",
+        department=department,
+        station=station,
+        dataset_type_code="station_personnel",
+    )
+    old = _published(department, scope, station=station, schema_version=1)
+    _set_current(scope, old)
+    before = DatasetPublication.objects.values().get(pk=old.pk)
+
+    assert bulk_request_rebuilds(actor=admin, department=department)["created"] == 1
+    staged = DatasetPublication.objects.get(
+        scope_state=scope, status=DatasetPublication.Status.STAGED
+    )
+    assert staged.schema_version == 2
+    assert staged.source_fingerprint == old.source_fingerprint
+    assert DatasetPublication.objects.values().get(pk=old.pk) == before

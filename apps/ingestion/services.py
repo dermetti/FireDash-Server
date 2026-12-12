@@ -18,17 +18,20 @@ import os
 import shutil
 import uuid
 import zipfile
+from collections import Counter, defaultdict
+from datetime import timedelta
 from typing import Any, cast
 
 from django.conf import settings
 from django.contrib.gis.geos import Point
+from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from apps.assignments.models import PersonnelStationAssignment
-from apps.assignments.services import AssignmentError, transfer_home
+from apps.assignments.models import PersonnelStationAssignment, effective_personnel_assignment_at
+from apps.assignments.services import AssignmentError, current_home_assignment, transfer_home
 from apps.audit.services import record_event
 from apps.authorization.services import require_department_admin, require_system_admin
 from apps.file_library.locking import lock_department_sources
@@ -46,14 +49,20 @@ from apps.ingestion.storage import ImportStorageError, read_staged, remove_stage
 from apps.organizations.models import Station, Vehicle
 from apps.organizations.services import create_station, create_vehicle
 from apps.personnel.models import Person
-from apps.personnel.services import create_person, set_commander_eligibility, update_person
+from apps.personnel.services import (
+    PersonnelError,
+    create_person,
+    set_commander_eligibility,
+    update_person,
+)
+from apps.privacy.validators import normalize_identity_name
 from apps.publications.models import DatasetScopeState, DatasetSourceRevision
 from apps.publications.services import mark_dirty
 from apps.reference_data.models import FirePlan, Hydrant, KlgvPlan, PhonebookEntry
 from apps.reference_data.pdf_sandbox import PdfSanitizerContentError, PdfSanitizerError
 from apps.reference_data.pdf_validation import PdfValidationError
 from apps.reference_data.phonebook import (
-    entry_fingerprint,
+    entry_review_fingerprint,
     find_entry_duplicate_candidates,
     normalize_phone_number,
 )
@@ -316,7 +325,7 @@ def create_single_preview(
                 "last_name",
                 "home_station",
                 "incident_commander_eligible",
-                "incident_commander_email",
+                "email",
             ),
             values
             | {
@@ -515,102 +524,233 @@ def _hydrant_changed_fields(*, current: Hydrant, proposed: dict[str, object]) ->
     return [field for field in proposed_values if current_values[field] != proposed_values[field]]
 
 
+_PERSONNEL_IMPORT_CONTRACT = 2
+
+
+def _personnel_inventory(*, department):
+    return (
+        Person.objects.filter(department=department)
+        .exclude(lifecycle_status=Person.LifecycleStatus.ANONYMIZED)
+        .select_related("privacy_subject")
+        .order_by("id")
+    )
+
+
 def _personnel_baseline(*, department) -> dict[str, str]:
-    homes = {
-        assignment.person_id: str(assignment.station_id)
-        for assignment in PersonnelStationAssignment.objects.filter(
-            person__department=department,
-            person__lifecycle_status=Person.LifecycleStatus.ACTIVE,
-            assignment_type=PersonnelStationAssignment.AssignmentType.HOME,
-            ended_at__isnull=True,
-            valid_until__isnull=True,
-        ).only("person_id", "station_id")
-    }
-    return {
-        number: _fingerprint(
-            {
-                "updated_at": person.updated_at.isoformat(),
-                "active": person.active,
-                "home_station_id": homes.get(person.id),
-            }
+    people = [
+        (
+            str(person.pk),
+            person.updated_at.isoformat(),
+            person.active,
+            person.lifecycle_status,
+            person.email,
+            person.first_name,
+            person.last_name,
+            person.personnel_number,
+            person.display_name,
+            person.incident_commander_eligible,
+            str(person.privacy_subject_id),
+            person.privacy_subject.email if person.privacy_subject else None,
+            str(person.privacy_subject.merged_into_id) if person.privacy_subject else None,
         )
-        for person in Person.objects.filter(
-            department=department,
-            personnel_number__isnull=False,
-            lifecycle_status=Person.LifecycleStatus.ACTIVE,
-        ).only("personnel_number", "updated_at", "active")
-        for number in [person.personnel_number or ""]
-    }
+        for person in _personnel_inventory(department=department)
+    ]
+    homes = list(
+        PersonnelStationAssignment.objects.filter(
+            effective_personnel_assignment_at(timezone.now()),
+            person__department=department,
+            person__active=True,
+            assignment_type=PersonnelStationAssignment.AssignmentType.HOME,
+        )
+        .order_by("id")
+        .values_list("person_id", "station_id", "valid_from", "valid_until")
+    )
+    stations = list(
+        Station.objects.filter(department=department)
+        .order_by("id")
+        .values_list("id", "active", "retired_at", "name", "short_code")
+    )
+    return {"identity": _fingerprint((people, homes, stations))}
+
+
+def _personnel_match_keys(*, first_name, last_name, email, personnel_number):
+    name = (normalize_identity_name(first_name), normalize_identity_name(last_name))
+    keys = [("name", name)] if all(name) else []
+    if email:
+        keys.append(("email", email.strip().casefold()))
+    if personnel_number:
+        keys.append(("number", personnel_number))
+    return keys
+
+
+def _personnel_row_keys(row):
+    return _personnel_match_keys(
+        first_name=row["first_name"],
+        last_name=row["last_name"],
+        email=row.get("email"),
+        personnel_number=row.get("personnel_number"),
+    )
 
 
 def _personnel_import_intent(*, rows, department, fallback_station=None):
-    existing = {
-        person.personnel_number: person
-        for person in Person.objects.filter(
-            department=department,
-            personnel_number__isnull=False,
-            lifecycle_status=Person.LifecycleStatus.ACTIVE,
+    existing = defaultdict(list)
+    for person in _personnel_inventory(department=department):
+        address = (person.email or "").strip().casefold()
+        for key in _personnel_match_keys(
+            first_name=person.first_name,
+            last_name=person.last_name,
+            email=address,
+            personnel_number=person.personnel_number if person.active else None,
+        ):
+            existing[key].append(person)
+        linked_email = person.privacy_subject.email if person.privacy_subject else None
+        if linked_email and linked_email != address:
+            existing[("email", linked_email)].append(person)
+    homes = dict(
+        PersonnelStationAssignment.objects.filter(
+            effective_personnel_assignment_at(timezone.now()),
+            person__department=department,
+            person__active=True,
+            assignment_type=PersonnelStationAssignment.AssignmentType.HOME,
         )
-    }
-    intent: list[dict[str, object]] = []
-    review_items: list[dict[str, object]] = []
+        .order_by("valid_from", "id")
+        .values_list("person_id", "station__name")
+    )
+    frequencies = Counter(key for row in rows for key in _personnel_row_keys(row))
+    station_refs = {}
+    intent: list[dict[str, Any]] = []
+    review_items: list[dict[str, Any]] = []
     for index, source in enumerate(rows):
         row = dict(source)
-        key = f"personnel:{index}"
-        row["key"] = key
-        current = existing.get(row["personnel_number"])
-        reference = str(row.get("home_station", "")).strip()
-        if not reference and current is None and fallback_station is not None:
+        row["key"] = f"personnel:{index}"
+        row["identity_key"] = f"personnel-identity:{index}"
+        keys = _personnel_row_keys(row)
+        name_matches = existing.get(keys[0], []) if keys and keys[0][0] == "name" else []
+        email_matches = existing.get(("email", row.get("email")), [])
+        number_matches = existing.get(("number", row.get("personnel_number")), [])
+        # Large ambiguous groups require narrowing the source data before review.
+        bounded = max(len(name_matches), len(email_matches), len(number_matches)) <= 25
+        plausible = {p.pk: p for p in (*email_matches, *name_matches)} if bounded else {}
+        repeated = any(frequencies[key] > 1 for key in keys)
+        current = None
+        if bounded and len(plausible) == 1 and len(email_matches) == 1 and not repeated:
+            match = next(iter(plausible.values()))
+            if (
+                match in name_matches
+                and (match.email or "").strip().casefold() == row.get("email")
+                and match.active
+                and all(p.pk == match.pk for p in number_matches)
+            ):
+                current = match
+        row["person_id"] = str(current.pk) if current else None
+        row["action"] = "existing" if current else "new"
+        item = {
+            "display_name": f"{row['first_name']} {row['last_name']}",
+            "personnel_number": row.get("personnel_number", ""),
+        }
+        if current is None and (not bounded or plausible or number_matches or repeated):
+            candidates = [
+                p
+                for p in plausible.values()
+                if p.active
+                and all(owner.pk == p.pk for owner in number_matches)
+                and (not email_matches or p in email_matches)
+            ]
+            can_create = (
+                bounded
+                and not email_matches
+                and not number_matches
+                and (
+                    not plausible
+                    or bool(row.get("email"))
+                    and all(p.email and p.active for p in plausible.values())
+                )
+            )
+            row.update(
+                action="review",
+                candidate_person_ids=[str(p.pk) for p in candidates],
+                allow_new=can_create,
+            )
+            review_items.append(
+                {
+                    **item,
+                    "key": row["identity_key"],
+                    "kind": "personnel_identity",
+                    "email": row.get("email", ""),
+                    "candidates": [
+                        {
+                            "id": str(p.pk),
+                            "name": p.display_name,
+                            "email": p.email,
+                            "personnel_number": p.personnel_number,
+                            "home_station": homes.get(p.pk),
+                        }
+                        for p in candidates
+                    ],
+                    "allow_new": can_create,
+                    "number_conflict": bool(number_matches) and not candidates,
+                    "batch_conflict": repeated,
+                }
+            )
+
+        reference = row["home_station"].strip()
+        if not reference and fallback_station is not None and current is None:
             row["home_station_resolution"] = {
                 "state": "existing",
                 "station_id": str(fallback_station.id),
+                "new_only": True,
             }
-        elif not reference and current is not None:
+        elif not reference and (current is not None or row.get("candidate_person_ids")):
             row["home_station_resolution"] = {"state": "retain"}
         elif not reference:
             row["home_station_resolution"] = {"state": "missing"}
             review_items.append(
                 {
-                    "key": key,
+                    **item,
+                    "key": row["key"],
                     "kind": "personnel_missing_home_station",
-                    "personnel_number": row["personnel_number"],
-                    "display_name": f"{row['first_name']} {row['last_name']}",
                     "reference": "(blank)",
                 }
             )
         else:
-            matches = _station_matches(department=department, short_code=reference, name=reference)
+            if reference not in station_refs:
+                station_refs[reference] = _station_matches(
+                    department=department, short_code=reference, name=reference
+                )
+            matches = station_refs[reference]
             if len(matches) == 1:
                 row["home_station_resolution"] = {
                     "state": "existing",
                     "station_id": str(matches[0].id),
                 }
-            elif matches:
-                row["home_station_resolution"] = {"state": "ambiguous"}
+            else:
+                row["home_station_resolution"] = {"state": "ambiguous" if matches else "missing"}
                 review_items.append(
                     {
-                        "key": key,
-                        "kind": "personnel_ambiguous_home_station",
-                        "personnel_number": row["personnel_number"],
-                        "display_name": f"{row['first_name']} {row['last_name']}",
+                        **item,
+                        "key": row["key"],
                         "reference": reference,
+                        "kind": "personnel_ambiguous_home_station"
+                        if matches
+                        else "personnel_missing_home_station",
                         "candidate_ids": [str(station.id) for station in matches],
                     }
                 )
-            else:
-                row["home_station_resolution"] = {"state": "missing"}
-                review_items.append(
-                    {
-                        "key": key,
-                        "kind": "personnel_missing_home_station",
-                        "personnel_number": row["personnel_number"],
-                        "display_name": f"{row['first_name']} {row['last_name']}",
-                        "reference": reference,
-                    }
-                )
-        row["action"] = "new" if current is None else "existing"
         intent.append(row)
     return intent, review_items
+
+
+def _require_current_personnel_preview(batch: ImportBatch) -> None:
+    if (
+        batch.normalized_intent.get("personnel_contract") != _PERSONNEL_IMPORT_CONTRACT
+        or batch.previewed_at is None
+        or batch.previewed_at
+        < timezone.now() - timedelta(days=settings.IMPORT_PREVIEW_RETENTION_DAYS)
+        or _personnel_baseline(department=batch.department) != batch.baseline
+    ):
+        raise ImportError(
+            "Personnel preview expired or its identity evidence changed; re-preview is required."
+        )
 
 
 def _station_reference_key(value: object) -> str:
@@ -669,16 +809,14 @@ def _station_matches(*, department, short_code: str, name: str) -> list[Station]
 
 def _phonebook_baseline(*, department) -> dict[str, str]:
     return {
-        str(entry.id): entry_fingerprint(entry)
-        for entry in PhonebookEntry.objects.filter(department=department).only(
-            "id",
-            "department_id",
-            "station_id",
-            "first_name",
-            "last_name",
-            "organization_unit",
-            "function",
-            "phone_number",
+        str(entry.pk): _fingerprint(
+            (
+                entry_review_fingerprint(entry),
+                entry.privacy_subject.email if entry.privacy_subject else None,
+            )
+        )
+        for entry in PhonebookEntry.objects.filter(department=department).select_related(
+            "privacy_subject"
         )
     }
 
@@ -707,6 +845,7 @@ def _phonebook_intent(*, rows, department):
         staged = PhonebookEntry(
             department=department,
             station=station,
+            personal_email=row.get("personal_email"),
             **{
                 field: row[field]
                 for field in (
@@ -731,6 +870,7 @@ def _phonebook_intent(*, rows, department):
                 "name": candidate.second.display_name,
                 "function": candidate.second.function,
                 "phone_number": candidate.second.phone_number,
+                "personal_email": candidate.second.personal_email,
                 "scope": candidate.second.scope_label,
             }
             for candidate in candidates
@@ -1078,6 +1218,8 @@ def create_preview(
     batch.upload_sha256 = digest
     batch.baseline = baseline
     batch.normalized_intent = {"rows": intent}
+    if domain == ImportBatch.Domain.PERSONNEL:
+        batch.normalized_intent["personnel_contract"] = _PERSONNEL_IMPORT_CONTRACT
     batch.status = ImportBatch.Status.PREVIEW_READY
     batch.previewed_at = timezone.now()
     batch.add_count, batch.update_count, batch.deactivate_count, batch.unchanged_count = counts
@@ -1182,45 +1324,63 @@ def _personnel_changed_fields(*, current: Person, proposed: dict[str, object]) -
         for field in (
             "first_name",
             "last_name",
+            "personnel_number",
             "incident_commander_eligible",
-            "incident_commander_email",
         )
         if field in proposed and getattr(current, field) != proposed[field]
     ]
 
 
 def _preview_personnel(*, intent, department):
-    existing = {
-        person.personnel_number: person
-        for person in Person.objects.filter(
-            department=department,
-            personnel_number__isnull=False,
-            lifecycle_status=Person.LifecycleStatus.ACTIVE,
-        )
-    }
+    existing = Person.objects.filter(
+        department=department, pk__in=[row["person_id"] for row in intent if row["person_id"]]
+    ).in_bulk()
+    homes = dict(
+        PersonnelStationAssignment.objects.filter(
+            person_id__in=existing,
+            assignment_type=PersonnelStationAssignment.AssignmentType.HOME,
+            ended_at__isnull=True,
+            valid_until__isnull=True,
+        ).values_list("person_id", "station_id")
+    )
     add = update = unchanged = 0
     details: list[dict[str, object]] = []
     for row in intent:
-        current = existing.get(row["personnel_number"])
-        if current is None:
+        if row["action"] == "review":
+            continue
+        if row["action"] == "new":
+            row["preview_status"] = "New record"
             add += 1
-        elif fields := _personnel_changed_fields(current=current, proposed=row):
+            continue
+        current = existing[uuid.UUID(row["person_id"])]
+        fields = [
+            {"name": field, "current": getattr(current, field), "proposed": row[field]}
+            for field in _personnel_changed_fields(current=current, proposed=row)
+        ]
+        station_id = row["home_station_resolution"].get("station_id")
+        if station_id:
+            home = homes.get(current.pk)
+            if str(home) != station_id:
+                fields.append(
+                    {
+                        "name": "home_station",
+                        "current": str(home or ""),
+                        "proposed": row["home_station"],
+                    }
+                )
+        if fields or row["home_station_resolution"]["state"] in {"missing", "ambiguous"}:
+            row["preview_status"] = "Proposed update"
             update += 1
             if len(details) < settings.MAX_IMPORT_VALIDATION_ERRORS:
                 details.append(
                     {
-                        "external_identifier": row["personnel_number"],
-                        "fields": [
-                            {
-                                "name": field,
-                                "current": getattr(current, field),
-                                "proposed": row[field],
-                            }
-                            for field in fields
-                        ],
+                        "key": row["key"],
+                        "external_identifier": current.display_name,
+                        "fields": fields,
                     }
                 )
         else:
+            row["preview_status"] = "Unchanged"
             unchanged += 1
     return (add, update, 0, unchanged), details, update > len(details)
 
@@ -1267,12 +1427,8 @@ def apply_preview(*, actor, batch_id) -> ImportBatch:
                 raise ImportError("Canonical hydrants changed; re-preview is required.")
             scopes, counts = _apply_hydrants(batch=batch, rows=rows)
         elif batch.domain == ImportBatch.Domain.PERSONNEL:
-            # Re-parse only to prove the staged source still satisfies the
-            # documented CSV contract. Review-owned home-station resolutions
-            # live in normalized_intent and are applied only here.
+            _require_current_personnel_preview(batch)
             parse_personnel(payload=payload, import_format=batch.import_format)
-            if _personnel_baseline(department=batch.department) != batch.baseline:
-                raise ImportError("Canonical personnel changed; re-preview is required.")
             scopes, counts = _apply_personnel(
                 batch=batch, actor=actor, rows=batch.normalized_intent.get("rows", [])
             )
@@ -1302,8 +1458,8 @@ def apply_preview(*, actor, batch_id) -> ImportBatch:
             scopes, counts = _apply_documents(batch=batch)
         else:
             raise ImportError("This import domain is unavailable.")
-    except (ImportValidationError, ImportError):
-        raise
+    except PersonnelError as error:
+        raise ImportError(str(error)) from error
     for dataset_type_code, station in scopes:
         mark_dirty(
             department=batch.department,
@@ -1389,6 +1545,8 @@ def _apply_phonebook(*, batch, actor):
             )
         }
         values["station"] = station
+        if row.get("personal_email"):
+            values["personal_email"] = row["personal_email"]
         if resolution == "create":
             create_phonebook_entry(actor=actor, department=batch.department, **values)
             add += 1
@@ -1402,9 +1560,14 @@ def _apply_phonebook(*, batch, actor):
                 )
                 .first()
             )
-            if entry is None or entry_fingerprint(entry) != row.get("target_fingerprint"):
+            if entry is None or entry_review_fingerprint(entry) != row.get("target_fingerprint"):
                 raise ImportError("A selected Phonebook entry changed; re-preview is required.")
-            update_phonebook_entry(actor=actor, entry=entry, **values)
+            try:
+                update_phonebook_entry(actor=actor, entry=entry, **values)
+            except ValidationError as error:
+                raise ImportError(
+                    "The selected Phonebook entry could not be updated: " + " ".join(error.messages)
+                ) from error
             update += 1
         else:
             raise ImportError("Phonebook reconciliation is incomplete.")
@@ -1527,32 +1690,63 @@ def _apply_hydrants(*, batch, rows):
 
 
 def _apply_personnel(*, batch, actor, rows):
-    existing = {
-        person.personnel_number: person
-        for person in Person.objects.select_for_update().filter(
-            department=batch.department,
-            personnel_number__isnull=False,
-            lifecycle_status=Person.LifecycleStatus.ACTIVE,
-        )
-    }
     if _review_summary(batch)["pending"]:
-        raise ImportError("Resolve each Home Station review item before applying this import.")
+        raise ImportError(
+            "Resolve each Home Station and identity review item before applying this import."
+        )
     decisions = _review_decisions(batch)
+    included = [
+        row
+        for row in rows
+        if decisions.get(row["key"]) != "skipped"
+        and decisions.get(row["identity_key"]) != "skipped"
+    ]
+    batch.validation_summary["skipped_update_count"] = len(rows) - len(included)
+    rows = included
+    selected = [row["person_id"] for row in rows if row["person_id"]]
+    if len(set(selected)) != len(selected):
+        raise ImportError("Several rows select the same person. Skip the duplicate rows.")
+    # Existing matching evidence in a batch cannot authorize two conflicting writes.
+    keys = Counter(key for row in rows for key in _personnel_row_keys(row))
+    if any(count > 1 for count in keys.values()):
+        raise ImportError(
+            "Personnel rows contain overlapping identity evidence. Skip conflicting rows."
+        )
+    existing = (
+        Person.objects.select_for_update()
+        .filter(department=batch.department, active=True, pk__in=selected)
+        .in_bulk()
+    )
     add = update = unchanged = 0
     for row in rows:
-        if not isinstance(row, dict):
-            raise ImportError("Personnel review data is unavailable.")
-        key = str(row.get("key", ""))
-        if decisions.get(key) == "skipped":
-            unchanged += 1
-            continue
-        person = existing.get(row["personnel_number"])
-        display_name = f"{row['first_name']} {row['last_name']}".strip()
+        person = existing.get(uuid.UUID(row["person_id"])) if row["person_id"] else None
+        if row["person_id"] and person is None:
+            raise ImportError("A selected person changed; re-preview is required.")
+        if row["action"] == "review":
+            raise ImportError("Confirm the identity or skip this row before applying.")
+        if person is not None:
+            row = dict(row)
+        if person is not None and row["action"] == "existing":
+            # The address is matching evidence for an automatic update.
+            row.pop("email", None)
+        if person is not None and row["action"] == "selected":
+            # Selecting an identity is independent of correcting its name or address.
+            if person.email or person.privacy_subject_id:
+                row.pop("email", None)
+            if person.personnel_number:
+                row.pop("personnel_number", None)
+            row["first_name"] = person.first_name or row["first_name"]
+            row["last_name"] = person.last_name or row["last_name"]
         resolution = row.get("home_station_resolution", {})
-        state = resolution.get("state") if isinstance(resolution, dict) else None
+        state = resolution.get("state")
+        if person is not None and resolution.get("new_only"):
+            state = "retain"
         home_station = (
             Station.objects.filter(
-                pk=resolution.get("station_id"), department=batch.department, active=True
+                pk=resolution.get("station_id"),
+                department=batch.department,
+                active=True,
+                retired_at__isnull=True,
             ).first()
             if state == "existing"
             else None
@@ -1566,26 +1760,27 @@ def _apply_personnel(*, batch, actor, rows):
                 actor=actor,
                 department=batch.department,
                 home_station=home_station,
-                personnel_number=str(row["personnel_number"]),
+                personnel_number=row.get("personnel_number"),
                 first_name=str(row["first_name"]),
                 last_name=str(row["last_name"]),
                 incident_commander_eligible=bool(row["incident_commander_eligible"]),
-                incident_commander_email=row.get("incident_commander_email", ""),
+                email=row.get("email", ""),
             )
             add += 1
         else:
             changed = False
             if (
-                _personnel_changed_fields(current=person, proposed=row)
-                or person.display_name != display_name
+                set(_personnel_changed_fields(current=person, proposed=row))
+                - {"incident_commander_eligible"}
+                or "email" in row
             ):
                 person = update_person(
                     actor=actor,
                     person=person,
-                    personnel_number=str(row["personnel_number"]),
+                    personnel_number=row.get("personnel_number", person.personnel_number),
                     first_name=str(row["first_name"]),
                     last_name=str(row["last_name"]),
-                    incident_commander_email=row.get("incident_commander_email"),
+                    email=row.get("email"),
                 )
                 changed = True
             if person.incident_commander_eligible != bool(row["incident_commander_eligible"]):
@@ -1595,23 +1790,17 @@ def _apply_personnel(*, batch, actor, rows):
                     eligible=bool(row["incident_commander_eligible"]),
                 )
                 changed = True
-            if home_station is not None:
-                current_home_id = (
-                    PersonnelStationAssignment.objects.filter(
-                        person=person,
-                        assignment_type=PersonnelStationAssignment.AssignmentType.HOME,
-                        ended_at__isnull=True,
-                        valid_until__isnull=True,
-                    )
-                    .values_list("station_id", flat=True)
-                    .first()
-                )
-                if current_home_id != home_station.id:
-                    try:
-                        transfer_home(person=person, station=home_station, actor=actor)
-                    except AssignmentError as error:
-                        raise ImportError(str(error)) from error
+            try:
+                current_home = current_home_assignment(person, timezone.now())
+                if home_station is not None and current_home.station_id != home_station.id:
+                    transfer_home(person=person, station=home_station, actor=actor)
                     changed = True
+                elif not current_home.station.active:
+                    raise ImportError(
+                        "An existing Home Station is no longer active; re-preview is required."
+                    )
+            except AssignmentError as error:
+                raise ImportError(str(error)) from error
             if changed:
                 update += 1
             else:
@@ -1992,13 +2181,20 @@ def _review_summary(batch: ImportBatch) -> dict[str, int]:
 
 
 @transaction.atomic
-def set_review_decision(*, actor, batch_id, key: str, decision: str) -> ImportBatch:
+def set_review_decision(
+    *, actor, batch_id, key: str, decision: str, personnel_identity: str = ""
+) -> ImportBatch:
     """Record one approve/skip decision for a proposed document update.
 
     Decisions persist on the batch (JSON, no migration) and are therefore bound to
     the exact staged preview; any canonical mutation after review re-triggers the
     stale-baseline check in ``apply_preview``.
     """
+    department_id, domain = ImportBatch.objects.values_list("department_id", "domain").get(
+        pk=batch_id
+    )
+    if domain == ImportBatch.Domain.PERSONNEL:
+        lock_department_sources(department_id)
     batch = (
         ImportBatch.objects.select_for_update(of=("self",))
         .select_related("department")
@@ -2016,7 +2212,10 @@ def set_review_decision(*, actor, batch_id, key: str, decision: str) -> ImportBa
         raise ImportError("Update review is not available for this import domain.")
     if decision not in _REVIEW_DECISIONS:
         raise ImportError("Invalid review decision.")
-    if key not in _review_keys(batch):
+    review_keys = _review_keys(batch)
+    if key not in review_keys and not (
+        batch.domain == ImportBatch.Domain.PERSONNEL and decision == "skipped"
+    ):
         raise ImportError("Review target is not a proposed update.")
     if batch.domain == ImportBatch.Domain.STATION_VEHICLES and decision == "approved":
         row = next(
@@ -2032,26 +2231,38 @@ def set_review_decision(*, actor, batch_id, key: str, decision: str) -> ImportBa
             "staged",
         }:
             raise ImportError("Resolve the Station before accepting this change.")
-    if batch.domain == ImportBatch.Domain.PERSONNEL and decision == "approved":
-        row = next(
-            (
-                row
-                for row in batch.normalized_intent.get("rows", [])
-                if isinstance(row, dict) and str(row.get("key")) == key
-            ),
-            None,
-        )
-        if not isinstance(row, dict) or row.get("home_station_resolution", {}).get("state") not in {
-            "existing",
-            "retain",
-        }:
+    decision_keys = [key]
+    if batch.domain == ImportBatch.Domain.PERSONNEL:
+        _require_current_personnel_preview(batch)
+        rows = batch.normalized_intent.get("rows", [])
+        row = next((row for row in rows if key in (row["key"], row["identity_key"])), None)
+        if row is None:
+            raise ImportError("Personnel review target is unavailable.")
+        if decision == "skipped":
+            decision_keys.extend(
+                sibling
+                for sibling in (row["key"], row["identity_key"])
+                if sibling != key and sibling in review_keys
+            )
+        elif key == row["identity_key"]:
+            if personnel_identity == "new" and row.get("allow_new"):
+                row["action"], row["person_id"] = "new", None
+                if row["home_station_resolution"]["state"] == "retain":
+                    raise ImportError("A new person requires an active Home Station in the CSV.")
+            elif personnel_identity in row.get("candidate_person_ids", []):
+                row["action"], row["person_id"] = "selected", personnel_identity
+            else:
+                raise ImportError("Select an eligible existing person or skip this row.")
+            batch.save(update_fields=("normalized_intent",))
+        elif row["home_station_resolution"]["state"] not in {"existing", "retain"}:
             raise ImportError("Resolve the Home Station before accepting this change.")
     decisions = dict(batch.validation_summary.get("review_decisions", {}))
-    decisions[key] = {
-        "decision": decision,
-        "decided_at": timezone.now().isoformat(),
-        "decided_by": str(actor.id),
-    }
+    for decision_key in decision_keys:
+        decisions[decision_key] = {
+            "decision": decision,
+            "decided_at": timezone.now().isoformat(),
+            "decided_by": str(actor.id),
+        }
     batch.validation_summary["review_decisions"] = decisions
     batch.save(update_fields=("validation_summary",))
     record_event(
@@ -2218,6 +2429,29 @@ def approve_all_review_decisions(*, actor, batch_id) -> ImportBatch:
         metadata={"domain": batch.domain, "approved_count": len(_review_keys(batch))},
     )
     return batch
+
+
+def personnel_preview_rows(batch: ImportBatch):
+    if batch.normalized_intent.get("personnel_contract") != _PERSONNEL_IMPORT_CONTRACT:
+        return
+    decisions = _review_decisions(batch)
+    for row in batch.normalized_intent.get("rows", []):
+        if any(decisions.get(row.get(key)) == "skipped" for key in ("key", "identity_key")):
+            status = "Skipped"
+        elif row["action"] == "review":
+            status = "Identity review required"
+        elif row["action"] == "selected":
+            status = "Existing record selected"
+        else:
+            status = row.get("preview_status", "New record")
+        yield {
+            "key": row["key"],
+            "name": f"{row['first_name']} {row['last_name']}",
+            "email": row.get("email"),
+            "personnel_number": row.get("personnel_number"),
+            "home_station": row.get("home_station"),
+            "status": status,
+        }
 
 
 def review_context(batch: ImportBatch, index: int | None = None) -> dict[str, Any]:

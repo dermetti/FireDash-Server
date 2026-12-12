@@ -139,7 +139,7 @@ def make_transfer(installation, state, *, issued_at=NOW, expires_at=None, revoke
         recipient=Person.objects.create(
             department=installation.tablet.department,
             display_name="Test Recipient",
-            incident_commander_email="recipient@example.test",
+            email="recipient@example.test",
         ),
         transfer_request_id=uuid4(),
         request_digest="d" * 64,

@@ -168,9 +168,7 @@ def test_operational_population_search_station_and_same_email_isolation(client, 
     actor, department, subject = tenant
     foreign = _other(actor)
     PrivacySubject.objects.create(department=foreign, email=subject.email, first_name="Foreign")
-    Person.objects.create(
-        department=foreign, first_name="Foreign", incident_commander_email=subject.email
-    )
+    Person.objects.create(department=foreign, first_name="Foreign", email=subject.email)
     home = Station.objects.create(department=department, name="Home", short_code="HOME")
     phone_station = Station.objects.create(department=department, name="Phone", short_code="PHON")
     temp = Station.objects.create(department=department, name="Temporary", short_code="TEMP")
@@ -179,7 +177,7 @@ def test_operational_population_search_station_and_same_email_isolation(client, 
         privacy_subject=subject,
         first_name="Alternate",
         last_name="Name",
-        incident_commander_email="alias@example.test",
+        email="alias@example.test",
     )
     for station, kind in ((home, "HOME"), (temp, "TEMPORARY")):
         PersonnelStationAssignment.objects.create(
@@ -268,13 +266,11 @@ def test_reporting_relevance_matches_recipient_authorization(tenant, restricted)
             department=department,
             first_name=f"Commander {number}",
             incident_commander_eligible=True,
-            incident_commander_email=address,
+            email=address,
         )
         for number, address in enumerate(addresses)
     ]
-    people.append(
-        Person.objects.create(department=department, incident_commander_email="x@example.test")
-    )
+    people.append(Person.objects.create(department=department, email="x@example.test"))
     policy = get_department_recipient_policy(department=department)
     expected = set()
     for person in people:
@@ -368,7 +364,7 @@ def test_reconcile_match_review_modal_reject_and_confirm(client, tenant):
     assert rejected["HX-Redirect"] == _url(department, "detail", "subject", subject.id)
     case.refresh_from_db()
     assert case.status == IdentityReconciliation.Status.REJECTED
-    record.incident_commander_email = "different@example.test"
+    record.email = "different@example.test"
     record.save()
     client.post(reconcile)
     case.refresh_from_db()

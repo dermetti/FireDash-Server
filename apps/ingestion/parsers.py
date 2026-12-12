@@ -13,7 +13,9 @@ from typing import cast
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.validators import validate_email
+
+from apps.personnel.services import PersonnelError, normalize_personnel_email
+from apps.privacy.validators import normalize_subject_email
 
 
 class ImportValidationError(ValueError):
@@ -36,7 +38,6 @@ HYDRANT_FIELDS = frozenset(
 HYDRANT_GEOJSON_PROPERTY_FIELDS = HYDRANT_FIELDS - {"longitude", "latitude"}
 PERSONNEL_FIELDS = frozenset(
     {
-        "personnel_number",
         "first_name",
         "last_name",
         "home_station",
@@ -94,10 +95,17 @@ def parse_personnel(*, payload: bytes, import_format: str) -> list[dict[str, obj
     if import_format != "csv":
         raise ImportValidationError("Personnel imports use CSV only.")
     rows = _rows(
-        payload, import_format, (PERSONNEL_FIELDS, PERSONNEL_FIELDS | {"incident_commander_email"})
+        payload,
+        import_format,
+        tuple(
+            PERSONNEL_FIELDS | optional
+            for optional in (set(), {"personnel_number"}, {"email"}, {"personnel_number", "email"})
+        ),
     )
     result = []
     for number, row in enumerate(rows, 2):
+        if None in row:
+            raise ImportValidationError(f"Row {number}: unexpected extra CSV values.")
         eligible = row.get("incident_commander_eligible", False)
         if isinstance(eligible, str):
             if eligible not in {"true", "false", ""}:
@@ -105,27 +113,25 @@ def parse_personnel(*, payload: bytes, import_format: str) -> list[dict[str, obj
             eligible = eligible == "true"
         if type(eligible) is not bool:
             raise ImportValidationError(f"Row {number}: invalid incident_commander_eligible.")
-        email = _optional_text(row.get("incident_commander_email", ""), 254, number).casefold()
-        if email:
-            try:
-                validate_email(email)
-            except ValidationError as error:
-                raise ImportValidationError(
-                    f"Row {number}: incident_commander_email is invalid."
-                ) from error
-            if len(email) > 254:
-                raise ImportValidationError(f"Row {number}: incident_commander_email is invalid.")
+        try:
+            email = normalize_personnel_email(_optional_text(row.get("email", ""), 254, number))
+        except PersonnelError as error:
+            raise ImportValidationError(f"Row {number}: email is invalid.") from error
+        first_name = _required(row, "first_name", number)
+        last_name = _required(row, "last_name", number)
+        if max(len(first_name), len(last_name)) > 128 or len(first_name) + len(last_name) > 254:
+            raise ImportValidationError(f"Row {number}: personnel name is too long.")
+        personnel_number = _optional_text(row.get("personnel_number", ""), 128, number)
         result.append(
             {
-                "personnel_number": _required(row, "personnel_number", number),
-                "first_name": _required(row, "first_name", number),
-                "last_name": _required(row, "last_name", number),
+                **({"personnel_number": personnel_number} if personnel_number else {}),
+                "first_name": first_name,
+                "last_name": last_name,
                 "home_station": _optional_text(row.get("home_station", ""), 255, number),
                 "incident_commander_eligible": eligible,
-                **({"incident_commander_email": email} if email else {}),
+                **({"email": email} if email else {}),
             }
         )
-    _unique(result, "personnel_number")
     return result
 
 
@@ -182,9 +188,11 @@ def parse_station_vehicles(*, payload: bytes, import_format: str) -> list[dict[s
 def parse_phonebook(*, payload: bytes, import_format: str) -> list[dict[str, str]]:
     if import_format != "csv":
         raise ImportValidationError("Phonebook imports use CSV only.")
-    rows = _rows(payload, import_format, PHONEBOOK_FIELDS)
+    rows = _rows(payload, import_format, (PHONEBOOK_FIELDS, PHONEBOOK_FIELDS | {"personal_email"}))
     result: list[dict[str, str]] = []
     for number, row in enumerate(rows, 2):
+        if None in row:
+            raise ImportValidationError(f"Row {number}: unexpected extra CSV values.")
         # A completely blank CSV line is an intentional no-op.
         if not any(str(value or "").strip() for value in row.values()):
             continue
@@ -205,6 +213,18 @@ def parse_phonebook(*, payload: bytes, import_format: str) -> list[dict[str, str
             raise ImportValidationError(
                 f"Row {number}: provide a complete name or organization_unit."
             )
+        email = _optional_text(row.get("personal_email", ""), 254, number)
+        if email:
+            if not normalized["first_name"]:
+                raise ImportValidationError(
+                    f"Row {number}: personal_email requires a personal contact."
+                )
+            try:
+                normalized["personal_email"] = normalize_subject_email(email)
+            except ValidationError as error:
+                raise ImportValidationError(f"Row {number}: personal_email is invalid.") from error
+            if len(normalized["personal_email"]) > 254:
+                raise ImportValidationError(f"Row {number}: personal_email is invalid.")
         result.append(normalized)
     return result
 

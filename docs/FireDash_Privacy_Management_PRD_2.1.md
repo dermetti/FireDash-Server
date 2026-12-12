@@ -1873,6 +1873,11 @@ Der Schwerpunkt liegt nicht allein auf der Einholung von Einwilligungen, sondern
 Die [freigegebenen Entscheidungen D-20 bis D-27](privacy-consent-domain.md#pm-07-member-declarations-and-evidence)
 haben in den Abschnitten 6, 12–14 und 17 Vorrang vor abweichenden Angaben.
 
+Die [freigegebenen Entscheidungen D-19, D-28, D-29 und D-35](privacy-consent-domain.md#pm-081-official-email-import-identity-and-tablet-data-minimization)
+regeln die allgemeine dienstliche Personaladresse, die davon unabhängige
+Empfängerberechtigung, die optionale Personalnummer mit identitätsorientiertem
+CSV-Abgleich und den Personal-Tablet-Datensatz ohne E-Mail-Adressen.
+
 | Finding | Freigegebene Entscheidung | Maßgebliche Abschnitte |
 |---|---|---|
 | F-01 | Bestehende Offline-Lease und Known-Good-Synchronisation unverändert; technische Limitation akzeptiert; bereinigte Publikation bei erforderlicher Datenbereinigung stagen | 17, 19, 20 |

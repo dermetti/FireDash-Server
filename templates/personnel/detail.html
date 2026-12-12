@@ -12,6 +12,10 @@
   <section class="card mb-4" aria-labelledby="person-data-heading">
     <div class="card-body">
       <h2 class="h5" id="person-data-heading">Data</h2>
+      <dl class="mb-3">
+        <dt>Official email address</dt>
+        <dd class="text-break">{{ person.email|default:"—" }}</dd>
+      </dl>
       <div class="d-flex flex-wrap gap-2">
         {% url 'personnel-edit' person.department_id person.id as edit_url %}
         <a class="btn btn-outline-primary" href="{{ edit_url }}" hx-get="{{ edit_url }}" hx-target="#person-action-modal-container">Edit Data</a>
@@ -44,11 +48,11 @@
       <hr>
       <h3 class="h6">Report delivery</h3>
       {% if delivery_status == "configured" %}
-        <p class="small text-success mb-1 text-break">{{ person.incident_commander_email }} set for report delivery.</p>
+        <p class="small text-success mb-1 text-break">Email address set for report delivery.</p>
       {% elif delivery_status == "recipient_domain_not_allowed" %}
-        <p class="small text-warning-emphasis mb-1 text-break">Email domain not permitted for report delivery. ({{ person.incident_commander_email }})</p>
-      {% elif delivery_status == "recipient_email_unavailable" and person.incident_commander_email %}
-        <p class="small text-warning-emphasis mb-1 text-break">Email address is invalid. ({{ person.incident_commander_email }})</p>
+        <p class="small text-warning-emphasis mb-1 text-break">Email domain not permitted for report delivery.</p>
+      {% elif delivery_status == "recipient_email_unavailable" and person.email %}
+        <p class="small text-warning-emphasis mb-1 text-break">Email address is invalid.</p>
       {% elif delivery_status == "recipient_email_unavailable" %}
         <p class="small text-body-secondary mb-1">No email address set for report delivery.</p>
       {% else %}

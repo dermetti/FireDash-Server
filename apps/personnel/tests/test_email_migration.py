@@ -114,9 +114,25 @@ def test_drop_verification_preserves_contact_identity_assignments_and_audit():
                 for column in db.introspection.get_table_description(cursor, "personnel_person")
             }
         assert {"email_verified_at", "email_verified_by_id"}.isdisjoint(columns)
-        assert list(Person.objects.order_by("pk").values(*fields)) == before
+        upgraded_people = executor.loader.project_state(targets).apps.get_model(
+            "personnel", "Person"
+        )
+        assert list(upgraded_people.objects.order_by("pk").values(*fields)) == before
         assert list(assignments.objects.order_by("pk").values()) == before_assignments
         assert list(audit.objects.order_by("pk").values()) == before_audit
+        executor = MigrationExecutor(db)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+        assert list(
+            Person.objects.order_by("pk").values(
+                *["email" if name == "incident_commander_email" else name for name in fields]
+            )
+        ) == [
+            {
+                ("email" if key == "incident_commander_email" else key): value
+                for key, value in row.items()
+            }
+            for row in before
+        ]
         current_department = Department.objects.get(pk=department.pk)
         for person in (verified, former_unverified):
             admitted = resolve_report_recipient(

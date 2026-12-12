@@ -597,7 +597,7 @@ Representative complete 200 body (names are exact):
   "configuration":{"installation_id":"11111111-1111-1111-1111-111111111111","tablet_id":"22222222-2222-2222-2222-222222222222","department_id":"33333333-3333-3333-3333-333333333333","station_id":"44444444-4444-4444-4444-444444444444","vehicle_id":"55555555-5555-5555-5555-555555555555","report_transfer":{"version":1,"enabled":false}},
   "capabilities":{"vehicle_rescue_guides":{"provider":"euro_rescue","mode":"web","web_url":"https://rescue.euroncap.com/"}},
   "datasets":[{
-    "publication_id":"66666666-6666-6666-6666-666666666666","type":"station_personnel","scope":{"type":"STATION","department_id":"33333333-3333-3333-3333-333333333333","station_id":"44444444-4444-4444-4444-444444444444"},"version":7,"schema_version":1,"required":true,"minimum_app_version":null,"artifact_format":"json","encrypted_size":1234,"ciphertext_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","content_encryption_algorithm":"AES-256-GCM","content_encryption_nonce":"Base64(12 bytes)","content_key_wrapped_for_kek":"Base64(AES-KW wrapped CEK)","content_key_wrapping_algorithm":"AES-KW-RFC3394","content_key_kek_version":"1","artifact_signature":"Base64(64-byte Ed25519 signature)","artifact_signature_algorithm":"Ed25519","artifact_signing_key_version":"1","download_url":"/api/v1/tablet/datasets/66666666-6666-6666-6666-666666666666/download",
+    "publication_id":"66666666-6666-6666-6666-666666666666","type":"station_personnel","scope":{"type":"STATION","department_id":"33333333-3333-3333-3333-333333333333","station_id":"44444444-4444-4444-4444-444444444444"},"version":7,"schema_version":2,"required":true,"minimum_app_version":null,"artifact_format":"json","encrypted_size":1234,"ciphertext_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","content_encryption_algorithm":"AES-256-GCM","content_encryption_nonce":"Base64(12 bytes)","content_key_wrapped_for_kek":"Base64(AES-KW wrapped CEK)","content_key_wrapping_algorithm":"AES-KW-RFC3394","content_key_kek_version":"1","artifact_signature":"Base64(64-byte Ed25519 signature)","artifact_signature_algorithm":"Ed25519","artifact_signing_key_version":"1","download_url":"/api/v1/tablet/datasets/66666666-6666-6666-6666-666666666666/download",
     "key_grant":{"scheme":"HPKE","ciphersuite":"DHKEM(P-256,HKDF-SHA256)/HKDF-SHA256/AES-128-GCM","encapsulated_key":"Base64(65-byte enc)","wrapped_content_key":"Base64(HPKE ciphertext)"}
   }],
   "signature":"Base64(64-byte Ed25519 signature)"
@@ -912,8 +912,9 @@ dataset, schema, or `minimum_app_version` blocks activation of the candidate
 manifest. An unsupported optional dataset may be ignored only when the server
 marks that entry `required:false`; retain existing verified data rather than
 activating an unverified replacement. The current production datasets
-`department_hydrants` and `station_personnel` are `required:true`, schema 1,
-with no minimum app version. All four document datasets use schema 2 and
+`department_hydrants` and `station_personnel` are `required:true` with compact encrypted artifacts.
+Hydrants use schema 1 and new personnel uses schema 2. Both have no minimum
+app version in the manifest. All four document datasets use schema 2 and
 `document-manifest-v2`; Fire Plans has no schema-1 delivery fallback.
 `department_klgv_plans` is a department-scoped schema-2
 `document-manifest-v2` dataset. It is `required:true` whenever its department
@@ -945,7 +946,7 @@ cannot bypass revocation, lease, assignment or compatibility checks.
 | `department_klgv_plans` | DEPARTMENT | 2 | `document-manifest-v2` | Yes when enabled/discoverable |
 | `department_files` | DEPARTMENT | 2 | `document-manifest-v2` | Yes |
 | `station_files` | STATION | 2 | `document-manifest-v2` | Yes |
-| `station_personnel` | STATION | 1 | `json` | Yes |
+| `station_personnel` | STATION | 2 (historical 1) | `json` | Yes |
 | `department_phonebook` | DEPARTMENT | 1 | `json` | No |
 | `station_phonebook` | STATION | 1 | `json` | No |
 
@@ -1198,24 +1199,32 @@ never bypass current entitlement. Respect revocation/replacement purge rules.
 
 ### `station_personnel` (`artifact_format: json`)
 
-The plaintext is:
+Schema 2 plaintext:
 
 ```json
-{"station_id":"station UUID","source_revision":42,"people":[{"id":"person UUID","display_name":"Name","incident_commander_eligible":true,"commander_email":"commander@example.invalid"}]}
+{"station_id":"station UUID","source_revision":42,"people":[{"id":"person UUID","display_name":"Name","incident_commander_eligible":true}]}
 ```
 
-`commander_email` is populated for active, lifecycle-ACTIVE commander-eligible
-personnel with a valid address permitted by the department's recipient-domain
-policy. Otherwise its value is `null`. Address, eligibility, lifecycle and
-effective domain-policy changes trigger source reconciliation through the
-station personnel publication workflow. The server rechecks current recipient
-authorization independently of this payload. Require the plaintext `station_id`
-to equal the manifest/configuration station scope.
+Rows contain exactly the three illustrated keys. Match the plaintext
+`station_id` to the manifest/configuration station scope. The manifest,
+encrypted artifact signature and HPKE grant bind schema 2 through the
+existing version field. The protocol, artifact format and report API are
+unchanged. Report submissions use personnel UUIDs, and the server authorizes
+the recipient and resolves the official email at transfer time.
 
-Persisted publication summaries retain the compatibility key
-`verified_commander_email_count` and its change-summary delta. New summaries
-count personnel whose `commander_email` is populated under the current policy.
-Existing signed artifacts and historical summaries are preserved.
+Historical schema 1 included a required nullable `commander_email` key.
+Its signed artifacts, digests and persisted statistics remain intact. New
+snapshots, artifacts and summaries omit addresses and email-specific metrics.
+Name, assignment, lifecycle and commander eligibility changes still affect
+the dataset. Official address or recipient domain-policy changes are server-side.
+
+Before releasing a schema 2 publication, install an app build verified to
+accept both schema versions and to discard legacy addresses. Verify that
+activating schema 2 replaces the active local personnel dataset, including
+any old email values. Existing schema-1-only tablets cannot activate schema
+2. Coordinate that client rollout before publishing successors or allowing
+ordinary changes to generate them. Re-stage unfinished schema 1 work with the
+new server. Historical publication cleanup follows PM-10/PM-12.
 
 ## Swift compatibility / acceptance checklist
 

@@ -596,9 +596,9 @@ before activation.
 ### Official address and explicit admission
 
 FireDash uses one individually assigned official email address per natural
-person. Personnel admission uses `Person.incident_commander_email`. Its broader
-operational semantics, rename to `email`, forms and imports, and general synchronization
-are PM-08 work. `PrivacySubject.email` remains the current authentication address
+person. Personnel admission uses the operational address, exposed as
+`Person.email` since PM-08.1. PM-08.2 covers general synchronization.
+`PrivacySubject.email` remains the current authentication address
 and may be NULL after explicit release. Non-null addresses use the existing
 normalization and Department-local uniqueness. An addressless identity retains
 its UUID, operational links and immutable evidence. Existing subjects start
@@ -644,14 +644,12 @@ released. A released or retired address never redirects authentication or
 moves consent evidence to the next mailbox holder.
 
 PM-06.1 routes these writes through address-only operational mutations that
-reuse existing validation, authorization and audit behavior. Personnel address
-changes dirty each currently visible station personnel scope, including a
-current temporary assignment, because its dataset can contain
-`commander_email`. Department and station phonebook publications omit the
-address, so a phonebook address-only change is audited without dirtying those
-datasets. Address changes, publication work, audit and privacy credential
-revocation commit together. Invalid linked operational records must be resolved
-before the correction can complete.
+reuse existing validation, authorization and audit behavior. Through PM-07.1
+the personnel dataset depended on the official email. PM-08.1 removes that
+dependency. Email-only changes are audited and leave both personnel and
+phonebook publication sources clean. Operational changes, audit and
+credential invalidation commit together. Invalid linked records must be
+resolved before the correction can complete.
 
 FireDash cannot detect a mailbox reassignment that was never reported to it.
 Access proves control of the current mailbox, and an administrator is responsible
@@ -778,8 +776,9 @@ Public HTTP requests cannot bootstrap a member form or read consent evidence.
 PM-07 must use the persisted member boundary again inside each declaration
 transaction. Any presented-form context must be tied to the current session,
 original immutable portal version, expected declaration sequence and identity
-access epoch. PM-08 owns the wider official email migration and operational
-synchronization. PM-12 owns final retention and cleanup for credentials,
+access epoch. PM-08.1 moves the general official email into the personnel
+forms and import contract. PM-08.2 owns wider operational synchronization.
+PM-12 owns final retention and cleanup for credentials,
 invitation history and immutable privacy evidence.
 
 Native HTTPS form navigation under `no-referrer` can omit the source origin or
@@ -901,3 +900,45 @@ browser, mailbox, systemd and tablet acceptance on the Proxmox test server.
 Browser checks must include native declaration, withdrawal and logout POSTs with
 the deployed HTTPS, CSRF and no-referrer behavior. Production access remains
 disabled.
+
+
+## PM-08.1 official email, import identity and tablet data minimization
+
+- **D-19.** One optional general official address per Person, stored in
+  `Person.email`. A forward column rename preserves addresses, UUIDs,
+  assignments and linked identities. Subject and personal phonebook addresses
+  retain their respective existing fields.
+- **D-28.** Address storage is independent of commander eligibility and
+  report-recipient consent. The current report policy still needs active,
+  eligible personnel, a valid address and an authorized domain when restricted.
+  The server resolves this by personnel UUID.
+- **D-29.** The personnel number is optional and empty values become NULL on
+  operational writes. Active nonempty numbers retain Department-local
+  uniqueness. CSV proposes matches using normalized official email and both
+  complete normalized names. Uncertain identities need explicit review, and
+  a number alone supplies collision evidence only. The staged normalized
+  contract is versioned. Apply compares a roster, linked identity, HOME
+  assignment and station fingerprint under the source lock, verifies source
+  bytes and age, and rejects stale or obsolete previews. Batch-only duplicate
+  evidence must be resolved by skipping overlapping rows before Apply.
+- **D-35.** Newly generated tablet personnel schema 2 contains personnel UUID,
+  display name and commander eligibility. Both phonebook scopes continue to
+  exclude email. Existing signed schema 1 publications remain intact.
+  Coordinate app schema support and local dataset replacement before producing
+  schema 2 publications. See the [tablet personnel format](tablet-api.md#station_personnel-artifact_format-json).
+
+Phonebook forms and CSV can capture optional official addresses for named
+contacts. An absent CSV value preserves the existing address. Duplicate review
+surfaces contradictory addresses without changing which operational signals
+qualify a pair for review. Ordinary operational edits that would change or
+release an assigned linked address require the existing reauthenticated privacy
+correction. The specialized operational synchronization helpers accept only
+the address currently established on the linked subject, within the same
+transaction as credential and invitation invalidation. An empty linked record
+can be filled with the same existing subject address without changing its
+authentication address.
+
+PM-08.2 owns operational consent, reconciliation and broader synchronization.
+PM-08.3 owns revised offboarding and clean-slate readmission. Report Transfer
+permanent revocation, successor publication cleanup, native tablet acceptance,
+retention and production activation remain in PM-09 through PM-13.

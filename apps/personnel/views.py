@@ -244,7 +244,7 @@ def person_create_modal(request: HttpRequest, department_id) -> HttpResponse:
                 first_name=form.cleaned_data["first_name"],
                 last_name=form.cleaned_data["last_name"],
                 incident_commander_eligible=form.cleaned_data["incident_commander_eligible"],
-                incident_commander_email=form.cleaned_data["incident_commander_email"],
+                email=form.cleaned_data["email"],
             )
         except PersonnelError as error:
             form.add_error(None, str(error))
@@ -517,15 +517,15 @@ def person_edit_modal(request: HttpRequest, department_id, person_id) -> HttpRes
             "personnel_number": person.personnel_number,
             "first_name": person.first_name,
             "last_name": person.last_name,
-            "incident_commander_email": person.incident_commander_email,
+            "email": person.email,
         },
     )
     detail_url = reverse("personnel-detail", args=(department_id, person_id))
     if request.method == "POST" and form.is_valid():
         try:
             values = form.cleaned_data.copy()
-            if "incident_commander_email" not in request.POST:
-                del values["incident_commander_email"]
+            if "email" not in request.POST:
+                del values["email"]
             update_person(actor=request.user, person=person, **values)
         except PersonnelError as error:
             form.add_error(None, str(error))
