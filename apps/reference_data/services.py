@@ -3,7 +3,7 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 from django.contrib.gis.geos import Point
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models.deletion import ProtectedError
 
@@ -36,6 +36,8 @@ def _mark_phonebook_scope_dirty(*, department, station, actor) -> None:
 def create_phonebook_entry(*, actor, department, **values) -> PhonebookEntry:
     lock_department_sources(department.pk)
     require_department_admin(actor, department)
+    if "privacy_subject" in values or "privacy_subject_id" in values:
+        raise ValidationError("Use identity reconciliation to link a privacy subject.")
     station = values.get("station")
     if station is not None:
         if not Station.objects.filter(pk=station.pk, department=department, active=True).exists():

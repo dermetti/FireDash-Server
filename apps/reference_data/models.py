@@ -8,8 +8,10 @@ from typing import cast
 from django.conf import settings
 from django.contrib.gis.db import models
 from django.core.exceptions import ValidationError
+from django.db.models.functions import Lower, Trim
 
 from apps.organizations.models import Department, Station
+from apps.privacy.validators import normalize_subject_email
 
 
 class Hydrant(models.Model):
@@ -58,6 +60,15 @@ class PhonebookEntry(models.Model):
     station = models.ForeignKey(
         Station, null=True, blank=True, on_delete=models.PROTECT, related_name="phonebook_entries"
     )
+    privacy_subject = models.ForeignKey(
+        "privacy.PrivacySubject",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="phonebook_records",
+        db_constraint=False,
+    )
+    personal_email = models.EmailField(null=True, blank=True)
     first_name = models.CharField(max_length=255, blank=True)
     last_name = models.CharField(max_length=255, blank=True)
     organization_unit = models.CharField(max_length=255, blank=True)
@@ -68,8 +79,52 @@ class PhonebookEntry(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=("department", "station"))]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("id", "department"), name="phonebook_identity_tenant_key"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(personal_email__isnull=True)
+                | models.Q(
+                    personal_email=Lower(Trim("personal_email")), personal_email__regex=r"^[ -~]+$"
+                ),
+                name="phonebook_personal_email_canonical",
+            ),
+        ]
+
+    def _normalize_personal_email(self) -> None:
+        try:
+            value = self.personal_email
+            self.personal_email = (
+                normalize_subject_email(value)
+                if value is not None and (not isinstance(value, str) or value.strip())
+                else None
+            )
+            if self.personal_email and len(self.personal_email) > 254:
+                raise ValidationError("Ensure the email address has at most 254 characters.")
+        except ValidationError as error:
+            raise ValidationError({"personal_email": error}) from error
+
+    def clean_fields(self, exclude=None) -> None:
+        if not exclude or "personal_email" not in exclude:
+            self._normalize_personal_email()
+        super().clean_fields(exclude=exclude)
+
+    def save(self, *args, **kwargs) -> None:
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None:
+            kwargs["update_fields"] = update_fields = frozenset(update_fields)
+        if (
+            "personal_email" not in self.get_deferred_fields()
+            if update_fields is None
+            else "personal_email" in update_fields
+        ):
+            self._normalize_personal_email()
+        super().save(*args, **kwargs)
 
     def clean(self) -> None:
+        from apps.privacy.models import PrivacySubject
+
         super().clean()
         for field in ("first_name", "last_name", "organization_unit", "function", "phone_number"):
             setattr(self, field, (getattr(self, field) or "").strip())
@@ -81,6 +136,13 @@ class PhonebookEntry(models.Model):
             )
         if self.station_id and cast(Station, self.station).department_id != self.department_id:
             raise ValidationError({"station": "Station must belong to the selected department."})
+        if (
+            self.privacy_subject_id is not None
+            and not PrivacySubject.objects.filter(
+                pk=self.privacy_subject_id, department_id=self.department_id
+            ).exists()
+        ):
+            raise ValidationError({"privacy_subject": "Select a subject in this department."})
 
     @property
     def display_name(self) -> str:

@@ -438,3 +438,94 @@ class EffectiveScopeConsent(models.Model):
                 condition=models.Q(scope__in=DataScope.values), name="privacy_effective_scope_valid"
             ),
         ]
+
+
+class IdentityReconciliation(models.Model):
+    """The current review state of one operational record and subject pair."""
+
+    class Status(models.TextChoices):
+        PROPOSED = "PROPOSED", "Proposed"
+        CONFLICT = "CONFLICT", "Conflict"
+        CONFIRMED = "CONFIRMED", "Confirmed"
+        REJECTED = "REJECTED", "Rejected"
+
+    class Basis(models.TextChoices):
+        LINKED = "LINKED", "Existing link"
+        EMAIL = "EMAIL", "Email match"
+        NAME_STATION = "NAME_STATION", "Name and station match"
+        NAME = "NAME", "Name match"
+        SELECTED = "SELECTED", "Administrative selection"
+
+    class Conflict(models.TextChoices):
+        OTHER_SUBJECT = "OTHER_SUBJECT", "Record linked to another subject"
+        ACTIVE_PERSON = "ACTIVE_PERSON", "Subject already linked to an active person"
+        CONTRADICTORY = "CONTRADICTORY", "Contradictory identity evidence"
+        AMBIGUOUS = "AMBIGUOUS", "Multiple plausible matches"
+        IDENTITY_CHANGED = "IDENTITY_CHANGED", "Identity evidence changed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="+")
+    subject = models.ForeignKey(
+        PrivacySubject, on_delete=models.CASCADE, db_constraint=False, related_name="+"
+    )
+    person = models.ForeignKey(
+        "personnel.Person",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        db_constraint=False,
+        related_name="+",
+    )
+    phonebook_entry = models.ForeignKey(
+        "reference_data.PhonebookEntry",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        db_constraint=False,
+        related_name="+",
+    )
+    status = models.CharField(max_length=16, choices=Status.choices)
+    basis = models.CharField(max_length=16, choices=Basis.choices)
+    conflict = models.CharField(max_length=24, choices=Conflict.choices, blank=True)
+    identity_fingerprint = models.CharField(max_length=64, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(person__isnull=False, phonebook_entry__isnull=True)
+                    | models.Q(person__isnull=True, phonebook_entry__isnull=False)
+                ),
+                name="privacy_identity_one_target",
+            ),
+            models.UniqueConstraint(
+                fields=("subject", "person"),
+                condition=models.Q(person__isnull=False),
+                name="privacy_identity_subject_person_unique",
+            ),
+            models.UniqueConstraint(
+                fields=("subject", "phonebook_entry"),
+                condition=models.Q(phonebook_entry__isnull=False),
+                name="privacy_identity_subject_phonebook_unique",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    status__in=["PROPOSED", "CONFLICT", "CONFIRMED", "REJECTED"],
+                    basis__in=["LINKED", "EMAIL", "NAME_STATION", "NAME", "SELECTED"],
+                    conflict__in=[
+                        "",
+                        "OTHER_SUBJECT",
+                        "ACTIVE_PERSON",
+                        "CONTRADICTORY",
+                        "AMBIGUOUS",
+                        "IDENTITY_CHANGED",
+                    ],
+                    identity_fingerprint__regex=r"^[0-9a-f]{64}$",
+                )
+                & (~models.Q(status="CONFLICT") | ~models.Q(conflict=""))
+                & (~models.Q(status="PROPOSED") | models.Q(conflict="")),
+                name="privacy_identity_review_valid",
+            ),
+        ]

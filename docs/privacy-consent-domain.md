@@ -6,7 +6,8 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # Privacy consent domain
 
-PM-02.1 and PM-02.2 implement the internal identity, versioned forms, and consent engine
+PM-02.1, PM-02.2 and PM-03.1 implement the internal identity, versioned forms,
+consent engine and operational identity reconciliation
 for [Privacy Management PRD 2.1](FireDash_Privacy_Management_PRD_2.1.md).
 The PM-01 database constraint continues to keep the portal disabled.
 
@@ -32,8 +33,8 @@ ID receives the same denial. Audit writes are in the same transaction. Audit
 metadata omits subject email and names and omits the original consent content.
 No subject or definition management views, routes or Django admin registrations
 are exposed. The ORM is a trusted persistence layer. It does not authenticate
-the caller or verify which person controls a mailbox. Administrative identity
-review, changes to portal email and operational associations remain deferred.
+the caller or verify which person controls a mailbox. Portal email changes and
+administrative identity review UI remain deferred.
 
 ## Text versions and semantic purpose revisions
 
@@ -209,4 +210,93 @@ Only expected, undecided consent raises the administrative attention flag.
 Portal activation is outside the evaluator's inputs, so deactivation cannot
 cancel a refusal. The evaluator is pure. An internal, tenant-scoped service
 combines it with the projected decision and current expectation. Operational
-callers, identity reconciliation, and enforcement remain deferred.
+callers and enforcement remain deferred.
+
+## Operational identity and reconciliation
+
+`Person.privacy_subject` and `PhonebookEntry.privacy_subject` are optional.
+PostgreSQL composite foreign keys bind each link to the record's department.
+A partial unique index permits one active Person per subject, independently
+of how many historical Person or phonebook records share the subject.
+A subject with operational links is protected from deletion. Person and
+PhonebookEntry UUIDs and all existing operational attributes are preserved.
+The migrations add nullable columns and an empty case table and create no
+subjects, links or consent decisions. PM-01's activation guard continues to apply.
+
+`PhonebookEntry.personal_email` is optional and stored as null when blank.
+Application writes use the same trimming, ASCII local-part lowercasing and
+IDNA domain normalization as the subject email. PostgreSQL checks the
+stored representation. The value is independent of report-recipient rules
+and remains server-side. The existing CSV, form and tablet formats omit both
+this field and the subject link.
+
+`IdentityReconciliation` holds one current review state per subject and
+operational-record pair. Each case has a UUID, department, subject, exactly
+one typed Person or PhonebookEntry reference, status, match basis, conflict
+reason when applicable, identity fingerprint and timestamps. Separate partial
+unique indexes protect the two pair types. Composite foreign keys protect
+tenant membership at both ends. Django removes a case when its referenced
+record is deleted. The existing audit retains the resolution entry.
+Reevaluation can update the case in place after relevant evidence changes.
+
+Matching works from either side. An existing subject UUID is authoritative
+for the stored link, and contradictory evidence about that link or a competing
+candidate remains visible. An administrator may explicitly select another
+existing record, including one with no inferred match. Candidate priority
+after an existing link is normalized email, exact first and last names with
+the same station, then exact names alone. Name comparison uses NFKC, Unicode
+case folding, and collapsed Unicode whitespace. Different or absent stations
+reduce a name match's priority. For a Person, only an effective HOME assignment
+supplies station context. A temporary assignment has no effect, and conflicting
+effective HOME assignments flag contradictory evidence. Anonymized Person
+records and phonebook contacts without both individual names are excluded from
+natural-person matching. A phonebook contact made functional after linking is
+flagged for review without treating it as a new candidate.
+
+Ordinary inventory reconciliation writes proposals and conflicts. The current
+legacy Person email and the phonebook personal email are candidate evidence.
+Neither proves present ownership or the association of the address with the
+operational record. The private verified-email linking primitive requires the
+caller to have independently verified the identity match for the exact pair
+and to supply the verified address. It rechecks current evidence and rejects
+ambiguous, contradictory, ineligible or unchanged rejected matches. PM-03.1
+provides no verifier or caller supplying that assertion. No match creates
+no identity or operational record.
+
+The fingerprint is SHA-256 over compact UTF-8 JSON with sorted keys, exact
+Unicode encoding and no trailing newline. Its version string is
+`firedash-identity-reconciliation-v1`. It includes department, subject and
+operational record identifiers and type, normalized names and email, sorted
+effective station IDs, the target's current link, matching eligibility and
+Person lifecycle. For active Personnel it also includes any other active
+record already occupying the subject's link. It excludes telephone numbers,
+job titles and incidental timestamps. An unchanged rejection stays suppressed.
+A change to the fingerprint allows reevaluation. Open conflicts remain visible
+when their original clues disappear, and their current status then requires
+explicit review. The case read API returns persisted results without scanning
+or writing, so callers should refresh cases when they need current evidence.
+
+Inventory refresh and resolution require a persisted active Department
+Administrator. Station and System Administrator roles confer no access on
+their own. Mutations acquire the exclusive department source advisory lock
+before Department, actor, subject, operational target and case row locks, as
+applicable. The department lock is acquired before rechecking administrator
+membership, and the source lock serializes matching with existing operational
+writers. A confirmation verifies the reviewed fingerprint, match basis and
+conflict, and rechecks the current link and active-Person constraint. A record
+already linked to another subject or a second active Person produces a
+persisted conflict. Confirming another record requires an explicit selection.
+Successful resolutions update the case and, where applicable, the link and
+audit within the same transaction. The audit contains the case UUID, record
+type and whether a link was created. It contains no names or addresses.
+A link never supplies consent or operational authorization.
+
+Existing offboarding and anonymization retain their current lifecycle behavior.
+PM-03.1 excludes anonymized Personnel from matching but leaves any existing
+privacy link and review references in place. A future anonymization and
+retention workflow must deliberately detach those references as appropriate
+before treating the record as unlinkable. Evidence and subject history need
+separate retention handling. Subject consolidation and assessment across
+historical subject identities belong to PM-03.2. Automatic reconciliation
+from existing operational CRUD, review UI, member workflows and consent
+enforcement remain deferred.

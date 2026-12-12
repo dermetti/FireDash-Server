@@ -6,6 +6,7 @@ import uuid
 from datetime import timedelta
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
 
@@ -21,6 +22,14 @@ class Person(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     department = models.ForeignKey(
         Department, on_delete=models.PROTECT, related_name="person_identities"
+    )
+    privacy_subject = models.ForeignKey(
+        "privacy.PrivacySubject",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="person_records",
+        db_constraint=False,
     )
     personnel_number = models.CharField(max_length=128, null=True, blank=True)
     first_name = models.CharField(max_length=128, null=True, blank=True)
@@ -47,6 +56,12 @@ class Person(models.Model):
 
     class Meta:
         constraints = [
+            models.UniqueConstraint(fields=("id", "department"), name="person_identity_tenant_key"),
+            models.UniqueConstraint(
+                fields=("privacy_subject",),
+                condition=Q(lifecycle_status="ACTIVE", privacy_subject__isnull=False),
+                name="person_one_active_per_privacy_subject",
+            ),
             models.UniqueConstraint(
                 fields=("department", "personnel_number"),
                 condition=Q(lifecycle_status="ACTIVE", personnel_number__isnull=False),
@@ -61,6 +76,18 @@ class Person(models.Model):
                 name="person_lifecycle_state_consistency",
             ),
         ]
+
+    def clean(self) -> None:
+        from apps.privacy.models import PrivacySubject
+
+        super().clean()
+        if (
+            self.privacy_subject_id is not None
+            and not PrivacySubject.objects.filter(
+                pk=self.privacy_subject_id, department_id=self.department_id
+            ).exists()
+        ):
+            raise ValidationError({"privacy_subject": "Select a subject in this department."})
 
 
 class PersonnelRetentionPolicy(models.Model):

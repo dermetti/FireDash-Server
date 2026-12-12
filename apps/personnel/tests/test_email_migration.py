@@ -20,7 +20,16 @@ def test_drop_verification_preserves_contact_identity_assignments_and_audit():
     baseline = ("personnel", "0001_squashed_0002_beta")
     with disposable_database() as db:
         executor = MigrationExecutor(db)
-        targets = executor.loader.graph.leaf_nodes()
+        # Pin the cutover independently of later migrations that depend on it.
+        targets = [
+            key
+            for key in executor.loader.graph.leaf_nodes()
+            if key[0] not in {"personnel", "privacy", "reference_data"}
+        ] + [
+            migration,
+            ("privacy", "0003_consent_engine"),
+            ("reference_data", "0001_squashed_0015_beta"),
+        ]
         previous = [key for key in targets if key != migration] + [baseline]
         executor.migrate(previous)
         old = executor.loader.project_state(previous).apps

@@ -1,0 +1,296 @@
+{
+  "columns": [
+    [
+      "personnel_person",
+      "privacy_subject_id",
+      "uuid",
+      false,
+      "",
+      null
+    ],
+    [
+      "privacy_identityreconciliation",
+      "basis",
+      "character varying(16)",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_identityreconciliation",
+      "conflict",
+      "character varying(24)",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_identityreconciliation",
+      "created_at",
+      "timestamp with time zone",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_identityreconciliation",
+      "department_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_identityreconciliation",
+      "id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_identityreconciliation",
+      "identity_fingerprint",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_identityreconciliation",
+      "person_id",
+      "uuid",
+      false,
+      "",
+      null
+    ],
+    [
+      "privacy_identityreconciliation",
+      "phonebook_entry_id",
+      "uuid",
+      false,
+      "",
+      null
+    ],
+    [
+      "privacy_identityreconciliation",
+      "status",
+      "character varying(16)",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_identityreconciliation",
+      "subject_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_identityreconciliation",
+      "updated_at",
+      "timestamp with time zone",
+      true,
+      "",
+      null
+    ],
+    [
+      "reference_data_phonebookentry",
+      "personal_email",
+      "character varying(254)",
+      false,
+      "",
+      null
+    ],
+    [
+      "reference_data_phonebookentry",
+      "privacy_subject_id",
+      "uuid",
+      false,
+      "",
+      null
+    ]
+  ],
+  "constraints": [
+    [
+      "personnel_person",
+      "person_identity_tenant_key",
+      "u",
+      "UNIQUE (id, department_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "personnel_person",
+      "person_privacy_subject_tenant_fk",
+      "f",
+      "FOREIGN KEY (privacy_subject_id, department_id) REFERENCES privacy_privacysubject(id, department_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_identityreconciliation",
+      "privacy_identity_one_target",
+      "c",
+      "CHECK ((((person_id IS NOT NULL) AND (phonebook_entry_id IS NULL)) OR ((person_id IS NULL) AND (phonebook_entry_id IS NOT NULL))))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_identityreconciliation",
+      "privacy_identity_person_tenant_fk",
+      "f",
+      "FOREIGN KEY (person_id, department_id) REFERENCES personnel_person(id, department_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_identityreconciliation",
+      "privacy_identity_phonebook_tenant_fk",
+      "f",
+      "FOREIGN KEY (phonebook_entry_id, department_id) REFERENCES reference_data_phonebookentry(id, department_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_identityreconciliation",
+      "privacy_identity_review_valid",
+      "c",
+      "CHECK ((((basis)::text = ANY ((ARRAY['LINKED'::character varying, 'EMAIL'::character varying, 'NAME_STATION'::character varying, 'NAME'::character varying, 'SELECTED'::character varying])::text[])) AND ((conflict)::text = ANY ((ARRAY[''::character varying, 'OTHER_SUBJECT'::character varying, 'ACTIVE_PERSON'::character varying, 'CONTRADICTORY'::character varying, 'AMBIGUOUS'::character varying, 'IDENTITY_CHANGED'::character varying])::text[])) AND ((identity_fingerprint)::text ~ '^[0-9a-f]{64}$'::text) AND ((status)::text = ANY ((ARRAY['PROPOSED'::character varying, 'CONFLICT'::character varying, 'CONFIRMED'::character varying, 'REJECTED'::character varying])::text[])) AND ((NOT ((status)::text = 'CONFLICT'::text)) OR (NOT ((conflict)::text = ''::text))) AND ((NOT ((status)::text = 'PROPOSED'::text)) OR ((conflict)::text = ''::text))))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_identityreconciliation",
+      "privacy_identity_subject_tenant_fk",
+      "f",
+      "FOREIGN KEY (subject_id, department_id) REFERENCES privacy_privacysubject(id, department_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_identityreconciliation",
+      "privacy_identityreco_department_id_96e3ece2_fk_organizat",
+      "f",
+      "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED",
+      true,
+      true,
+      true
+    ],
+    [
+      "privacy_identityreconciliation",
+      "privacy_identityreconciliation_pkey",
+      "p",
+      "PRIMARY KEY (id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "reference_data_phonebookentry",
+      "phonebook_identity_tenant_key",
+      "u",
+      "UNIQUE (id, department_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "reference_data_phonebookentry",
+      "phonebook_personal_email_canonical",
+      "c",
+      "CHECK (((personal_email IS NULL) OR (((personal_email)::text = lower(TRIM(BOTH FROM personal_email))) AND ((personal_email)::text ~ '^[ -~]+$'::text))))",
+      false,
+      false,
+      true
+    ],
+    [
+      "reference_data_phonebookentry",
+      "phonebook_privacy_subject_tenant_fk",
+      "f",
+      "FOREIGN KEY (privacy_subject_id, department_id) REFERENCES privacy_privacysubject(id, department_id)",
+      false,
+      false,
+      true
+    ]
+  ],
+  "indexes": [
+    [
+      "personnel_person",
+      "person_identity_tenant_key",
+      "CREATE UNIQUE INDEX person_identity_tenant_key ON public.personnel_person USING btree (id, department_id)"
+    ],
+    [
+      "personnel_person",
+      "person_one_active_per_privacy_subject",
+      "CREATE UNIQUE INDEX person_one_active_per_privacy_subject ON public.personnel_person USING btree (privacy_subject_id) WHERE (((lifecycle_status)::text = 'ACTIVE'::text) AND (privacy_subject_id IS NOT NULL))"
+    ],
+    [
+      "personnel_person",
+      "personnel_person_privacy_subject_id_e563547c",
+      "CREATE INDEX personnel_person_privacy_subject_id_e563547c ON public.personnel_person USING btree (privacy_subject_id)"
+    ],
+    [
+      "privacy_identityreconciliation",
+      "privacy_identity_subject_person_unique",
+      "CREATE UNIQUE INDEX privacy_identity_subject_person_unique ON public.privacy_identityreconciliation USING btree (subject_id, person_id) WHERE (person_id IS NOT NULL)"
+    ],
+    [
+      "privacy_identityreconciliation",
+      "privacy_identity_subject_phonebook_unique",
+      "CREATE UNIQUE INDEX privacy_identity_subject_phonebook_unique ON public.privacy_identityreconciliation USING btree (subject_id, phonebook_entry_id) WHERE (phonebook_entry_id IS NOT NULL)"
+    ],
+    [
+      "privacy_identityreconciliation",
+      "privacy_identityreconciliation_department_id_96e3ece2",
+      "CREATE INDEX privacy_identityreconciliation_department_id_96e3ece2 ON public.privacy_identityreconciliation USING btree (department_id)"
+    ],
+    [
+      "privacy_identityreconciliation",
+      "privacy_identityreconciliation_person_id_3ab2421c",
+      "CREATE INDEX privacy_identityreconciliation_person_id_3ab2421c ON public.privacy_identityreconciliation USING btree (person_id)"
+    ],
+    [
+      "privacy_identityreconciliation",
+      "privacy_identityreconciliation_phonebook_entry_id_3aec4e76",
+      "CREATE INDEX privacy_identityreconciliation_phonebook_entry_id_3aec4e76 ON public.privacy_identityreconciliation USING btree (phonebook_entry_id)"
+    ],
+    [
+      "privacy_identityreconciliation",
+      "privacy_identityreconciliation_pkey",
+      "CREATE UNIQUE INDEX privacy_identityreconciliation_pkey ON public.privacy_identityreconciliation USING btree (id)"
+    ],
+    [
+      "privacy_identityreconciliation",
+      "privacy_identityreconciliation_subject_id_3035190f",
+      "CREATE INDEX privacy_identityreconciliation_subject_id_3035190f ON public.privacy_identityreconciliation USING btree (subject_id)"
+    ],
+    [
+      "reference_data_phonebookentry",
+      "phonebook_identity_tenant_key",
+      "CREATE UNIQUE INDEX phonebook_identity_tenant_key ON public.reference_data_phonebookentry USING btree (id, department_id)"
+    ],
+    [
+      "reference_data_phonebookentry",
+      "reference_data_phonebookentry_privacy_subject_id_2dd7b9aa",
+      "CREATE INDEX reference_data_phonebookentry_privacy_subject_id_2dd7b9aa ON public.reference_data_phonebookentry USING btree (privacy_subject_id)"
+    ]
+  ],
+  "ownership": [
+    [
+      "privacy_identityreconciliation",
+      "r",
+      "$OWNER",
+      null
+    ]
+  ]
+}
