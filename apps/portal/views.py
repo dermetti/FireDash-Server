@@ -5,6 +5,7 @@
 # ruff: noqa: E501
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, cast
 from uuid import UUID
 
@@ -117,6 +118,9 @@ from apps.portal.forms import (
 )
 from apps.portal.operational_safety import request_safety_scope
 from apps.portal.overview import attention_for_request, attention_total, operational_summary
+from apps.privacy.forms import PrivacyConsentExpectationsForm, PrivacyPortalSettingsForm
+from apps.privacy.models import CONSENT_EXPECTATION_FIELDS
+from apps.privacy.services import get_privacy_policy, update_privacy_policy
 from apps.tablets import versions as tablet_versions
 from deploy.lib.eula import EULAError
 from deploy.lib.eula_status import read_acceptance_identity
@@ -1537,7 +1541,6 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
     action = request.POST.get("action", "") if request.method == "POST" else ""
     if request.method == "POST" and action not in {
         "tablet-lease",
-        "personnel-retention",
         "asset-numbering",
         "locale-time",
         "file-library-quota",
@@ -1545,9 +1548,7 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
         raise PermissionDenied("A supported department settings action is required.")
 
     department_library, _ = Library.objects.get_or_create(department=department)
-    policy = getattr(department, "personnel_retention_policy", None)
     lease_initial = {"tablet_lease_days": department.tablet_lease_days}
-    retention_initial = {"retention_days": policy.retention_period.days if policy else 30}
     asset_number_initial = {
         "auto_enabled": department.tablet_asset_number_auto_enabled,
         "prefix": department.tablet_asset_number_prefix,
@@ -1557,9 +1558,6 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
         request.POST if action == "tablet-lease" else None, initial=lease_initial
     )
 
-    retention_form = DepartmentPersonnelRetentionForm(
-        request.POST if action == "personnel-retention" else None, initial=retention_initial
-    )
     asset_number_form = DepartmentTabletAssetNumberPolicyForm(
         request.POST if action == "asset-numbering" else None,
         initial=asset_number_initial,
@@ -1619,20 +1617,6 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
         )
         messages.success(request, "Tablet authorization policy was updated.")
         return redirect("portal-department-settings", department_id=department.id)
-    if action == "personnel-retention" and retention_form.is_valid():
-        require_recent_reauthentication(
-            request,
-            return_url=reverse("portal-department-settings", args=(department.id,)),
-        )
-        from datetime import timedelta
-
-        set_retention_policy(
-            actor=request.user,
-            department=department,
-            retention_period=timedelta(days=retention_form.cleaned_data["retention_days"]),
-        )
-        messages.success(request, "Personnel retention policy was updated.")
-        return redirect("portal-department-settings", department_id=department.id)
     if action == "locale-time" and locale_time_form.is_valid():
         require_recent_reauthentication(
             request,
@@ -1653,13 +1637,88 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
             "department": department,
             "legal_status": _legal_status_context(request, department),
             "lease_form": lease_form,
-            "retention_form": retention_form,
             "asset_number_form": asset_number_form,
             "locale_time_form": locale_time_form,
             "quota_form": quota_form,
             "department_library": department_library,
-            "retention_policy": policy,
+            "retention_policy": getattr(department, "personnel_retention_policy", None),
+            "privacy_policy": get_privacy_policy(actor=request.user, department=department),
             **_department_mail_context(department),
+        },
+    )
+
+
+@login_required
+@never_cache
+@require_http_methods(["GET", "POST"])
+def department_privacy(
+    request: HttpRequest, department_id, *, legacy_retention=False
+) -> HttpResponse:
+    department = _department_or_403(request, department_id)
+    return_url = reverse("portal-department-privacy", args=(department.id,))
+    action = ""
+    if request.method == "POST":
+        if "portal_enabled" in request.POST:
+            return HttpResponseBadRequest("The privacy portal cannot be enabled yet.")
+        action = "personnel-retention" if legacy_retention else request.POST.get("action", "")
+        if action not in {"portal-settings", "consent-expectations", "personnel-retention"}:
+            raise PermissionDenied("A supported privacy settings action is required.")
+        if legacy_retention:
+            require_recent_reauthentication(request, return_url=return_url)
+    elif legacy_retention:
+        return redirect(return_url)
+
+    policy = get_privacy_policy(actor=request.user, department=department)
+    retention_policy = getattr(department, "personnel_retention_policy", None)
+    portal_form = PrivacyPortalSettingsForm(
+        request.POST if action == "portal-settings" else None,
+        initial={
+            "portal_url": policy.portal_url,
+            "portal_email_domains": "\n".join(policy.portal_email_domains),
+        },
+    )
+    consent_form = PrivacyConsentExpectationsForm(
+        request.POST if action == "consent-expectations" else None,
+        initial={field: getattr(policy, field) for field in CONSENT_EXPECTATION_FIELDS.values()},
+    )
+    retention_form = DepartmentPersonnelRetentionForm(
+        request.POST if action == "personnel-retention" else None,
+        initial={
+            "retention_days": retention_policy.retention_period.days if retention_policy else 30
+        },
+    )
+    forms = {
+        "portal-settings": portal_form,
+        "consent-expectations": consent_form,
+        "personnel-retention": retention_form,
+    }
+    form = forms.get(action)
+    if form is not None and form.is_valid():
+        if not legacy_retention:
+            require_recent_reauthentication(request, return_url=return_url)
+        if action == "personnel-retention":
+            set_retention_policy(
+                actor=request.user,
+                department=department,
+                retention_period=timedelta(days=retention_form.cleaned_data["retention_days"]),
+            )
+            messages.success(request, "Personnel retention policy was updated.")
+        else:
+            update_privacy_policy(actor=request.user, department=department, **form.cleaned_data)
+            messages.success(request, "Privacy settings were updated.")
+        return redirect(return_url)
+
+    return render(
+        request,
+        "portal/department_privacy.html",
+        {
+            "department": department,
+            "portal_form": portal_form,
+            "consent_form": consent_form,
+            "retention_form": retention_form,
+            "retention_policy": retention_policy,
+            "privacy_url": return_url,
+            "settings_url": reverse("portal-department-settings", args=(department.id,)),
         },
     )
 

@@ -1,0 +1,55 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "base.html" %}
+{% block title %}Privacy Settings{% endblock %}
+{% block content %}
+{% include "portal/_settings_subpage_header.html" with breadcrumb=department.name title="Privacy Settings" description="Prepare privacy portal settings and manage the department’s personnel retention policy." %}
+
+<section class="card mb-4"><div class="card-body">
+  <h2 class="h5">Privacy portal</h2>
+  <p>The portal is disabled. You can prepare its address and email domains before activation becomes available.</p>
+  <form method="post" action="{{ privacy_url }}" novalidate>
+    {% csrf_token %}
+    <input type="hidden" name="action" value="portal-settings">
+    {% for field in portal_form %}
+      {% include "components/_form_field.html" with field=field %}
+    {% endfor %}
+    <button class="btn btn-primary" type="submit">Save portal settings</button>
+  </form>
+</div></section>
+
+<section class="card mb-4"><div class="card-body">
+  <h2 class="h5">Digital consent expectations</h2>
+  <p>These are draft settings. Consent workflows, operational enforcement and inventory reconciliation are unavailable.</p>
+  <form method="post" action="{{ privacy_url }}">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="consent-expectations">
+    <fieldset class="mb-3">
+      <legend class="h6">Expect digital consent for</legend>
+      {% for field in consent_form %}
+        <div class="form-check">
+          {{ field }}
+          <label class="form-check-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+          {% for error in field.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+        </div>
+      {% endfor %}
+    </fieldset>
+    <button class="btn btn-primary" type="submit">Save consent expectations</button>
+  </form>
+</div></section>
+
+<section class="card mb-4"><div class="card-body">
+  <h2 class="h5">Personnel retention</h2>
+  <p class="text-body-secondary">Controls how long a departed person is retained before the existing explicit anonymization workflow may run.</p>
+  {% if not retention_policy %}<p>No personnel retention policy has been saved. Set a retention period before offboarding personnel.</p>{% endif %}
+  <form method="post" action="{{ privacy_url }}" novalidate>
+    {% csrf_token %}
+    <input type="hidden" name="action" value="personnel-retention">
+    {% include "components/_form_field.html" with field=retention_form.retention_days %}
+    <button class="btn btn-primary" type="submit">Apply personnel retention</button>
+  </form>
+</div></section>
+
+<section class="card mb-4"><div class="card-body">
+  <h2 class="h5">Privacy retention</h2>
+  <p class="mb-0">Retention settings and cleanup for invitations, privacy identities, and consent, refusal and withdrawal records are unavailable.</p>
+</div></section>
+{% endblock %}

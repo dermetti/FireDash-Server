@@ -2,7 +2,7 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import cast
 from urllib.parse import urlencode
 
@@ -45,7 +45,6 @@ from apps.personnel.forms import (
     PersonCreateForm,
     PersonForm,
     PersonnelFilterForm,
-    RetentionPolicyForm,
     TemporaryAssignmentForm,
     TransferHomeForm,
 )
@@ -57,7 +56,6 @@ from apps.personnel.services import (
     delete_person,
     offboard_person,
     set_commander_eligibility,
-    set_retention_policy,
     update_person,
     visible_to_user,
 )
@@ -642,31 +640,3 @@ def anonymize(request: HttpRequest, department_id, person_id) -> HttpResponse:
     except PersonnelError as error:
         messages.error(request, str(error))
     return redirect("personnel-list", department_id=department_id)
-
-
-@require_http_methods(["GET", "POST"])
-@login_required
-def retention_policy(request: HttpRequest, department_id) -> HttpResponse:
-    department = get_object_or_404(visible_departments(request.user), pk=department_id)
-    require_department_admin(request.user, department)
-    if request.method == "POST":
-        require_recent_reauthentication(
-            request,
-            return_url=reverse("personnel-retention-policy", args=(department.id,)),
-        )
-        form = RetentionPolicyForm(request.POST)
-        if form.is_valid():
-            set_retention_policy(
-                actor=request.user,
-                department=department,
-                retention_period=timedelta(days=form.cleaned_data["retention_days"]),
-            )
-            return redirect("personnel-retention-policy", department_id=department.id)
-    else:
-        policy = getattr(department, "personnel_retention_policy", None)
-        form = RetentionPolicyForm(
-            initial={"retention_days": policy.retention_period.days if policy else None}
-        )
-    return render(
-        request, "personnel/retention_policy.html", {"department": department, "form": form}
-    )

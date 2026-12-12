@@ -78,10 +78,6 @@ class PersonnelFilterForm(forms.Form):
         self.fields["status"].widget.attrs["class"] = "form-select"
 
 
-class RetentionPolicyForm(forms.Form):
-    retention_days = forms.IntegerField(min_value=1, max_value=36500)
-
-
 class StationAssignmentChoiceField(forms.ModelChoiceField):  # type: ignore[type-arg]
     def label_from_instance(self, obj: Station) -> str:
         return f"{obj.name} ({obj.short_code})"

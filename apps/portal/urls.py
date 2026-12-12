@@ -103,6 +103,17 @@ urlpatterns = [
         name="portal-department-settings",
     ),
     path(
+        "departments/<uuid:department_id>/settings/privacy/",
+        views.department_privacy,
+        name="portal-department-privacy",
+    ),
+    path(
+        "departments/<uuid:department_id>/retention-policy/",
+        views.department_privacy,
+        {"legacy_retention": True},
+        name="personnel-retention-policy",
+    ),
+    path(
         "departments/<uuid:department_id>/outbound-email/",
         views.department_outbound_email,
         name="portal-department-outbound-email",

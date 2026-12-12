@@ -58,9 +58,4 @@ urlpatterns = [
         views.anonymize,
         name="personnel-anonymize",
     ),
-    path(
-        "departments/<uuid:department_id>/retention-policy/",
-        views.retention_policy,
-        name="personnel-retention-policy",
-    ),
 ]

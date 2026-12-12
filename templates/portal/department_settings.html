@@ -2,7 +2,7 @@
 {% block title %}{{ department.name }} System Settings{% endblock %}
 {% block content %}
 <header class="mb-4">
-{% include "components/_page_header.html" with breadcrumb=department.name title="System Settings" description="Manage this department’s operational policies and outbound email." %}
+{% include "components/_page_header.html" with breadcrumb=department.name title="System Settings" description="Manage this department’s policies, privacy settings and outbound email." %}
 </header>
 <section class="card mb-4"><div class="card-body"><h2 class="h5">Department information</h2><p>{{ department.name }} · {{ department.short_code }}</p><p>Supplementary agreement: {{ legal_status.supplementary_label }}{% if legal_status.revision %} · {{ legal_status.version }} · Revision {{ legal_status.revision }}{% endif %}</p>{% if legal_status.acceptance_source %}<p>{% if legal_status.acceptance_source == 'departmental_web' %}Independent departmental web acceptance{% else %}Infrastructure acceptance{% endif %} · {{ legal_status.accepted_at }}</p>{% endif %}{% if legal_status.explicit_agpl_only %}<p>AGPLv3 with applicable Section 7 terms, without the supplementary EULA, was explicitly selected. Any earlier agreement retains its existing applicability.</p>{% endif %}<a href="{% url 'portal-department-legal' department.pk %}">Legal status, agreements and safety notices</a></div></section>
 
@@ -40,8 +40,6 @@
 
 <section class="card mb-4"><div class="card-body"><h2 class="h5">Tablet authorization</h2><p class="text-body-secondary">Controls the maximum offline authorization lease issued to this department’s tablets. Eligible authenticated check-ins renew it using the existing server policy.</p><form method="post">{% csrf_token %}<input type="hidden" name="action" value="tablet-lease"><div class="mb-3"><label class="form-label" for="{{ lease_form.tablet_lease_days.id_for_label }}">{{ lease_form.tablet_lease_days.label }}</label>{{ lease_form.tablet_lease_days }}{% for error in lease_form.tablet_lease_days.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}<div class="form-text">Between 3 and 365 days. Stale-installation sweeps remain a server maintenance operation and are not configured here.</div></div><button type="submit" class="btn btn-primary">Apply tablet authorization</button></form></div></section>
 
-<section class="card mb-4"><div class="card-body"><h2 class="h5">Personnel retention</h2><p class="text-body-secondary">Controls how long a departed person is retained before the existing explicit anonymization workflow may run.</p><form method="post">{% csrf_token %}<input type="hidden" name="action" value="personnel-retention"><div class="mb-3"><label class="form-label" for="{{ retention_form.retention_days.id_for_label }}">{{ retention_form.retention_days.label }}</label>{{ retention_form.retention_days }}{% for error in retention_form.retention_days.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}</div><button type="submit" class="btn btn-primary">Apply personnel retention</button></form></div></section>
-
 <section class="card mb-4"><div class="card-body">
   <h2 class="h5">Tablet asset numbering</h2>
   <p class="text-body-secondary">Automatic generation is optional. When enabled, new Tablet registrations use this Department policy.</p>
@@ -61,5 +59,16 @@
   <p class="text-body-secondary">Configure email delivery and recipient restrictions for this department.</p>
   {% include "portal/_department_mail_summary.html" %}
   <a class="btn btn-outline-primary" href="{% url 'portal-department-outbound-email' department.id %}">Configure outbound email</a>
+</div></section>
+
+<section class="card mb-4"><div class="card-body">
+  <h2 class="h5">Privacy</h2>
+  <ul class="list-unstyled">
+    <li>Portal: {{ privacy_policy.portal_enabled|yesno:"Enabled,Disabled" }}</li>
+    <li>Published form: Unavailable</li>
+    <li>Digital consent expected (draft): {% for scope in privacy_policy.expected_consent_scopes %}{{ scope.label }}{% if not forloop.last %}, {% endif %}{% empty %}None{% endfor %}</li>
+    <li>Personnel retention: {% if retention_policy %}{{ retention_policy.retention_period.days }} days{% else %}Unconfigured{% endif %}</li>
+  </ul>
+  <a class="btn btn-outline-primary" href="{% url 'portal-department-privacy' department.id %}">Configure privacy settings</a>
 </div></section>
 {% endblock %}

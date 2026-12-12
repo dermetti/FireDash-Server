@@ -53,6 +53,7 @@ INSTALLED_APPS = [
     "apps.accounts",
     "apps.organizations",
     "apps.personnel",
+    "apps.privacy",
     "apps.publications",
     "apps.reference_data",
     "apps.tablets",

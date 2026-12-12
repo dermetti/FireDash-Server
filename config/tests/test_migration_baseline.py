@@ -138,7 +138,68 @@ PERSONNEL_EMAIL_REMOVALS: dict[str, Set[tuple[object, ...]]] = {
         )
     },
 }
+PRIVACY_POLICY_MIGRATION = ("privacy", "0001_initial")
+PRIVACY_POLICY_TABLE = "privacy_privacypolicy"
+PRIVACY_POLICY_SEQUENCE = f"{PRIVACY_POLICY_TABLE}_id_seq"
+PRIVACY_POLICY_COLUMNS = {
+    (PRIVACY_POLICY_TABLE, column, kind, True, "", None)
+    for column, kind in (
+        ("department_id", "uuid"),
+        ("updated_by_id", "uuid"),
+        ("portal_enabled", "boolean"),
+        ("expect_personnel_consent", "boolean"),
+        ("expect_phonebook_consent", "boolean"),
+        ("expect_report_recipient_consent", "boolean"),
+        ("portal_email_domains", "character varying(253)[]"),
+        ("portal_url", "character varying(2048)"),
+        ("created_at", "timestamp with time zone"),
+        ("updated_at", "timestamp with time zone"),
+    )
+} | {(PRIVACY_POLICY_TABLE, "id", "bigint", True, "d", None)}
+PRIVACY_POLICY_CONSTRAINTS = {
+    (PRIVACY_POLICY_TABLE, name, kind, definition, False, False, True)
+    for name, kind, definition in (
+        ("privacy_policy_portal_disabled", "c", "CHECK ((NOT portal_enabled))"),
+        (f"{PRIVACY_POLICY_TABLE}_department_id_key", "u", "UNIQUE (department_id)"),
+        (f"{PRIVACY_POLICY_TABLE}_pkey", "p", "PRIMARY KEY (id)"),
+    )
+} | {
+    (
+        PRIVACY_POLICY_TABLE,
+        name,
+        "f",
+        f"FOREIGN KEY ({column}) REFERENCES {target}(id) DEFERRABLE INITIALLY DEFERRED",
+        True,
+        True,
+        True,
+    )
+    for name, column, target in (
+        (
+            "privacy_privacypolic_department_id_f229ed41_fk_organizat",
+            "department_id",
+            "organizations_department",
+        ),
+        (
+            "privacy_privacypolic_updated_by_id_1bf8763f_fk_accounts_",
+            "updated_by_id",
+            "accounts_user",
+        ),
+    )
+}
+PRIVACY_POLICY_INDEXES = {
+    (
+        PRIVACY_POLICY_TABLE,
+        name,
+        f"CREATE {unique}INDEX {name} ON public.{PRIVACY_POLICY_TABLE} USING btree ({column})",
+    )
+    for name, unique, column in (
+        (f"{PRIVACY_POLICY_TABLE}_department_id_key", "UNIQUE ", "department_id"),
+        (f"{PRIVACY_POLICY_TABLE}_pkey", "UNIQUE ", "id"),
+        (f"{PRIVACY_POLICY_TABLE}_updated_by_id_1bf8763f", "", "updated_by_id"),
+    )
+}
 APPROVED_FORWARD_MIGRATIONS = {
+    PRIVACY_POLICY_MIGRATION,
     REPORT_RETENTION_MIGRATION,
     PERSONNEL_EMAIL_MIGRATION,
     ("tablets", "0010_installation_credential_index"),
@@ -311,7 +372,7 @@ def historical_targets(loader):
     ] + [
         key
         for key in loader.graph.leaf_nodes()
-        if key[0] not in {k[0] for k in HISTORICAL_MIGRATIONS}
+        if key[0] not in {k[0] for k in HISTORICAL_MIGRATIONS} and key != PRIVACY_POLICY_MIGRATION
     ]
 
 
@@ -327,17 +388,29 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
         | PRESENTATION_COLUMNS
         | IMPRESSUM_COLUMNS
         | STATION_LIFECYCLE_COLUMNS
-        | REPORT_RETENTION_COLUMNS,
+        | REPORT_RETENTION_COLUMNS
+        | PRIVACY_POLICY_COLUMNS,
         "constraints": ASSOCIATION_CONSTRAINTS
         | PRESENTATION_CONSTRAINTS
         | IMPRESSUM_CONSTRAINTS
         | STATION_LIFECYCLE_CONSTRAINTS
-        | REPORT_RETENTION_CONSTRAINTS,
-        "indexes": TABLET_INDEXES | ASSOCIATION_INDEXES | PRESENTATION_INDEXES | IMPRESSUM_INDEXES,
+        | REPORT_RETENTION_CONSTRAINTS
+        | PRIVACY_POLICY_CONSTRAINTS,
+        "indexes": TABLET_INDEXES
+        | ASSOCIATION_INDEXES
+        | PRESENTATION_INDEXES
+        | IMPRESSUM_INDEXES
+        | PRIVACY_POLICY_INDEXES,
         "ownership": {
             (table, "r", department_owner, department_acl)
-            for table in (ASSOCIATION_TABLE, PRESENTATION_TABLE, IMPRESSUM_TABLE)
-        },
+            for table in (
+                ASSOCIATION_TABLE,
+                PRESENTATION_TABLE,
+                IMPRESSUM_TABLE,
+                PRIVACY_POLICY_TABLE,
+            )
+        }
+        | {(PRIVACY_POLICY_SEQUENCE, "S", department_owner, None)},
     }
     departmental = departmental_forward_additions(department_owner, pg_version=pg_version)
     for category, rows in departmental.items():
@@ -410,6 +483,8 @@ def assert_unassigned_upgrade_fingerprints(db, before):
     ):
         assert table not in before
         assert after.pop(table) == (0, None)
+    assert PRIVACY_POLICY_TABLE not in before
+    assert after.pop(PRIVACY_POLICY_TABLE) == (0, None)
     assert after == before
 
 
@@ -755,12 +830,14 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
             | ASSOCIATION_INDEXES
             | PRESENTATION_INDEXES
             | IMPRESSUM_INDEXES
+            | PRIVACY_POLICY_INDEXES
         } | {row[1] for row in departmental_forward_additions("")["indexes"]}
         for table, indexes in (
             ("tablets_appinstallation", TABLET_INDEXES),
             (ASSOCIATION_TABLE, ASSOCIATION_INDEXES),
             (PRESENTATION_TABLE, PRESENTATION_INDEXES),
             (IMPRESSUM_TABLE, IMPRESSUM_INDEXES),
+            (PRIVACY_POLICY_TABLE, PRIVACY_POLICY_INDEXES),
         ):
             table_owner, table_acl = next(
                 (owner, acl) for name, _, owner, acl in upgraded["ownership"] if name == table

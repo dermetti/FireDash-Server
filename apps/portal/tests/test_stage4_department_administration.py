@@ -123,7 +123,16 @@ def test_department_settings_are_validated_scoped_and_audited(client, stage4_sco
             url,
             {"action": "personnel-retention", "retention_days": "45", "tablet_lease_days": "35"},
         ).status_code
-        == 302
+        == 403
+    )
+    assert not PersonnelRetentionPolicy.objects.filter(department=department).exists()
+    privacy_url = reverse("portal-department-privacy", args=(department.id,))
+    assert (
+        client.post(
+            privacy_url,
+            {"action": "personnel-retention", "retention_days": "45", "tablet_lease_days": "35"},
+        ).url
+        == privacy_url
     )
     department.refresh_from_db()
     assert department.tablet_lease_days == 14

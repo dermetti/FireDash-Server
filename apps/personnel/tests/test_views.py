@@ -88,9 +88,11 @@ def test_retention_policy_requires_owning_department_authority(client, departmen
     update = client.post(url, {"retention_days": "42"})
     department.refresh_from_db()
     if role == "owner":
-        assert read.status_code == 200
-        assert b"137" in read.content
+        settings = reverse("portal-department-privacy", args=(department.id,))
+        assert read.status_code == 302
+        assert read.url == settings
         assert update.status_code == 302
+        assert update.url == settings
         assert department.personnel_retention_policy.retention_period == timedelta(days=42)
         assert AuditEvent.objects.count() > audit_before
     else:
