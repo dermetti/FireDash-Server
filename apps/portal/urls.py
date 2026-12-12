@@ -5,7 +5,7 @@
 from django.urls import path
 
 from apps.portal import legal_views, views
-from apps.privacy import builder_views
+from apps.privacy import builder_views, identity_views, overview_views
 
 urlpatterns = [
     path("legal/safety/", legal_views.safety_acknowledgment, name="portal-safety-acknowledgment"),
@@ -107,6 +107,36 @@ urlpatterns = [
         "departments/<uuid:department_id>/settings/privacy/",
         views.department_privacy,
         name="portal-department-privacy",
+    ),
+    path(
+        "departments/<uuid:department_id>/privacy/",
+        overview_views.overview,
+        name="privacy-overview",
+    ),
+    path(
+        "departments/<uuid:department_id>/privacy/reconcile/",
+        overview_views.reconcile,
+        name="privacy-reconcile",
+    ),
+    path(
+        "departments/<uuid:department_id>/privacy/records/<str:kind>/<uuid:record_id>/",
+        overview_views.detail,
+        name="privacy-detail",
+    ),
+    path(
+        "departments/<uuid:department_id>/privacy/records/subject/<uuid:subject_id>/evidence/<uuid:declaration_id>/",
+        overview_views.evidence,
+        name="privacy-evidence",
+    ),
+    path(
+        "departments/<uuid:department_id>/privacy/reviews/<uuid:case_id>/",
+        identity_views.review_match,
+        name="privacy-identity-review",
+    ),
+    path(
+        "departments/<uuid:department_id>/privacy/identity/<str:operation>/<str:kind>/<uuid:record_id>/",
+        identity_views.identity_action,
+        name="privacy-identity-action",
     ),
     path(
         "departments/<uuid:department_id>/privacy/builder/",

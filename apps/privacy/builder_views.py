@@ -201,6 +201,7 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
             "title": title,
             "fields": [draft_form[field] for field in names],
             "open": request.GET.get("section") == key
+            or (key == "general" and data is None and not request.GET.get("section"))
             or any(draft_form[field].errors for field in names)
             or (
                 key == "blocks"

@@ -109,17 +109,19 @@ def _duplicate_reviews(department: Department) -> QuerySet[SubjectDuplicateRevie
     )
 
 
+def _open_duplicate_reviews(department: Department) -> QuerySet[SubjectDuplicateReview]:
+    return _duplicate_reviews(department).filter(
+        status=ReviewStatus.PROPOSED,
+        first__merged_into__isnull=True,
+        second__merged_into__isnull=True,
+    )
+
+
 def list_subject_duplicate_reviews(
     *, actor: User, department: Department
 ) -> tuple[SubjectDuplicateReview, ...]:
     require_department_admin(actor, department)
-    return tuple(
-        _duplicate_reviews(department).filter(
-            status=ReviewStatus.PROPOSED,
-            first__merged_into__isnull=True,
-            second__merged_into__isnull=True,
-        )
-    )
+    return tuple(_open_duplicate_reviews(department))
 
 
 @transaction.atomic

@@ -1,0 +1,10 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "base.html" %}
+{% block title %}Review identity match{% endblock %}
+{% block content %}
+<div hx-history="false">
+  <header class="mb-4">{% include "components/_page_header.html" with breadcrumb=department.name title="Review identity match" %}</header>
+  <a class="btn btn-outline-secondary mb-4" href="{{ back }}">Back to privacy identity</a>
+  {% include "privacy/_match_fields.html" %}
+</div>
+{% endblock %}

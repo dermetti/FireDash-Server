@@ -1,0 +1,60 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "base.html" %}
+{% block title %}Privacy Overview{% endblock %}
+{% block content %}
+<div hx-history="false">
+  <header class="mb-4">
+    {% include "components/_page_header.html" with breadcrumb=department.name title="Privacy Overview" description="Review personal data, consent decisions and identity relationships." %}
+  </header>
+  <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
+    <span class="badge text-bg-secondary">Member portal disabled</span>
+    {% if publication %}
+      <a href="{% url 'privacy-portal-version' department.id publication.id %}">Published form {{ publication.version_number }}</a>
+    {% else %}
+      <span class="text-body-secondary">No form published</span>
+    {% endif %}
+  </div>
+  <p class="small text-body-secondary mb-4">Member invitations and submissions are unavailable.</p>
+
+  {% if privacy_attention %}
+    <section class="mb-4" aria-labelledby="privacy-attention-heading">
+      <h2 class="h5" id="privacy-attention-heading">Requires attention</h2>
+      <ul class="list-group">
+        {% for item in privacy_attention %}
+          <li class="list-group-item d-flex align-items-baseline gap-2 flex-wrap">
+            <span class="badge text-bg-{{ item.level }}">{{ item.count }}</span>
+            <a href="{{ item.url }}">{{ item.text }}</a>
+            <span class="small text-body-secondary">{{ item.description }}</span>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+
+  <section class="mb-4">
+    <h2 class="h5">Actions</h2>
+    <div class="d-flex gap-2 flex-wrap">
+      <form method="post" action="{% url 'privacy-reconcile' department.id %}">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-outline-primary">Reconcile identities</button>
+      </form>
+    </div>
+  </section>
+
+  <section aria-labelledby="privacy-results-heading">
+    <h2 class="h5" id="privacy-results-heading">Personal data and consent</h2>
+    <form id="privacy-filter-form" method="get" class="row g-2 align-items-start mb-3">
+      {% for field in filter_form %}
+        <div class="col-sm-6 {% if field.name == 'q' %}col-lg-4{% else %}col-lg-3{% endif %}">
+          {% include "components/_form_field.html" %}
+        </div>
+      {% endfor %}
+      <div class="col-12 d-flex gap-2 flex-wrap">
+        <button type="submit" class="btn btn-outline-primary">Apply filters</button>
+        <a class="btn btn-outline-secondary" href="{{ overview_url }}">Reset</a>
+      </div>
+    </form>
+    {% include "privacy/_overview_results.html" %}
+  </section>
+</div>
+{% endblock %}

@@ -508,3 +508,74 @@ The preview shows example identity values and disabled answer and submission
 controls. Templates are stored in the form snapshot for future use.
 Member access, invitations, email delivery, real submissions, operational
 enforcement and retention remain deferred.
+
+## PM-05 Privacy Overview and administrative identity workflows
+
+The Department Privacy navigation contains Overview and Portal Builder. The
+overview uses the shared page header, form fields, pagination, Bootstrap
+management tables and the existing HTMX action modal. Search and all filter
+controls issue server-rendered result requests and retain an ordinary GET
+fallback. Filter changes return to the first page. Sensitive fragments opt out
+of HTMX history snapshots. Detail, review and evidence responses are non-cached.
+
+### Inventory and consent
+
+`PrivacyOverview` authorizes against persisted active Department Administrator
+membership. Its disjoint identity branches are active canonical subjects,
+unlinked active Person records and unlinked personal phonebook records. The row
+key is the record type and UUID. Links collapse operational records into the
+canonical subject row. Unlinked records stay independent even when their
+names or email addresses agree. Retired subjects and departed personnel appear
+in the family detail. Anonymized personnel and functional phonebook contacts
+are excluded from the active inventory. Reports use the corresponding Person
+record and the recipient eligibility, address validation and exact Department
+domain policy. Commander eligibility with an unavailable or disallowed address
+is shown as an email configuration condition.
+
+The database filters each branch before a `UNION ALL`. Ordering uses normalized
+display name followed by type and UUID. One page contains up to 100 rows, as in
+Personnel. Correlated subqueries and existence predicates provide scope state,
+operational presence, review status, effective HOME and phonebook station
+context. A station filter considers all applicable stations. Name and email
+search includes linked operational data. No inventory copy or read-time
+reconciliation is needed.
+
+The consent read query uses the current published scope block and the canonical
+projection, including the grant's minimum applicable publication. A refusal
+remains visible even without an operational record or current block. A missing
+expected decision requires relevant current operational processing, an enabled
+consent expectation and an implicit or effective UNDECIDED state. The same
+predicate drives the attention aggregate and table filter. Consent attention
+counts canonical identities and individual unlinked records. Review attention
+counts persisted open cases. A review filter shows the related inventory
+records, so one case may be visible on multiple detail pages. Mapping attention
+counts expected scopes absent from the published form and points to Portal
+Builder. Prospective transfer is informational and creates no attention item.
+
+### Identity review and evidence
+
+An explicit CSRF-protected POST runs existing operational and duplicate
+reconciliation under the department source lock in one transaction. Ordinary
+operational auto-links follow the existing matching rules. Duplicate reviews
+require an administrative decision. Confirmation and rejection compare the
+persisted displayed fingerprint and conflict state. Explicit selection uses a
+bounded department search and verifies the reviewed identity fingerprint under
+the source lock. Selecting another record does not resolve a separate pending
+case, which can be rejected explicitly. Correction can detach or replace a link
+through the existing audited service. Consolidation requires selecting the
+survivor and confirming the change. Correction and consolidation require recent
+reauthentication and a new deliberate POST after any reauthentication redirect.
+These workflows preserve operational lifecycle and historical consent evidence.
+
+Details paginate linked records, cases, retired identities, scope-free
+decisions and declaration histories. History is retrieved from the original
+subjects in the canonical family. Evidence detail and downloads verify the
+stored SHA-256 digest and use the exact immutable declaration snapshot. The HTML
+view renders escaped plain text. The TXT export preserves authored text and the
+JSON attachment contains the canonical bytes used to compute the stored
+digest. Access remains department-scoped and the exports use attachment,
+no-store and nosniff headers.
+
+The member portal remains database-disabled. Invitations, member authentication
+and submission, transfers, operational consent enforcement, automatic identity
+reconciliation triggers and retention remain separate integration work.

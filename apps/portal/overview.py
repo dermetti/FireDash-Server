@@ -10,7 +10,7 @@ from django.db.models import Q
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.authorization.scopes import orphaned_departments
+from apps.authorization.scopes import active_department_ids, orphaned_departments
 from apps.organizations.legal import (
     _infrastructure_department_status,
     own_department_association,
@@ -297,6 +297,10 @@ def attention_for_request(
                 department_attention(department) if department is not None else system_attention()
             )
             attention.extend(_legal_attention(request, department))
+            if department is not None and department.id in active_department_ids(request.user):
+                from apps.privacy.overview import overview_for_request
+
+                attention.extend(overview_for_request(request, department).attention)
         setattr(request, key, attention)
     return getattr(request, key)
 

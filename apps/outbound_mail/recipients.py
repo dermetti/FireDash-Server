@@ -9,6 +9,8 @@ from uuid import UUID
 
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
+from django.db.models import BooleanField, CharField, Func, Q, QuerySet, Value
+from django.db.models.functions import Length, Lower
 
 from apps.organizations.models import Department
 from apps.outbound_mail.services import (
@@ -16,6 +18,20 @@ from apps.outbound_mail.services import (
     get_department_recipient_policy,
 )
 from apps.personnel.models import Person
+
+_EDGE_WHITESPACE = "".join(
+    character for character in map(chr, range(0x3001)) if character.isspace()
+)
+_RECIPIENT_ELIGIBILITY = {
+    "active": True,
+    "lifecycle_status": Person.LifecycleStatus.ACTIVE,
+    "incident_commander_eligible": True,
+}
+
+
+class RegexpReplace(Func):
+    function = "regexp_replace"
+    output_field = CharField()
 
 
 class ReportRecipientError(ValueError):
@@ -66,11 +82,7 @@ def resolve_report_recipient(
 
 def report_recipient_email(*, person: Person, policy: DepartmentRecipientPolicyState) -> str:
     """Check a personnel record already loaded within the policy's department scope."""
-    if (
-        not person.active
-        or person.lifecycle_status != Person.LifecycleStatus.ACTIVE
-        or not person.incident_commander_eligible
-    ):
+    if any(getattr(person, field) != value for field, value in _RECIPIENT_ELIGIBILITY.items()):
         raise ReportRecipientError("recipient_not_authorized")
     email = _normalized_valid_email(person.incident_commander_email)
     if email is None:
@@ -89,3 +101,53 @@ def _normalized_valid_email(value: str | None) -> str | None:
     except ValidationError:
         return None
     return normalized
+
+
+def authorized_report_recipient_records(department: Department) -> QuerySet[Person]:
+    """Set-based read of current recipients for inventory filtering.
+
+    Uses the same active/eligible, Django email and exact-domain requirements as
+    delivery. It is an observational query, independent of delivery authorization.
+    """
+    email = "incident_commander_email"
+    records = (
+        Person.objects.filter(
+            department=department, **_RECIPIENT_ELIGIBILITY, incident_commander_email__isnull=False
+        )
+        .alias(
+            address_length=Length(email),
+            local_part=RegexpReplace(email, Value(r"@[^@]*\Z"), Value("")),
+            domain_part=Lower(RegexpReplace(email, Value(r"^.*@"), Value(""))),
+        )
+        .filter(address_length__lte=320, incident_commander_email__contains="@")
+        .exclude(incident_commander_email__regex=f"^[{_EDGE_WHITESPACE}]|[{_EDGE_WHITESPACE}]\\Z")
+        .filter(local_part__iregex=validate_email.user_regex.pattern)
+    )
+    policy = get_department_recipient_policy(department=department)
+    if policy.restriction_enabled:
+        return records.filter(
+            domain_part__in=policy.approved_domains,
+            domain_part__iregex=validate_email.domain_regex.pattern,
+        ).exclude(incident_commander_email__regex=r"@.*@")
+
+    literal = RegexpReplace("domain_part", Value(r"^\[|\]\Z"), Value(""), Value("g"))
+    # PostgreSQL inet accepts abbreviated IPv4 input. Restrict its syntax to
+    # what Django's IP validator accepts before checking validity.
+    ipv4 = r"(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}"
+    records = records.alias(
+        literal_length=Length(literal),
+        valid_literal=Func(
+            literal, Value("inet"), function="pg_input_is_valid", output_field=BooleanField()
+        ),
+    )
+    return records.filter(
+        Q(domain_part__in=validate_email.domain_allowlist)
+        | Q(domain_part__iregex=validate_email.domain_regex.pattern)
+        | (
+            Q(domain_part__iregex=validate_email.literal_regex.pattern, valid_literal=True)
+            & (
+                Q(domain_part__regex=rf"^\[{ipv4}\]\Z")
+                | Q(domain_part__contains=":", literal_length__lte=39)
+            )
+        )
+    )

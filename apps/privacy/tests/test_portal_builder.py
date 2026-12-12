@@ -185,7 +185,8 @@ def test_read_only_builder_navigation_and_sections(client, scope):
         item for item in response.context["nav_sections"] if item["label"] == "Privacy"
     )
     assert privacy_nav["children"] == [
-        {"label": "Portal Builder", "url": _url(department), "active": True}
+        {"label": "Overview", "url": reverse("privacy-overview", args=(department.id,))},
+        {"label": "Portal Builder", "url": _url(department), "active": True},
     ]
     assert client.get(_url(department, "preview")).status_code == 404
     assert not get_builder_draft(actor=actor, department=department).saved

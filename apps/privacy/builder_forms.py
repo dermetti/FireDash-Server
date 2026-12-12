@@ -51,7 +51,8 @@ class DraftForm(forms.Form):
         rows=2,
     )
     privacy_information_version = text_field(
-        "Privacy information version", "Use a designation that identifies this exact text."
+        "Privacy information version",
+        "Update the privacy information version when changing its content.",
     )
     privacy_information_content = text_field(
         "Privacy information", "Enter the complete versioned text members will see.", rows=8

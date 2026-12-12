@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Subquery
+from django.db.models import Case, Expression, OuterRef, Q, Subquery, Value, When
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -419,22 +419,46 @@ def _canonical_id(subject: PrivacySubject) -> Subquery:
     )
 
 
+def current_scope_block(scope: DataScope, blocks: Sequence[PortalBlock]) -> PortalBlock | None:
+    """The unique published grant requirement for a technical scope."""
+    return next((block for block in blocks if scope in block["scopes"]), None)
+
+
 def _applicable_scope_state(
     event: ConsentEvent, scope: DataScope, blocks: Sequence[PortalBlock]
 ) -> ConsentState:
     if event.state == ConsentState.DECLINED:
         return ConsentState.DECLINED
     source_form = event.declaration.portal_version
-    if source_form is not None:
-        for block in blocks:
-            if (
-                block["definition_id"] == str(event.definition_id)
-                and block["purpose_revision"] == event.purpose_revision
-                and scope in block["scopes"]
-                and block["applicable_since"] <= source_form.version_number
-            ):
-                return ConsentState.GRANTED
+    block = current_scope_block(scope, blocks)
+    if (
+        source_form is not None
+        and block is not None
+        and block["definition_id"] == str(event.definition_id)
+        and block["purpose_revision"] == event.purpose_revision
+        and block["applicable_since"] <= source_form.version_number
+    ):
+        return ConsentState.GRANTED
     return ConsentState.UNDECIDED
+
+
+def scope_state_expression(scope: DataScope, blocks: Sequence[PortalBlock]) -> Expression:
+    """Set-based equivalent of scope applicability, for canonical identity queries."""
+    block = current_scope_block(scope, blocks)
+    cases = [When(~Q(event__kind=ConsentEventKind.CONSENT_GRANTED), then=Value("DECLINED"))]
+    if block is not None:
+        cases.append(
+            When(
+                event__definition_id=block["definition_id"],
+                event__purpose_revision=block["purpose_revision"],
+                event__declaration__portal_version__version_number__gte=block["applicable_since"],
+                then=Value("GRANTED"),
+            )
+        )
+    projection = EffectiveScopeConsent.objects.filter(
+        subject_id=OuterRef("pk"), scope=scope
+    ).annotate(applicable_state=Case(*cases, default=Value("UNDECIDED")))
+    return Coalesce(Subquery(projection.values("applicable_state")[:1]), Value("UNDECIDED"))
 
 
 def _scope_state(subject: PrivacySubject, scope: DataScope) -> ConsentState:

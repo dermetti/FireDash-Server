@@ -1,0 +1,15 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<div class="row g-3 mb-4">
+  {% for heading, identity in summaries %}
+    <section class="col-md">
+      <h2 class="h6">{{ heading }}</h2>
+      <dl class="mb-0">
+        <dt>Name</dt><dd>{{ identity.name|default:"Unnamed record" }}</dd>
+        <dt>Email</dt><dd class="text-break">{{ identity.email|default:"Not available" }}</dd>
+        <dt>Station</dt><dd>{{ identity.station|default:"Not assigned" }}</dd>
+        <dt>Context</dt><dd>{{ identity.function }}</dd>
+        <dt>Record ID</dt><dd class="small text-body-secondary text-break">{{ identity.identifier }}</dd>
+      </dl>
+    </section>
+  {% endfor %}
+</div>

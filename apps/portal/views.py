@@ -318,6 +318,10 @@ def _build_nav_context(request):
                 "label": "Privacy",
                 "children": [
                     {
+                        "label": "Overview",
+                        "url": reverse("privacy-overview", args=(department.id,)),
+                    },
+                    {
                         "label": "Portal Builder",
                         "url": reverse("privacy-portal-builder", args=(department.id,)),
                     },

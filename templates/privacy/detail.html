@@ -1,0 +1,120 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "base.html" %}
+{% block title %}{{ row.name }} · Privacy Overview{% endblock %}
+{% block content %}
+<div hx-history="false">
+  <header class="mb-4">{% include "components/_page_header.html" with breadcrumb=department.name title=row.name description="Privacy identity and consent record" %}</header>
+  <a class="btn btn-outline-secondary mb-4" href="{% url 'privacy-overview' department.id %}">Back to Privacy Overview</a>
+  <section class="mb-4">
+    <h2 class="h5">Identity and context</h2>
+    {% if subject %}
+      <dl>
+        <dt>Email</dt><dd class="text-break">{{ subject.email }}</dd>
+        <dt>Identity station</dt><dd>{{ subject.station|default:"No station assigned" }}</dd>
+        <dt>Privacy identity ID</dt><dd class="small text-body-secondary text-break">{{ subject.id }}</dd>
+      </dl>
+    {% else %}
+      <p>No privacy identity is linked to this {{ row.kind }} record.</p>
+      {% if row.email %}<p class="text-break">{{ row.email }}</p>{% endif %}
+    {% endif %}
+    {% if row.stations %}<p>Stations in current context · {{ row.stations|join:", " }}</p>{% endif %}
+  </section>
+  <section class="mb-4">
+    <h2 class="h5">Consent by scope</h2>
+    <dl>{% for status in row.scopes %}<dt>{{ status.scope.label }}</dt><dd class="mb-3">{% include "privacy/_scope_status.html" %}</dd>{% endfor %}</dl>
+  </section>
+  <section class="mb-4">
+    <h2 class="h5">Actions</h2>
+    <div class="d-flex gap-2 flex-wrap">
+      {% if subject %}
+        <a class="btn btn-outline-primary" href="{% url 'privacy-identity-action' department.id 'select' 'subject' subject.id %}">Select an operational record</a>
+        <a class="btn btn-outline-secondary" href="{% url 'privacy-identity-action' department.id 'consolidate' 'subject' subject.id %}">Find a privacy identity to consolidate</a>
+      {% elif row.kind == "person" %}
+        <a class="btn btn-outline-primary" href="{% url 'personnel-detail' department.id row.id %}">Open personnel record</a>
+      {% else %}
+        <a class="btn btn-outline-primary" href="{% url 'reference-data-phonebook-detail' row.id %}">Open phonebook record</a>
+      {% endif %}
+      {% if not subject %}
+        <a class="btn btn-outline-secondary" href="{% url 'privacy-identity-action' department.id 'link' row.kind row.id %}">Link an existing privacy identity</a>
+      {% endif %}
+    </div>
+  </section>
+  {% if subject %}
+    <section class="mb-4">
+      <h2 class="h5">Linked operational records</h2>
+      <h3 class="h6">Personnel</h3>
+      <ul>
+        {% for person in lists.people %}
+          <li class="mb-2"><a href="{% url 'personnel-detail' department.id person.id %}">{{ person.display_name|default:"Personnel record" }}</a>
+            · {{ person.get_lifecycle_status_display }}
+            <a class="ms-2" href="{% url 'privacy-identity-action' department.id 'correct' 'person' person.id %}">Correct identity link</a>
+          </li>
+        {% empty %}<li>No linked personnel records.</li>{% endfor %}
+      </ul>
+      {% include "components/_pagination.html" with page=lists.people page_query="list=people" %}
+      <h3 class="h6 mt-3">Phonebook</h3>
+      <ul>
+        {% for contact in lists.contacts %}
+          <li class="mb-2"><a href="{% url 'reference-data-phonebook-detail' contact.id %}">{{ contact.first_name }} {{ contact.last_name|default:contact.organization_unit }}</a>
+            {% if contact.station %} · {{ contact.station.short_code }}{% endif %}
+            <a class="ms-2" href="{% url 'privacy-identity-action' department.id 'correct' 'phonebook' contact.id %}">Correct identity link</a>
+          </li>
+        {% empty %}<li>No linked phonebook records.</li>{% endfor %}
+      </ul>
+      {% include "components/_pagination.html" with page=lists.contacts page_query="list=contacts" %}
+    </section>
+  {% endif %}
+  <section class="mb-4">
+    <h2 class="h5">Unresolved identity matches</h2>
+    <ul>
+      {% for case in lists.cases %}
+        {% url 'privacy-identity-review' department.id case.id as review_url %}
+        <li class="mb-2">
+          <a href="{{ review_url }}" hx-get="{{ review_url }}" hx-target="#privacy-action-modal">
+            Review match · {{ case.subject.email }} · {% if case.person %}{{ case.person.display_name|default:"Personnel record" }}{% else %}{{ case.phonebook_entry.first_name }} {{ case.phonebook_entry.last_name }}{% endif %}
+          </a>
+          <div class="small text-body-secondary">{{ case.get_basis_display }}{% if case.conflict %} · {{ case.get_conflict_display }}{% endif %}</div>
+        </li>
+      {% empty %}<li>No unresolved operational matches.</li>{% endfor %}
+    </ul>
+    {% include "components/_pagination.html" with page=lists.cases page_query="list=cases" %}
+    {% if subject %}
+      <h3 class="h6">Duplicate privacy identity reviews</h3>
+      <ul>
+        {% for review in lists.duplicates %}
+          <li><a href="{% url 'privacy-identity-action' department.id 'duplicate' 'subject' review.id %}">Review {{ review.first.email }} and {{ review.second.email }}</a></li>
+        {% empty %}<li>No unresolved duplicate reviews.</li>{% endfor %}
+      </ul>
+      {% include "components/_pagination.html" with page=lists.duplicates page_query="list=duplicates" %}
+    {% endif %}
+  </section>
+  <section class="mb-4">
+    <h2 class="h5">Historical declarations and evidence</h2>
+    {% if subject %}
+      <h3 class="h6">Retired family identities</h3>
+      <ul>{% for retired in lists.retired %}<li>{{ retired.email }} <span class="small text-body-secondary">· {{ retired.id }}</span></li>{% empty %}<li>No retired family identities.</li>{% endfor %}</ul>
+      {% include "components/_pagination.html" with page=lists.retired page_query="list=retired" %}
+      <h3 class="h6 mt-3">Decisions for purposes without a technical scope</h3>
+      <ul>
+        {% for entry in purposes %}{% with purpose=entry.decision %}
+          <li>{{ purpose.event.definition_version.title }} · Purpose revision {{ purpose.purpose_revision }} · {{ purpose.event.get_kind_display }}
+            <span class="small text-body-secondary">· {% if entry.currently_displayed %}Purpose on the published form{% else %}Historical purpose{% endif %}</span>
+            <a href="{% url 'privacy-evidence' department.id subject.id purpose.event.declaration_id %}">Evidence</a>
+          </li>{% endwith %}
+        {% empty %}<li>No recorded decisions for scope-free purposes.</li>{% endfor %}
+      </ul>
+      {% include "components/_pagination.html" with page=lists.purposes page_query="list=purposes" %}
+      <h3 class="h6 mt-3">Declarations</h3>
+      <ul>
+        {% for declaration in lists.history %}
+          <li><a href="{% url 'privacy-evidence' department.id subject.id declaration.id %}">{{ declaration.get_kind_display }} · {{ declaration.recorded_at|date:"DATETIME_FORMAT" }}</a></li>
+        {% empty %}<li>No declarations recorded.</li>{% endfor %}
+      </ul>
+      {% include "components/_pagination.html" with page=lists.history page_query="list=history" %}
+    {% else %}
+      <p>Declarations are associated with linked privacy identities.</p>
+    {% endif %}
+  </section>
+  {% include "components/_htmx_action_modal.html" with modal_container_id="privacy-action-modal" %}
+</div>
+{% endblock %}

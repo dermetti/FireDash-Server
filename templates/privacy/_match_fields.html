@@ -1,0 +1,18 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% include "privacy/_identity_comparison.html" %}
+<dl class="mb-3">
+  {% for status in subject_scopes %}<dt>{{ status.scope.label }}</dt><dd>{% include "privacy/_scope_status.html" %}</dd>{% endfor %}
+</dl>
+<p>{{ case.get_basis_display }}{% if case.conflict %} · {{ case.get_conflict_display }}{% endif %}</p>
+<form action="{{ action_url }}" method="post" {% if fragment %}hx-post="{{ action_url }}" hx-target="#privacy-action-modal"{% endif %}>
+  {% csrf_token %}
+  {{ form.expected_fingerprint }}{{ form.expected_conflict }}
+  {% for field in form %}{% for error in field.errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}{% endfor %}
+  {% for error in form.non_field_errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
+  <div class="d-flex gap-2 flex-wrap">
+    <button class="btn btn-primary" type="submit" name="action" value="confirm">Confirm same person</button>
+    <a class="btn btn-outline-primary" href="{% url 'privacy-identity-action' department.id 'select' 'subject' case.subject_id %}">Select different record</a>
+    <button class="btn btn-outline-secondary" type="submit" name="action" value="reject">Mark as different people</button>
+    {% if fragment %}<button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>{% endif %}
+  </div>
+</form>

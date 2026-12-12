@@ -1,0 +1,669 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+from hashlib import sha256
+from time import time
+from uuid import uuid4
+
+import pytest
+from django.core.exceptions import PermissionDenied
+from django.db import OperationalError, connection, transaction
+from django.test import Client
+from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
+from django.utils import timezone
+
+from apps.accounts.models import User
+from apps.assignments.models import PersonnelStationAssignment
+from apps.authorization.models import DepartmentMembership, StationAdminAssignment, SystemRole
+from apps.organizations.models import Department, Station
+from apps.outbound_mail.recipients import (
+    ReportRecipientError,
+    authorized_report_recipient_records,
+    report_recipient_email,
+)
+from apps.outbound_mail.services import (
+    get_department_recipient_policy,
+    set_department_recipient_policy,
+)
+from apps.personnel.models import Person
+from apps.privacy.models import (
+    ConsentEvent,
+    IdentityReconciliation,
+    PrivacyDeclaration,
+    PrivacyPolicy,
+    PrivacySubject,
+    SubjectDuplicateReview,
+)
+from apps.privacy.overview import PrivacyOverview, RowKind
+from apps.privacy.tests.test_consent_engine import _publish, _state, _submit, _version, _withdraw
+from apps.privacy.tests.test_consent_engine import tenant as consent_tenant  # noqa: F401
+from apps.privacy.types import ConsentAuthenticationMethod, ConsentState, DataScope, DeclarationKind
+from apps.reference_data.models import PhonebookEntry
+
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture
+def tenant(request):
+    return request.getfixturevalue("consent_tenant")
+
+
+def test_inventory_read_only_and_rendered_filters(client, tenant):
+    actor, department, subject = tenant
+    person = Person.objects.create(department=department, first_name="Unlinked", last_name="Person")
+    PhonebookEntry.objects.create(
+        department=department, privacy_subject=subject, first_name="Linked"
+    )
+    PhonebookEntry.objects.create(
+        department=department, privacy_subject=subject, first_name="Second"
+    )
+    PhonebookEntry.objects.create(department=department, organization_unit="Dispatch")
+    inventory = PrivacyOverview(actor=actor, department=department)
+    assert [row["id"] for row in inventory.queryset({})] == [subject.id, person.id]
+    client.force_login(actor)
+    url = reverse("privacy-overview", args=(department.id,))
+    response = client.get(url)
+    assert response.status_code == 200
+    assert b"Unlinked Person" in response.content
+    assert b"Dispatch" not in response.content
+    assert b"input changed delay:1s" in response.content
+    fragment = client.get(url, {"q": "Second"}, HTTP_HX_REQUEST="true")
+    assert fragment.status_code == 200
+    assert b"Initial Name" in fragment.content
+    assert b"Unlinked Person" not in fragment.content
+    assert b'<div id="privacy-results"' in fragment.content
+    assert b'id="privacy-filter-form"' not in fragment.content
+    assert PrivacySubject.objects.count() == 1
+
+
+def _url(department, name="overview", *args):
+    return reverse(f"privacy-{name}", args=(department.id, *args))
+
+
+def _expected(department, actor):
+    return PrivacyPolicy.objects.create(
+        department=department,
+        updated_by=actor,
+        expect_personnel_consent=True,
+        expect_phonebook_consent=True,
+        expect_report_recipient_consent=True,
+    )
+
+
+def _reauth(client):
+    session = client.session
+    session["recent_reauthentication_at"] = time()
+    session.save()
+
+
+def _confirmation(client, url, **fields):
+    response = client.get(url)
+    assert response.status_code == 200
+    return {
+        "expected_fingerprint": response.context["form"].initial["expected_fingerprint"],
+        "confirm": "on",
+        **fields,
+    }
+
+
+def _other(actor):
+    department = Department.objects.create(name="Other", short_code="OTH", created_by=actor)
+    return department
+
+
+def test_scope_applicability_and_attention_share_filtered_rows(client, tenant):
+    actor, department, subject = tenant
+    _expected(department, actor)
+    person_version = _version(tenant, DataScope.PERSONNEL)
+    contact_version = _version(tenant, DataScope.PHONEBOOK)
+    free = _version(tenant, title="Scope-free")
+    first = _publish(tenant, person_version, contact_version, free)
+    _submit(
+        tenant,
+        first,
+        {
+            person_version.definition_id: ConsentState.GRANTED,
+            contact_version.definition_id: ConsentState.DECLINED,
+            free.definition_id: ConsentState.GRANTED,
+        },
+    )
+    person = Person.objects.create(department=department, privacy_subject=subject)
+    for name in ("One contact", "Two contacts"):
+        PhonebookEntry.objects.create(
+            department=department, privacy_subject=subject, first_name=name
+        )
+    unlinked = Person.objects.create(department=department, first_name="Unlinked")
+    editorial = _version(
+        tenant, DataScope.PERSONNEL, previous=person_version, editorial=True, title="Clarification"
+    )
+    _publish(tenant, editorial, free)
+    inv = PrivacyOverview(actor=actor, department=department)
+    [row] = inv.queryset({"scope": DataScope.PERSONNEL, "state": ConsentState.GRANTED})
+    assert row["id"] == subject.id
+    assert row["state_PHONEBOOK"] == _state(tenant, DataScope.PHONEBOOK) == ConsentState.DECLINED
+    assert list(inv.queryset({"scope": DataScope.PHONEBOOK, "state": ConsentState.GRANTED})) == []
+    assert list(inv.queryset({"scope": DataScope.PERSONNEL, "state": ConsentState.DECLINED})) == []
+    assert [r["id"] for r in inv.queryset({"attention": DataScope.PERSONNEL})] == [unlinked.id]
+    semantic = _version(tenant, DataScope.PERSONNEL, previous=editorial, title="New purpose")
+    _publish(tenant, semantic, free)
+    inv = PrivacyOverview(actor=actor, department=department)
+    client.force_login(actor)
+    attention = next(item for item in inv.attention if item.text.endswith("· Personnel"))
+    assert attention.count == 2
+    assert client.get(attention.url).context["page"].paginator.count == attention.count
+    assert not any(item.text.endswith("· Phonebook") for item in inv.attention)
+    PhonebookEntry.objects.filter(privacy_subject=subject).delete()
+    person.delete()
+    row = inv.row(inv.branch(RowKind.SUBJECT).values().get(pk=subject.id))
+    assert row.scopes[1].state == ConsentState.DECLINED
+    assert row.scopes[1].context == "No operational record"
+    response = client.get(_url(department, "detail", "subject", subject.id))
+    assert b"Scope-free" in response.content
+    assert b"Purpose on the published form" in response.content
+
+
+def test_operational_population_search_station_and_same_email_isolation(client, tenant):
+    actor, department, subject = tenant
+    foreign = _other(actor)
+    PrivacySubject.objects.create(department=foreign, email=subject.email, first_name="Foreign")
+    Person.objects.create(
+        department=foreign, first_name="Foreign", incident_commander_email=subject.email
+    )
+    home = Station.objects.create(department=department, name="Home", short_code="HOME")
+    phone_station = Station.objects.create(department=department, name="Phone", short_code="PHON")
+    temp = Station.objects.create(department=department, name="Temporary", short_code="TEMP")
+    person = Person.objects.create(
+        department=department,
+        privacy_subject=subject,
+        first_name="Alternate",
+        last_name="Name",
+        incident_commander_email="alias@example.test",
+    )
+    for station, kind in ((home, "HOME"), (temp, "TEMPORARY")):
+        PersonnelStationAssignment.objects.create(
+            station=station,
+            person=person,
+            assignment_type=kind,
+            valid_from=timezone.now(),
+            created_by=actor,
+        )
+    PhonebookEntry.objects.create(
+        department=department,
+        privacy_subject=subject,
+        station=phone_station,
+        first_name="Phone name",
+        personal_email="contact@example.test",
+    )
+    Person.objects.create(
+        department=department,
+        display_name="Hidden Anonymized",
+        active=False,
+        lifecycle_status=Person.LifecycleStatus.ANONYMIZED,
+        anonymized_at=timezone.now(),
+    )
+    historical = Person.objects.create(
+        department=department,
+        display_name="Historical Personnel",
+        active=False,
+        lifecycle_status=Person.LifecycleStatus.DEPARTED,
+        departed_at=timezone.now(),
+        privacy_subject=subject,
+    )
+    client.force_login(actor)
+    url = _url(department)
+    assert set(client.get(url).context["rows"][0].stations) == {"STA", "HOME", "PHON"}
+    for query in (
+        "Alternate Name",
+        "alias@example.test",
+        "Phone name",
+        "contact@example.test",
+        subject.email,
+    ):
+        assert [row.id for row in client.get(url, {"q": query}).context["rows"]] == [subject.id]
+    for station in (subject.station, home, phone_station):
+        assert client.get(url, {"station": station.id}).context["page"].paginator.count == 1
+    assert client.get(url, {"station": temp.id}).context["page"].paginator.count == 0
+    assert client.get(url, {"q": "Foreign"}).context["page"].paginator.count == 0
+    assert client.get(_url(foreign), {"q": subject.email}).status_code == 404
+    assert (
+        str(historical.id).encode()
+        in client.get(_url(department, "detail", "subject", subject.id)).content
+    )
+    assert client.get(_url(department, "detail", "person", historical.id)).status_code == 404
+    assert client.get(_url(department, "detail", "invalid", person.id)).status_code == 404
+
+
+@pytest.mark.parametrize("restricted", [False, True])
+def test_reporting_relevance_matches_recipient_authorization(tenant, restricted):
+    actor, department, _ = tenant
+    _expected(department, actor)
+    if restricted:
+        set_department_recipient_policy(
+            actor=actor,
+            department=department,
+            restriction_enabled=True,
+            approved_domains=["example.test", "example.123"],
+        )
+    addresses = [
+        None,
+        "",
+        "missing-at",
+        "Good@EXAMPLE.TEST",
+        "x@example.123",
+        "x@sub.example.test",
+        "x@localhost",
+        "a..b@example.test",
+        "x@[127.0.0.1]",
+        "x@[127.0.0]",
+        "x@[::1]",
+        "x@[bad::x]",
+        " x@example.test",
+        '"x@y"@example.test',
+        "x@bücher.example",
+    ]
+    people = [
+        Person.objects.create(
+            department=department,
+            first_name=f"Commander {number}",
+            incident_commander_eligible=True,
+            incident_commander_email=address,
+        )
+        for number, address in enumerate(addresses)
+    ]
+    people.append(
+        Person.objects.create(department=department, incident_commander_email="x@example.test")
+    )
+    policy = get_department_recipient_policy(department=department)
+    expected = set()
+    for person in people:
+        try:
+            report_recipient_email(person=person, policy=policy)
+        except ReportRecipientError:
+            continue
+        expected.add(person.id)
+    assert (
+        set(authorized_report_recipient_records(department).values_list("pk", flat=True))
+        == expected
+    )
+    inventory = PrivacyOverview(actor=actor, department=department)
+    rows = list(inventory.queryset({"attention": DataScope.REPORT_RECIPIENT}))
+    assert {row["id"] for row in rows} == expected
+    assert next(
+        item for item in inventory.attention if item.text.endswith("· Report recipients")
+    ).count == len(expected)
+    assert inventory.row(inventory.branch(RowKind.PERSON).values().get(pk=people[0].id)).scopes[
+        -1
+    ].context == ("Recipient email requires configuration")
+
+
+def test_stable_pagination_and_bounded_queries(client, tenant):
+    actor, department, _ = tenant
+    _expected(department, actor)
+    client.force_login(actor)
+    url = _url(department)
+    seed = Person.objects.create(department=department, first_name="Same", last_name="Name")
+    with CaptureQueriesContext(connection) as small:
+        assert client.get(url, {"q": "same"}, HTTP_HX_REQUEST="true").status_code == 200
+    seed.delete()
+    ids = sorted(uuid4() for _ in range(225))
+    Person.objects.bulk_create(
+        [
+            Person(id=pk, department=department, first_name="  SAME  ", last_name=" Name")
+            for pk in reversed(ids)
+        ]
+    )
+    with CaptureQueriesContext(connection) as large:
+        first = client.get(url, {"q": "same"}, HTTP_HX_REQUEST="true")
+    assert len(large) == len(small) == 25
+    assert [row.id for row in first.context["rows"]] == ids[:100]
+    second = client.get(url, {"q": "same", "page": 2})
+    assert [row.id for row in second.context["rows"]] == ids[100:200]
+    assert b"page=3&amp;q=same" in second.content
+    assert b"table-responsive" in second.content
+    assert b'hx-trigger="change"' in second.content
+    assert b'hx-include="#privacy-filter-form"' in second.content
+    assert len(client.get(url, {"q": "", "page": 1}).context["rows"]) == 100
+    assert b"Apply filters" in second.content
+    restore = client.get(url, HTTP_HX_REQUEST="true", HTTP_HX_HISTORY_RESTORE_REQUEST="true")
+    assert b'id="privacy-filter-form"' in restore.content
+
+
+def test_reconcile_match_review_modal_reject_and_confirm(client, tenant):
+    actor, department, subject = tenant
+    subject.station = None
+    subject.save()
+    record = Person.objects.create(
+        department=department,
+        first_name=subject.first_name,
+        last_name=subject.last_name,
+        incident_commander_eligible=True,
+    )
+    client.force_login(actor)
+    reconcile = _url(department, "reconcile")
+    assert client.get(reconcile).status_code == 405
+    assert client.post(reconcile).status_code == 302
+    case = IdentityReconciliation.objects.get()
+    url = _url(department, "identity-review", case.id)
+    response = client.get(url, HTTP_HX_REQUEST="true")
+    assert b'aria-labelledby="privacy-match-title"' in response.content
+    assert b'data-bs-dismiss="modal"' in response.content
+    assert b"Incident commander eligible" in response.content
+    assert str(record.id).encode() in response.content
+    assert b"Select different record" in client.get(url).content
+    record.refresh_from_db()
+    assert record.privacy_subject_id is None
+    invalid = client.post(url, {"action": "confirm"}, HTTP_HX_REQUEST="true")
+    assert b'role="alert"' in invalid.content
+    rejected = client.post(
+        url,
+        {
+            "action": "reject",
+            "expected_fingerprint": case.identity_fingerprint,
+            "expected_conflict": case.conflict,
+        },
+        HTTP_HX_REQUEST="true",
+    )
+    assert rejected["HX-Redirect"] == _url(department, "detail", "subject", subject.id)
+    case.refresh_from_db()
+    assert case.status == IdentityReconciliation.Status.REJECTED
+    record.incident_commander_email = "different@example.test"
+    record.save()
+    client.post(reconcile)
+    case.refresh_from_db()
+    assert case.status in (
+        IdentityReconciliation.Status.PROPOSED,
+        IdentityReconciliation.Status.CONFLICT,
+    )
+    stale = client.post(
+        url,
+        {"action": "confirm", "expected_fingerprint": "0" * 64, "expected_conflict": case.conflict},
+    )
+    assert b"Identity evidence changed" in stale.content
+    assert (
+        client.post(
+            url,
+            {
+                "action": "confirm",
+                "expected_fingerprint": case.identity_fingerprint,
+                "expected_conflict": case.conflict,
+            },
+        ).status_code
+        == 302
+    )
+    record.refresh_from_db()
+    assert record.privacy_subject_id == subject.id
+
+
+def test_select_correct_and_detach_use_scoped_confirmation(client, tenant):
+    actor, department, subject = tenant
+    other = PrivacySubject.objects.create(department=department, email="choice@example.test")
+    entry = PhonebookEntry.objects.create(department=department, first_name="Needs linking")
+    client.force_login(actor)
+    select = _url(department, "identity-action", "select", "subject", subject.id)
+    results = client.get(select, {"q": "Needs", "kind": "phonebook"})
+    assert b"Needs linking" in results.content
+    select += f"?kind=phonebook&candidate={entry.id}"
+    data = _confirmation(client, select)
+    entry.first_name = "Changed evidence"
+    entry.save()
+    assert b"Identity evidence changed" in client.post(select, data).content
+    assert client.post(select, _confirmation(client, select)).status_code == 302
+    entry.refresh_from_db()
+    assert entry.privacy_subject_id == subject.id
+    correct = _url(department, "identity-action", "correct", "phonebook", entry.id)
+    url = correct + f"?candidate={other.id}"
+    data = _confirmation(client, url)
+    assert client.post(url, data)["Location"].startswith(reverse("accounts-reauthenticate"))
+    entry.refresh_from_db()
+    assert entry.privacy_subject_id == subject.id
+    _reauth(client)
+    assert client.post(url, data).status_code == 302
+    entry.refresh_from_db()
+    assert entry.privacy_subject_id == other.id
+    assert entry.first_name == "Changed evidence"
+    url = correct + "?detach=1"
+    assert client.post(url, _confirmation(client, url)).status_code == 302
+    entry.refresh_from_db()
+    assert entry.privacy_subject_id is None
+    assert IdentityReconciliation.objects.get(subject=other, phonebook_entry=entry).status == (
+        IdentityReconciliation.Status.REJECTED
+    )
+    link = _url(department, "identity-action", "link", "phonebook", entry.id)
+    assert b"choice@example.test" in client.get(link, {"q": "choice"}).content
+
+
+def test_duplicate_review_stale_checks_and_consolidation(client, tenant):
+    actor, department, subject = tenant
+    duplicate = PrivacySubject.objects.create(
+        department=department,
+        email="duplicate@example.test",
+        first_name=subject.first_name,
+        last_name=subject.last_name,
+    )
+    client.force_login(actor)
+    client.post(_url(department, "reconcile"))
+    review = SubjectDuplicateReview.objects.get()
+    url = _url(department, "identity-action", "duplicate", "subject", review.id)
+    data = _confirmation(client, url, action="consolidate", survivor=str(subject.id))
+    assert client.post(url, data)["Location"].startswith(reverse("accounts-reauthenticate"))
+    _reauth(client)
+    person = Person.objects.create(department=department, privacy_subject=duplicate)
+    assert b"Duplicate identity evidence changed" in client.post(url, data).content
+    client.post(_url(department, "reconcile"))
+    other_person = Person.objects.create(department=department, privacy_subject=subject)
+    client.post(_url(department, "reconcile"))
+    assert (
+        b"Consolidation would link two active Person records"
+        in client.post(
+            url, _confirmation(client, url, action="consolidate", survivor=str(subject.id))
+        ).content
+    )
+    other_person.delete()
+    client.post(_url(department, "reconcile"))
+    assert client.post(
+        url, _confirmation(client, url, action="consolidate", survivor=str(subject.id))
+    )["Location"] == (_url(department, "detail", "subject", subject.id))
+    duplicate.refresh_from_db()
+    person.refresh_from_db()
+    assert duplicate.merged_into_id == subject.id
+    assert person.privacy_subject_id == subject.id
+    assert not PrivacyDeclaration.objects.exists()
+
+
+def test_evidence_from_original_family_snapshot_and_plain_text_export(client, tenant):
+    actor, department, subject = tenant
+    original = "First line <script>alert(1)</script>\r\n\r\nSecond line"
+    version = _version(tenant, DataScope.PERSONNEL, markdown_body=original)
+    portal = _publish(tenant, version)
+    declaration = _submit(tenant, portal, {version.definition_id: ConsentState.GRANTED})
+    withdrawal = _withdraw(tenant)
+    original_digest = declaration.evidence_digest
+    survivor = PrivacySubject.objects.create(department=department, email="survivor@example.test")
+    client.force_login(actor)
+    _reauth(client)
+    consolidation = _url(department, "identity-action", "consolidate", "subject", survivor.id)
+    consolidation += f"?candidate={subject.id}"
+    assert (
+        client.post(
+            consolidation,
+            _confirmation(client, consolidation, action="consolidate", survivor=str(survivor.id)),
+        ).status_code
+        == 302
+    )
+    url = _url(department, "evidence", survivor.id, declaration.id)
+    detail = client.get(url)
+    assert detail.status_code == 200
+    assert b"&lt;script&gt;alert(1)&lt;/script&gt;" in detail.content
+    assert b"<p>Second line</p>" in detail.content
+    assert b"Confirmed Name" in detail.content
+    assert b"survivor@example.test" not in detail.content
+    txt = client.get(url, {"download": "txt"})
+    assert original.encode() in txt.content
+    assert txt["X-Content-Type-Options"] == "nosniff"
+    assert "no-store" in txt["Cache-Control"]
+    assert txt["Content-Disposition"].startswith("attachment;")
+    canonical = client.get(url, {"download": "json"})
+    assert sha256(canonical.content).hexdigest() == original_digest
+    assert (
+        b"Original grant"
+        in client.get(_url(department, "evidence", survivor.id, withdrawal.id)).content
+    )
+    assert client.get(_url(department, "evidence", subject.id, declaration.id)).status_code == 404
+    with (
+        pytest.raises(OperationalError, match="Privacy evidence is immutable"),
+        transaction.atomic(),
+    ):
+        PrivacyDeclaration.objects.filter(pk=declaration.id).update(evidence_digest="0" * 64)
+    assert PrivacyDeclaration.objects.get(pk=declaration.id).evidence_digest == original_digest
+    assert ConsentEvent.objects.count() == 2
+
+
+def test_roles_tenant_and_csrf(client, tenant):
+    actor, department, subject = tenant
+    foreign = _other(actor)
+    foreign_subject = PrivacySubject.objects.create(department=foreign, email=subject.email)
+    overview, detail, reconcile = (
+        _url(department),
+        _url(department, "detail", "subject", subject.id),
+        _url(department, "reconcile"),
+    )
+    assert client.get(overview).status_code == 302
+    system = User.objects.create_user("system-overview@example.test", "System")
+    SystemRole.objects.create(user=system)
+    station = User.objects.create_user("station-overview@example.test", "Station")
+    StationAdminAssignment.objects.create(user=station, station=subject.station, created_by=actor)
+    for user in (system, station):
+        client.force_login(user)
+        assert client.get(overview).status_code == 403
+        assert client.get(detail).status_code == 403
+        assert client.post(reconcile).status_code == 403
+        with pytest.raises(PermissionDenied):
+            PrivacyOverview(actor=user, department=department)
+    csrf = Client(enforce_csrf_checks=True)
+    csrf.force_login(actor)
+    assert csrf.get(overview).status_code == 200
+    assert csrf.post(reconcile).status_code == 403
+    assert csrf.post(reconcile, HTTP_X_CSRFTOKEN=csrf.cookies["csrftoken"].value).status_code == 302
+    assert csrf.get(_url(department, "detail", "subject", foreign_subject.id)).status_code == 404
+    assert (
+        csrf.get(
+            _url(department, "identity-action", "consolidate", "subject", subject.id),
+            {"candidate": str(foreign_subject.id)},
+        ).status_code
+        == 404
+    )
+    User.objects.filter(pk=actor.pk).update(is_active=False)
+    assert csrf.get(overview).status_code in (302, 403)
+    with pytest.raises(PermissionDenied):
+        PrivacyOverview(actor=actor, department=department)
+
+
+def test_review_and_configuration_attention_in_department_navigation(client, tenant):
+    actor, department, subject = tenant
+    _expected(department, actor)
+    other = PrivacySubject.objects.create(
+        department=department,
+        email="duplicate@example.test",
+        first_name=subject.first_name,
+        last_name=subject.last_name,
+    )
+    person = Person.objects.create(
+        department=department, first_name=subject.first_name, last_name=subject.last_name
+    )
+    client.force_login(actor)
+    assert client.post(_url(department, "reconcile")).status_code == 302
+    dashboard = client.get(reverse("dashboard"))
+    privacy = next(
+        group for group in dashboard.context["nav_sections"] if group["label"] == "Privacy"
+    )
+    assert [item["label"] for item in privacy["children"]] == ["Overview", "Portal Builder"]
+    attention = {item.text: item for item in dashboard.context["nav_attention"]}
+    identity = attention["Unresolved operational identity matches"]
+    assert identity.count == IdentityReconciliation.objects.count() == 2
+    assert {row.id for row in client.get(identity.url).context["rows"]} == {
+        person.id,
+        subject.id,
+        other.id,
+    }
+    duplicates = attention["Unresolved duplicate privacy identity reviews"]
+    assert duplicates.count == SubjectDuplicateReview.objects.count() == 1
+    assert {row.id for row in client.get(duplicates.url).context["rows"]} == {subject.id, other.id}
+    mapping = attention["Expected scopes without a published consent block"]
+    assert mapping.count == 3
+    assert mapping.url == reverse("privacy-portal-builder", args=(department.id,))
+    assert not PrivacyDeclaration.objects.exists()
+    assert Person.objects.get(pk=person.pk).privacy_subject_id is None
+
+
+def test_available_transfer_is_informational_and_blocked_by_real_operational_presence(
+    client, tenant
+):
+    actor, department, subject = tenant
+    _expected(department, actor)
+    block = _version(tenant, DataScope.PERSONNEL, DataScope.PHONEBOOK)
+    portal = _publish(tenant, block)
+    _submit(tenant, portal, {block.definition_id: ConsentState.GRANTED})
+    client.force_login(actor)
+    response = client.get(_url(department), {"presence": "transfer", "scope": DataScope.PERSONNEL})
+    assert [row.id for row in response.context["rows"]] == [subject.id]
+    assert b"Available for future transfer" in response.content
+    assert not any(
+        "transfer" in item.text.lower() for item in response.context["privacy_attention"]
+    )
+    Person.objects.create(department=department, privacy_subject=subject)
+    response = client.get(_url(department), {"presence": "transfer", "scope": DataScope.PERSONNEL})
+    assert not response.context["rows"]
+    assert client.get(
+        _url(department), {"presence": "transfer", "scope": DataScope.PHONEBOOK}
+    ).context["rows"]
+
+
+def test_evidence_digest_failure_and_foreign_reference_are_closed(client, tenant):
+    actor, department, subject = tenant
+    block = _version(tenant, DataScope.PERSONNEL)
+    portal = _publish(tenant, block)
+    corrupted = PrivacyDeclaration.objects.create(
+        department=department,
+        subject=subject,
+        portal_version=portal,
+        sequence=1,
+        kind=DeclarationKind.SUBMISSION,
+        authentication_method=ConsentAuthenticationMethod.MAGIC_LINK,
+        recorded_at=timezone.now(),
+        evidence_snapshot={},
+        evidence_digest="0" * 64,
+        request_digest="1" * 64,
+        idempotency_key=uuid4(),
+    )
+    client.force_login(actor)
+    url = _url(department, "evidence", subject.id, corrupted.id)
+    for download in ("", "txt", "json"):
+        response = client.get(url, {"download": download})
+        assert response.status_code == 409
+        assert "Content-Disposition" not in response
+    stranger = PrivacySubject.objects.create(department=department, email="stranger@example.test")
+    assert client.get(_url(department, "evidence", stranger.id, corrupted.id)).status_code == 404
+    other = _other(actor)
+    other_admin = User.objects.create_user("other-evidence@example.test", "Other Administrator")
+    DepartmentMembership.objects.create(user=other_admin, department=other, created_by=actor)
+    client.force_login(other_admin)
+    foreign = PrivacySubject.objects.create(department=other, email=subject.email)
+    assert (
+        client.get(
+            _url(other, "evidence", foreign.id, corrupted.id), {"download": "txt"}
+        ).status_code
+        == 404
+    )
+
+
+def test_builder_general_initially_expanded_and_version_help_is_permanent(client, tenant):
+    actor, department, _ = tenant
+    client.force_login(actor)
+    url = reverse("privacy-portal-builder", args=(department.id,))
+    page = client.get(url)
+    assert [section["id"] for section in page.context["sections"] if section["open"]] == ["general"]
+    assert b"Update the privacy information version when changing its content." in page.content
+    page = client.get(url, {"section": "blocks"})
+    assert [section["id"] for section in page.context["sections"] if section["open"]] == ["blocks"]

@@ -1,0 +1,37 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<div id="privacy-results" hx-history="false">
+  {% if filter_form.errors %}
+    <div class="alert alert-danger" role="alert">
+      {% for field in filter_form %}
+        {% for error in field.errors %}<div>{{ field.label }} · {{ error }}</div>{% endfor %}
+      {% endfor %}
+    </div>
+  {% endif %}
+  <p class="text-body-secondary small mb-2" role="status">Showing {{ page.start_index }}–{{ page.end_index }} of {{ page.paginator.count }} records.</p>
+  {% if filter_form.cleaned_data.attention == "identity" or filter_form.cleaned_data.attention == "duplicates" %}
+    <p class="small text-body-secondary">A review can involve more than one record. Open a record to review its cases.</p>
+  {% endif %}
+  <div class="table-responsive">
+    <table class="table table-hover align-middle">
+      <thead>
+        <tr><th scope="col">Person</th><th scope="col">Station</th><th scope="col">Personnel</th>
+          <th scope="col">Phonebook</th><th scope="col">Reports</th><th scope="col">Work status</th></tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+          <tr>
+            <th scope="row" class="fw-normal">
+              <a href="{{ row.detail_url }}">{{ row.name }}</a>
+              {% if row.email %}<div class="small text-body-secondary text-break">{{ row.email }}</div>{% endif %}
+              {% if row.kind != "subject" %}<div class="small text-body-secondary">Unlinked {{ row.kind }} record</div>{% endif %}
+            </th>
+            <td>{{ row.stations|join:", "|default:"—" }}</td>
+            {% for status in row.scopes %}<td>{% include "privacy/_scope_status.html" %}</td>{% endfor %}
+            <td>{% for work in row.work %}<div class="small">{{ work }}</div>{% empty %}—{% endfor %}</td>
+          </tr>
+        {% empty %}<tr><td colspan="6" class="text-body-secondary">No records match the current filters.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% include "components/_pagination.html" with hx_target="#privacy-results" hx_base=overview_url hx_swap="outerHTML" %}
+</div>

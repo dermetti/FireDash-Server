@@ -338,6 +338,14 @@ def _require_target(department: Department, target: IdentityTarget, *, lock: boo
         raise PermissionDenied("Operational record is unavailable in this department.")
 
 
+def _open_identity_cases(
+    cases: QuerySet[IdentityReconciliation],
+) -> QuerySet[IdentityReconciliation]:
+    return cases.filter(
+        status__in=(Status.PROPOSED, Status.CONFLICT), subject__merged_into__isnull=True
+    )
+
+
 def list_identity_reconciliations(
     *,
     actor: User,
@@ -354,9 +362,7 @@ def list_identity_reconciliations(
         _require_target(department, target)
     cases = _case_queryset(department, subject_id, target)
     if open_only:
-        cases = cases.filter(
-            status__in=(Status.PROPOSED, Status.CONFLICT), subject__merged_into__isnull=True
-        )
+        cases = _open_identity_cases(cases)
     return _ordered_cases(cases)
 
 
@@ -662,18 +668,34 @@ def resolve_identity_reconciliation(
     )
 
 
+def get_identity_selection_fingerprint(
+    *, actor: User, department: Department, subject_id: UUID, target: IdentityTarget
+) -> str:
+    require_department_admin(actor, department)
+    _require_subject(department, subject_id)
+    _require_target(department, target)
+    inventory = _Inventory(department)
+    if target not in inventory.records or not inventory.records[target].eligible:
+        raise ValidationError("This operational record is ineligible for identity linking.")
+    return inventory.assess(subject_id, target).fingerprint
+
+
 @transaction.atomic
 def select_identity_record(
-    *, actor: User, department: Department, subject_id: UUID, target: IdentityTarget
+    *,
+    actor: User,
+    department: Department,
+    subject_id: UUID,
+    target: IdentityTarget,
+    expected_fingerprint: str | None = None,
 ) -> IdentityReconciliation:
     """Explicitly select an existing record, including one without matching attributes."""
     department, inventory, case = _resolution_context(actor, department, subject_id, target)
+    assessment = inventory.assess(subject_id, target)
+    if expected_fingerprint is not None and assessment.fingerprint != expected_fingerprint:
+        raise ReconciliationChanged("Identity evidence changed. Review the selected record again.")
     return _resolve(
-        actor=actor,
-        department=department,
-        inventory=inventory,
-        case=case,
-        assessment=inventory.assess(subject_id, target),
+        actor=actor, department=department, inventory=inventory, case=case, assessment=assessment
     )
 
 

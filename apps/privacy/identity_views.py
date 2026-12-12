@@ -1,0 +1,463 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+from typing import Any, TypedDict, cast
+from urllib.parse import urlencode
+from uuid import UUID
+
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.core.exceptions import ValidationError
+from django.core.paginator import Page, Paginator
+from django.db.models import QuerySet
+from django.http import Http404, HttpRequest, HttpResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_http_methods
+from django.views.decorators.vary import vary_on_headers
+
+from apps.accounts.models import User
+from apps.accounts.reauth import require_recent_reauthentication
+from apps.organizations.models import Department
+from apps.personnel.models import Person
+from apps.portal.views import _department_or_403
+from apps.privacy.identities import (
+    consolidate_privacy_subjects,
+    get_subject_consolidation_fingerprint,
+    reject_subject_duplicate,
+)
+from apps.privacy.models import IdentityReconciliation, PrivacySubject
+from apps.privacy.overview import (
+    RowKind,
+    home_assignments,
+    normalized_search,
+    overview_for_request,
+    personal_contacts,
+    record_name,
+    search_identity,
+)
+from apps.privacy.overview_forms import (
+    DuplicateConfirmation,
+    IdentityDecisionForm,
+    OperationConfirmation,
+)
+from apps.privacy.overview_views import is_fragment
+from apps.privacy.reconciliation import (
+    IdentityTarget,
+    correct_identity_link,
+    get_identity_link_fingerprint,
+    get_identity_selection_fingerprint,
+    resolve_identity_reconciliation,
+    select_identity_record,
+)
+from apps.reference_data.models import PhonebookEntry
+
+IDENTITY_ACTION = "privacy-identity-action"
+
+
+class _Authority(TypedDict):
+    actor: User
+    department: Department
+
+
+class _Selection(_Authority):
+    subject_id: UUID
+    target: IdentityTarget
+
+
+class _Correction(_Authority):
+    target: IdentityTarget
+    current_subject_id: UUID
+    replacement_subject_id: UUID | None
+
+
+def _subject_url(department_id: UUID, subject_id: UUID) -> str:
+    return reverse("privacy-detail", args=(department_id, RowKind.SUBJECT, subject_id))
+
+
+def _return(request: HttpRequest, url: str) -> HttpResponse:
+    if is_fragment(request):
+        return HttpResponse(headers={"HX-Redirect": url})
+    return redirect(url)
+
+
+def _identity_summary(inventory, entity):
+    if isinstance(entity, PrivacySubject):
+        return {
+            "name": f"{entity.first_name} {entity.last_name}".strip() or entity.email,
+            "email": entity.email,
+            "station": entity.station.short_code if entity.station else "",
+            "function": "Privacy identity",
+            "identifier": entity.id,
+        }
+    if isinstance(entity, Person):
+        homes = (
+            home_assignments(inventory.department, inventory.at)
+            .filter(person=entity)
+            .order_by("station__short_code")
+            .values_list("station__short_code", flat=True)
+            .distinct()
+        )
+        function = "Personnel · " + entity.get_lifecycle_status_display()
+        if entity.incident_commander_eligible:
+            function += " · Incident commander eligible"
+        return {
+            "name": f"{entity.first_name or ''} {entity.last_name or ''}".strip()
+            or entity.display_name,
+            "email": entity.incident_commander_email,
+            "station": ", ".join(homes),
+            "function": function,
+            "identifier": entity.id,
+        }
+    return {
+        "name": f"{entity.first_name} {entity.last_name}".strip() or entity.organization_unit,
+        "email": entity.personal_email,
+        "station": entity.station.short_code if entity.station else "",
+        "function": entity.function or "Phonebook contact",
+        "identifier": entity.id,
+    }
+
+
+def _operational_record(department, kind: str, record_id: UUID):
+    if kind == RowKind.PERSON:
+        return get_object_or_404(Person, department=department, pk=record_id)
+    if kind == RowKind.PHONEBOOK:
+        return get_object_or_404(
+            PhonebookEntry.objects.select_related("station"), department=department, pk=record_id
+        )
+    raise Http404
+
+
+def _target(record) -> IdentityTarget:
+    return IdentityTarget(record.pk, type(record))
+
+
+@login_required
+@never_cache
+@vary_on_headers("HX-Request", "HX-History-Restore-Request")
+@require_http_methods(["GET", "POST"])
+def review_match(request: HttpRequest, department_id: UUID, case_id: UUID) -> HttpResponse:
+    department = _department_or_403(request, department_id)
+    inventory = overview_for_request(request, department)
+    case = get_object_or_404(
+        inventory.identity_cases.select_related(
+            "subject__station", "person", "phonebook_entry__station"
+        ),
+        pk=case_id,
+    )
+    record = case.person or case.phonebook_entry
+    if record is None:
+        raise Http404
+    target_url = reverse("privacy-identity-review", args=(department.id, case.id))
+    back = _subject_url(department.id, case.subject_id)
+    fragment = is_fragment(request)
+    form = IdentityDecisionForm(
+        request.POST if request.method == "POST" else None,
+        initial={
+            "expected_fingerprint": case.identity_fingerprint,
+            "expected_conflict": case.conflict,
+        },
+    )
+    if request.method == "POST" and form.is_valid():
+        try:
+            resolved = resolve_identity_reconciliation(
+                actor=cast(User, request.user),
+                department=department,
+                case_id=case.id,
+                expected_fingerprint=form.cleaned_data["expected_fingerprint"],
+                expected_conflict=form.cleaned_data["expected_conflict"],
+                accept=form.cleaned_data["action"] == "confirm",
+            )
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            if resolved.status == IdentityReconciliation.Status.CONFLICT:
+                form.add_error(
+                    None,
+                    "The existing link or active personnel record must be resolved separately.",
+                )
+            else:
+                messages.success(
+                    request,
+                    "Identity match confirmed."
+                    if resolved.status == IdentityReconciliation.Status.CONFIRMED
+                    else "Identity match rejected.",
+                )
+                return _return(request, back)
+    subject_row = inventory.row(
+        get_object_or_404(inventory.branch(RowKind.SUBJECT).values(), pk=case.subject_id)
+    )
+    return render(
+        request,
+        "privacy/_match_modal.html" if fragment else "privacy/review_match.html",
+        {
+            "department": department,
+            "back": back,
+            "case": case,
+            "form": form,
+            "subject_scopes": subject_row.scopes,
+            "action_url": target_url,
+            "fragment": fragment,
+            "summaries": [
+                ("Operational record", _identity_summary(inventory, record)),
+                ("Privacy identity", _identity_summary(inventory, case.subject)),
+            ],
+        },
+    )
+
+
+def _uuid(value: str) -> UUID:
+    try:
+        return UUID(value)
+    except ValueError as error:
+        raise Http404 from error
+
+
+def _candidate_page(request: HttpRequest, department, operation: str, anchor_id: UUID | None):
+    query = normalized_search(request.GET.get("q", "")[:255])
+    kind = request.GET.get("kind", RowKind.PERSON)
+    records: QuerySet[Any]
+    if operation in {"correct", "consolidate", "link"}:
+        records = PrivacySubject.objects.filter(department=department, merged_into__isnull=True)
+        if anchor_id is not None:
+            records = records.exclude(pk=anchor_id)
+        kind, email = RowKind.SUBJECT, "email"
+    elif kind == RowKind.PERSON:
+        records = Person.objects.filter(department=department).exclude(
+            lifecycle_status=Person.LifecycleStatus.ANONYMIZED
+        )
+        email = "incident_commander_email"
+    elif kind == RowKind.PHONEBOOK:
+        records = personal_contacts(department)
+        email = "personal_email"
+    else:
+        raise Http404
+    if query:
+        records = search_identity(records, query, email)
+    page: Page[dict[str, Any]] = Paginator(
+        records.annotate(candidate_name=record_name())
+        .order_by("candidate_name", "pk")
+        .values("pk", "candidate_name", email)
+        if query
+        else [],
+        20,
+    ).get_page(request.GET.get("page"))
+    for entry in page:
+        entry.update(
+            candidate_email=entry[email],
+            candidate_query=urlencode({"candidate": entry["pk"], "kind": kind}),
+        )
+    return page, query, kind
+
+
+@login_required
+@never_cache
+@require_http_methods(["GET", "POST"])
+def identity_action(
+    request: HttpRequest, department_id: UUID, operation: str, kind: str, record_id: UUID
+) -> HttpResponse:
+    department = _department_or_403(request, department_id)
+    actor = cast(User, request.user)
+    inventory = overview_for_request(request, department)
+    active_subjects = PrivacySubject.objects.filter(
+        department=department, merged_into__isnull=True
+    ).select_related("station")
+    review = None
+    record = None
+    candidate_param = request.GET.get("candidate")
+    candidate_id = _uuid(candidate_param) if candidate_param else None
+    candidate_kind = request.GET.get("kind", RowKind.PERSON)
+    detach = request.GET.get("detach") == "1"
+    if operation == "correct":
+        record = _operational_record(department, kind, record_id)
+        subject = get_object_or_404(active_subjects, pk=record.privacy_subject_id)
+    elif operation == "link":
+        record = _operational_record(department, kind, record_id)
+        if record.privacy_subject_id is not None:
+            return redirect(_subject_url(department.id, record.privacy_subject_id))
+        get_object_or_404(inventory.branch(RowKind(kind)).values("id"), pk=record_id)
+        subject = None
+    elif operation == "duplicate" and kind == RowKind.SUBJECT:
+        review = get_object_or_404(inventory.duplicate_reviews, pk=record_id)
+        subject = get_object_or_404(active_subjects, pk=review.first_id)
+        candidate_id = review.second_id
+    elif operation in {"select", "consolidate"} and kind == RowKind.SUBJECT:
+        subject = get_object_or_404(active_subjects, pk=record_id)
+    else:
+        raise Http404
+    if detach and (operation != "correct" or candidate_id is not None):
+        raise Http404
+    back = (
+        _subject_url(department.id, subject.id)
+        if subject
+        else reverse("privacy-detail", args=(department.id, kind, record_id))
+    )
+    url = reverse(IDENTITY_ACTION, args=(department.id, operation, kind, record_id))
+    summaries = []
+    if subject:
+        summaries.append(("Current privacy identity", _identity_summary(inventory, subject)))
+    if record is not None:
+        summaries.append(("Operational record", _identity_summary(inventory, record)))
+    if candidate_id is None and not detach:
+        if request.method != "GET":
+            raise Http404
+        page, query, search_kind = _candidate_page(
+            request, department, operation, subject.id if subject else None
+        )
+        return render(
+            request,
+            "privacy/identity_search.html",
+            {
+                "department": department,
+                "back": back,
+                "action_url": url,
+                "operation": operation,
+                "summaries": summaries,
+                "page": page,
+                "q": query,
+                "kind": search_kind,
+                "page_query": urlencode({"q": query, "kind": search_kind}),
+            },
+        )
+    if detach:
+        action_url = url + "?detach=1"
+    elif review:
+        action_url = url
+    else:
+        action_url = url + "?" + urlencode({"candidate": candidate_id, "kind": candidate_kind})
+    common: _Authority = {"actor": actor, "department": department}
+    post = request.POST if request.method == "POST" else None
+    consent_comparison = []
+    if operation in {"link", "select"} and candidate_id is not None:
+        if operation == "link":
+            subject = get_object_or_404(active_subjects, pk=candidate_id)
+            summaries.append(("Selected privacy identity", _identity_summary(inventory, subject)))
+        else:
+            record = _operational_record(department, candidate_kind, candidate_id)
+            summaries.append(("Selected operational record", _identity_summary(inventory, record)))
+        if subject is None or record is None:
+            raise Http404
+        selection: _Selection = {**common, "subject_id": subject.id, "target": _target(record)}
+        try:
+            fingerprint = get_identity_selection_fingerprint(**selection)
+        except ValidationError as error:
+            messages.error(request, " ".join(error.messages))
+            return redirect(url)
+        form = OperationConfirmation(post, initial={"expected_fingerprint": fingerprint})
+        if post is not None and form.is_valid():
+            try:
+                match = select_identity_record(
+                    **selection, expected_fingerprint=form.cleaned_data["expected_fingerprint"]
+                )
+            except ValidationError as error:
+                form.add_error(None, error)
+            else:
+                if match.status == IdentityReconciliation.Status.CONFLICT:
+                    messages.warning(
+                        request,
+                        "The record has a conflicting identity link. Review the saved case.",
+                    )
+                else:
+                    messages.success(request, "Selected operational record linked.")
+                return redirect(_subject_url(department.id, subject.id))
+    elif operation == "correct" and record is not None and subject is not None:
+        if candidate_id is not None:
+            candidate = get_object_or_404(active_subjects.exclude(pk=subject.id), pk=candidate_id)
+            summaries.append(
+                ("Replacement privacy identity", _identity_summary(inventory, candidate))
+            )
+        correction: _Correction = {
+            **common,
+            "target": _target(record),
+            "current_subject_id": subject.id,
+            "replacement_subject_id": candidate_id,
+        }
+        try:
+            fingerprint = get_identity_link_fingerprint(**correction)
+        except ValidationError as error:
+            messages.error(request, " ".join(error.messages))
+            return redirect(back)
+        form = OperationConfirmation(post, initial={"expected_fingerprint": fingerprint})
+        if post is not None and form.is_valid():
+            require_recent_reauthentication(request, return_url=action_url)
+            try:
+                correct_identity_link(
+                    **correction,
+                    confirm=True,
+                    expected_fingerprint=form.cleaned_data["expected_fingerprint"],
+                )
+            except ValidationError as error:
+                form.add_error(None, error)
+            else:
+                messages.success(request, "Operational identity link corrected.")
+                return redirect(back)
+    elif subject is not None:
+        candidate = get_object_or_404(active_subjects.exclude(pk=subject.id), pk=candidate_id)
+        summaries.append(("Other privacy identity", _identity_summary(inventory, candidate)))
+        consent_comparison = [
+            inventory.row(data)
+            for data in inventory.branch(RowKind.SUBJECT)
+            .filter(pk__in=[subject.id, candidate.id])
+            .values()
+        ]
+        fingerprint = (
+            review.identity_fingerprint
+            if review
+            else get_subject_consolidation_fingerprint(
+                **common, survivor_id=subject.id, source_id=candidate.id
+            )
+        )
+        form = DuplicateConfirmation(
+            post,
+            choices=[
+                (str(item.id), f"{item.first_name} {item.last_name} · {item.email}")
+                for item in (subject, candidate)
+            ],
+            initial={"expected_fingerprint": fingerprint},
+        )
+        if post is not None and form.is_valid():
+            try:
+                if form.cleaned_data["action"] == "reject" and review is not None:
+                    reject_subject_duplicate(
+                        **common,
+                        review_id=review.id,
+                        expected_fingerprint=form.cleaned_data["expected_fingerprint"],
+                    )
+                    messages.success(request, "Duplicate identity review rejected.")
+                    return redirect(back)
+                if form.cleaned_data["action"] != "consolidate":
+                    raise ValidationError("Select an available identity action.")
+                require_recent_reauthentication(request, return_url=action_url)
+                survivor = UUID(form.cleaned_data["survivor"])
+                result = consolidate_privacy_subjects(
+                    **common,
+                    survivor_id=survivor,
+                    source_id=candidate.id if survivor == subject.id else subject.id,
+                    expected_fingerprint=form.cleaned_data["expected_fingerprint"],
+                    confirm=True,
+                )
+            except ValidationError as error:
+                form.add_error(None, error)
+            else:
+                messages.success(request, "Privacy identities consolidated.")
+                return redirect(_subject_url(department.id, result.id))
+    else:
+        raise Http404
+    return render(
+        request,
+        "privacy/identity_confirm.html",
+        {
+            "department": department,
+            "back": back,
+            "form": form,
+            "operation": operation,
+            "action_url": action_url,
+            "consent_comparison": consent_comparison,
+            "summaries": summaries,
+            "detach": detach,
+            "review": review,
+            "consolidation": operation in {"duplicate", "consolidate"},
+        },
+    )

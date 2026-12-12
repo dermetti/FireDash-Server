@@ -1,0 +1,60 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "base.html" %}
+{% block title %}Confirm identity action{% endblock %}
+{% block content %}
+<div hx-history="false">
+  <header class="mb-4">{% include "components/_page_header.html" with breadcrumb=department.name title="Confirm identity action" %}</header>
+  <a class="btn btn-outline-secondary mb-4" href="{{ back }}">Back to privacy identity</a>
+  {% include "privacy/_identity_comparison.html" %}
+  {% if consolidation %}
+    <section class="mb-4">
+      <h2 class="h5">Current decisions by identity</h2>
+      <div class="row g-3">
+        {% for identity in consent_comparison %}
+          <div class="col-md-6"><h3 class="h6 text-break">{{ identity.email }}</h3>
+            <dl>{% for status in identity.scopes %}<dt>{{ status.scope.label }}</dt><dd>{% include "privacy/_scope_status.html" %}</dd>{% endfor %}</dl>
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+    <p>Choose the privacy identity to keep. The other identity will be retired. Historical evidence retains its original identity.</p>
+    <div class="alert alert-warning">Refusals and withdrawals take precedence over competing grants. Both identities cannot have active personnel records. Resolve that conflict in Personnel before consolidating.</div>
+  {% elif detach %}
+    <p>Detach the existing identity link. The operational record and any historical consent evidence will remain available.</p>
+  {% elif operation == "correct" %}
+    <p>Replace the existing identity link with the selected privacy identity. This changes identity metadata only.</p>
+  {% else %}
+    <p>Link the selected operational record to this privacy identity.</p>
+  {% endif %}
+  <form action="{{ action_url }}" method="post">
+    {% csrf_token %}
+    {{ form.expected_fingerprint }}
+    {% for error in form.expected_fingerprint.errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
+    {% for error in form.non_field_errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
+    {% if consolidation %}
+      <fieldset class="mb-3">
+        <legend class="h6">Privacy identity to keep</legend>
+        {% for choice in form.survivor %}
+          <div class="form-check">{{ choice.tag }} <label class="form-check-label" for="{{ choice.id_for_label }}">{{ choice.choice_label }}</label></div>
+        {% endfor %}
+        {% for error in form.survivor.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+      </fieldset>
+    {% endif %}
+    <div class="form-check mb-3">
+      {{ form.confirm }}
+      <label class="form-check-label" for="{{ form.confirm.id_for_label }}">{{ form.confirm.label }}</label>
+      {% for error in form.confirm.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+    </div>
+    {% for error in form.action.errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
+    <div class="d-flex gap-2 flex-wrap">
+      {% if consolidation %}
+        <button type="submit" class="btn btn-primary" name="action" value="consolidate">Consolidate identities</button>
+        {% if review %}<button type="submit" class="btn btn-outline-secondary" name="action" value="reject">Mark as different people</button>{% endif %}
+      {% else %}
+        <button type="submit" class="btn btn-primary">{% if detach %}Detach link{% elif operation == "correct" %}Replace link{% else %}Confirm same person{% endif %}</button>
+      {% endif %}
+      <a href="{{ back }}" class="btn btn-outline-secondary">Cancel</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

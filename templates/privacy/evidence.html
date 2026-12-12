@@ -1,0 +1,60 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "base.html" %}
+{% block title %}Declaration evidence{% endblock %}
+{% block content %}
+<div hx-history="false">
+  <header class="mb-4">{% include "components/_page_header.html" with breadcrumb=department.name title="Declaration evidence" %}</header>
+  <div class="d-flex gap-2 flex-wrap mb-4">
+    <a class="btn btn-outline-secondary" href="{% url 'privacy-detail' department.id 'subject' subject.id %}">Back to privacy identity</a>
+    <a class="btn btn-outline-primary" href="?{{ download_query }}">Download TXT</a>
+    <a class="btn btn-outline-secondary" href="?{{ json_query }}">Download canonical JSON</a>
+  </div>
+  <section class="mb-4">
+    <h2 class="h5">Recorded declaration</h2>
+    <dl>
+      <dt>Recorded date and type</dt><dd>{{ snapshot.recorded_at }} · {{ declaration.get_kind_display }}</dd>
+      <dt>Original identity</dt><dd>{{ snapshot.identity.first_name }} {{ snapshot.identity.last_name }} · <span class="text-break">{{ snapshot.identity.email }}</span><br><span class="small text-body-secondary">{{ snapshot.subject_id }}</span></dd>
+      {% if snapshot.station %}<dt>Original station</dt><dd>{{ snapshot.station.name }} · {{ snapshot.station.short_code }}</dd>{% endif %}
+      <dt>Authentication</dt><dd>{{ declaration.get_authentication_method_display }}</dd>
+      {% if snapshot.portal %}
+        <dt>Original form</dt><dd>Version {{ snapshot.portal.snapshot.version_number }} · {{ snapshot.portal.snapshot.id }}<br><span class="text-break">{{ snapshot.portal.digest }}</span></dd>
+      {% endif %}
+      <dt>Evidence fingerprint</dt><dd class="text-break">{{ declaration.evidence_digest }}</dd>
+      {% if snapshot.previous_id %}<dt>Previous declaration</dt><dd><a href="{% url 'privacy-evidence' department.id subject.id snapshot.previous_id %}">{{ snapshot.previous_id }}</a></dd>{% endif %}
+    </dl>
+  </section>
+  {% if snapshot.portal %}
+    {% with content=snapshot.portal.snapshot.content %}
+      <details class="card mb-4">
+        <summary class="card-header">Original form information</summary>
+        <div class="card-body">
+          <h2 class="h5">{{ content.title }}</h2>
+          {{ content.preamble|linebreaks }}
+          <h3 class="h6">Responsible organization and privacy contact</h3>
+          {{ content.controller|linebreaks }}{{ content.privacy_contact|linebreaks }}
+          <h3 class="h6">Privacy information · {{ content.privacy_information_version }}</h3>
+          {{ content.privacy_information_content|linebreaks }}
+          <h3 class="h6">Confirmation and withdrawal</h3>
+          {{ content.confirmation|linebreaks }}{{ content.withdrawal|linebreaks }}
+        </div>
+      </details>
+    {% endwith %}
+  {% endif %}
+  {% for decision in decisions %}
+    <section class="mb-4">
+      <h2 class="h5">{{ decision.block.title }}</h2>
+      {{ decision.block.markdown_body|linebreaks }}
+      <dl>
+        <dt>Recorded answer</dt><dd>{{ decision.answer }}</dd>
+        <dt>Decision</dt><dd>{{ decision.label }}</dd>
+        <dt>Technical scopes</dt><dd>{{ decision.block.scopes|join:", "|default:"No technical scope" }}</dd>
+        <dt>Text version and purpose revision</dt><dd>{{ decision.block.version_number }} · {{ decision.block.purpose_revision }}</dd>
+        {% if decision.original_grant %}
+          <dt>Original grant</dt><dd><a href="{% url 'privacy-evidence' department.id subject.id decision.original_grant.declaration_id %}">{{ decision.original_grant.declaration_id }}</a></dd>
+          <dt>Original withdrawal instructions</dt><dd>{{ decision.original_grant.withdrawal_text|linebreaks }}</dd>
+        {% endif %}
+      </dl>
+    </section>
+  {% endfor %}
+</div>
+{% endblock %}
