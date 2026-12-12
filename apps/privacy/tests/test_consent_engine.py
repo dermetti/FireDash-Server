@@ -92,7 +92,6 @@ CONTENT = PortalContent(
     title="Membership privacy",
     preamble="  **Welcome**\r\n",
     controller="Responsible department",
-    privacy_contact="privacy@example.test",
     privacy_information_version="2026-01",
     privacy_information_content="  **Exact information**\r\nGrüße\n",
     confirmation="Confirm choices",

@@ -3,6 +3,7 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 import hashlib
+from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
 from uuid import uuid4
@@ -25,12 +26,19 @@ from apps.privacy.identities import (
 )
 from apps.privacy.models import (
     DeliveryState,
+    EffectiveConsent,
     PrivacyConfirmation,
     PrivacyDeclaration,
     PrivacyPolicy,
     PrivacyPortalSession,
+    PrivacyPortalVersion,
 )
-from apps.privacy.portal_versions import PortalEmailTemplate
+from apps.privacy.portal_versions import (
+    PortalEmailTemplate,
+    _digest,
+    _portal_identity,
+    _utc_timestamp,
+)
 from apps.privacy.tests import test_invitations_access as invitation_fixtures
 from apps.privacy.tests.test_consent_engine import (
     CONTENT,
@@ -38,6 +46,7 @@ from apps.privacy.tests.test_consent_engine import (
     GRANTED,
     PERSONNEL,
     _publish,
+    _submit,
     _version,
 )
 from apps.privacy.tests.test_invitations_access import (
@@ -62,7 +71,6 @@ GERMAN = replace(
     title="Erklärung zum Datenschutz",
     preamble="Willkommen.\n\nZweiter Absatz.",
     controller="Feuerwehr",
-    privacy_contact="",
     privacy_information_content="Ursprüngliche Informationen <script>verboten</script>",
     confirmation="Bitte bestätigen Sie alle Antworten.",
     withdrawal="Sie können künftig widerrufen.",
@@ -106,6 +114,29 @@ def _form(browser, department, versions, *, value=GRANTED, **fields):
         **fields,
     }
     return page, url, data
+
+
+def _checked_answers(page):
+    return {
+        radio["name"]: radio["value"]
+        for radio in Markup(page).find("input", type="radio")
+        if "checked" in radio
+    }
+
+
+def _withdraw(browser, department, version=None):
+    if version is None:
+        url = _url(department, "member-withdraw-all")
+    else:
+        url = _url(department, "member-withdraw", version.definition_id, version.purpose_revision)
+    page = browser.get(url, secure=True)
+    assert page.status_code == 200
+    assert (
+        _post(
+            browser, url, {"presentation": page.context["presentation"], "confirm": "on"}
+        ).status_code
+        == 200
+    )
 
 
 @pytest.fixture
@@ -157,6 +188,7 @@ def test_decline_repeat_replay_and_original_evidence(member, provider):
     (_, department, subject), versions, portal, browser, station = member
     page, url, data = _form(browser, department, versions, value=DECLINED, station=str(station.id))
     html = page.content.decode()
+    assert "privacy_contact" not in html and "Datenschutzkontakt" not in html
     assert 'lang="de"' in html and 'for="member-email"' in html and "readonly" in html
     assert "Zweiter Absatz." in html and "&lt;script&gt;" in html and "Alter" not in html
     assert "checked" not in html
@@ -191,7 +223,12 @@ def test_decline_repeat_replay_and_original_evidence(member, provider):
     assert set(first.events.values_list("kind", flat=True)) == {ConsentEventKind.CONSENT_DECLINED}
     assert _scope_state(subject, PERSONNEL) == DECLINED
     repeated, _, second_data = _form(browser, department, versions, value=DECLINED)
-    assert "checked" in repeated.content.decode() and 'value="Ada"' not in repeated.content.decode()
+    assert _checked_answers(repeated) == {
+        f"answer-{version.definition_id}": DECLINED for version in versions
+    }
+    assert 'value="Ada"' not in repeated.content.decode()
+    overview = browser.get(_url(department, "member"), secure=True)
+    assert overview.content.count(b">Abgelehnt<") == 2 and b">Widerrufen<" not in overview.content
     assert _post(browser, url, second_data).status_code == 200
     assert PrivacyDeclaration.objects.count() == PrivacyConfirmation.objects.count() == 2
     assert AuditEvent.objects.filter(action="privacy.declaration_recorded").count() == 2
@@ -202,6 +239,8 @@ def test_decline_repeat_replay_and_original_evidence(member, provider):
     assert hashlib.sha256(exact.content).hexdigest() == first.evidence_digest
     txt = browser.get(address + "?download=txt", secure=True).content.decode()
     assert "Ada Muster" in txt and GERMAN.privacy_information_content in txt
+    assert b"privacy_contact" not in exact.content and "Datenschutzkontakt" not in txt
+    assert "privacy_contact" not in portal.content_snapshot["content"]
     assert first.portal_version_id == portal.id
     delivery.run_delivery_batch()
     assert len(provider.messages) == 2
@@ -257,6 +296,33 @@ def test_stale_station_declaration_session_and_publication(member, provider):
     assert _scope_state(subject, PERSONNEL) == DECLINED
 
 
+def test_historical_contact_stays_in_canonical_evidence_only(member):
+    (actor, department, _), versions, portal, browser, _ = member
+    old_contact = "separately-authored-contact@example.test"
+    old = PrivacyPortalVersion(
+        department=department, published_by=actor, published_at=timezone.now(), version_number=2
+    )
+    old.content_snapshot = {
+        **portal.content_snapshot,
+        **_portal_identity(old),
+        "content": {**portal.content_snapshot["content"], "privacy_contact": old_contact},
+    }
+    old.content_digest = _digest(old.content_snapshot)
+    old.save()
+    page, url, data = _form(browser, department, versions)
+    assert old_contact.encode() not in page.content
+    assert _post(browser, url, data).status_code == 200
+    recorded = PrivacyDeclaration.objects.get()
+    evidence_url = _url(department, "member-evidence", recorded.id)
+    for path in (evidence_url, evidence_url + "?download=txt"):
+        page = browser.get(path, secure=True)
+        assert page.status_code == 200 and old_contact.encode() not in page.content
+        assert "Ursprüngliche Informationen" in page.content.decode()
+    exact = browser.get(evidence_url + "?download=json", secure=True)
+    assert exact.status_code == 200 and old_contact.encode() in exact.content
+    assert hashlib.sha256(exact.content).hexdigest() == recorded.evidence_digest
+
+
 def test_historical_and_scope_free_withdrawal_and_new_grant(member):
     tenant, versions, _, browser, _ = member
     _, department, subject = tenant
@@ -306,6 +372,174 @@ def test_historical_and_scope_free_withdrawal_and_new_grant(member):
     assert _post(browser, url, grant_again).status_code == 200
     assert _scope_state(subject, PERSONNEL) == GRANTED
     assert not Person.objects.filter(department=department).exists()
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_standalone_withdrawal_preselection_and_explicit_regrant(member, complete):
+    tenant, (personnel, scope_free), _, browser, _ = member
+    _, department, subject = tenant
+    _, url, data = _form(browser, department, (personnel, scope_free))
+    assert _post(browser, url, data).status_code == 200
+    _withdraw(browser, department, None if complete else personnel)
+    withdrawn = PrivacyDeclaration.objects.get(kind="WITHDRAWAL")
+    assert withdrawn.portal_version_id is None
+    archive = _url(department, "member-evidence", withdrawn.id) + "?download=json"
+    original_evidence = browser.get(archive, secure=True).content
+
+    editorial = _version(
+        tenant, PERSONNEL, previous=personnel, editorial=True, title="Personal – Erläuterung"
+    )
+    expected = {
+        f"answer-{personnel.definition_id}": DECLINED,
+        f"answer-{scope_free.definition_id}": DECLINED if complete else GRANTED,
+    }
+    for version in (personnel, editorial):
+        if version == editorial:
+            _publish(tenant, editorial, scope_free, content=GERMAN)
+        page, _, regrant = _form(browser, department, (version, scope_free))
+        assert _checked_answers(page) == expected
+        overview = browser.get(_url(department, "member"), secure=True).content
+        assert overview.count(b">Widerrufen<") == (2 if complete else 1)
+        assert overview.count(b">Eingewilligt<") == (0 if complete else 1)
+        assert b">Abgelehnt<" not in overview and b"Neue Entscheidung erforderlich" not in overview
+        assert _scope_state(subject, PERSONNEL) == DECLINED
+
+    assert _post(browser, url, regrant).status_code == 200
+    assert _scope_state(subject, PERSONNEL) == GRANTED
+    assert browser.get(archive, secure=True).content == original_evidence
+    assert hashlib.sha256(original_evidence).hexdigest() == withdrawn.evidence_digest
+
+
+@pytest.mark.parametrize("change", ["semantic", "reintroduced", "reassigned"])
+def test_withdrawal_restriction_outlives_applicability(member, change):
+    tenant, (personnel, scope_free), _, browser, _ = member
+    _, department, subject = tenant
+    _, url, data = _form(browser, department, (personnel, scope_free))
+    data[f"answer-{scope_free.definition_id}"] = DECLINED
+    assert _post(browser, url, data).status_code == 200
+    _withdraw(browser, department, personnel)
+
+    if change == "semantic":
+        replacement = _version(tenant, PERSONNEL, previous=personnel, title="Neuer Zweck")
+    elif change == "reintroduced":
+        _publish(tenant, scope_free, content=GERMAN)
+        replacement = personnel
+    else:
+        replacement = _version(tenant, PERSONNEL, title="Anderer Zweck")
+    _publish(tenant, replacement, scope_free, content=GERMAN)
+    page, _, _ = _form(browser, department, (replacement, scope_free))
+    assert _checked_answers(page) == {f"answer-{scope_free.definition_id}": DECLINED}
+    overview = browser.get(_url(department, "member"), secure=True).content.decode()
+    assert "Neue Entscheidung erforderlich" in overview
+    assert "Eine frühere Ablehnung oder ein Widerruf bleibt" in overview
+    if change == "reintroduced":
+        assert "Widerrufen · Neue Entscheidung erforderlich" in overview
+    assert ">Abgelehnt<" in overview and ">Eingewilligt<" not in overview
+    assert _scope_state(subject, PERSONNEL) == DECLINED
+
+
+def test_standalone_withdrawal_preselection_after_consolidation(member, provider):
+    (actor, department, subject), versions, _, browser, _ = member
+    _, url, data = _form(browser, department, versions)
+    assert _post(browser, url, data).status_code == 200
+    survivor = _admit((actor, department), "survivor@example.test")
+    fingerprint = get_subject_consolidation_fingerprint(
+        actor=actor, department=department, survivor_id=survivor.id, source_id=subject.id
+    )
+    with connection.cursor() as cursor:
+        cursor.execute("SET CONSTRAINTS privacy_canonical_change_valid DEFERRED")
+    consolidate_privacy_subjects(
+        actor=actor,
+        department=department,
+        survivor_id=survivor.id,
+        source_id=subject.id,
+        expected_fingerprint=fingerprint,
+        confirm=True,
+    )
+    with connection.cursor() as cursor:
+        cursor.execute("SET CONSTRAINTS privacy_canonical_change_valid IMMEDIATE")
+    assert b"nicht mehr" in browser.get(url, secure=True).content
+    browser = _browser(department, provider, survivor.email)
+    _withdraw(browser, department)
+    page, _, _ = _form(browser, department, versions)
+    assert _checked_answers(page) == {
+        f"answer-{version.definition_id}": DECLINED for version in versions
+    }
+    assert browser.get(_url(department, "member"), secure=True).content.count(b">Widerrufen<") == 2
+    withdrawal = PrivacyDeclaration.objects.get(subject=survivor, kind="WITHDRAWAL")
+    original = PrivacyDeclaration.objects.get(subject=subject)
+    assert withdrawal.evidence_snapshot["decisions"][0]["original_grant"]["declaration_id"] == str(
+        original.id
+    )
+    assert _scope_state(survivor, PERSONNEL) == DECLINED
+
+
+@pytest.mark.parametrize("invalid", ["other-purpose", "other-family", "portal-digest"])
+def test_invalid_standalone_grant_reference_fails_closed(member, invalid):
+    (actor, department, subject), versions, _, browser, _ = member
+    _, url, data = _form(browser, department, versions)
+    assert _post(browser, url, data).status_code == 200
+    grant = PrivacyDeclaration.objects.get()
+    if invalid == "other-family":
+        outsider = _admit((actor, department), "other@example.test")
+        portal = grant.portal_version
+        assert portal is not None
+        grant = _submit(
+            (actor, department, outsider),
+            portal,
+            {version.definition_id: GRANTED for version in versions},
+        )
+    _withdraw(browser, department, versions[0])
+    withdrawal = PrivacyDeclaration.objects.get(kind="WITHDRAWAL")
+    snapshot = deepcopy(withdrawal.evidence_snapshot)
+    forged_id = uuid4()
+    snapshot.update(id=str(forged_id), previous_id=str(withdrawal.id), sequence=3)
+    reference = snapshot["decisions"][0]["original_grant"]
+    if invalid == "other-purpose":
+        reference["event_id"] = grant.events.get(definition=versions[1].definition).id
+    elif invalid == "other-family":
+        reference.update(
+            event_id=grant.events.get(definition_id=versions[0].definition_id).id,
+            declaration_id=str(grant.id),
+            evidence_digest=grant.evidence_digest,
+        )
+    else:
+        reference["portal_digest"] = "0" * 64
+    recorded_at = timezone.now()
+    snapshot["recorded_at"] = _utc_timestamp(recorded_at)
+    forged = PrivacyDeclaration.objects.create(
+        id=forged_id,
+        department=department,
+        subject=subject,
+        previous=withdrawal,
+        sequence=3,
+        kind=withdrawal.kind,
+        authentication_method=withdrawal.authentication_method,
+        recorded_at=recorded_at,
+        evidence_snapshot=snapshot,
+        evidence_digest=_digest(snapshot),
+        request_digest=withdrawal.request_digest,
+        idempotency_key=uuid4(),
+    )
+    event = withdrawal.events.get()
+    bogus_event = forged.events.create(
+        subject=subject,
+        department=department,
+        definition_id=event.definition_id,
+        definition_version_id=event.definition_version_id,
+        purpose_revision=event.purpose_revision,
+        position=event.position,
+        kind=event.kind,
+        scopes=event.scopes,
+    )
+    EffectiveConsent.objects.filter(subject=subject, definition_id=event.definition_id).update(
+        event=bogus_event
+    )
+    page = browser.get(url, secure=True)
+    assert page.status_code == 409 and not _checked_answers(page)
+    overview = browser.get(_url(department, "member"), secure=True)
+    assert b"derzeit nicht" in overview.content and b">Eingewilligt<" not in overview.content
+    assert _scope_state(subject, PERSONNEL) == DECLINED
 
 
 def test_quota_failure_and_address_change(member, provider):

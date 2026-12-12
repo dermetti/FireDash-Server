@@ -92,7 +92,7 @@ content hashing to the normal application insertion path.
 
 | Record | Stored fields and invariants |
 | --- | --- |
-| `PrivacyPortalVersion` | UUID, department, sequential version number, publisher, UTC publication time, complete JSON content snapshot and SHA-256 digest. The ordered blocks retain the stable definition UUID, exact definition version ID and version number, purpose revision, original Markdown, labels, scopes, fingerprint and scope applicability start. The general content includes the title, preamble, controller, contact, version and exact content of privacy information, confirmation, withdrawal and both email templates. |
+| `PrivacyPortalVersion` | UUID, department, sequential version number, publisher, UTC publication time, complete JSON content snapshot and SHA-256 digest. The ordered blocks retain the stable definition UUID, exact definition version ID and version number, purpose revision, original Markdown, labels, scopes, fingerprint and scope applicability start. The general content includes the title, preamble, controller, version and exact content of privacy information, confirmation, withdrawal and both email templates. |
 | `PrivacyDeclaration` | UUID, subject, department, per-subject sequence, kind, previous declaration, portal version for a full submission, UTC server time, authentication method, UUID idempotency key and request digest. The hashed snapshot includes the confirmed names, subject email, station ID, name and short code when assigned, exact form and privacy information for a submission, and the ordered decisions. A withdrawal retains each original granted block, the originating event and declaration identifiers, evidence and portal digests, and original withdrawal text. |
 | `ConsentEvent` | Internal ID, declaration, department, subject, exact definition version, stable definition, purpose revision, position, event kind and exact historical scopes. Submissions record a grant or decline for each block. Withdrawals use a distinct withdrawn event. |
 | `EffectiveConsent` | Unique active canonical subject, definition and purpose revision, with a pointer to an explicit event for that purpose in the same family. |
@@ -807,12 +807,12 @@ particularly sections 6, 12–14 and 17.
 
 | Decision | PM-07 contract |
 | --- | --- |
-| D-20 | The anonymous Department entry shows only FireDash branding, the official-email Magic-Link request and the published Impressum. Current and historical privacy information and their downloads require a valid member session. |
-| D-21 | The administrator authors the contact in the privacy information. The legacy contact field is optional. Historical snapshots retain its exact original value. |
-| D-22 | Only the authenticated member can record a digital withdrawal. An administrative or public workflow for externally declared withdrawals is out of scope. The organization must have an appropriate process for external withdrawal requests before release. |
-| D-23 | Confirmation email has one automatic attempt. A separate resend or retry workflow is out of scope. |
-| D-24 | The member manually enters both required names on every declaration. The authenticated address supplies the read-only official email. |
-| D-25 | Station is optional. The valid currently assigned station is preselected, followed by a choice among active stations in the Department or no assignment. An invalid previous assignment requires a deliberate selection. |
+| D-20 | Both names are required and initially empty on every declaration. The authenticated identity supplies the read-only official email. Station is optional and a valid current assignment is preselected. An invalid previous assignment requires a deliberate choice. |
+| D-21 | Only applicable existing decisions are preselected. New or materially changed purposes require explicit answers. Withdrawal remains distinct from rejection. |
+| D-22 | The public entry is limited to the Magic-Link request, FireDash branding and the published Impressum. Privacy information and downloads are private. A disabled portal exposes neither a login form nor member functionality. Privacy contact details belong in the privacy information text. |
+| D-23 | Administrative recording of externally declared withdrawals is out of scope. The organization must have an appropriate process for external withdrawal requests before release. |
+| D-24 | Confirmation email has one automatic attempt. There is no separate resend or retry workflow. |
+| D-25 | Current and historical privacy information and downloads require authenticated member access. |
 | D-26 | A fresh confirmed declaration may repeat every previous answer. An exact POST replay returns its existing declaration without creating another event, audit entry or delivery attempt. |
 | D-27 | Up to five confirmation attempts per rolling 24 hours are reserved across the entire canonical identity family in its Department. Quota exhaustion never prevents a declaration or access to evidence. |
 
@@ -836,9 +836,17 @@ require a fresh GET and deliberate confirmation. An authorized exact replay
 returns the original result before live-state conflict checks and cannot undo a
 later decision. Nothing in the context acts as an authentication credential.
 
-Editorial versions retain preselection where purpose revision, publication
-continuity and scope projections make it applicable. New and materially changed
-purposes require explicit answers. The member approves the whole published
+Under D-21 (R-31), editable declarations preselect a continuously applicable
+grant as acceptance and a continuously applicable rejection or withdrawal as
+rejection. The overview keeps the separate withdrawal label. Standalone
+withdrawals have no publication of their own. Their applicability comes from the
+verified original grant in the same Department and canonical identity family.
+The grant and its publication must match the withdrawn definition version,
+purpose revision and scopes. The publication must fall in the current
+`applicable_since` window. Editorial changes preserve continuity. Removal and
+reintroduction, semantic changes and scope reassignment require fresh answers.
+A broken reference fails closed. Existing scope refusals retain their effect
+independently of form preselection. The member approves the whole published
 form, including scope-free blocks. Choosing the decline label for an applicable
 prior grant records a withdrawal event, retains the actual selected label and
 links the authentic original grant. Standalone withdrawal may target a current
@@ -856,6 +864,12 @@ use immutable, verified snapshots and verify declaration, original-subject,
 Department, and form references. TXT uses the shared human-readable renderer.
 JSON preserves the existing canonical format. Authenticated privacy information
 is taken from the verified latest publication or the relevant original evidence.
+
+Under D-22 (R-32), administrators author contact details exclusively in
+`privacy_information_content`. The separate field is removed from configuration,
+new snapshots and human-readable documents. Canonical JSON archives retain the
+original bytes and hashes of existing publications and declarations. The schema
+is unchanged.
 
 Migration `0009_member_confirmations` adds a one-attempt outbox with composite
 foreign keys tying the declaration and authorizing grant to the same subject and

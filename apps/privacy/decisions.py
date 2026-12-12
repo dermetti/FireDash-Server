@@ -20,6 +20,7 @@ from apps.authorization.services import require_department_admin
 from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department, Station
 from apps.privacy.consent_policy import ConsentAction, ConsentEvaluation, evaluate_consent
+from apps.privacy.evidence import family_declarations, verified_evidence
 from apps.privacy.models import (
     ConsentEvent,
     EffectiveConsent,
@@ -241,7 +242,7 @@ def _purpose_decisions(subject: PrivacySubject) -> dict[ConsentPurpose, ConsentE
     return {
         ConsentPurpose(row.definition_id, row.purpose_revision): row.event
         for row in EffectiveConsent.objects.filter(subject=subject).select_related(
-            "event__declaration__portal_version"
+            "event__declaration__portal_version", "event__subject"
         )
     }
 
@@ -257,6 +258,7 @@ def _applicable_purpose_decisions(
         )
     }
     applicable = {}
+    historical_forms: dict[UUID, dict[int, PortalBlock]] = {}
     for block in blocks:
         event = purposes.get(
             ConsentPurpose(UUID(block["definition_id"]), block["purpose_revision"])
@@ -264,6 +266,12 @@ def _applicable_purpose_decisions(
         if event is None:
             continue
         source = event.declaration.portal_version
+        if event.kind == ConsentEventKind.CONSENT_WITHDRAWN and source is None:
+            source, original_block = _standalone_withdrawal_context(
+                subject, event, historical_forms
+            )
+            if original_block["applicable_since"] != block["applicable_since"]:
+                continue
         if (
             source is None
             or source.version_number < block["applicable_since"]
@@ -296,6 +304,65 @@ def _historical_grant_block(
     if block is None or block["scopes"] != event.scopes:
         raise ValidationError("Historical grant scopes are invalid.")
     return block
+
+
+def _recorded_decision(event: ConsentEvent) -> dict[str, object]:
+    evidence = verified_evidence(event.declaration)
+    decisions = evidence.get("decisions")
+    if (
+        evidence.get("recorded_at") == _utc_timestamp(event.declaration.recorded_at)
+        and isinstance(decisions, list)
+        and 1 <= event.position <= len(decisions)
+    ):
+        decision = decisions[event.position - 1]
+        if isinstance(decision, dict) and decision.get("event_kind") == event.kind:
+            return decision
+    raise ValidationError("Historical decision evidence is invalid.")
+
+
+def _standalone_withdrawal_context(
+    subject: PrivacySubject, event: ConsentEvent, forms: dict[UUID, dict[int, PortalBlock]]
+) -> tuple[PrivacyPortalVersion, PortalBlock]:
+    invalid = ValidationError("Historical withdrawal evidence is invalid.")
+    if (
+        event.declaration.kind != DeclarationKind.WITHDRAWAL
+        or event.department_id != subject.department_id
+        or (event.subject.merged_into_id or event.subject_id) != subject.id
+    ):
+        raise invalid
+    recorded = _recorded_decision(event)
+    reference = recorded.get("original_grant")
+    if not isinstance(reference, dict) or type(reference.get("event_id")) is not int:
+        raise invalid
+    original = (
+        ConsentEvent.objects.filter(
+            pk=reference["event_id"],
+            pk__lt=event.id,
+            department_id=subject.department_id,
+            declaration__in=family_declarations(subject),
+            declaration__kind=DeclarationKind.SUBMISSION,
+            kind=ConsentEventKind.CONSENT_GRANTED,
+            definition_id=event.definition_id,
+            definition_version_id=event.definition_version_id,
+            purpose_revision=event.purpose_revision,
+            scopes=event.scopes,
+        )
+        .select_related("declaration__portal_version")
+        .first()
+    )
+    if original is None:
+        raise invalid
+    source = original.declaration.portal_version
+    if source is None or source.department_id != subject.department_id:
+        raise invalid
+    block = _historical_grant_block(original, forms)
+    if (
+        _recorded_decision(original)
+        != _Decision(block, ConsentEventKind.CONSENT_GRANTED).snapshot()
+        or recorded != _Decision(block, ConsentEventKind.CONSENT_WITHDRAWN, original).snapshot()
+    ):
+        raise invalid
+    return source, block
 
 
 @transaction.atomic

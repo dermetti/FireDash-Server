@@ -42,7 +42,7 @@ BUILDER = "privacy-portal-builder"
 CONFIRM = "privacy-portal-publish"
 STRUCTURE_ACTIONS = {"add_block", "move_up", "move_down", "remove_block"}
 SECTIONS = (
-    ("general", "Allgemeine Informationen", ("title", "preamble", "controller", "privacy_contact")),
+    ("general", "Allgemeine Informationen", ("title", "preamble", "controller")),
     (
         "information",
         "Datenschutzinformationen",
@@ -366,7 +366,6 @@ def _publication_text(snapshot: dict[str, Any], digest: str) -> str:
         f"Formulartitel\n{content['title']}",
         f"Einleitung\n{content['preamble']}",
         f"Verantwortliche Stelle\n{content['controller']}",
-        f"Datenschutzkontakt\n{content['privacy_contact']}",
         f"Datenschutzinformationen ({content['privacy_information_version']})\n"
         f"{content['privacy_information_content']}",
     ]

@@ -321,8 +321,7 @@ Die Seite bietet folgende Hauptaktionen:
 | Formulartitel | Individuelle Überschrift |
 | Präambel | Einleitung und allgemeine Informationen |
 | Verantwortlicher | Angaben zum Verantwortlichen |
-| Datenschutzkontakt | Anfragen und alternative Widerrufsmöglichkeit |
-| Datenschutzinformation | Markdown-Dokument oder versionierter externer Verweis |
+| Datenschutzinformation | Versionierter Informationstext einschließlich der Kontaktangaben für Datenschutzanfragen (D-22) |
 | Einwilligungsblöcke | Frei konfigurierbare Anzahl |
 | Reihenfolge | Sortierbare Blöcke |
 | Bestätigungstext | Erklärung zur verbindlichen Abgabe |
@@ -1088,7 +1087,6 @@ Diese enthält:
 - Zusammenfassung der abgegebenen Entscheidungen.
 - Allgemeine Portaladresse.
 - Hinweise zur Änderung und zum Widerruf.
-- Datenschutzkontakt.
 
 Bestätigungsmails enthalten keine Zugangstokens und keine operativen Einsatzdaten.
 
@@ -1871,6 +1869,9 @@ Der Schwerpunkt liegt nicht allein auf der Einholung von Einwilligungen, sondern
 ## 31. Freigegebene Architekturentscheidungen und offene Detailfragen
 
 ### 31.1 Entscheidungsregister (12.12.2026)
+
+Die [freigegebenen Entscheidungen D-20 bis D-27](privacy-consent-domain.md#pm-07-member-declarations-and-evidence)
+haben in den Abschnitten 6, 12–14 und 17 Vorrang vor abweichenden Angaben.
 
 | Finding | Freigegebene Entscheidung | Maßgebliche Abschnitte |
 |---|---|---|

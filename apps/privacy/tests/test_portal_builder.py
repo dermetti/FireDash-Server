@@ -17,6 +17,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.test import Client
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.audit.models import AuditEvent
@@ -40,7 +41,7 @@ from apps.privacy.models import (
     PrivacyPortalVersion,
     PrivacySubject,
 )
-from apps.privacy.portal_versions import publish_privacy_portal_version
+from apps.privacy.portal_versions import _digest, _portal_identity, publish_privacy_portal_version
 from apps.privacy.services import append_consent_definition_version, update_privacy_policy
 from apps.privacy.types import ConsentVersionChange, DataScope
 
@@ -50,7 +51,6 @@ VALUES = {
     "title": "Member privacy form",
     "preamble": "Welcome.\nPlease read.\n\nSecond paragraph.",
     "controller": "Example Fire Department",
-    "privacy_contact": "privacy@example.invalid",
     "privacy_information_version": "Example-1",
     "privacy_information_content": "  Complete privacy information.\r\n\r\nGrüße\r\n",
     "confirmation": "Confirm your decisions.",
@@ -174,6 +174,7 @@ def test_read_only_builder_navigation_and_sections(client, scope):
         "table-responsive" in (tag["class"] or "") for tag in markup.find("div", role="region")
     )
     assert markup.find("label", **{"for": "id_privacy_information_content"})
+    assert not markup.find("textarea", name="privacy_contact")
     assert markup.find(
         "textarea",
         **{
@@ -537,6 +538,61 @@ def test_history_downloads_and_tenant_boundaries(client, scope):
         publish_builder_draft(actor=other_actor, department=department, expected_digest="")
     assert list_portal_publications(actor=other_actor, department=other).count() == 0
     assert list_portal_publications(actor=actor, department=department).count() == 2
+
+
+def test_obsolete_contact_is_dropped_from_authoring_but_not_immutable_json(client, scope):
+    actor, department = scope
+    assert (
+        _post(
+            client, scope, {**VALUES, "privacy_contact": "obsolete input"}, action="save"
+        ).status_code
+        == 400
+    )
+    url = _prepare(client, scope, VALUES)
+    _reauth(client)
+    assert _confirm(client, scope, url).status_code == 302
+    first = PrivacyPortalVersion.objects.get()
+    assert "privacy_contact" not in first.content_snapshot["content"]
+
+    retired_value = "separately-authored-contact@example.test"
+    old_content = {**first.content_snapshot["content"], "privacy_contact": retired_value}
+    old = PrivacyPortalVersion(
+        department=department, published_by=actor, published_at=timezone.now(), version_number=2
+    )
+    old.content_snapshot = {
+        **first.content_snapshot,
+        **_portal_identity(old),
+        "content": old_content,
+    }
+    old.content_digest = _digest(old.content_snapshot)
+    old.save()
+    draft = PrivacyPortalDraft.objects.get(pk=department.id)
+    draft.document["content"] = old_content
+    draft.base_version = old
+    draft.save(update_fields=["document", "base_version"])
+
+    for path in (
+        _url(department),
+        _url(department, "preview"),
+        _url(department, "version", old.id),
+    ):
+        page = client.get(path)
+        assert page.status_code == 200 and retired_value.encode() not in page.content
+        assert b"Datenschutzkontakt" not in page.content and b"privacy_contact" not in page.content
+    history = _url(department, "version", old.id)
+    assert retired_value.encode() not in client.get(history + "?download=txt").content
+    exact = client.get(history + "?download=json")
+    assert hashlib.sha256(exact.content).hexdigest() == old.content_digest
+    assert json.loads(exact.content)["content"] == old_content
+
+    url = _prepare(client, scope)
+    draft.refresh_from_db()
+    assert "privacy_contact" not in draft.document["content"]
+    assert _confirm(client, scope, url).status_code == 302
+    latest = PrivacyPortalVersion.objects.get(version_number=3)
+    assert latest.content_snapshot["content"] == first.content_snapshot["content"]
+    old.refresh_from_db()
+    assert old.content_snapshot["content"] == old_content
 
 
 def test_portal_history_is_paginated_and_stale_base_can_be_replaced(client, scope):

@@ -161,7 +161,6 @@ def _publish_invitation(scope, *, body="Bitte besuchen Sie das Datenschutzportal
             title="Datenschutz",
             preamble="Willkommen",
             controller="Beispiel",
-            privacy_contact="Datenschutzstelle",
             privacy_information_version="1",
             privacy_information_content="Datenschutzhinweise",
             confirmation="Bestätigen",

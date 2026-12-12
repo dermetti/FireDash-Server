@@ -120,7 +120,6 @@ def _evidence_text(snapshot: dict[str, Any], digest: str, decisions: list[dict[s
             ("title", "Formulartitel"),
             ("preamble", "Einleitung"),
             ("controller", "Verantwortliche Stelle"),
-            ("privacy_contact", "Datenschutzkontakt"),
             ("privacy_information_version", "Version der Datenschutzinformationen"),
             ("privacy_information_content", "Datenschutzinformationen"),
             ("confirmation", "Bestätigung"),

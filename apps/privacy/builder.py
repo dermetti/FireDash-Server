@@ -4,7 +4,7 @@
 
 
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -123,7 +123,7 @@ def _document(content: PortalContent, blocks: tuple[DraftBlock, ...]) -> dict[st
 def _content(data: dict[str, Any]) -> PortalContent:
     return PortalContent(
         **{
-            **data,
+            **{field.name: data[field.name] for field in fields(PortalContent)},
             "invitation_email": PortalEmailTemplate(**data["invitation_email"]),
             "confirmation_email": PortalEmailTemplate(**data["confirmation_email"]),
         }
@@ -139,7 +139,7 @@ def _initial(
         blank = PortalEmailTemplate("", "")
         return BuilderDraft(
             department_id,
-            PortalContent("", "", "", "", "", "", "", "", blank, blank),
+            PortalContent("", "", "", "", "", "", "", blank, blank),
             (),
             None,
             None,
@@ -376,7 +376,7 @@ def _publication_plan(draft: BuilderDraft) -> tuple[PlannedBlock, ...]:
                     errors[f"{field}_{name}"] = (
                         "Füllen Sie dieses Feld vor der Veröffentlichung aus."
                     )
-        elif field != "privacy_contact" and not value.strip():
+        elif not value.strip():
             errors[field] = "Füllen Sie dieses Feld vor der Veröffentlichung aus."
     plan = []
     assigned: set[DataScope] = set()

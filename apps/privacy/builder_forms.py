@@ -51,17 +51,15 @@ class DraftForm(forms.Form):
         "Nennen Sie die für die Verarbeitung verantwortliche Stelle.",
         rows=2,
     )
-    privacy_contact = text_field(
-        "Bisheriger Datenschutzkontakt (optional)",
-        "Geben Sie den Datenschutzkontakt im Text der Datenschutzinformationen an.",
-        rows=2,
-    )
     privacy_information_version = text_field(
         "Version der Datenschutzinformationen",
         "Aktualisieren Sie die Version der Datenschutzinformationen, wenn Sie deren Inhalt ändern.",
     )
     privacy_information_content = text_field(
-        "Datenschutzinformationen", "Geben Sie den vollständigen Text dieser Version ein.", rows=8
+        "Datenschutzinformationen",
+        "Geben Sie den vollständigen Text dieser Version ein, einschließlich der Kontaktangaben "
+        "für Datenschutzanfragen.",
+        rows=8,
     )
     confirmation = text_field(
         "Bestätigungstext", "Erläutern Sie, was Mitglieder mit dem Absenden bestätigen.", rows=3

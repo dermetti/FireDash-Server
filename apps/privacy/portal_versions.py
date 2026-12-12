@@ -35,7 +35,6 @@ class PortalContent:
     title: str
     preamble: str
     controller: str
-    privacy_contact: str
     privacy_information_version: str
     privacy_information_content: str
     confirmation: str
