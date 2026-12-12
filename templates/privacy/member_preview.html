@@ -1,0 +1,11 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "base.html" %}
+{% block title %}Privacy form preview{% endblock %}
+{% block content %}
+<header class="mb-4 text-break">
+  <p class="mb-1"><a href="{% url 'privacy-portal-builder' department.id %}">Back to Portal Builder</a></p>
+  {% include "components/_page_header.html" with breadcrumb=department.name title=content.title|default:"Privacy form preview" %}
+</header>
+<p class="alert alert-info mb-4">Administrator preview — no data will be submitted.</p>
+{% include "privacy/_member_form.html" with preview=True %}
+{% endblock %}

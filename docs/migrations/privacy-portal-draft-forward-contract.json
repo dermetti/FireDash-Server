@@ -1,0 +1,115 @@
+{
+  "columns": [
+    [
+      "privacy_privacyportaldraft",
+      "base_version_id",
+      "uuid",
+      false,
+      "",
+      null
+    ],
+    [
+      "privacy_privacyportaldraft",
+      "created_at",
+      "timestamp with time zone",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacyportaldraft",
+      "department_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacyportaldraft",
+      "document",
+      "jsonb",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacyportaldraft",
+      "updated_at",
+      "timestamp with time zone",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacyportaldraft",
+      "updated_by_id",
+      "uuid",
+      true,
+      "",
+      null
+    ]
+  ],
+  "constraints": [
+    [
+      "privacy_privacyportaldraft",
+      "privacy_draft_base_tenant_fk",
+      "f",
+      "FOREIGN KEY (base_version_id, department_id) REFERENCES privacy_privacyportalversion(id, department_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacyportaldraft",
+      "privacy_privacyporta_department_id_55a29f4d_fk_organizat",
+      "f",
+      "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED",
+      true,
+      true,
+      true
+    ],
+    [
+      "privacy_privacyportaldraft",
+      "privacy_privacyporta_updated_by_id_2db93e3d_fk_accounts_",
+      "f",
+      "FOREIGN KEY (updated_by_id) REFERENCES accounts_user(id) DEFERRABLE INITIALLY DEFERRED",
+      true,
+      true,
+      true
+    ],
+    [
+      "privacy_privacyportaldraft",
+      "privacy_privacyportaldraft_pkey",
+      "p",
+      "PRIMARY KEY (department_id)",
+      false,
+      false,
+      true
+    ]
+  ],
+  "indexes": [
+    [
+      "privacy_privacyportaldraft",
+      "privacy_privacyportaldraft_base_version_id_9d5bbd8c",
+      "CREATE INDEX privacy_privacyportaldraft_base_version_id_9d5bbd8c ON public.privacy_privacyportaldraft USING btree (base_version_id)"
+    ],
+    [
+      "privacy_privacyportaldraft",
+      "privacy_privacyportaldraft_pkey",
+      "CREATE UNIQUE INDEX privacy_privacyportaldraft_pkey ON public.privacy_privacyportaldraft USING btree (department_id)"
+    ],
+    [
+      "privacy_privacyportaldraft",
+      "privacy_privacyportaldraft_updated_by_id_2db93e3d",
+      "CREATE INDEX privacy_privacyportaldraft_updated_by_id_2db93e3d ON public.privacy_privacyportaldraft USING btree (updated_by_id)"
+    ]
+  ],
+  "ownership": [
+    [
+      "privacy_privacyportaldraft",
+      "r",
+      "$OWNER",
+      null
+    ]
+  ]
+}

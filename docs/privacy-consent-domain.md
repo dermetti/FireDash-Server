@@ -9,7 +9,8 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 PM-02.1 through PM-03.2 implement internal identity, versioned forms, the consent
 engine, operational identity reconciliation and canonical subject families
 for [Privacy Management PRD 2.1](FireDash_Privacy_Management_PRD_2.1.md).
-The PM-01 database constraint continues to keep the portal disabled.
+PM-04 adds the administrative Portal Builder. The PM-01 database constraint
+continues to keep the member portal disabled.
 
 ## Schema
 
@@ -35,10 +36,12 @@ the service refuses to reuse it. Appending to an existing definition also locks
 that definition. A missing or foreign definition
 ID receives the same denial. Audit writes are in the same transaction. Audit
 metadata omits subject email and names and omits the original consent content.
-No subject or definition management views, routes or Django admin registrations
-are exposed. The ORM is a trusted persistence layer. It does not authenticate
-the caller or verify which person controls a mailbox. Portal email changes and
-administrative identity review UI remain deferred.
+Subject management and standalone definition editing have no exposed views, routes
+or Django admin registrations. The Portal Builder is the administrative
+publication path for consent definitions. The ORM is a trusted persistence
+layer. Caller authentication and mailbox ownership checks belong in the future
+member workflow. Portal email changes and administrative identity review UI
+remain deferred.
 
 ## Text versions and semantic purpose revisions
 
@@ -205,9 +208,10 @@ events, projections and audit all commit together.
 
 The decision writers are private server primitives. The authentication-method
 field records an assertion from the future authenticated member workflow.
-This package provides no authentication mechanism, public or administrative
-submission path, member views, builder, notifications, data transfers or
-automatic restoration of operational records.
+The decision engine provides no authentication mechanism or public or
+administrative submission path. The Portal Builder preview uses synthetic
+identity data and cannot record decisions. Notifications, data transfers and
+automatic restoration of operational records remain deferred.
 
 ## Policy evaluator
 
@@ -396,3 +400,111 @@ an empty review table, with no backfilled or seeded identity or evidence
 records. It preserves populated PM-03.1 data. Schema reversal is supported
 before any consolidation. Once families exist, reversing the migration would
 discard identity and projection meaning and is rejected.
+
+
+## Administrative Portal Builder
+
+Department Administrators reach the builder from the Privacy navigation group
+or Department Privacy Settings. The page uses the shared `base.html` shell,
+`components/_page_header.html`, `components/_form_field.html`,
+`components/_sidebar_nav.html` and `components/_pagination.html`. The Privacy
+Settings link follows the outbound email settings pattern. Published detail
+and downloads follow the legal review pattern of identifying the precise
+historical version and displaying its digest. Native `details` and `summary`
+elements expose the five editor sections and each consent block.
+`templates/privacy/_member_form.html` is the reusable member presentation.
+PM-07 must provide its own authentication, form controls and submission
+context when integrating it.
+
+### Draft schema and editing
+
+Migration `privacy.0006_portal_builder_draft` adds an empty
+`PrivacyPortalDraft` table. The department FK is also the primary key.
+The nullable base publication is bound to the same department by
+`privacy_draft_base_tenant_fk`. A draft also stores creation and update
+timestamps and an FK to its last editor. No forms, drafts, definitions or
+consent records are seeded. Reversing this migration drops the draft table,
+including any saved drafts. Published snapshots and decisions survive.
+
+The JSON document has format `firedash-privacy-portal-draft-v1` and two payload
+keys.
+
+- `content` uses the exact `PortalContent` fields and its two nested
+  `PortalEmailTemplate` objects. Drafts may have blank strings.
+- `blocks` is an ordered array. Every item has a server-issued UUID string
+  `block_id`, a nullable published definition UUID `definition_id`, the
+  `title`, `markdown_body`, `accept_label` and `decline_label` strings, a sorted
+  array of existing technical `scopes`, and `change` as an empty string,
+  `EDITORIAL` or `SEMANTIC`. Bytes and ordering of the authored content are
+  retained. New block IDs stay stable across publication. For an unsaved draft
+  initialized from a publication the existing definition UUID provides its
+  stable block ID.
+
+Opening the builder initializes an in-memory copy from the latest publication
+or empty defaults. Saving may store incomplete content. Add, remove and move
+actions submit and save the complete draft as an ordinary POST, then redirect
+to the block section. There are up to 24 consent blocks, 255 characters per
+single-line field and 50,000 per multiline field, subject to existing server
+request limits. Empty scope sets are allowed, and a complete form may have zero
+consent blocks. Missing expected-scope mappings produce an administrative
+configuration warning.
+
+A SHA-256 digest uses the established compact, sorted-key, UTF-8 JSON encoding
+and covers the current draft document, department, base ID, latest publication
+ID and saved update timestamp. The server verifies the management counts and
+ordered IDs against the current draft. Submitted values cannot select a
+different department or bind a block to a different definition. A stale browser
+POST requires reloading the draft. If a separate internal publication advances
+the baseline, the administrator can explicitly replace the stale draft with
+the latest publication. There is one shared draft and no draft history.
+
+### Publication and evidence
+
+Preparing publication validates all general and email content, nonblank and
+distinct answer labels, scope assignment, and the fingerprints of the current
+publication and its referenced definitions. It saves the draft and opens a
+digest-bound confirmation view. The final POST uses CSRF, explicit confirmation
+and the existing recent reauthentication mechanism, which does not replay the
+POST. Persistence rechecks authorization, draft digest and publication
+eligibility. Any effective Department Administrator must have an active
+persisted account, department and explicit active membership.
+
+All draft mutations and publication take the exclusive department source lock
+before Department and actor locks. Publication then uses the existing append
+and portal publication services. It compares block content to the latest
+published version, reuses unchanged definition versions, and appends only
+changed or new blocks. A changed scope mapping is semantic. An unchanged form
+cannot be republished. A genuine editorial change preserves the current
+published purpose revision. If a separate internal append already advanced the
+definition to a later semantic revision, an editorial append against the older
+published purpose is rejected for administrative review. The administrator
+can retain the published block or review the edit as a new purpose. This
+preserves the sequential append constraint and avoids silently publishing an
+independent version. New versions, the immutable snapshot, the new draft base
+and the existing publication and definition audit records commit together.
+Audit metadata contains IDs, counts, versions and classifications rather
+than authored text. Publication leaves the portal disabled and performs no
+consent writes or operational transfers.
+
+Historical detail and attachment downloads use the stored snapshot after
+verifying its digest and identity. The text attachment includes the original
+content, version identity and fingerprint. The canonical JSON attachment
+contains the exact UTF-8 bytes used to compute that fingerprint and includes
+the digest in its `Content-Digest` header. These authenticated views and the
+preview are non-cacheable. There is no edit, rollback or activation path for
+published versions. A future retention design must account for draft base
+references alongside the existing evidence dependencies.
+
+### Plain-text presentation
+
+The approved PM-04 decision supersedes Markdown rendering and external
+documents in PRD 2.1 §6.6. Administrators enter complete original text in
+Bootstrap inputs and textareas. Django escapes the content and renders
+paragraphs and line breaks with its built-in filters. Link-like syntax, tags
+and external resource markup display as text. The existing `markdown_body`
+names, canonical encodings, fingerprints and historical content are preserved.
+Unchanged text retains its original line endings across browser submission.
+The preview shows example identity values and disabled answer and submission
+controls. Templates are stored in the form snapshot for future use.
+Member access, invitations, email delivery, real submissions, operational
+enforcement and retention remain deferred.

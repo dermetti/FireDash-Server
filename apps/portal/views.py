@@ -120,6 +120,7 @@ from apps.portal.operational_safety import request_safety_scope
 from apps.portal.overview import attention_for_request, attention_total, operational_summary
 from apps.privacy.forms import PrivacyConsentExpectationsForm, PrivacyPortalSettingsForm
 from apps.privacy.models import CONSENT_EXPECTATION_FIELDS
+from apps.privacy.portal_versions import get_latest_privacy_portal_version
 from apps.privacy.services import get_privacy_policy, update_privacy_policy
 from apps.tablets import versions as tablet_versions
 from deploy.lib.eula import EULAError
@@ -311,6 +312,15 @@ def _build_nav_context(request):
                 "children": [
                     {"label": "Stations", "url": reverse("portal-stations", args=(department.id,))},
                     {"label": "Tablets", "url": reverse("tablet-list", args=(department.id,))},
+                ],
+            },
+            {
+                "label": "Privacy",
+                "children": [
+                    {
+                        "label": "Portal Builder",
+                        "url": reverse("privacy-portal-builder", args=(department.id,)),
+                    },
                 ],
             },
             {
@@ -1643,6 +1653,9 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
             "department_library": department_library,
             "retention_policy": getattr(department, "personnel_retention_policy", None),
             "privacy_policy": get_privacy_policy(actor=request.user, department=department),
+            "privacy_publication": get_latest_privacy_portal_version(
+                actor=cast(User, request.user), department=department
+            ),
             **_department_mail_context(department),
         },
     )
@@ -1718,6 +1731,9 @@ def department_privacy(
             "retention_form": retention_form,
             "retention_policy": retention_policy,
             "privacy_url": return_url,
+            "privacy_publication": get_latest_privacy_portal_version(
+                actor=cast(User, request.user), department=department
+            ),
             "settings_url": reverse("portal-department-settings", args=(department.id,)),
         },
     )

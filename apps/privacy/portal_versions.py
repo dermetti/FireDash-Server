@@ -7,7 +7,7 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
-from typing import TypedDict, cast
+from typing import Any, TypedDict, cast
 from uuid import UUID, uuid4
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -58,11 +58,14 @@ class PortalBlock(TypedDict):
     applicable_since: int
 
 
-def _digest(document: object) -> str:
-    canonical = json.dumps(
+def canonical_portal_bytes(document: object) -> bytes:
+    return json.dumps(
         document, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    ).encode("utf-8")
+
+
+def _digest(document: object) -> str:
+    return hashlib.sha256(canonical_portal_bytes(document)).hexdigest()
 
 
 def _utc_timestamp(value: datetime) -> str:
@@ -102,7 +105,8 @@ def get_latest_privacy_portal_version(
     return _latest_portal_versions(department.id).first()
 
 
-def _verified_blocks(portal: PrivacyPortalVersion) -> list[PortalBlock]:
+def verified_portal_snapshot(portal: PrivacyPortalVersion) -> dict[str, Any]:
+    """Read the exact immutable publication without rebuilding it from other records."""
     snapshot = portal.content_snapshot
     if (
         not isinstance(snapshot, dict)
@@ -110,7 +114,11 @@ def _verified_blocks(portal: PrivacyPortalVersion) -> list[PortalBlock]:
         or any(snapshot.get(field) != value for field, value in _portal_identity(portal).items())
     ):
         raise ValidationError("Portal version digest or identity is invalid.")
-    raw_blocks = snapshot.get("blocks")
+    return snapshot
+
+
+def _verified_blocks(portal: PrivacyPortalVersion) -> list[PortalBlock]:
+    raw_blocks = verified_portal_snapshot(portal).get("blocks")
     if not isinstance(raw_blocks, list) or not all(
         isinstance(block, dict)
         and type(block.get("definition_version_id")) is int

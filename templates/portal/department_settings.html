@@ -65,8 +65,8 @@
   <h2 class="h5">Privacy</h2>
   <ul class="list-unstyled">
     <li>Portal: {{ privacy_policy.portal_enabled|yesno:"Enabled,Disabled" }}</li>
-    <li>Published form: Unavailable</li>
-    <li>Digital consent expected (draft): {% for scope in privacy_policy.expected_consent_scopes %}{{ scope.label }}{% if not forloop.last %}, {% endif %}{% empty %}None{% endfor %}</li>
+    <li>Published form: {% if privacy_publication %}Version {{ privacy_publication.version_number }}{% else %}No publication{% endif %}</li>
+    <li>Digital consent expected: {% for scope in privacy_policy.expected_consent_scopes %}{{ scope.label }}{% if not forloop.last %}, {% endif %}{% empty %}None{% endfor %}</li>
     <li>Personnel retention: {% if retention_policy %}{{ retention_policy.retention_period.days }} days{% else %}Unconfigured{% endif %}</li>
   </ul>
   <a class="btn btn-outline-primary" href="{% url 'portal-department-privacy' department.id %}">Configure privacy settings</a>

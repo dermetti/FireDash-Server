@@ -1,0 +1,489 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, replace
+from typing import Any, Literal
+from uuid import UUID, uuid4
+
+from django.contrib.auth.models import AnonymousUser
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models import QuerySet
+
+from apps.accounts.models import User
+from apps.audit.services import record_event
+from apps.authorization.services import require_department_admin
+from apps.file_library.locking import lock_department_sources
+from apps.organizations.models import Department
+from apps.privacy.models import ConsentDefinitionVersion, PrivacyPortalDraft, PrivacyPortalVersion
+from apps.privacy.portal_versions import (
+    PortalBlock,
+    PortalContent,
+    PortalEmailTemplate,
+    _digest,
+    _latest_portal_versions,
+    _verified_blocks,
+    publish_privacy_portal_version,
+    verified_portal_snapshot,
+)
+from apps.privacy.services import _lock_department_admin, append_consent_definition_version
+from apps.privacy.types import ConsentVersionChange, DataScope
+from apps.privacy.validators import normalize_consent_scopes
+
+MAX_BLOCKS = 24
+MAX_TEXT = 50_000
+DRAFT_FORMAT = "firedash-privacy-portal-draft-v1"
+StructureAction = Literal["add_block", "move_up", "move_down", "remove_block"]
+
+
+@dataclass(frozen=True)
+class DraftBlock:
+    block_id: str
+    title: str = ""
+    markdown_body: str = ""
+    accept_label: str = "Ich willige ein."
+    decline_label: str = "Ich lehne ab."
+    scopes: tuple[DataScope, ...] = ()
+    change: str = ""
+    definition_id: str | None = None
+
+    def authored_content(self) -> dict[str, Any]:
+        return {
+            "title": self.title,
+            "markdown_body": self.markdown_body,
+            "accept_label": self.accept_label,
+            "decline_label": self.decline_label,
+            "scopes": list(self.scopes),
+        }
+
+    def matches(self, published: Mapping[str, object]) -> bool:
+        return all(published[field] == value for field, value in self.authored_content().items())
+
+
+@dataclass(frozen=True)
+class BuilderDraft:
+    department_id: UUID
+    content: PortalContent
+    blocks: tuple[DraftBlock, ...]
+    base: PrivacyPortalVersion | None
+    latest: PrivacyPortalVersion | None
+    saved: PrivacyPortalDraft | None
+
+    @property
+    def stale_base(self) -> bool:
+        return getattr(self.base, "id", None) != getattr(self.latest, "id", None)
+
+    @property
+    def matches_publication(self) -> bool:
+        if not self.saved or not self.base or self.stale_base:
+            return False
+        snapshot = self.base.content_snapshot
+        published = snapshot["blocks"]
+        return (
+            snapshot["content"] == asdict(self.content)
+            and len(self.blocks) == len(published)
+            and all(
+                block.definition_id == past["definition_id"] and block.matches(past)
+                for block, past in zip(self.blocks, published, strict=True)
+            )
+        )
+
+    @property
+    def digest(self) -> str:
+        return _digest(
+            {
+                "department_id": str(self.department_id),
+                "base": str(self.base.id) if self.base else None,
+                "latest": str(self.latest.id) if self.latest else None,
+                "updated_at": self.saved.updated_at.isoformat() if self.saved else None,
+                "draft": _document(self.content, self.blocks),
+            }
+        )
+
+
+def _document(content: PortalContent, blocks: tuple[DraftBlock, ...]) -> dict[str, Any]:
+    return {
+        "format": DRAFT_FORMAT,
+        "content": asdict(content),
+        "blocks": [
+            {
+                **block.authored_content(),
+                "block_id": block.block_id,
+                "definition_id": block.definition_id,
+                "change": block.change,
+            }
+            for block in blocks
+        ],
+    }
+
+
+def _content(data: dict[str, Any]) -> PortalContent:
+    return PortalContent(
+        **{
+            **data,
+            "invitation_email": PortalEmailTemplate(**data["invitation_email"]),
+            "confirmation_email": PortalEmailTemplate(**data["confirmation_email"]),
+        }
+    )
+
+
+def _initial(
+    department_id: UUID,
+    latest: PrivacyPortalVersion | None,
+    saved: PrivacyPortalDraft | None = None,
+) -> BuilderDraft:
+    if latest is None:
+        blank = PortalEmailTemplate("", "")
+        return BuilderDraft(
+            department_id,
+            PortalContent("", "", "", "", "", "", "", "", blank, blank),
+            (),
+            None,
+            None,
+            saved,
+        )
+    snapshot = verified_portal_snapshot(latest)
+    blocks = tuple(
+        DraftBlock(
+            block_id=block["definition_id"],
+            definition_id=block["definition_id"],
+            title=block["title"],
+            markdown_body=block["markdown_body"],
+            accept_label=block["accept_label"],
+            decline_label=block["decline_label"],
+            scopes=tuple(normalize_consent_scopes(block["scopes"])),
+        )
+        for block in snapshot["blocks"]
+    )
+    return BuilderDraft(department_id, _content(snapshot["content"]), blocks, latest, latest, saved)
+
+
+def _read(department: Department) -> BuilderDraft:
+    saved = (
+        PrivacyPortalDraft.objects.select_related("base_version")
+        .filter(department=department)
+        .first()
+    )
+    latest = _latest_portal_versions(department.id).first()
+    if saved is None:
+        return _initial(department.id, latest)
+    doc = saved.document
+    if doc.get("format") != DRAFT_FORMAT:
+        raise ValidationError("Unsupported privacy draft format.")
+    blocks = tuple(
+        DraftBlock(**{**block, "scopes": tuple(normalize_consent_scopes(block["scopes"]))})
+        for block in doc["blocks"]
+    )
+    return BuilderDraft(
+        department.id, _content(doc["content"]), blocks, saved.base_version, latest, saved
+    )
+
+
+def get_builder_draft(*, actor: User | AnonymousUser, department: Department) -> BuilderDraft:
+    require_department_admin(actor, department)
+    return _read(department)
+
+
+def list_portal_publications(
+    *, actor: User, department: Department
+) -> QuerySet[PrivacyPortalVersion]:
+    require_department_admin(actor, department)
+    return (
+        _latest_portal_versions(department.id)
+        .select_related("published_by")
+        .defer("content_snapshot")
+    )
+
+
+def get_portal_publication(
+    *, actor: User, department: Department, version_id: UUID
+) -> PrivacyPortalVersion | None:
+    require_department_admin(actor, department)
+    return (
+        _latest_portal_versions(department.id)
+        .select_related("published_by")
+        .filter(pk=version_id)
+        .first()
+    )
+
+
+def _lock_current(actor: User, department: Department, expected_digest: str) -> BuilderDraft:
+    require_department_admin(actor, department)
+    lock_department_sources(department.id)
+    current = _read(_lock_department_admin(actor, department))
+    if current.digest != expected_digest:
+        raise ValidationError(
+            "The draft or current publication changed. Reload the builder before continuing."
+        )
+    return current
+
+
+def _persist(actor: User, draft: BuilderDraft, *, audit: bool) -> BuilderDraft:
+    document = _document(draft.content, draft.blocks)
+    base_id = draft.base.id if draft.base else None
+    row = draft.saved or PrivacyPortalDraft(department_id=draft.department_id)
+    if row.base_version_id == base_id and row.document == document:
+        return draft
+    row.document = document
+    row.base_version_id = base_id
+    row.updated_by = actor
+    # An explicit insert keeps the singleton key protected; existing writes
+    # are serialized by the department source lock.
+    row.save(force_insert=draft.saved is None)
+    if audit:
+        record_event(
+            action="privacy.portal_draft_saved",
+            actor_user=actor,
+            department=row.department,
+            target_type="privacy_portal_draft",
+            target_uuid=draft.department_id,
+            metadata={"block_count": len(draft.blocks)},
+        )
+    return replace(draft, saved=row)
+
+
+def _original(value: str, prior: str) -> str:
+    # Browsers normalize textarea line endings during form submission. An
+    # untouched value must reuse the exact original evidence representation.
+    def normalize(text: str) -> str:
+        return text.replace("\r\n", "\n").replace("\r", "\n")
+
+    return prior if normalize(value) == normalize(prior) else value
+
+
+def _preserve_content(content: PortalContent, prior: PortalContent) -> PortalContent:
+    current, previous = asdict(content), asdict(prior)
+    for field, value in current.items():
+        if isinstance(value, dict):
+            current[field] = {
+                name: _original(text, previous[field][name]) for name, text in value.items()
+            }
+        else:
+            current[field] = _original(value, previous[field])
+    return _content(current)
+
+
+def _check_text(value: str, limit: int) -> None:
+    if not isinstance(value, str) or len(value) > limit or "\x00" in value:
+        raise ValidationError("Draft text is invalid or exceeds its length limit.")
+
+
+@transaction.atomic
+def save_builder_draft(
+    *,
+    actor: User,
+    department: Department,
+    expected_digest: str,
+    content: PortalContent,
+    blocks: tuple[DraftBlock, ...],
+    structure: tuple[StructureAction, str] | None = None,
+    prepare_publish: bool = False,
+) -> BuilderDraft:
+    current = _lock_current(actor, department, expected_digest)
+    if current.stale_base:
+        raise ValidationError("Replace the stale draft before editing or publishing.")
+    if len(blocks) > MAX_BLOCKS or [b.block_id for b in blocks] != [
+        b.block_id for b in current.blocks
+    ]:
+        raise ValidationError("Consent blocks changed. Reload the builder before continuing.")
+    content = _preserve_content(content, current.content)
+    for name, value in asdict(content).items():
+        if isinstance(value, dict):
+            _check_text(value["subject"], 255)
+            _check_text(value["markdown_body"], MAX_TEXT)
+        else:
+            _check_text(
+                value, 255 if name in {"title", "privacy_information_version"} else MAX_TEXT
+            )
+    updated: list[DraftBlock] = []
+    for block, original in zip(blocks, current.blocks, strict=True):
+        if block.change and block.change not in ConsentVersionChange.values:
+            raise ValidationError("Choose a supported change classification.")
+        authored = {}
+        for name in ("title", "markdown_body", "accept_label", "decline_label"):
+            value = getattr(block, name)
+            _check_text(value, MAX_TEXT if name == "markdown_body" else 255)
+            authored[name] = _original(value, getattr(original, name))
+        updated.append(
+            replace(
+                original,
+                **authored,
+                change=block.change,
+                scopes=tuple(normalize_consent_scopes(block.scopes)),
+            )
+        )
+    if structure is not None:
+        action, block_id = structure
+        if action == "add_block":
+            if block_id or len(updated) >= MAX_BLOCKS:
+                raise ValidationError(f"A draft can contain at most {MAX_BLOCKS} consent blocks.")
+            updated.append(DraftBlock(str(uuid4())))
+        else:
+            indexes = {block.block_id: index for index, block in enumerate(updated)}
+            if block_id not in indexes or action not in {"move_up", "move_down", "remove_block"}:
+                raise ValidationError("Select a valid consent block action.")
+            index = indexes[block_id]
+            if action == "remove_block":
+                updated.pop(index)
+            else:
+                target = index + (-1 if action == "move_up" else 1)
+                if not 0 <= target < len(updated):
+                    raise ValidationError("That consent block cannot move further.")
+                updated[index], updated[target] = updated[target], updated[index]
+    draft = replace(current, content=content, blocks=tuple(updated))
+    if prepare_publish:
+        _publication_plan(draft)
+    return _persist(actor, draft, audit=True)
+
+
+@transaction.atomic
+def replace_stale_draft(*, actor: User, department: Department, expected_digest: str) -> None:
+    draft = _lock_current(actor, department, expected_digest)
+    if not draft.stale_base:
+        raise ValidationError("The draft is already based on the current publication.")
+    _persist(actor, _initial(department.id, draft.latest, draft.saved), audit=True)
+
+
+@dataclass(frozen=True)
+class PlannedBlock:
+    block: DraftBlock
+    prior: PortalBlock | None
+    change: ConsentVersionChange | None
+
+
+def _publication_plan(draft: BuilderDraft) -> tuple[PlannedBlock, ...]:
+    if draft.stale_base:
+        raise ValidationError(
+            "The published form changed. Replace the stale draft before publishing."
+        )
+    prior_blocks = _verified_blocks(draft.base) if draft.base else []
+    previous = {block["definition_id"]: block for block in prior_blocks}
+    errors: dict[str, str] = {}
+    content = asdict(draft.content)
+    for field, value in content.items():
+        if isinstance(value, dict):
+            for name, text in value.items():
+                if not text.strip():
+                    errors[f"{field}_{name}"] = "Complete this field before publishing."
+        elif not value.strip():
+            errors[field] = "Complete this field before publishing."
+    plan = []
+    assigned: set[DataScope] = set()
+    seen_definitions: set[str] = set()
+    for block in draft.blocks:
+        key = f"block.{block.block_id}."
+        prior = previous.get(block.definition_id) if block.definition_id else None
+        if block.definition_id and (prior is None or block.definition_id in seen_definitions):
+            raise ValidationError("A consent block no longer belongs to the current publication.")
+        if block.definition_id:
+            seen_definitions.add(block.definition_id)
+        authored = block.authored_content()
+        for field in ("title", "markdown_body", "accept_label", "decline_label"):
+            if not authored[field].strip():
+                errors[key + field] = "Complete this field before publishing."
+        if block.accept_label.strip() and block.accept_label.strip() == block.decline_label.strip():
+            errors[key + "decline_label"] = "Consent answer labels must be distinct."
+        if assigned.intersection(block.scopes):
+            errors[key + "scopes"] = "Each data scope can appear in only one consent block."
+        assigned.update(block.scopes)
+        change = None
+        if prior is None:
+            change = ConsentVersionChange.SEMANTIC
+        elif not block.matches(prior):
+            if prior["scopes"] != authored["scopes"]:
+                change = ConsentVersionChange.SEMANTIC
+                if block.change == ConsentVersionChange.EDITORIAL:
+                    errors[key + "change"] = "Changing the scope mapping is a semantic change."
+            elif block.change:
+                change = ConsentVersionChange(block.change)
+            else:
+                errors[key + "change"] = "Classify this change as editorial or semantic."
+        plan.append(PlannedBlock(block, prior, change))
+    editorial = {
+        UUID(item.prior["definition_id"]): (item.block.block_id, item.prior["purpose_revision"])
+        for item in plan
+        if item.prior and item.change == ConsentVersionChange.EDITORIAL
+    }
+    if editorial:
+        appended = (
+            ConsentDefinitionVersion.objects.filter(
+                definition_id__in=editorial, definition__department_id=draft.department_id
+            )
+            .order_by("definition_id", "-version_number")
+            .distinct("definition_id")
+            .values_list("definition_id", "purpose_revision")
+        )
+        for definition_id, revision in appended:
+            block_id, published_revision = editorial[definition_id]
+            if revision != published_revision:
+                errors[f"block.{block_id}.change"] = (
+                    "A later unpublished purpose revision prevents an editorial append. "
+                    "Keep the published block unchanged or review the edit as a new purpose."
+                )
+    if errors:
+        raise ValidationError(errors)
+    if (
+        draft.base
+        and content == draft.base.content_snapshot["content"]
+        and not any(item.change for item in plan)
+        and [item.prior for item in plan] == prior_blocks
+    ):
+        raise ValidationError("This draft already matches the published form.")
+    return tuple(plan)
+
+
+def review_builder_publication(
+    *, actor: User, department: Department, expected_digest: str | None
+) -> tuple[BuilderDraft, tuple[PlannedBlock, ...]]:
+    draft = get_builder_draft(actor=actor, department=department)
+    if draft.saved is None or expected_digest != draft.digest:
+        raise ValidationError(
+            "The reviewed draft changed. Return to the builder and review it again."
+        )
+    return draft, _publication_plan(draft)
+
+
+@transaction.atomic
+def publish_builder_draft(
+    *, actor: User, department: Department, expected_digest: str
+) -> PrivacyPortalVersion:
+    draft = _lock_current(actor, department, expected_digest)
+    if draft.saved is None:
+        raise ValidationError("Save the draft before publishing.")
+    plan = _publication_plan(draft)
+    version_ids = []
+    new_blocks = []
+    for item in plan:
+        block = item.block
+        if item.change is None:
+            if item.prior is None:
+                raise ValidationError("The unchanged consent block has no published version.")
+            version_ids.append(item.prior["definition_version_id"])
+        else:
+            version = append_consent_definition_version(
+                actor=actor,
+                department=department,
+                definition_id=UUID(block.definition_id) if block.definition_id else None,
+                change=item.change,
+                title=block.title,
+                markdown_body=block.markdown_body,
+                accept_label=block.accept_label,
+                decline_label=block.decline_label,
+                scopes=block.scopes,
+            )
+            block = replace(block, definition_id=str(version.definition_id))
+            version_ids.append(version.id)
+        new_blocks.append(replace(block, change=""))
+    portal = publish_privacy_portal_version(
+        actor=actor,
+        department=department,
+        content=draft.content,
+        definition_version_ids=tuple(version_ids),
+    )
+    _persist(
+        actor, replace(draft, base=portal, latest=portal, blocks=tuple(new_blocks)), audit=False
+    )
+    return portal

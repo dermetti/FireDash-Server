@@ -1,0 +1,166 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+
+from typing import TYPE_CHECKING, cast
+
+from django import forms
+from django.core.exceptions import ValidationError
+from django.forms import BaseFormSet, formset_factory
+from django.http import QueryDict
+
+from apps.privacy.builder import MAX_BLOCKS, MAX_TEXT, BuilderDraft, DraftBlock
+from apps.privacy.portal_versions import PortalContent, PortalEmailTemplate
+from apps.privacy.types import ConsentVersionChange, DataScope
+from apps.privacy.validators import normalize_consent_scopes
+
+DIGEST_PATTERN = r"\A[0-9a-f]{64}\Z"
+SCOPE_CHOICES = (
+    (DataScope.PERSONNEL, "Personnel administration and associated publications"),
+    (DataScope.PHONEBOOK, "Personal phonebook records and associated publications"),
+    (DataScope.REPORT_RECIPIENT, "Personal report-recipient email use and report-link access"),
+)
+
+
+def text_field(label: str, help_text: str, *, rows: int = 0) -> forms.CharField:
+    attrs = {"class": "form-control"}
+    widget = forms.Textarea(attrs={**attrs, "rows": str(rows)}) if rows else forms.TextInput(attrs)
+    return forms.CharField(
+        label=label,
+        help_text=help_text,
+        required=False,
+        strip=False,
+        max_length=MAX_TEXT if rows else 255,
+        widget=widget,
+    )
+
+
+class DraftForm(forms.Form):
+    expected_digest = forms.RegexField(DIGEST_PATTERN, widget=forms.HiddenInput, max_length=64)
+    title = text_field("Form title", "Displayed at the top of the member form.")
+    preamble = text_field(
+        "Introduction", "Explain why the department is requesting consent.", rows=3
+    )
+    controller = text_field(
+        "Responsible organization", "Identify the organization responsible for processing.", rows=2
+    )
+    privacy_contact = text_field(
+        "Privacy contact",
+        "Provide a contact for privacy inquiries and alternative withdrawal.",
+        rows=2,
+    )
+    privacy_information_version = text_field(
+        "Privacy information version", "Use a designation that identifies this exact text."
+    )
+    privacy_information_content = text_field(
+        "Privacy information", "Enter the complete versioned text members will see.", rows=8
+    )
+    confirmation = text_field(
+        "Confirmation statement", "Explain what members confirm when they submit the form.", rows=3
+    )
+    withdrawal = text_field(
+        "Withdrawal instructions", "Explain how members can withdraw their consent.", rows=3
+    )
+    invitation_email_subject = text_field(
+        "Invitation subject", "Subject for future invitation emails."
+    )
+    invitation_email_markdown_body = text_field(
+        "Invitation body", "Text for future invitation emails.", rows=4
+    )
+    confirmation_email_subject = text_field(
+        "Confirmation email subject", "Subject for future confirmation emails."
+    )
+    confirmation_email_markdown_body = text_field(
+        "Confirmation email body", "Text for future confirmation emails.", rows=4
+    )
+
+    def content(self) -> PortalContent:
+        values = {
+            name: self.cleaned_data[name] for name in self.fields if name != "expected_digest"
+        }
+        for template in ("invitation_email", "confirmation_email"):
+            values[template] = PortalEmailTemplate(
+                values.pop(f"{template}_subject"), values.pop(f"{template}_markdown_body")
+            )
+        return PortalContent(**values)
+
+
+class BlockForm(forms.Form):
+    block_id = forms.UUIDField(widget=forms.HiddenInput)
+    title = text_field("Consent title", "Name the specific consent purpose.")
+    markdown_body = text_field(
+        "Consent text", "Describe the processing covered by this purpose.", rows=4
+    )
+    accept_label = text_field("Accept answer", "The answer that records a grant.")
+    decline_label = text_field("Decline answer", "The answer that records a refusal.")
+    scopes = forms.MultipleChoiceField(
+        choices=SCOPE_CHOICES,
+        required=False,
+        widget=forms.CheckboxSelectMultiple(attrs={"class": "form-check-input"}),
+    )
+    change = forms.ChoiceField(
+        label="Change classification",
+        choices=[("", "Choose a classification"), *ConsentVersionChange.choices],
+        required=False,
+        widget=forms.Select(attrs={"class": "form-select"}),
+        help_text=(
+            "Classify edited published text as editorial only when its purpose and reach stay "
+            "the same. A scope change is semantic."
+        ),
+    )
+
+    def clean_scopes(self) -> tuple[DataScope, ...]:
+        return tuple(normalize_consent_scopes(self.cleaned_data["scopes"]))
+
+    def block(self) -> DraftBlock:
+        return DraftBlock(**{**self.cleaned_data, "block_id": str(self.cleaned_data["block_id"])})
+
+
+if TYPE_CHECKING:
+    BlockFormSetBase = BaseFormSet[BlockForm]
+else:
+    BlockFormSetBase = BaseFormSet
+
+
+class BaseBlockFormSet(BlockFormSetBase):
+    def clean(self) -> None:
+        expected_ids = [block["block_id"] for block in self.initial or ()]
+        count = len(expected_ids)
+        if self.total_form_count() != count or self.initial_form_count() != count:
+            raise ValidationError("Invalid consent block count. Reload the builder and try again.")
+        if (
+            not any(self.errors)
+            and [str(form.cleaned_data["block_id"]) for form in self.forms] != expected_ids
+        ):
+            raise ValidationError("Invalid consent block identifiers or order. Reload the builder.")
+
+
+BlockFormSet = formset_factory(
+    BlockForm,
+    formset=BaseBlockFormSet,
+    extra=0,
+    max_num=MAX_BLOCKS,
+    validate_max=True,
+    absolute_max=MAX_BLOCKS,
+)
+
+
+def builder_forms(
+    draft: BuilderDraft, data: QueryDict | None = None
+) -> tuple[DraftForm, BaseBlockFormSet]:
+    initial = vars(draft.content).copy()
+    for template in ("invitation_email", "confirmation_email"):
+        for key, value in vars(initial.pop(template)).items():
+            initial[f"{template}_{key}"] = value
+    return (
+        DraftForm(data, initial={**initial, "expected_digest": draft.digest}),
+        cast(
+            BaseBlockFormSet,
+            BlockFormSet(
+                data,
+                prefix="blocks",
+                initial=[{**vars(block), "scopes": list(block.scopes)} for block in draft.blocks],
+            ),
+        ),
+    )

@@ -1,0 +1,33 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% load department_presentation %}
+<section class="mb-4" aria-labelledby="published-versions-heading">
+  <h2 class="h5" id="published-versions-heading">Published versions</h2>
+  <div class="table-responsive" tabindex="0" role="region" aria-labelledby="published-versions-heading">
+    <table class="table table-hover align-middle">
+      <thead>
+        <tr><th scope="col">Version</th><th scope="col">Published</th><th scope="col">Publisher</th><th scope="col">Status</th><th scope="col">Actions</th></tr>
+      </thead>
+      <tbody>
+        {% for version in page %}
+          <tr>
+            <th scope="row">{{ version.version_number }}</th>
+            <td><time datetime="{{ version.published_at|date:'c' }}">{{ version.published_at|department_datetime:department }}</time></td>
+            <td>{{ version.published_by.display_name|default:"—" }}</td>
+            <td>{% if version.id == draft.latest.id %}<span class="badge text-bg-success">Current</span>{% else %}<span class="badge text-bg-secondary">Historical</span>{% endif %}</td>
+            <td>
+              {% url 'privacy-portal-version' department.id version.id as version_url %}
+              <div class="d-flex gap-2 flex-wrap">
+                <a href="{{ version_url }}" aria-label="View published version {{ version.version_number }}">View</a>
+                <a href="{{ version_url }}?download=txt" aria-label="Download published version {{ version.version_number }} as text">Download text</a>
+                <a href="{{ version_url }}?download=json" aria-label="Download published version {{ version.version_number }} as JSON">Download JSON</a>
+              </div>
+            </td>
+          </tr>
+        {% empty %}
+          <tr><td colspan="5">No form versions have been published.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% include "components/_pagination.html" %}
+</section>

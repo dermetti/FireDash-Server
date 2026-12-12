@@ -1,0 +1,56 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<div class="text-break">
+  {{ content.preamble|linebreaks }}
+  <dl class="mb-4">
+    <dt>Responsible organization</dt><dd>{{ content.controller|linebreaksbr }}</dd>
+    <dt>Privacy contact</dt><dd>{{ content.privacy_contact|linebreaksbr }}</dd>
+  </dl>
+  <section class="mb-4">
+    <h2 class="h5">Privacy information</h2>
+    <p class="small text-body-secondary mb-2">Version {{ content.privacy_information_version }}</p>
+    {{ content.privacy_information_content|linebreaks }}
+  </section>
+  {% if preview %}
+    <section class="mb-4">
+      <h2 class="h5">Example member details</h2>
+      <dl class="mb-0">
+        <dt>Email</dt><dd>alex.example@example.invalid</dd>
+        <dt>First name</dt><dd>Alex</dd>
+        <dt>Last name</dt><dd>Example</dd>
+        <dt>Station</dt><dd>Example Station</dd>
+      </dl>
+    </section>
+  {% endif %}
+  {% for block in blocks %}
+    <fieldset class="mb-4">
+      <legend class="h5">{{ block.title|default:"Untitled consent block" }}</legend>
+      {{ block.markdown_body|linebreaks }}
+      {% if preview %}
+        <div class="form-check mb-2">
+          <input class="form-check-input" id="preview-{{ forloop.counter }}-grant" name="preview-{{ forloop.counter }}" type="radio" disabled>
+          <label class="form-check-label" for="preview-{{ forloop.counter }}-grant">{{ block.accept_label }}</label>
+        </div>
+        <div class="form-check">
+          <input class="form-check-input" id="preview-{{ forloop.counter }}-decline" name="preview-{{ forloop.counter }}" type="radio" disabled>
+          <label class="form-check-label" for="preview-{{ forloop.counter }}-decline">{{ block.decline_label }}</label>
+        </div>
+      {% else %}
+        <dl>
+          <dt>Accept answer</dt><dd>{{ block.accept_label }}</dd>
+          <dt>Decline answer</dt><dd>{{ block.decline_label }}</dd>
+          <dt>Technical scopes</dt><dd>{{ block.scopes|join:", "|default:"None" }}</dd>
+          <dt>Text version and purpose revision</dt><dd>{{ block.version_number }} and {{ block.purpose_revision }}</dd>
+        </dl>
+      {% endif %}
+    </fieldset>
+  {% endfor %}
+  <section class="mb-4">
+    <h2 class="h5">Confirmation</h2>
+    {{ content.confirmation|linebreaks }}
+  </section>
+  <section class="mb-4">
+    <h2 class="h5">Withdrawal instructions</h2>
+    {{ content.withdrawal|linebreaks }}
+  </section>
+  {% if preview %}<button class="btn btn-primary" id="preview-submit" type="button" disabled>Submit privacy form</button>{% endif %}
+</div>

@@ -1,0 +1,25 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "base.html" %}
+{% block title %}Publish privacy form{% endblock %}
+{% block content %}
+<header class="mb-4">
+  {% include "components/_page_header.html" with breadcrumb=department.name title="Publish privacy form" description="Confirm publication of the saved draft." %}
+</header>
+{% if errors %}
+  {% for error in errors %}<p class="alert alert-danger" role="alert">{{ error }}</p>{% endfor %}
+  <a href="{{ builder_url }}">Back to Portal Builder</a>
+{% else %}
+  <section class="card mb-4"><div class="card-body">
+    <h2 class="h5">Publish version {{ next_version }}</h2>
+    <p>Publishing creates an immutable form version. The member portal stays disabled.</p>
+    {% if semantic_changes %}<p class="alert alert-warning">New or changed purposes require fresh consent. Existing refusals and withdrawals remain effective.</p>{% endif %}
+    {% include "privacy/_missing_scopes.html" with scope_context="this draft" %}
+    <form method="post" class="d-flex gap-2 flex-wrap">
+      {% csrf_token %}
+      <input type="hidden" name="expected_digest" value="{{ draft_digest }}">
+      <button type="submit" name="action" value="publish" class="btn btn-primary">Publish version</button>
+      <a href="{{ builder_url }}" class="btn btn-outline-secondary">Cancel</a>
+    </form>
+  </div></section>
+{% endif %}
+{% endblock %}

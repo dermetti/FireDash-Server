@@ -6,6 +6,8 @@
 <section class="card mb-4"><div class="card-body">
   <h2 class="h5">Privacy portal</h2>
   <p>The portal is disabled. You can prepare its address and email domains before activation becomes available.</p>
+  <p>Published form: {% if privacy_publication %}Version {{ privacy_publication.version_number }}{% else %}No publication{% endif %}</p>
+  <a class="btn btn-outline-primary mb-3" href="{% url 'privacy-portal-builder' department.id %}">Open Portal Builder</a>
   <form method="post" action="{{ privacy_url }}" novalidate>
     {% csrf_token %}
     <input type="hidden" name="action" value="portal-settings">
@@ -18,7 +20,7 @@
 
 <section class="card mb-4"><div class="card-body">
   <h2 class="h5">Digital consent expectations</h2>
-  <p>These are draft settings. Consent workflows, operational enforcement and inventory reconciliation are unavailable.</p>
+  <p>These settings indicate where the department expects documented consent. Member submissions and operational enforcement are unavailable.</p>
   <form method="post" action="{{ privacy_url }}">
     {% csrf_token %}
     <input type="hidden" name="action" value="consent-expectations">

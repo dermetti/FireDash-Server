@@ -1,0 +1,594 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+
+import hashlib
+import json
+from dataclasses import replace
+from html.parser import HTMLParser
+from time import time
+from unittest.mock import patch
+from uuid import uuid4
+
+import pytest
+from django.contrib.auth.models import AnonymousUser
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import IntegrityError, transaction
+from django.test import Client
+from django.urls import reverse
+
+from apps.accounts.models import User
+from apps.audit.models import AuditEvent
+from apps.authorization.models import DepartmentMembership, StationAdminAssignment, SystemRole
+from apps.organizations.models import Department, Station
+from apps.privacy.builder import (
+    get_builder_draft,
+    get_portal_publication,
+    list_portal_publications,
+    publish_builder_draft,
+    save_builder_draft,
+)
+from apps.privacy.builder_forms import builder_forms
+from apps.privacy.models import (
+    ConsentDefinition,
+    ConsentDefinitionVersion,
+    ConsentEvent,
+    PrivacyDeclaration,
+    PrivacyPolicy,
+    PrivacyPortalDraft,
+    PrivacyPortalVersion,
+    PrivacySubject,
+)
+from apps.privacy.portal_versions import publish_privacy_portal_version
+from apps.privacy.services import append_consent_definition_version, update_privacy_policy
+from apps.privacy.types import ConsentVersionChange, DataScope
+
+pytestmark = pytest.mark.django_db
+
+VALUES = {
+    "title": "Member privacy form",
+    "preamble": "Welcome.\nPlease read.\n\nSecond paragraph.",
+    "controller": "Example Fire Department",
+    "privacy_contact": "privacy@example.invalid",
+    "privacy_information_version": "Example-1",
+    "privacy_information_content": "  Complete privacy information.\r\n\r\nGrüße\r\n",
+    "confirmation": "Confirm your decisions.",
+    "withdrawal": "Contact the privacy office.",
+    "invitation_email_subject": "Example invitation",
+    "invitation_email_markdown_body": "  Exact invitation.\n",
+    "confirmation_email_subject": "Example confirmation",
+    "confirmation_email_markdown_body": "Exact confirmation.\n\nDetails.",
+}
+
+
+def _tenant(code):
+    actor = User.objects.create_user(f"builder-{code.lower()}@example.test", f"Admin {code}")
+    department = Department.objects.create(
+        name=f"Builder {code}", short_code=code, created_by=actor
+    )
+    DepartmentMembership.objects.create(user=actor, department=department, created_by=actor)
+    return actor, department
+
+
+@pytest.fixture
+def scope(client):
+    actor, department = _tenant("ONE")
+    client.force_login(actor)
+    return actor, department
+
+
+def _url(department, path="builder", *args):
+    return reverse(f"privacy-portal-{path}", args=(department.id, *args))
+
+
+def _reauth(client):
+    session = client.session
+    session["recent_reauthentication_at"] = time()
+    session.save()
+
+
+def _payload(scope):
+    actor, department = scope
+    draft = get_builder_draft(actor=actor, department=department)
+    form, formset = builder_forms(draft)
+    data = {field.name: field.value() for field in form}
+    data.update({field.html_name: field.value() for field in formset.management_form})
+    data.update({field.html_name: field.value() for block in formset.forms for field in block})
+    return data
+
+
+def _post(client, scope, fields=None, **actions):
+    return client.post(_url(scope[1]), {**_payload(scope), **(fields or {}), **actions})
+
+
+def _add(client, scope, fields=None):
+    response = _post(client, scope, fields, add_block="")
+    assert response.status_code == 302
+    assert response.url.endswith("?section=blocks#builder-blocks")
+    return response
+
+
+def _block(index, *, title, body="Explain the purpose.", scopes=()):
+    return {
+        f"blocks-{index}-title": title,
+        f"blocks-{index}-markdown_body": body,
+        f"blocks-{index}-scopes": list(scopes),
+    }
+
+
+def _prepare(client, scope, fields=None):
+    response = _post(client, scope, fields, action="prepare-publish")
+    assert response.status_code == 302
+    assert response.url.startswith(_url(scope[1], "publish") + "?draft=")
+    return response.url
+
+
+def _confirm(client, scope, url, **changes):
+    digest = get_builder_draft(actor=scope[0], department=scope[1]).digest
+    return client.post(url, {"action": "publish", "expected_digest": digest, **changes})
+
+
+class Markup(HTMLParser):
+    """Inspect native HTML controls without requiring a browser dependency."""
+
+    def __init__(self, response):
+        super().__init__()
+        self.tags: list[tuple[str, dict[str, str | None]]] = []
+        self.feed(response.content.decode())
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append((tag, dict(attrs)))
+
+    def find(self, tag, **attrs):
+        return [
+            attributes
+            for name, attributes in self.tags
+            if tag == name and all(attributes.get(key) == value for key, value in attrs.items())
+        ]
+
+
+def test_read_only_builder_navigation_and_sections(client, scope):
+    actor, department = scope
+    response = client.get(_url(department))
+    assert response.status_code == 200
+    assert "no-store" in response.headers["Cache-Control"]
+    assert not PrivacyPortalDraft.objects.exists()
+    assert not PrivacyPolicy.objects.exists()
+    assert not ConsentDefinition.objects.exists()
+    assert not PrivacyPortalVersion.objects.exists()
+    assert not AuditEvent.objects.filter(action="privacy.portal_draft_saved").exists()
+    markup = Markup(response)
+    assert len(markup.find("h1")) == 1
+    assert len(markup.find("form", id="portal-builder-form")) == 1
+    assert [attrs["id"] for attrs in markup.find("details")] == [
+        "builder-general",
+        "builder-information",
+        "builder-blocks",
+        "builder-confirmation",
+        "builder-email",
+    ]
+    assert len(markup.find("summary")) == 5
+    assert all("tabindex" not in tag and "onclick" not in tag for tag in markup.find("summary"))
+    assert any(
+        "table-responsive" in (tag["class"] or "") for tag in markup.find("div", role="region")
+    )
+    assert markup.find("label", **{"for": "id_privacy_information_content"})
+    assert markup.find(
+        "textarea",
+        **{
+            "id": "id_privacy_information_content",
+            "aria-describedby": "id_privacy_information_content_helptext",
+        },
+    )
+    privacy_nav = next(
+        item for item in response.context["nav_sections"] if item["label"] == "Privacy"
+    )
+    assert privacy_nav["children"] == [
+        {"label": "Portal Builder", "url": _url(department), "active": True}
+    ]
+    assert client.get(_url(department, "preview")).status_code == 404
+    assert not get_builder_draft(actor=actor, department=department).saved
+
+
+def test_incomplete_draft_and_structure_preserve_other_fields(client, scope):
+    _, department = scope
+    first = _add(client, scope, {"title": "Unfinished", "withdrawal": "Draft instructions"})
+    response = client.get(first.url)
+    assert "open" in Markup(response).find("details", id="builder-blocks")[0]
+    draft = PrivacyPortalDraft.objects.get(pk=department.id)
+    first_id = draft.document["blocks"][0]["block_id"]
+    assert draft.document["blocks"][0]["accept_label"] == "Ich willige ein."
+    _add(client, scope, _block(0, title="First"))
+    second_id = PrivacyPortalDraft.objects.get().document["blocks"][1]["block_id"]
+    assert _post(client, scope, _block(1, title="Second"), move_up=second_id).status_code == 302
+    draft.refresh_from_db()
+    assert [block["block_id"] for block in draft.document["blocks"]] == [second_id, first_id]
+    assert [block["title"] for block in draft.document["blocks"]] == ["Second", "First"]
+    assert (
+        _post(
+            client, scope, {"invitation_email_subject": "Edited"}, remove_block=first_id
+        ).status_code
+        == 302
+    )
+    draft.refresh_from_db()
+    assert [block["block_id"] for block in draft.document["blocks"]] == [second_id]
+    assert draft.document["content"]["title"] == "Unfinished"
+    assert draft.document["content"]["withdrawal"] == "Draft instructions"
+    assert draft.document["content"]["invitation_email"]["subject"] == "Edited"
+    assert not ConsentDefinitionVersion.objects.exists()
+    invalid = _post(client, scope, {"title": "Kept on screen"}, action="prepare-publish")
+    assert invalid.status_code == 400
+    assert invalid.context["draft_form"]["title"].value() == "Kept on screen"
+    assert (
+        "Complete this field before publishing." in invalid.context["draft_form"]["preamble"].errors
+    )
+    assert "open" in Markup(invalid).find("details", id="builder-information")[0]
+    assert "open" not in Markup(invalid).find("details", id="builder-blocks")[0]
+    draft.refresh_from_db()
+    assert draft.document["content"]["title"] == "Unfinished"
+    duplicate = _post(
+        client,
+        scope,
+        {**VALUES, "blocks-0-decline_label": " Ich willige ein. "},
+        action="prepare-publish",
+    )
+    assert duplicate.status_code == 400
+    assert b"Consent answer labels must be distinct." in duplicate.content
+    assert not ConsentDefinitionVersion.objects.exists()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"blocks-TOTAL_FORMS": "500000"},
+        {"blocks-INITIAL_FORMS": "-1"},
+        {"blocks-TOTAL_FORMS": "0"},
+        {"blocks-0-block_id": str(uuid4())},
+        {"blocks-0-definition_id": str(uuid4())},
+        {"blocks-0-block_id": [str(uuid4()), str(uuid4())]},
+        {"blocks-0-scopes": ["UNSUPPORTED"]},
+        {"blocks-0-scopes": ["PERSONNEL", "PERSONNEL"]},
+        {"move_up": str(uuid4())},
+        {"portal_enabled": "true"},
+    ],
+)
+def test_manipulated_formsets_and_actions_cannot_write(client, scope, changes):
+    _add(client, scope)
+    draft = PrivacyPortalDraft.objects.get()
+    response = _post(client, scope, changes, action="save")
+    assert response.status_code == 400
+    assert PrivacyPortalDraft.objects.get().updated_at == draft.updated_at
+    assert PrivacyPortalDraft.objects.get().document == draft.document
+
+
+def test_publication_classifies_real_changes_and_reuses_unchanged_versions(client, scope):
+    actor, department = scope
+    update_privacy_policy(actor=actor, department=department, expect_report_recipient_consent=True)
+    _add(client, scope)
+    _add(client, scope, _block(0, title="Personnel use", scopes=(DataScope.PERSONNEL,)))
+    url = _prepare(client, scope, {**VALUES, **_block(1, title="Independent purpose")})
+    response = client.get(url)
+    assert response.status_code == 200
+    assert b"New or changed purposes require fresh consent." in response.content
+    assert b"Report recipients" in response.content
+    assert b"The member portal stays disabled." in response.content
+    assert not PrivacyPortalVersion.objects.exists()
+    _reauth(client)
+    assert _confirm(client, scope, url).status_code == 302
+    first = PrivacyPortalVersion.objects.get()
+    first_blocks = first.content_snapshot["blocks"]
+    assert first_blocks[1]["scopes"] == []
+    assert (
+        first.content_snapshot["content"]["privacy_information_content"]
+        == VALUES["privacy_information_content"]
+    )
+    assert not PrivacyPolicy.objects.get().portal_enabled
+    assert not PrivacyDeclaration.objects.exists()
+    assert not ConsentEvent.objects.exists()
+    assert not PrivacySubject.objects.exists()
+    assert PrivacyPortalDraft.objects.get().base_version_id == first.id
+    assert (
+        b"Published form: Version 1"
+        in client.get(reverse("portal-department-privacy", args=(department.id,))).content
+    )
+    assert (
+        b"Published form: Version 1"
+        in client.get(reverse("portal-department-settings", args=(department.id,))).content
+    )
+
+    response = _post(client, scope, action="prepare-publish")
+    assert response.status_code == 400
+    assert b"This draft already matches the published form." in response.content
+    response = _post(
+        client, scope, {"blocks-0-title": "Personnel amended"}, action="prepare-publish"
+    )
+    assert response.status_code == 400
+    assert b"Classify this change as editorial or semantic." in response.content
+    markup = Markup(response)
+    assert "open" in markup.find("details", id="builder-blocks")[0]
+    assert "open" in markup.find("details")[3]
+    assert markup.find("select", id="id_blocks-0-change")[0]["aria-invalid"] == "true"
+
+    # An independently appended editorial version is not the published baseline.
+    first_def = ConsentDefinitionVersion.objects.get(pk=first_blocks[0]["definition_version_id"])
+    detached = append_consent_definition_version(
+        actor=actor,
+        department=department,
+        definition_id=first_def.definition_id,
+        change=ConsentVersionChange.EDITORIAL,
+        title="Independent append",
+        markdown_body="Unpublished editorial change",
+        accept_label="Accept",
+        decline_label="Decline",
+        scopes=(DataScope.PERSONNEL,),
+    )
+    url = _prepare(
+        client,
+        scope,
+        {
+            "blocks-0-title": "Personnel amended",
+            "blocks-0-change": ConsentVersionChange.EDITORIAL,
+            # Textarea round-tripping must preserve the exact historical line endings.
+            "privacy_information_content": VALUES["privacy_information_content"].replace(
+                "\r\n", "\n"
+            ),
+        },
+    )
+    assert _confirm(client, scope, url).status_code == 302
+    second = PrivacyPortalVersion.objects.get(version_number=2)
+    second_blocks = second.content_snapshot["blocks"]
+    assert second_blocks[0]["version_number"] == detached.version_number + 1
+    assert second_blocks[0]["purpose_revision"] == first_blocks[0]["purpose_revision"]
+    assert second_blocks[0]["applicable_since"] == 1
+    assert second_blocks[1] == first_blocks[1]
+    assert second.content_snapshot["content"] == first.content_snapshot["content"]
+    assert PrivacyPortalVersion.objects.get(pk=first.pk).content_snapshot == first.content_snapshot
+
+    unpublished = append_consent_definition_version(
+        actor=actor,
+        department=department,
+        definition_id=first_def.definition_id,
+        change=ConsentVersionChange.SEMANTIC,
+        title="Unpublished different purpose",
+        markdown_body="Unpublished semantic change",
+        accept_label="Accept",
+        decline_label="Decline",
+        scopes=(DataScope.PHONEBOOK,),
+    )
+    response = _post(
+        client,
+        scope,
+        {"blocks-0-title": "New edit", "blocks-0-change": ConsentVersionChange.EDITORIAL},
+        action="prepare-publish",
+    )
+    assert response.status_code == 400
+    assert b"A later unpublished purpose revision prevents an editorial append." in response.content
+    assert PrivacyPortalVersion.objects.count() == 2
+
+    response = _post(
+        client,
+        scope,
+        {
+            "blocks-0-scopes": [DataScope.PHONEBOOK],
+            "blocks-0-change": ConsentVersionChange.EDITORIAL,
+            "blocks-1-scopes": [DataScope.PHONEBOOK],
+        },
+        action="prepare-publish",
+    )
+    assert response.status_code == 400
+    assert b"Changing the scope mapping is a semantic change." in response.content
+    assert b"Each data scope can appear in only one consent block." in response.content
+    url = _prepare(client, scope, {"blocks-0-scopes": [DataScope.PHONEBOOK]})
+    assert _confirm(client, scope, url).status_code == 302
+    third_blocks = PrivacyPortalVersion.objects.get(version_number=3).content_snapshot["blocks"]
+    assert third_blocks[0]["purpose_revision"] == unpublished.purpose_revision + 1
+    assert third_blocks[0]["applicable_since"] == 3
+    assert third_blocks[1] == first_blocks[1]
+    assert AuditEvent.objects.filter(action="privacy.portal_version_published").count() == 3
+    assert (
+        AuditEvent.objects.filter(action="privacy.consent_definition_version_created").count() == 6
+    )
+
+
+def test_stale_digest_and_reauthentication_require_fresh_confirmation(client, scope):
+    _, department = scope
+    url = _prepare(client, scope, VALUES)
+    response = _confirm(client, scope, url)
+    assert response.status_code == 302 and "reauthenticate" in response.url
+    assert not PrivacyPortalVersion.objects.exists()
+    original = _payload(scope)
+    assert _post(client, scope, {"preamble": "New draft"}, action="save").status_code == 302
+    assert client.post(_url(department), {**original, "action": "save"}).status_code == 400
+    assert client.get(url).status_code == 409
+    _reauth(client)
+    assert _confirm(client, scope, url).status_code == 409
+    url = _prepare(client, scope)
+    assert _confirm(client, scope, url, action="save").status_code == 400
+    assert not PrivacyPortalVersion.objects.exists()
+    assert _confirm(client, scope, url).status_code == 302
+
+
+def test_publication_failure_rolls_back_immutable_records_and_audit(client, scope):
+    actor, department = scope
+    _add(client, scope)
+    _prepare(client, scope, {**VALUES, **_block(0, title="New purpose")})
+    stored = PrivacyPortalDraft.objects.get()
+    original_audit = set(AuditEvent.objects.values_list("pk", flat=True))
+    digest = get_builder_draft(actor=actor, department=department).digest
+    with (
+        patch("apps.privacy.builder._persist", side_effect=RuntimeError("Synthetic failure")),
+        pytest.raises(RuntimeError, match="Synthetic failure"),
+    ):
+        publish_builder_draft(actor=actor, department=department, expected_digest=digest)
+    assert not PrivacyPortalVersion.objects.exists()
+    assert not ConsentDefinitionVersion.objects.exists()
+    assert not ConsentDefinition.objects.exists()
+    assert set(AuditEvent.objects.values_list("pk", flat=True)) == original_audit
+    assert PrivacyPortalDraft.objects.get().document == stored.document
+    assert PrivacyPortalDraft.objects.get().updated_at == stored.updated_at
+
+
+def test_preview_is_escaped_inert_and_uses_saved_draft(client, scope):
+    _, department = scope
+    hostile = '<img src="https://example.invalid/x">\n<script>alert(1)</script>'
+    _add(client, scope, {**VALUES, "privacy_information_content": hostile})
+    _post(client, scope, _block(0, title="<b>Consent</b>", body=hostile), action="save")
+    response = client.get(_url(department, "preview"))
+    assert response.status_code == 200
+    assert "no-store" in response.headers["Cache-Control"]
+    assert "Administrator preview — no data will be submitted." in response.content.decode()
+    assert b"<p>Welcome.<br>Please read.</p>" in response.content
+    assert b"<p>Second paragraph.</p>" in response.content
+    assert b"&lt;img" in response.content and b"&lt;script&gt;" in response.content
+    assert b"<img src=" not in response.content and b"<script>alert(1)" not in response.content
+    assert b"&lt;b&gt;Consent&lt;/b&gt;" in response.content
+    assert b"alex.example@example.invalid" in response.content
+    markup = Markup(response)
+    radios = markup.find("input", type="radio")
+    assert len(radios) == 2 and all(
+        "checked" not in radio and "disabled" in radio for radio in radios
+    )
+    assert all(markup.find("label", **{"for": radio["id"]}) for radio in radios)
+    assert not markup.find("form", method="post", id="portal-builder-form")
+    assert "disabled" in markup.find("button", id="preview-submit")[0]
+    assert client.post(_url(department, "preview"), {"answer": "GRANTED"}).status_code == 405
+    assert not PrivacySubject.objects.exists()
+    assert not PrivacyDeclaration.objects.exists()
+
+
+def test_history_downloads_and_tenant_boundaries(client, scope):
+    actor, department = scope
+    other_actor, other = _tenant("TWO")
+    _add(client, scope)
+    source = "\n\nExact **text** \r\n<script>plain</script>\n"
+    url = _prepare(client, scope, {**VALUES, **_block(0, title="Evidence", body=source)})
+    _reauth(client)
+    assert _confirm(client, scope, url).status_code == 302
+    first = PrivacyPortalVersion.objects.get()
+    first_definition = ConsentDefinitionVersion.objects.get()
+    immutable_url = _url(department, "version", first.id)
+    draft_block = PrivacyPortalDraft.objects.get().document["blocks"][0]
+    assert _post(client, scope, remove_block=draft_block["block_id"]).status_code == 302
+    url = _prepare(client, scope, {"preamble": "New form"})
+    assert _confirm(client, scope, url).status_code == 302
+    assert b"Historical" in client.get(_url(department)).content
+
+    detail = client.get(immutable_url)
+    assert detail.status_code == 200 and b"&lt;script&gt;plain&lt;/script&gt;" in detail.content
+    assert b"New form" not in detail.content
+    assert first.content_digest.encode() in detail.content
+    text_download = client.get(immutable_url + "?download=txt")
+    json_download = client.get(immutable_url + "?download=json")
+    for download in (text_download, json_download):
+        assert download.status_code == 200
+        assert download.headers["Content-Disposition"].startswith("attachment; ")
+        assert download.headers["X-Content-Type-Options"] == "nosniff"
+        assert "no-store" in download.headers["Cache-Control"]
+    assert source.encode() in text_download.content
+    assert first.content_digest.encode() in text_download.content
+    assert json.loads(json_download.content) == first.content_snapshot
+    assert hashlib.sha256(json_download.content).hexdigest() == first.content_digest
+    assert not json_download.content.endswith(b"\n")
+    assert json_download.headers["Content-Digest"].startswith("sha-256=:")
+    with pytest.raises(IntegrityError), transaction.atomic():
+        PrivacyPortalDraft.objects.create(
+            department=other, updated_by=other_actor, base_version=first, document={}
+        )
+    with pytest.raises(ValidationError, match="immutable"):
+        first.save()
+    with pytest.raises(ValidationError, match="immutable"):
+        first_definition.save()
+
+    client.force_login(other_actor)
+    assert client.get(immutable_url + "?download=json").status_code == 404
+    assert client.get(_url(other, "version", first.id)).status_code == 404
+    assert client.get(_url(department, "preview")).status_code == 404
+    assert client.post(_url(department), {}).status_code == 404
+    assert client.post(url, {}).status_code == 404
+    with pytest.raises(PermissionDenied):
+        get_portal_publication(actor=other_actor, department=department, version_id=first.id)
+    with pytest.raises(PermissionDenied):
+        list_portal_publications(actor=other_actor, department=department)
+    with pytest.raises(PermissionDenied):
+        publish_builder_draft(actor=other_actor, department=department, expected_digest="")
+    assert list_portal_publications(actor=other_actor, department=other).count() == 0
+    assert list_portal_publications(actor=actor, department=department).count() == 2
+
+
+def test_portal_history_is_paginated_and_stale_base_can_be_replaced(client, scope):
+    actor, department = scope
+    _prepare(client, scope, VALUES)
+    old = get_builder_draft(actor=actor, department=department)
+    for version in range(1, 12):
+        publish_privacy_portal_version(
+            actor=actor,
+            department=department,
+            content=replace(old.content, title=f"Independent version {version}"),
+            definition_version_ids=(),
+        )
+    page = client.get(_url(department))
+    assert page.status_code == 200
+    assert len(page.context["page"]) == 10
+    assert page.context["page"][0].version_number == 11
+    assert client.get(_url(department) + "?page=2").context["page"][0].version_number == 1
+    assert b"Draft needs review" in page.content
+    assert _post(client, scope, action="save").status_code == 400
+    assert _post(client, scope, action="replace-stale").status_code == 302
+    draft = get_builder_draft(actor=actor, department=department)
+    assert draft.content.title == "Independent version 11" and not draft.stale_base
+    assert draft.base is not None and draft.base.version_number == 11
+
+
+def test_csrf_required_for_draft_and_confirmation(scope):
+    actor, department = scope
+    browser = Client(enforce_csrf_checks=True)
+    browser.force_login(actor)
+    assert browser.get(_url(department)).status_code == 200
+    token = browser.cookies["csrftoken"].value
+    payload = {**_payload(scope), **VALUES, "action": "prepare-publish"}
+    assert browser.post(_url(department), payload).status_code == 403
+    prepared = browser.post(_url(department), {**payload, "csrfmiddlewaretoken": token})
+    assert prepared.status_code == 302
+    _reauth(browser)
+    assert _confirm(browser, scope, prepared.headers["Location"]).status_code == 403
+    assert (
+        _confirm(
+            browser, scope, prepared.headers["Location"], csrfmiddlewaretoken=token
+        ).status_code
+        == 302
+    )
+
+
+def test_non_department_roles_and_persisted_inactive_accounts_are_denied(client, scope):
+    actor, department = scope
+    station = Station.objects.create(
+        department=department, name="Synthetic station", short_code="STA"
+    )
+    station_admin = User.objects.create_user("station-builder@example.test", "Station admin")
+    StationAdminAssignment.objects.create(user=station_admin, station=station, created_by=actor)
+    system_admin = User.objects.create_user("system-builder@example.test", "System admin")
+    SystemRole.objects.create(user=system_admin)
+    draft = get_builder_draft(actor=actor, department=department)
+    for user in (station_admin, system_admin):
+        client.force_login(user)
+        assert client.get(_url(department)).status_code == 403
+        assert client.get(_url(department, "preview")).status_code == 403
+        assert client.post(_url(department, "publish"), {}).status_code == 403
+        assert b"Portal Builder" not in client.get(reverse("dashboard")).content
+    client.logout()
+    assert client.get(_url(department)).status_code == 302
+    with pytest.raises(PermissionDenied):
+        get_builder_draft(actor=AnonymousUser(), department=department)
+    User.objects.filter(pk=actor.pk).update(is_active=False)
+    with pytest.raises(PermissionDenied):
+        save_builder_draft(
+            actor=actor,
+            department=department,
+            expected_digest=draft.digest,
+            content=draft.content,
+            blocks=draft.blocks,
+        )
+    client.force_login(actor)
+    assert client.get(_url(department)).status_code == 302
+    assert not PrivacyPortalDraft.objects.exists()

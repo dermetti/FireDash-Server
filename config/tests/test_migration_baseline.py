@@ -144,6 +144,7 @@ PRIVACY_CONSENT_MIGRATION = ("privacy", "0002_consent_domain")
 PRIVACY_ENGINE_MIGRATION = ("privacy", "0003_consent_engine")
 PRIVACY_IDENTITY_MIGRATION = ("privacy", "0004_operational_identity")
 PRIVACY_CANONICAL_MIGRATION = ("privacy", "0005_canonical_identities")
+PRIVACY_BUILDER_MIGRATION = ("privacy", "0006_portal_builder_draft")
 PERSON_IDENTITY_MIGRATION = ("personnel", "0004_operational_identity")
 PHONEBOOK_IDENTITY_MIGRATION = ("reference_data", "0016_operational_identity")
 OPERATIONAL_IDENTITY_MIGRATIONS = {
@@ -153,6 +154,7 @@ OPERATIONAL_IDENTITY_MIGRATIONS = {
 }
 IDENTITY_RECONCILIATION_TABLE = "privacy_identityreconciliation"
 SUBJECT_DUPLICATE_REVIEW_TABLE = "privacy_subjectduplicatereview"
+PORTAL_DRAFT_TABLE = "privacy_privacyportaldraft"
 CANONICAL_IDENTITY_COLUMNS = {"privacy_privacysubject": ("merged_into_id",)}
 IDENTITY_COLUMNS_BY_TABLE = {
     "personnel_person": ("privacy_subject_id",),
@@ -235,6 +237,7 @@ APPROVED_FORWARD_MIGRATIONS = {
     PRIVACY_CONSENT_MIGRATION,
     PRIVACY_ENGINE_MIGRATION,
     PRIVACY_CANONICAL_MIGRATION,
+    PRIVACY_BUILDER_MIGRATION,
     REPORT_RETENTION_MIGRATION,
     PERSONNEL_EMAIL_MIGRATION,
     ("tablets", "0010_installation_credential_index"),
@@ -454,6 +457,7 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
         privacy_consent_forward_additions(department_owner),
         privacy_engine_forward_additions(department_owner, pg_version=pg_version),
         privacy_identity_forward_additions(department_owner),
+        privacy_builder_forward_additions(department_owner),
     ):
         for category, rows in contract.items():
             additions[category] = additions.get(category, set()) | rows
@@ -507,6 +511,10 @@ def privacy_engine_forward_additions(owner, *, pg_version=160000):
 
 def privacy_identity_forward_additions(owner):
     return forward_contract("privacy-operational-identity-forward-contract.json", owner)
+
+
+def privacy_builder_forward_additions(owner):
+    return forward_contract("privacy-portal-draft-forward-contract.json", owner)
 
 
 def privacy_canonical_forward_contract(owner):
@@ -577,6 +585,7 @@ def assert_unassigned_upgrade_fingerprints(db, before):
         *PRIVACY_ENGINE_TABLES,
         IDENTITY_RECONCILIATION_TABLE,
         SUBJECT_DUPLICATE_REVIEW_TABLE,
+        PORTAL_DRAFT_TABLE,
     ):
         assert table not in before
         assert after.pop(table) == (0, None)
@@ -921,7 +930,10 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
     with disposable_database() as db:
         executor = MigrationExecutor(db)
         leaves = executor.loader.graph.leaf_nodes()
-        pm031_targets = [key for key in leaves if key != PRIVACY_CANONICAL_MIGRATION] + [
+        pm032_targets = [key for key in leaves if key != PRIVACY_BUILDER_MIGRATION] + [
+            PRIVACY_CANONICAL_MIGRATION
+        ]
+        pm031_targets = [key for key in pm032_targets if key != PRIVACY_CANONICAL_MIGRATION] + [
             PRIVACY_IDENTITY_MIGRATION
         ]
         pm022_targets = [
@@ -1069,9 +1081,9 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
         executor = MigrationExecutor(db)
         assert [
             (migration.app_label, migration.name, backwards)
-            for migration, backwards in executor.migration_plan(leaves)
+            for migration, backwards in executor.migration_plan(pm032_targets)
         ] == [(*PRIVACY_CANONICAL_MIGRATION, False)]
-        executor.migrate(leaves)
+        executor.migrate(pm032_targets)
         assert_null_identity_columns(db, CANONICAL_IDENTITY_COLUMNS)
         after = business_fingerprints(db, omit_columns=CANONICAL_IDENTITY_COLUMNS)
         assert after.pop(SUBJECT_DUPLICATE_REVIEW_TABLE) == (0, None)
@@ -1080,6 +1092,33 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
         with pytest.raises(DatabaseError), transaction.atomic():
             with db.cursor() as cursor:
                 cursor.execute("UPDATE privacy_privacypolicy SET portal_enabled = TRUE")
+        canonical_catalog = catalog(db)
+        canonical_data = business_fingerprints(db)
+        canonical_history = recorder_rows(db)
+        executor = MigrationExecutor(db)
+        assert [
+            (migration.app_label, migration.name, backwards)
+            for migration, backwards in executor.migration_plan(leaves)
+        ] == [(*PRIVACY_BUILDER_MIGRATION, False)]
+        executor.migrate(leaves)
+        changed = catalog(db)
+        additions = privacy_builder_forward_additions(
+            next(row[2] for row in changed["ownership"] if row[0] == PORTAL_DRAFT_TABLE)
+        )
+        for category, rows in canonical_catalog.items():
+            assert set(rows) <= set(changed[category])
+            assert set(changed[category]) - set(rows) == additions.get(category, set())
+        upgraded = business_fingerprints(db)
+        assert upgraded.pop(PORTAL_DRAFT_TABLE) == (0, None)
+        assert upgraded == canonical_data
+        assert recorder_rows(db)[: len(canonical_history)] == canonical_history
+        with pytest.raises(DatabaseError), transaction.atomic():
+            with db.cursor() as cursor:
+                cursor.execute("UPDATE privacy_privacypolicy SET portal_enabled = TRUE")
+        MigrationExecutor(db).migrate(pm032_targets)
+        assert catalog(db) == canonical_catalog
+        assert business_fingerprints(db) == canonical_data
+
         executor = MigrationExecutor(db)
         executor.migrate(pm031_targets)
         assert catalog(db) == previous_catalog
@@ -1137,6 +1176,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
                 | privacy_consent_forward_additions("")["indexes"]
                 | privacy_engine_forward_additions("")["indexes"]
                 | privacy_identity_forward_additions("")["indexes"]
+                | privacy_builder_forward_additions("")["indexes"]
                 | privacy_canonical_forward_contract("")["additions"]["indexes"]
             )
         }
@@ -1166,6 +1206,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
             privacy_consent_forward_additions("")["indexes"]
             | privacy_engine_forward_additions("")["indexes"]
             | privacy_identity_forward_additions("")["indexes"]
+            | privacy_builder_forward_additions("")["indexes"]
             | privacy_canonical_forward_contract("")["additions"]["indexes"]
         ):
             owner = next(owner for name, _, owner, _ in upgraded["ownership"] if name == table)

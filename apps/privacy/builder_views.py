@@ -1,0 +1,395 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+
+from base64 import b64encode
+from typing import Any, cast
+from urllib.parse import urlencode
+from uuid import UUID
+
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.core.exceptions import ValidationError
+from django.core.paginator import Paginator
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseBadRequest
+from django.shortcuts import redirect, render
+from django.urls import reverse
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_http_methods, require_safe
+
+from apps.accounts.models import User
+from apps.accounts.reauth import require_recent_reauthentication
+from apps.portal.views import _department_or_403
+from apps.privacy.builder import (
+    MAX_BLOCKS,
+    StructureAction,
+    get_builder_draft,
+    get_portal_publication,
+    list_portal_publications,
+    publish_builder_draft,
+    replace_stale_draft,
+    review_builder_publication,
+    save_builder_draft,
+)
+from apps.privacy.builder_forms import BlockForm, DraftForm, builder_forms
+from apps.privacy.portal_versions import canonical_portal_bytes, verified_portal_snapshot
+from apps.privacy.services import get_privacy_policy
+from apps.privacy.types import ConsentVersionChange
+
+BUILDER = "privacy-portal-builder"
+CONFIRM = "privacy-portal-publish"
+STRUCTURE_ACTIONS = {"add_block", "move_up", "move_down", "remove_block"}
+SECTIONS = (
+    ("general", "General information", ("title", "preamble", "controller", "privacy_contact")),
+    (
+        "information",
+        "Privacy information",
+        ("privacy_information_version", "privacy_information_content"),
+    ),
+    ("blocks", "Consent blocks", ()),
+    ("confirmation", "Confirmation and withdrawal", ("confirmation", "withdrawal")),
+    (
+        "email",
+        "Email templates",
+        (
+            "invitation_email_subject",
+            "invitation_email_markdown_body",
+            "confirmation_email_subject",
+            "confirmation_email_markdown_body",
+        ),
+    ),
+)
+
+
+def _post_action(request: HttpRequest) -> tuple[str, str] | None:
+    actions = [
+        (key, value)
+        for key in STRUCTURE_ACTIONS | {"action"}
+        for value in request.POST.getlist(key)
+    ]
+    if len(actions) == 1 and "portal_enabled" not in request.POST:
+        return actions[0]
+    return None
+
+
+def _apply_errors(
+    error: ValidationError, draft_form: DraftForm, block_forms: list[BlockForm]
+) -> None:
+    if not hasattr(error, "error_dict"):
+        draft_form.add_error(None, error)
+        return
+    by_id = {str(form.cleaned_data.get("block_id")): form for form in block_forms}
+    for key, errors in error.error_dict.items():
+        if key.startswith("block."):
+            _, block_id, field = key.split(".")
+            by_id[block_id].add_error(field, errors)
+        elif key in draft_form.fields:
+            draft_form.add_error(key, errors)
+        else:
+            draft_form.add_error(None, errors)
+
+
+def _warning_scopes(request: HttpRequest, department, mapped: set[str]):
+    policy = get_privacy_policy(actor=cast(User, request.user), department=department)
+    return [scope.label for scope in policy.expected_consent_scopes if scope not in mapped]
+
+
+def _confirm_url(department_id: UUID, digest: str) -> str:
+    return reverse(CONFIRM, args=(department_id,)) + "?" + urlencode({"draft": digest})
+
+
+@login_required
+@never_cache
+@require_http_methods(["GET", "POST"])
+def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
+    department = _department_or_403(request, department_id)
+    actor = cast(User, request.user)
+    draft = get_builder_draft(actor=actor, department=department)
+    builder_url = reverse(BUILDER, args=(department.id,))
+    data = request.POST if request.method == "POST" else None
+    draft_form, formset = builder_forms(draft, data)
+    block_forms = formset.forms
+    if data is not None:
+        action = _post_action(request)
+        if action is None or (
+            action[0] == "action" and action[1] not in {"save", "prepare-publish", "replace-stale"}
+        ):
+            return HttpResponseBadRequest("Choose a supported builder action.")
+        key, value = action
+        digests = data.getlist("expected_digest")
+        # A stale POST retains its submitted values for reference. It cannot
+        # be saved with a fresh digest without reloading the current draft.
+        if len(digests) != 1 or digests[0] != draft.digest:
+            draft_form.add_error(
+                None,
+                "The draft or current publication changed. Reload the builder before continuing.",
+            )
+        elif action == ("action", "replace-stale"):
+            try:
+                replace_stale_draft(
+                    actor=actor,
+                    department=department,
+                    expected_digest=digests[0],
+                )
+            except ValidationError as error:
+                _apply_errors(error, draft_form, block_forms)
+            else:
+                messages.success(request, "The draft was replaced with the current publication.")
+                return redirect(builder_url)
+        else:
+            allowed_fields = {
+                "csrfmiddlewaretoken",
+                key,
+                *draft_form.fields,
+                *(f"blocks-{name}" for name in formset.management_form.fields),
+                *(field.html_name for form in block_forms for field in form),
+            }
+            scope_fields = {form["scopes"].html_name for form in block_forms}
+            if set(data) - allowed_fields or any(
+                len(data.getlist(name)) != 1
+                for name in allowed_fields
+                - scope_fields
+                - {
+                    "csrfmiddlewaretoken",
+                    "blocks-MIN_NUM_FORMS",
+                    "blocks-MAX_NUM_FORMS",
+                }
+            ):
+                return HttpResponseBadRequest("Invalid builder form fields.")
+            if draft_form.is_valid() and formset.is_valid():
+                try:
+                    draft = save_builder_draft(
+                        actor=actor,
+                        department=department,
+                        expected_digest=digests[0],
+                        content=draft_form.content(),
+                        blocks=tuple(form.block() for form in block_forms),
+                        structure=(cast(StructureAction, key), value)
+                        if key in STRUCTURE_ACTIONS
+                        else None,
+                        prepare_publish=value == "prepare-publish",
+                    )
+                except ValidationError as error:
+                    _apply_errors(error, draft_form, block_forms)
+                else:
+                    if value == "prepare-publish":
+                        return redirect(_confirm_url(department.id, draft.digest))
+                    messages.success(request, "Privacy form draft saved.")
+                    if key in STRUCTURE_ACTIONS:
+                        return redirect(f"{builder_url}?section=blocks#builder-blocks")
+                    return redirect(builder_url)
+
+    # Metadata comes only from the saved baseline, never from posted identifiers.
+    prior = (
+        {block["definition_id"]: block for block in draft.base.content_snapshot["blocks"]}
+        if draft.base
+        else {}
+    )
+    block_rows = [
+        (
+            form,
+            prior.get(draft.blocks[index].definition_id or "")
+            if index < len(draft.blocks)
+            else None,
+        )
+        for index, form in enumerate(block_forms)
+    ]
+    sections = [
+        {
+            "id": key,
+            "title": title,
+            "fields": [draft_form[field] for field in names],
+            "open": request.GET.get("section") == key
+            or any(draft_form[field].errors for field in names)
+            or (
+                key == "blocks"
+                and (
+                    any(formset.errors)
+                    or formset.non_form_errors()
+                    or formset.management_form.errors
+                )
+            ),
+        }
+        for key, title, names in SECTIONS
+    ]
+    versions = list_portal_publications(actor=actor, department=department)
+    latest_blocks = draft.latest.content_snapshot["blocks"] if draft.latest else []
+    return render(
+        request,
+        "privacy/builder.html",
+        {
+            "department": department,
+            "draft": draft,
+            "draft_form": draft_form,
+            "block_formset": formset,
+            "block_rows": block_rows,
+            "sections": sections,
+            "draft_matches_publication": draft.matches_publication,
+            "page": Paginator(versions, 10).get_page(request.GET.get("page")),
+            "max_blocks": MAX_BLOCKS,
+            "builder_url": builder_url,
+            "missing_scopes": _warning_scopes(
+                request, department, {s for b in latest_blocks for s in b["scopes"]}
+            ),
+        },
+        status=400 if data is not None else 200,
+    )
+
+
+@login_required
+@never_cache
+@require_http_methods(["GET", "POST"])
+def confirm_publication(request: HttpRequest, department_id: UUID) -> HttpResponse:
+    department = _department_or_403(request, department_id)
+    actor = cast(User, request.user)
+    builder_url = reverse(BUILDER, args=(department.id,))
+    expected = request.GET.get("draft", "")
+    try:
+        draft, plan = review_builder_publication(
+            actor=actor, department=department, expected_digest=expected
+        )
+        if request.method == "POST":
+            if _post_action(request) != ("action", "publish") or request.POST.getlist(
+                "expected_digest"
+            ) != [expected]:
+                return HttpResponseBadRequest("Explicit publication confirmation is required.")
+            require_recent_reauthentication(
+                request, return_url=_confirm_url(department.id, expected)
+            )
+            portal = publish_builder_draft(
+                actor=actor, department=department, expected_digest=expected
+            )
+            messages.success(
+                request, f"Privacy form version {portal.version_number} was published."
+            )
+            return redirect(builder_url)
+    except ValidationError as error:
+        return render(
+            request,
+            "privacy/confirm_publication.html",
+            {
+                "department": department,
+                "builder_url": builder_url,
+                "errors": error.messages,
+            },
+            status=409,
+        )
+    return render(
+        request,
+        "privacy/confirm_publication.html",
+        {
+            "department": department,
+            "builder_url": builder_url,
+            "draft_digest": expected,
+            "next_version": (draft.latest.version_number if draft.latest else 0) + 1,
+            "semantic_changes": any(item.change == ConsentVersionChange.SEMANTIC for item in plan),
+            "missing_scopes": _warning_scopes(
+                request, department, {s for item in plan for s in item.block.scopes}
+            ),
+        },
+    )
+
+
+@login_required
+@never_cache
+@require_safe
+def preview(request: HttpRequest, department_id: UUID) -> HttpResponse:
+    department = _department_or_403(request, department_id)
+    actor = cast(User, request.user)
+    draft = get_builder_draft(actor=actor, department=department)
+    if draft.saved is None:
+        raise Http404("Save a draft before opening the preview.")
+    return render(
+        request,
+        "privacy/member_preview.html",
+        {
+            "department": department,
+            "content": draft.content,
+            "blocks": draft.blocks,
+        },
+    )
+
+
+@login_required
+@never_cache
+@require_safe
+def publication(request: HttpRequest, department_id: UUID, version_id: UUID) -> HttpResponse:
+    department = _department_or_403(request, department_id)
+    actor = cast(User, request.user)
+    portal = get_portal_publication(actor=actor, department=department, version_id=version_id)
+    if portal is None:
+        raise Http404("Published form not found.")
+    snapshot = verified_portal_snapshot(portal)
+    context = {
+        "department": department,
+        "version": portal,
+        "snapshot": snapshot,
+        "content": snapshot["content"],
+        "blocks": snapshot["blocks"],
+    }
+    download = request.GET.get("download")
+    if download is None:
+        return render(request, "privacy/publication.html", context)
+    filename = f"privacy-form-v{portal.version_number}-{portal.id}"
+    if download == "json":
+        response = HttpResponse(canonical_portal_bytes(snapshot), content_type="application/json")
+        digest = b64encode(bytes.fromhex(portal.content_digest)).decode("ascii")
+        response.headers["Content-Digest"] = f"sha-256=:{digest}:"
+    elif download == "txt":
+        response = HttpResponse(
+            _publication_text(snapshot, portal.content_digest),
+            content_type="text/plain; charset=utf-8",
+        )
+    else:
+        raise Http404("Unknown download format.")
+    response.headers["Content-Disposition"] = f'attachment; filename="{filename}.{download}"'
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+def _publication_text(snapshot: dict[str, Any], digest: str) -> str:
+    content = snapshot["content"]
+    sections = [
+        f"Privacy form version {snapshot['version_number']}",
+        f"Publication ID: {snapshot['id']}",
+        f"Department ID: {snapshot['department_id']}",
+        f"Published at: {snapshot['published_at']}",
+        f"Publisher ID: {snapshot['published_by_id']}",
+        f"Canonical SHA-256: {digest}",
+        "",
+        f"Form title\n{content['title']}",
+        f"Introduction\n{content['preamble']}",
+        f"Responsible organization\n{content['controller']}",
+        f"Privacy contact\n{content['privacy_contact']}",
+        f"Privacy information ({content['privacy_information_version']})\n"
+        f"{content['privacy_information_content']}",
+    ]
+    for block in snapshot["blocks"]:
+        scopes = ", ".join(block["scopes"]) or "None"
+        sections.extend(
+            (
+                "",
+                f"Consent: {block['title']}",
+                f"Definition: {block['definition_id']}",
+                f"Text version: {block['version_number']}, "
+                f"purpose revision: {block['purpose_revision']}",
+                f"Definition SHA-256: {block['fingerprint']}",
+                f"Technical scopes: {scopes}",
+                block["markdown_body"],
+                f"Accept: {block['accept_label']}",
+                f"Decline: {block['decline_label']}",
+            )
+        )
+    sections.extend(
+        (
+            "",
+            f"Confirmation\n{content['confirmation']}",
+            f"Withdrawal instructions\n{content['withdrawal']}",
+            f"Invitation subject\n{content['invitation_email']['subject']}",
+            f"Invitation body\n{content['invitation_email']['markdown_body']}",
+            f"Confirmation email subject\n{content['confirmation_email']['subject']}",
+            f"Confirmation email body\n{content['confirmation_email']['markdown_body']}",
+        )
+    )
+    return "\n".join(sections) + "\n"

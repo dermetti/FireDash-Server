@@ -295,6 +295,35 @@ class PrivacyPortalVersion(_ImmutableEvidence):
         ]
 
 
+class PrivacyPortalDraft(models.Model):
+    department = models.OneToOneField(
+        Department, primary_key=True, on_delete=models.CASCADE, related_name="+"
+    )
+    base_version = models.ForeignKey(
+        PrivacyPortalVersion,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        db_constraint=False,
+        related_name="+",
+    )
+    document = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+
+    def clean(self) -> None:
+        if (
+            self.base_version_id
+            and not PrivacyPortalVersion.objects.filter(
+                pk=self.base_version_id, department_id=self.department_id
+            ).exists()
+        ):
+            raise ValidationError({"base_version": "Select a publication in this department."})
+
+
 class PrivacyDeclaration(_ImmutableEvidence):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="+")

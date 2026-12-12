@@ -1,0 +1,54 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<p class="text-body-secondary">Add, move and remove actions also save the other edits on this page.</p>
+{% for error in block_formset.management_form.errors.values %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
+{% for error in block_formset.non_form_errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
+{% for block, prior in block_rows %}
+  <details class="border rounded mb-3"{% if block.errors %} open{% endif %}>
+    <summary class="p-3 text-break">
+      <h3 class="h6 d-inline">{{ forloop.counter }}. {{ block.title.value|default:"Untitled consent block" }}
+        {% if prior %}<span class="d-block text-body-secondary small fw-normal">Text version {{ prior.version_number }} · Purpose revision {{ prior.purpose_revision }}</span>{% endif %}
+      </h3>
+    </summary>
+    <div class="px-3 pb-3">
+      {{ block.block_id }}
+      {% for error in block.block_id.errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
+      {% include "components/_form_field.html" with field=block.title %}
+      {% include "components/_form_field.html" with field=block.markdown_body %}
+      {% include "components/_form_field.html" with field=block.accept_label %}
+      {% include "components/_form_field.html" with field=block.decline_label %}
+      <fieldset class="mb-3" aria-describedby="{{ block.scopes.auto_id }}_helptext{% if block.scopes.errors %} {{ block.scopes.auto_id }}_error{% endif %}">
+        <legend class="h6">Data scopes</legend>
+        {% for choice in block.scopes %}
+          <div class="form-check">
+            {{ choice.tag }}
+            <label class="form-check-label" for="{{ choice.id_for_label }}">{{ choice.choice_label }}</label>
+          </div>
+        {% endfor %}
+        <div class="form-text" id="{{ block.scopes.auto_id }}_helptext">Assign each scope to at most one block. Group scopes only when the same processing purpose covers all of them. Leave all scopes unselected for evidence-only consent.</div>
+        {% if block.scopes.errors %}
+          <div class="invalid-feedback d-block" id="{{ block.scopes.auto_id }}_error">
+            {% for error in block.scopes.errors %}<div>{{ error }}</div>{% endfor %}
+          </div>
+        {% endif %}
+      </fieldset>
+      {% if prior %}
+        {% include "components/_form_field.html" with field=block.change %}
+      {% else %}
+        {{ block.change.as_hidden }}
+        {% for error in block.change.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+      {% endif %}
+      {% if not draft.stale_base %}
+        <div class="d-flex gap-2 flex-wrap">
+          <button type="submit" name="move_up" value="{{ block.block_id.value }}" class="btn btn-outline-secondary btn-sm" formnovalidate{% if forloop.first %} disabled{% endif %}>Move up</button>
+          <button type="submit" name="move_down" value="{{ block.block_id.value }}" class="btn btn-outline-secondary btn-sm" formnovalidate{% if forloop.last %} disabled{% endif %}>Move down</button>
+          <button type="submit" name="remove_block" value="{{ block.block_id.value }}" class="btn btn-outline-danger btn-sm" formnovalidate>Remove block</button>
+        </div>
+      {% endif %}
+    </div>
+  </details>
+{% empty %}
+  <p>No consent blocks in this draft.</p>
+{% endfor %}
+{% if not draft.stale_base %}
+  <button class="btn btn-outline-primary" type="submit" name="add_block" value="" formnovalidate{% if block_rows|length >= max_blocks %} disabled{% endif %}>Add consent block</button>
+{% endif %}
