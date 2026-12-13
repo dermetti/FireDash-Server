@@ -526,8 +526,6 @@ def _finish_confirmation(attempt: PrivacyConfirmation, state: DeliveryState) -> 
 def _finish_confirmation_delivery(
     attempt_id: int, department_id: UUID, state: DeliveryState
 ) -> None:
-    if lock_access_department(department_id) is None:
-        return
     attempt = (
         PrivacyConfirmation.objects.select_for_update()
         .filter(pk=attempt_id, department_id=department_id, delivery=DeliveryState.SENDING)
@@ -542,28 +540,8 @@ def deliver_confirmation(attempt_id: int, department_id: UUID) -> None:
     claimed = _claim_confirmation(attempt_id, department_id)
     if claimed is None:
         return
-    # Keep the committed one-attempt claim, then serialize provider handoff
-    # with address changes, revocation and closure.
-    with transaction.atomic():
-        department = lock_access_department(department_id)
-        if department is None:
-            return
-        attempt = (
-            PrivacyConfirmation.objects.select_related("subject", "grant")
-            .filter(pk=attempt_id, department=department, delivery=DeliveryState.SENDING)
-            .first()
-        )
-        if attempt is None:
-            return
-        if (
-            not eligible(attempt.subject, department, _read_policy(department))
-            or attempt.subject.email != claimed[1]
-            or attempt.grant.revoked_at is not None
-            or attempt.grant.email_digest != attempt.subject.access_email_digest
-        ):
-            _finish_confirmation(attempt, DeliveryState.FAILED)
-            return
-        _finish_confirmation(attempt, _send(*claimed))
+    state = _send(*claimed)
+    _finish_confirmation_delivery(attempt_id, department_id, state)
 
 
 @transaction.atomic

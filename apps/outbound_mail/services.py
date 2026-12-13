@@ -886,6 +886,25 @@ def set_department_recipient_policy(
     DepartmentRecipientDomain.objects.bulk_create(
         [DepartmentRecipientDomain(policy=policy, domain=domain) for domain in normalized_domains]
     )
+    if restriction_enabled:
+        from apps.report_transfer.models import ReportTransfer
+        from apps.report_transfer.transfers import revoke_transfers
+
+        state = DepartmentRecipientPolicyState(True, normalized_domains)
+        recipients = (
+            ReportTransfer.objects.filter(
+                installation__tablet__department=department, revoked_at__isnull=True
+            )
+            .values_list("recipient_id", "recipient__email")
+            .distinct()
+        )
+        excluded = [
+            person_id
+            for person_id, address in recipients
+            if not address or not state.allows(address.casefold())
+        ]
+        if excluded:
+            revoke_transfers(installation__tablet__department=department, recipient_id__in=excluded)
     record_event(
         action="outbound_mail.department_recipient_policy_changed",
         actor_user=actor,

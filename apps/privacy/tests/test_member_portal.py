@@ -939,3 +939,68 @@ def test_confirmation_contains_multiple_historical_information_versions(member, 
         == 1
     )
     assert latest.privacy_information_content not in text
+
+
+@pytest.mark.django_db(transaction=True)
+def test_confirmation_provider_does_not_hold_department_lock(scope, provider, monkeypatch, client):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from django.db import close_old_connections
+
+    actor, department = scope
+    monkeypatch.setattr(access, "portal_available", lambda tenant, _: tenant.id == department.id)
+    monkeypatch.setattr(delivery, "portal_available", lambda tenant, _: tenant.id == department.id)
+    subject = _admit(scope)
+    tenant = actor, department, subject
+    version = _version(tenant, PERSONNEL)
+    _publish(tenant, version, content=GERMAN)
+    browser = _browser(department, provider, subject.email)
+    _, url, data = _form(browser, department, (version,))
+    assert _post(browser, url, data).status_code == 200
+    attempt = PrivacyConfirmation.objects.get()
+    entered, finish = Event(), Event()
+    send = provider.send
+
+    def blocked_provider(message):
+        assert not connection.in_atomic_block
+        entered.set()
+        assert finish.wait(timeout=10)
+        return send(message)
+
+    def send_in_worker():
+        try:
+            delivery.deliver_confirmation(attempt.pk, department.pk)
+        finally:
+            close_old_connections()
+
+    def correct_address():
+        try:
+            client.force_login(actor)
+            _reauth(client)
+            return _change(
+                client, department, subject, "correct", email="corrected@example.test"
+            ).status_code
+        finally:
+            close_old_connections()
+
+    monkeypatch.setattr(provider, "send", blocked_provider)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        delivery_task = pool.submit(send_in_worker)
+        try:
+            assert entered.wait(timeout=5)
+            assert pool.submit(correct_address).result(timeout=5) == 302
+            assert not delivery_task.done()
+            attempt.grant.refresh_from_db()
+            assert attempt.grant.revoked_at is not None
+        finally:
+            finish.set()
+        delivery_task.result(timeout=5)
+
+    assert len(provider.messages) == 1
+    assert (
+        b"Datenschutzerkl"
+        not in browser.get(_url(department, "member-history"), secure=True).content
+    )
+    delivery.deliver_confirmation(attempt.pk, department.pk)
+    assert len(provider.messages) == 1

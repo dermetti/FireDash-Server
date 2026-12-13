@@ -135,32 +135,43 @@ def _contradicts(subject: _Identity, record: _Identity, basis: Basis) -> bool:
 
 
 class _Inventory:
-    def __init__(self, department: Department) -> None:
+    def __init__(self, department: Department, *, people: list[Person] | None = None) -> None:
         self.department = department
         self.subjects = {
             subject.id: _subject_identity(subject)
             for subject in PrivacySubject.objects.filter(
                 department=department, merged_into__isnull=True, closed_at__isnull=True
-            )
+            ).only("id", "email", "first_name", "last_name", "station")
         }
         self.records: dict[IdentityTarget, _Identity] = {}
         self.by_record: dict[IdentityTarget, dict[UUID, Basis]] = defaultdict(dict)
         self.by_subject: dict[UUID, dict[IdentityTarget, Basis]] = defaultdict(dict)
         self.active_links: dict[str, UUID] = {}
+        if people is not None and not self.subjects:
+            return
 
         now = timezone.now()
         homes: dict[UUID, list[str]] = defaultdict(list)
-        for person_id, station_id in PersonnelStationAssignment.objects.filter(
+        assignments = PersonnelStationAssignment.objects.filter(
             effective_personnel_assignment_at(now),
             assignment_type=PersonnelStationAssignment.AssignmentType.HOME,
             person__department=department,
             station__department=department,
-        ).values_list("person_id", "station_id"):
+        )
+        if people is not None:
+            assignments = assignments.filter(person_id__in=[person.pk for person in people])
+        for person_id, station_id in assignments.values_list("person_id", "station_id"):
             homes[person_id].append(str(station_id))
 
-        for person in Person.objects.filter(department=department).filter(
-            ~Q(lifecycle_status=Person.LifecycleStatus.REMOVED) | Q(privacy_subject__isnull=False)
-        ):
+        personnel = (
+            Person.objects.filter(department=department).filter(
+                ~Q(lifecycle_status=Person.LifecycleStatus.REMOVED)
+                | Q(privacy_subject__isnull=False)
+            )
+            if people is None
+            else people
+        )
+        for person in personnel:
             eligible = person.lifecycle_status != Person.LifecycleStatus.REMOVED
             self.records[IdentityTarget(person.id, Person)] = _Identity(
                 _email(person.email) if eligible else "",
@@ -174,7 +185,12 @@ class _Inventory:
             if person.privacy_subject_id and person.active:
                 self.active_links[str(person.privacy_subject_id)] = person.id
 
-        for entry in PhonebookEntry.objects.filter(department=department).select_related("station"):
+        contacts = (
+            PhonebookEntry.objects.filter(department=department).select_related("station")
+            if people is None
+            else ()
+        )
+        for entry in contacts:
             first_name, last_name = (
                 normalize_identity_name(entry.first_name),
                 normalize_identity_name(entry.last_name),
@@ -217,6 +233,14 @@ class _Inventory:
                 self.names[identity.name].add(subject_id)
         for target, record in self.records.items():
             self._index_record(target, record)
+        if people is not None:
+            candidates = self.by_subject.keys()
+            self.active_links.update(
+                (str(subject_id), person_id)
+                for subject_id, person_id in Person.objects.filter(
+                    department=department, active=True, privacy_subject_id__in=candidates
+                ).values_list("privacy_subject_id", "pk")
+            )
 
     def candidates(self, record: _Identity) -> set[UUID]:
         matching = (

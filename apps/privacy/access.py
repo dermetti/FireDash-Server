@@ -170,31 +170,31 @@ def enqueue_magic_request(department_id: UUID, email: str | None, ip: str | None
 
 
 def _subject_grant(
-    department_id: UUID, grant_id: int, subject_id: UUID
+    department_id: UUID, grant_id: int, subject_id: UUID, *, lock: bool = True
 ) -> tuple[PrivacySubject, PrivacyAccessGrant] | None:
-    department = lock_access_department(department_id)
+    departments = Department.objects.filter(pk=department_id)
+    subjects = PrivacySubject.objects.all()
+    grants = PrivacyAccessGrant.objects.all()
+    if lock:
+        department = lock_access_department(department_id)
+        subjects = subjects.select_for_update()
+        grants = grants.select_for_update()
+    else:
+        department = departments.first()
     if department is None:
         return None
-    policy = _read_policy(department, lock=True)
-    subject = (
-        PrivacySubject.objects.select_for_update()
-        .filter(pk=subject_id, department=department)
-        .first()
-    )
+    policy = _read_policy(department, lock=lock)
+    subject = subjects.filter(pk=subject_id, department=department).first()
     if subject is None or not eligible(subject, department, policy):
         return None
-    grant = (
-        PrivacyAccessGrant.objects.select_for_update()
-        .filter(
-            pk=grant_id,
-            department=department,
-            subject=subject,
-            revoked_at__isnull=True,
-            delivery=DeliveryState.SENT,
-            email_digest=subject.access_email_digest,
-        )
-        .first()
-    )
+    grant = grants.filter(
+        pk=grant_id,
+        department=department,
+        subject=subject,
+        revoked_at__isnull=True,
+        delivery=DeliveryState.SENT,
+        email_digest=subject.access_email_digest,
+    ).first()
     return (subject, grant) if grant else None
 
 
@@ -249,7 +249,9 @@ def authenticated_member(
     if candidate is None:
         return None
     session_id, grant_id, subject_id = candidate
-    binding = _subject_grant(department_id, grant_id, subject_id)
+    binding = _subject_grant(
+        department_id, grant_id, subject_id, lock=logout or request.method == "POST"
+    )
     if binding is None:
         return None
     subject, grant = binding

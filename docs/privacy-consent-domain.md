@@ -650,10 +650,10 @@ resolved before the correction can complete.
 FireDash cannot detect a mailbox reassignment that was never reported to it.
 Access proves control of the current mailbox, and an administrator is responsible
 for releasing a known old assignment before admitting the new holder.
-Report Transfer still checks the current operational address against existing
-credentials. Restoring a previous address can make an otherwise unexpired
-Report Transfer credential eligible again. PM-09 must permanently revoke
-obsolete Report Transfer credentials at the time eligibility changes.
+Report Transfer checks the current operational address against the issued
+generation. A correction permanently revokes affected generations in the
+operational update transaction. Reusing the previous address requires a new
+generation.
 
 ### Delivery and rate limits
 
@@ -704,12 +704,11 @@ rate records. Grant, session and invitation lifecycle retention is PM-12 work.
 The `fire-privacy-delivery.timer` runs the bounded `deliver_privacy_mail` command
 every 30 seconds. It uses the existing backend service identity, PostgreSQL and
 application secret credential to resolve the Department provider. It does not
-have Report Transfer or publication keys. Magic-link and invitation provider I/O runs after claiming work. Confirmation
-mail uses the revalidated handoff in PM-08.3. If the
-provider outcome is unknown, the worker never retries automatically. A mail
-already handed to the provider may arrive after revocation, with an unusable
-credential. Native throughput and provider behavior are reviewed at practical
-acceptance.
+have Report Transfer or publication keys. Magic-link, invitation and confirmation
+provider I/O runs after the claim commits. The worker never retries an unknown
+provider outcome. An authorized handoff can finish after revocation and any
+credential it carried remains invalid. Native throughput and provider behavior
+are reviewed at practical acceptance.
 
 ### Grants, sessions and lock order
 
@@ -733,9 +732,11 @@ Department and portal policy. The grant must have been consumed and remain
 unrevoked. Sessions have a 30-minute idle timeout and do not inherit the
 redemption expiry. Logout uses POST.
 
-Administrative mutations, publication, worker claim/completion and member
-authorization follow the Department source advisory lock, Department, subject,
-and credential or operational row order. Sensitive administrative actions also
+Administrative mutations, publication, credential redemption, member mutations
+and worker claims follow the Department source advisory lock, Department,
+subject, and credential or operational row order. Read-only member requests
+check credentials and update session activity in a short session transaction.
+They render and format evidence after releasing that transaction. Sensitive administrative actions also
 recheck the persisted actor under the Department lock. Request enqueue uses
 the shared advisory lock with independent bounded rate rows. Three database
 triggers invalidate grants and sessions and discard affected pending access
@@ -935,8 +936,9 @@ authentication address.
 
 PM-08.2 owns operational consent, reconciliation and broader synchronization.
 PM-08.3 provides offboarding and clean-slate readmission. Report Transfer
-permanent revocation, successor publication cleanup, native tablet acceptance,
-retention and production activation remain in PM-09 through PM-13.
+permanent revocation is described in PM-09. Successor publication cleanup,
+native tablet acceptance, retention and production activation remain in PM-10
+through PM-13.
 
 ## PM-08.2 operational consent and identity
 
@@ -957,9 +959,9 @@ immutable events and scope projections, including publication continuity, and
 creates no implied withdrawals. A currently invalid eligibility is removed and
 audited inside the consent or identity transaction, with current Home and
 temporary personnel publication scopes marked dirty. A report-only refusal
-leaves ordinary personnel processing available. Credential revocation for
-previously issued report access and general publication cleanup follow in PM-09
-and PM-10.
+leaves ordinary personnel processing available. PM-09 permanently revokes
+affected report access in the same mutation. General publication cleanup follows
+in PM-10.
 
 New forms assigning the report scope must also assign the personnel scope.
 Separate purpose blocks retain their own text and answers. The report block
@@ -1071,27 +1073,52 @@ runtime privileges allow append and read on the supplementary table. Its
 deletion function is restricted to a closed canonical family. Core evidence
 and events retain their existing database immutability protections.
 
-A confirmation mail is claimed durably before provider handoff. The handoff
-revalidates the original grant, address and subject under the Department
-source lock. This serializes it with correction, revocation and closure. A
-provider-accepted message remains outside FireDash control. No rendered body
-or attachment is persisted. Quota, replay and terminal delivery semantics
-continue to apply.
+A confirmation mail is claimed durably after checking the original grant,
+address and subject. Quota, replay and terminal delivery semantics apply.
+No rendered body or attachment is persisted.
 
 Reduced evidence is personal data while it contains the original email.
 Retained technical UUIDs, report and audit references may be pseudonymous.
-The existing report expiry (48 hours) and replay tombstones (96 hours) are
-unchanged. Report Transfer already checks live authorization through
-`apps.outbound_mail.recipients.resolve_report_recipient` and
-`apps.report_transfer.transfers.check_transfer` at issue, redemption and
-session access. PM-09 will couple personnel cleanup, report refusal and
-offboarding to permanent revocation of `ReportTransfer` and
-`ReportPortalSession` generations. It also owns parity for
-`authorized_report_recipient_records` and invalidation across A→B→A
-address changes.
+The existing report expiry (48 hours) and replay tombstones (96 hours) apply.
 PM-10 and PM-11 cover fail-forward successor publications,
 tablet synchronization and the M4 checkpoint. R-36 / PM-08.1-App remains the
 Swift compatibility and local legacy-email work. PM-12 covers final evidence
 deletion, residual logs and audits, obsolete publications and restore policy.
 PM-13 covers final integrated release acceptance, initially on the Proxmox test
 server.
+
+
+## PM-09 report access, revocation and processing boundaries
+
+| Decision | Implemented behavior |
+| --- | --- |
+| D-51 | A provider handoff, download or page response already authorized can finish after an authorization change. Downloads still enforce the known content deadline. New requests use current authorization. |
+| D-52 | Tablet acceptance and replay, access issuance and redemption, and report portal operations reuse the existing resolver, transfer, session and immutable payload services. Short final transactions own consistency and destructive state changes. |
+| D-53 | Recipient authorization and Privacy Overview evaluate the same policy and operational consent gate. Targeted single-recipient checks avoid scanning unrelated personnel and phonebook records. The Overview checks candidate personnel in a batch and applies presence, other filters and pagination in SQL. |
+
+R-18 and R-24 use the same normalized identity matching and consent decisions for
+delivery and inventory. The targeted inventory retains relevant home
+assignments, direct links, normalized subject names, reserved family addresses
+and persisted conflict or rejection evidence. It loads scope projections,
+historical D-40 requirements, and pending cleanup for the candidate subjects
+and the exact operational targets. The current report status is independent
+of a standalone PHONEBOOK refusal and consent for unscoped purposes.
+
+R-26 records permanent revocation through the original `ReportTransfer.revoked_at`.
+Refusal records, cleanup intents and report access revocation commit together.
+A later cleanup failure or consent grant cannot undo revocation. Operational
+address and eligibility changes, offboarding, material identity restrictions,
+recipient-domain exclusions and explicit installation, tablet or Department
+revocations use the same marker. Bound `ReportPortalSession` rows lose access
+through the revoked transfer. Technical replay still returns the stored
+outcome to the authorized owning installation. The existing report retention
+and content purge contracts continue to apply.
+
+R-38 to R-41 release database locks before provider I/O, report cryptography
+and read-only portal rendering. The existing source and row locks still protect
+issuance, single-use redemption and the recipient-completion cutoff.
+Confirmation finalization updates only a still-claimed attempt, preserving
+cancellation and uncertain outcomes after credential revocation. Synchronous
+and asynchronous JPEG streaming use the authorized request and known deadline,
+with receipt publication and spool reconciliation on normal exhaustion.
+See [Report Transfer](report-transfer.md).

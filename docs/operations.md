@@ -565,11 +565,11 @@ should treat exported TXT and JSON as personal records.
 
 A confirmation is delivered once, with a verified UTF-8 privacy information
 attachment for the applicable versions. Address correction, access revocation
-and closure invalidate pending delivery. A provider-accepted message remains
-outside FireDash control and may still arrive. Existing report credentials and
-historical tablet publications have separate lifecycle boundaries. PM-09 will
-permanently revoke report grants and sessions. PM-10/11 will replace and
-synchronize affected tablet publications. PM-12 owns final deletion, audit
+and closure invalidate pending delivery. A provider handoff already authorized
+may still finish after revocation. PM-09 permanently revokes affected report
+generations, including access through bound sessions, in the authorization
+mutation transaction. PM-10/11 will replace and synchronize affected tablet
+publications. PM-12 owns final deletion, audit
 cleanup, encrypted short-retention backup policy and credential invalidation
 after restore.
 

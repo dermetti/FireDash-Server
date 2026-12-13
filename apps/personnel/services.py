@@ -303,10 +303,23 @@ def _lock_person_for_edit(*, actor, person: Person) -> Person:
     return person
 
 
+def _revoke_report_access(person: Person) -> None:
+    from apps.report_transfer.transfers import revoke_transfers
+
+    revoke_transfers(
+        recipient_id=person.pk, installation__tablet__department_id=person.department_id
+    )
+
+
 def _save_person_update(*, actor, person: Person, changes: dict[str, str | None]) -> Person:
     changed_fields = [field for field, value in changes.items() if getattr(person, field) != value]
     if not changed_fields:
         return person
+    if (
+        "email" in changed_fields
+        and (person.email or "").casefold() != (changes["email"] or "").casefold()
+    ):
+        _revoke_report_access(person)
     for field in changed_fields:
         setattr(person, field, changes[field])
     person.save(update_fields=(*changed_fields, "updated_at"))
@@ -342,6 +355,8 @@ def set_commander_eligibility(
         _check_processing(operational_consent(person.department), person, commander=True)
     if person.incident_commander_eligible == eligible:
         return person
+    if not eligible:
+        _revoke_report_access(person)
     person.incident_commander_eligible = eligible
     person.save(update_fields=("incident_commander_eligible", "updated_at"))
     record_event(
@@ -357,6 +372,7 @@ def set_commander_eligibility(
 
 def _remove_commander_eligibility_for_privacy(person: Person) -> None:
     """Called with the source and person row already locked."""
+    _revoke_report_access(person)
     person.incident_commander_eligible = False
     person.save(update_fields=("incident_commander_eligible", "updated_at"))
     record_event(
@@ -375,6 +391,7 @@ def _remove_operational_person(person: Person, *, actor=None) -> None:
     stations = _visible_station_ids(person)
     person_id = person.id
     department = person.department
+    _revoke_report_access(person)
     if person.incident_commander_eligible:
         record_event(
             action="personnel.commander_eligibility_removed_for_privacy",

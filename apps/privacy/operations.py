@@ -11,6 +11,7 @@ from dataclasses import asdict, replace
 from uuid import UUID
 
 from django.core.exceptions import ValidationError
+from django.db.models import Q
 
 from apps.organizations.models import Department
 from apps.personnel.models import Person
@@ -43,11 +44,18 @@ class OperationalConsentError(ValidationError):
 
 
 class OperationalConsent:
-    def __init__(self, department: Department, *, prepare_reviews: bool = False) -> None:
+    def __init__(
+        self,
+        department: Department,
+        *,
+        prepare_reviews: bool = False,
+        report_people: list[Person] | None = None,
+    ) -> None:
         from apps.privacy.decisions import _applicable_scope_state, _report_reauthorization_required
         from apps.privacy.portal_versions import _latest_portal_versions
 
         self.department = department
+        self.prepare_reviews = prepare_reviews or report_people is not None
         self.targets: set[IdentityTarget] = set()
         self.inventory: _Inventory | None = None
         self.cases: dict[IdentityTarget, dict[UUID, IdentityReconciliation]] = {}
@@ -56,19 +64,45 @@ class OperationalConsent:
         self.report_reapproval: set[UUID] = set()
         self.pending_scopes: set[tuple[UUID, DataScope]] = set()
         self.pending_targets: set[tuple[UUID, DataScope]] = set()
-        if not PrivacySubject.objects.filter(
-            department=department, merged_into__isnull=True, closed_at__isnull=True
-        ).exists():
+        if (
+            report_people is None
+            and not PrivacySubject.objects.filter(
+                department=department, merged_into__isnull=True, closed_at__isnull=True
+            ).exists()
+        ):
             return
-        self.inventory = _Inventory(department)
-        if prepare_reviews:
-            for case in IdentityReconciliation.objects.filter(
+        inventory = _Inventory(department, people=report_people)
+        if report_people is not None and not inventory.subjects:
+            return
+        self.inventory = inventory
+        subject_ids = None
+        if self.prepare_reviews:
+            cases = IdentityReconciliation.objects.filter(
                 department=department,
                 subject__merged_into__isnull=True,
                 subject__closed_at__isnull=True,
-            ).exclude(status=IdentityReconciliation.Status.CONFIRMED):
+            ).exclude(status=IdentityReconciliation.Status.CONFIRMED)
+            if report_people is not None:
+                cases = cases.filter(person_id__in=[person.pk for person in report_people])
+                subject_ids = set(self.inventory.by_subject)
+            for case in cases:
                 self.cases.setdefault(_target(case), {})[case.subject_id] = case
-        self.prepare_reviews = prepare_reviews
+                if subject_ids is not None:
+                    subject_ids.add(case.subject_id)
+        pending = OperationalCleanup.objects.filter(subject__department=department)
+        if subject_ids is not None:
+            pending = pending.filter(
+                Q(subject_id__in=subject_ids)
+                | Q(target_id__in=[person.pk for person in report_people or ()]),
+                scope__in=(DataScope.PERSONNEL, DataScope.REPORT_RECIPIENT),
+            )
+        for subject_id, pending_scope, target_id in pending.values_list(
+            "subject_id", "scope", "target_id"
+        ):
+            self.pending_scopes.add((subject_id, DataScope(pending_scope)))
+            self.pending_targets.add((target_id, DataScope(pending_scope)))
+        if subject_ids is not None and not subject_ids:
+            return
         portal = (
             _latest_portal_versions(department.pk)
             .values_list("content_snapshot", flat=True)
@@ -80,18 +114,20 @@ class OperationalConsent:
             subject__merged_into__isnull=True,
             subject__closed_at__isnull=True,
         ).select_related("event__declaration__portal_version")
+        if subject_ids is not None:
+            projections = projections.filter(
+                subject_id__in=subject_ids,
+                scope__in=(DataScope.PERSONNEL, DataScope.REPORT_RECIPIENT),
+            )
         for projection in projections:
             scope = DataScope(projection.scope)
             self.events[projection.subject_id, scope] = projection.event_id
             self.states[projection.subject_id, scope] = _applicable_scope_state(
                 projection.event, scope, blocks
             )
-        self.report_reapproval = _report_reauthorization_required(department.pk, blocks)
-        for subject_id, pending_scope, target_id in OperationalCleanup.objects.filter(
-            subject__department=department
-        ).values_list("subject_id", "scope", "target_id"):
-            self.pending_scopes.add((subject_id, DataScope(pending_scope)))
-            self.pending_targets.add((target_id, DataScope(pending_scope)))
+        self.report_reapproval = _report_reauthorization_required(
+            department.pk, blocks, subject_ids=subject_ids
+        )
 
     def _identity(self, record: Record, station_id: UUID | None) -> _Identity:
         name = (
@@ -142,10 +178,12 @@ class OperationalConsent:
         cases = self.cases.get(target, {})
 
         def plausible(subject_id: UUID) -> bool:
-            return inventory.records[target].linked_subject == str(
-                subject_id
-            ) or not _unchanged_rejection(
-                cases.get(subject_id), inventory.assess(subject_id, target)
+            case = cases.get(subject_id)
+            return (
+                case is None
+                or case.status != IdentityReconciliation.Status.REJECTED
+                or inventory.records[target].linked_subject == str(subject_id)
+                or not _unchanged_rejection(case, inventory.assess(subject_id, target))
             )
 
         possible = {

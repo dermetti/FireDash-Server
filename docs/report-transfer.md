@@ -126,8 +126,10 @@ The four active routes, without trailing slashes, are:
 Bearer authentication proves the installation. Human operator authentication
 remains the tablet app's responsibility. All four routes enforce app compatibility
 and current active operational authorization, including lease and assignment.
-Recipient authorization is rechecked for submission/replay and access requests.
-Status and revocation disclose no foreign installation resources (404).
+New submissions and transfers require recipient authorization. Exact replay and
+technical status require the owning operational installation and return the
+stored outcome, including REVOKED or EXPIRED where applicable. Status and
+revocation disclose no foreign installation resources (404).
 
 A report identity (`report_id`) and upload attempt identity (`submission_id`)
 are unique within an installation. There is no revision/resubmission mechanism
@@ -146,11 +148,14 @@ history may remain local. The server cannot discover offline-only reports.
 Persist a fresh `transfer_request_id` before intentionally requesting a link,
 with only `recipient_personnel_id`; no selection list or email is accepted.
 
-Under the installation lock shared with uploads, the server snapshots all READY,
-unexpired v1 reports for that installation, department and recipient, including
-historical stations. It verifies stored ciphertext/document integrity. Membership
-is immutable: a concurrent upload falls wholly before or after the snapshot;
-later reports need a new intentional request. Default maximum is 20 (effective
+The server selects READY, unexpired v1 reports for the installation, department
+and recipient, including historical stations. A short installation lock orders
+selection with acceptance commits. Ciphertext and document verification runs
+outside database locks. The short commit transaction reauthorizes
+issuance and locks the still-available, verified submissions while creating
+immutable membership. Uploads accepted after selection need a fresh transfer
+request. Upload cryptography and document validation also run before the commit
+transaction. Default maximum is 20 (effective
 clamp 1 to 100); overflow is 409 `too_many_reports`, zero is 409
 `no_reports_available`. A zero-report request creates no transfer, sends no mail
 and leaves prior grants intact. No silent truncation or damaged-report omission occurs.
@@ -173,27 +178,41 @@ conflict 409, size 413, compatibility 426, rate limit 429, unavailable services 
 
 ## Recipient and portal access
 
-Commander eligibility is the report recipient authorization decision. The
-recipient must be active with an ACTIVE lifecycle, commander eligible, and in
-the installation's department. The optional personnel contact email must be
-valid. If the department restricts recipient domains, it must approve the exact
-normalized domain. Subdomains require their own approval. Separate personnel
-email approval and verification have been removed. Previously unverified
-addresses qualify when they meet these conditions.
+The recipient must be active with an ACTIVE lifecycle, commander eligible, and
+in the installation's department. The operational email must be valid and, when
+domain restriction is enabled, match an approved exact domain. Subdomains need
+their own approval. The operational consent gate covers direct links, plausible
+and persisted unresolved identity relationships, canonical families and reserved
+addresses, and pending cleanup. Effective PERSONNEL or REPORT_RECIPIENT refusal
+blocks receipt. UNDECIDED permits receipt subject to D-40, which requires a
+later applicable report grant after a personnel refusal and deliberate
+administrative reassignment to commander eligibility. PHONEBOOK and unscoped
+decisions alone leave report eligibility unchanged. Privacy Overview uses the
+same recipient and consent rules for its report inventory.
 
 The server checks current recipient state at submission, grant issuance,
 dispatch, and portal access. Foreign, absent and ineligible personnel IDs
 receive sanitized rejection. The server uses persisted contact data even when
 the tablet has a cached personnel dataset. A keyed HMAC fingerprint binds the
 grant to the normalized address at issuance without storing an address snapshot.
-Changing or clearing the address blocks that grant.
+Relevant consent and identity restrictions, loss of eligibility, operational
+address change or removal, personnel removal or offboarding, and an excluding
+recipient-domain policy permanently revoke affected generations. Explicit
+installation revocation or replacement, tablet deactivation, loss or retirement,
+and non-operational Department status also revoke affected generations. A
+bound browser session becomes unusable through its generation. Restoring an
+address (including A→B→A), consent, policy or eligibility cannot restore a
+revoked generation. After reauthorization the same personnel UUID can request
+a fresh grant for eligible reports. A new personnel UUID has its own reports.
 
 After committing the grant, the server rechecks authorization and uses the
 verified department provider for one send attempt. Neutral mail contains only
 the HTTPS access link, no report content, recipient name or attachments; the
 recipient display name is generic. Only SENT grants permit login. Provider
-acceptance is not proof of mailbox delivery. Fixed sanitized failure codes avoid
-logging provider exception text. SMTP/provider verification and egress controls
+acceptance does not establish mailbox delivery. Provider I/O runs after the
+authorization and claim transactions. A handoff already authorized can finish
+after revocation, with the corresponding link unusable. Fixed sanitized failure
+codes avoid logging provider exception text. SMTP/provider verification and egress controls
 remain prerequisites; see [configuration](configuration.md#outbound-mail-egress).
 
 The link has 256 random bits; only SHA-256 of its token is stored. It is valid
@@ -321,12 +340,15 @@ successful server acceptance. An existing earlier deadline takes precedence.
 Viewing, previews, downloads, link issuance or redemption, and exact upload
 retries leave that deadline unchanged. At the deadline the server denies access,
 even before scheduled cleanup. Recipient confirmation can end availability
-earlier. The server checks authorization and expiry before each JPEG stream
-chunk. Normal WSGI/ASGI iterator exhaustion establishes server handoff.
-Preview and prefetch requests and streams interrupted by revocation, expiry or
-disconnect do not count as completed downloads. A revocation after the last
-authorized chunk does not invalidate a normally exhausted stream. Bytes already
-handed to the transport or held by the recipient cannot be recalled.
+earlier. The server authorizes each JPEG request before returning its response.
+An authorized WSGI or ASGI stream can finish after revocation while its known
+content deadline still permits sending chunks. Chunk iteration checks that
+deadline without querying the database. Newly authorized page responses can
+similarly finish rendering after a concurrent revocation. A new request must
+pass current authorization. Normal iterator exhaustion establishes server
+handoff. Preview, prefetch, and streams interrupted by deadline or disconnect
+do not count as completed downloads. Bytes already handed to the transport or
+held by the recipient cannot be recalled.
 
 The five-minute `fire-report-expiry.timer` runs `expire_report_submissions` with
 the runtime database role and without the report RSA credential. Expiry and
@@ -351,7 +373,10 @@ removal and temporary receipt sweeping. The receipt is published by atomic
 rename after file fsync, followed by directory fsync. A worker releases the
 filesystem lock before database reconciliation. Where both locks are needed,
 the database lock comes first. The PostgreSQL advisory lock still coordinates
-upload acceptance and orphan detection.
+spool writes through upload commit and orphan detection. The Department source
+lock serializes the final report access mutations with authorization changes.
+Short installation, session and submission locks keep redemption single-use,
+completion atomic and grant membership stable through commit.
 
 The download audit is deduplicated under a submission row lock and committed
 before its journal is removed. If deletion removes the payload first,

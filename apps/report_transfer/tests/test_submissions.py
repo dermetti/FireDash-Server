@@ -698,13 +698,17 @@ def test_public_storage_overlap_fails_closed(context, report_key, settings):
     assert not ReportSubmission.objects.exists()
 
 
-def test_recipient_revocation_also_blocks_replay(context, report_key):
+def test_recipient_revocation_preserves_only_technical_replay(context, report_key):
     _, person, client, header = context
     envelope = encrypt(report_key, header, package(header))
-    assert post(client, envelope).status_code == 201
+    accepted = post(client, envelope)
+    assert accepted.status_code == 201
     person.incident_commander_eligible = False
-    person.save()
-    assert post(client, envelope).status_code == 403
+    person.save(update_fields=("incident_commander_eligible",))
+    replay = post(client, envelope)
+    assert replay.status_code == 200 and replay.json() == accepted.json()
+    new_header = {**header, "submission_id": str(uuid4()), "report_id": str(uuid4())}
+    assert post(client, encrypt(report_key, new_header, package(new_header))).status_code == 403
     assert ReportSubmission.objects.count() == 1
 
 

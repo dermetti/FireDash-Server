@@ -573,11 +573,16 @@ def change_department_status(*, actor, department: Department, status: str) -> D
     require_system_admin(actor)
     if status not in Department.Status.values:
         raise ValueError("Invalid department status.")
+    from apps.file_library.locking import lock_department_sources
+    from apps.report_transfer.transfers import revoke_transfers
+
+    lock_department_sources(department.pk)
     department.status = status
     department.save(update_fields=("status",))
     if status != Department.Status.ACTIVE:
         from apps.file_library.services import revoke_department_temporary_accesses
 
+        revoke_transfers(installation__tablet__department=department)
         revoke_department_temporary_accesses(department=department, actor=actor)
     record_event(
         action="organization.department_status_changed",

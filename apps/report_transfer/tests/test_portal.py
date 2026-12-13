@@ -473,11 +473,7 @@ def test_rate_limit_allows_replacement_but_bounds_mail(
     events_before = list(AuditEvent.objects.order_by("pk").values())
     memberships_before = list(ReportTransfer.submissions.through.objects.order_by("pk").values())
     load_payload = Mock(side_effect=AssertionError("Rate-limited requests must not load payloads"))
-    check_report = Mock(
-        side_effect=AssertionError("Rate-limited requests must not validate reports")
-    )
     monkeypatch.setattr("apps.report_transfer.exports.load_verified_payload", load_payload)
-    monkeypatch.setattr(transfers, "check_report", check_report)
 
     rejected, _ = issue(submitted, mail)
     assert rejected.status_code == 429
@@ -488,7 +484,6 @@ def test_rate_limit_allows_replacement_but_bounds_mail(
     assert conflict.status_code == 409
     assert conflict.json()["code"] == "idempotency_conflict"
     load_payload.assert_not_called()
-    check_report.assert_not_called()
     assert list(ReportTransfer.objects.order_by("pk").values()) == transfers_before
     assert list(AuditEvent.objects.order_by("pk").values()) == events_before
     assert (
@@ -1158,8 +1153,10 @@ def test_csrf_revoke_requires_valid_origin_and_token(submitted, mail):
     )
 
 
-def test_revoke_interrupts_an_inflight_download(submitted, mail):
+def test_revoked_download_finishes_without_chunk_queries(submitted, mail):
+    from django.db import connection
     from django.test import RequestFactory
+    from django.test.utils import CaptureQueriesContext
 
     from apps.report_transfer.portal import download_response
 
@@ -1168,13 +1165,20 @@ def test_revoke_interrupts_an_inflight_download(submitted, mail):
     request = RequestFactory().get("/reports/")
     request.session = browser.session
     row = submitted[3]
-    stream_response = download_response(request, row, b"x" * 600_000, filename="test-report.jpg")
+    grant, _ = transfers.portal_context(request, report_id=row.report_id)
+    stream_response = download_response(
+        request, row, b"x" * 600_000, filename="test-report.jpg", transfer_id=grant.pk
+    )
     stream = iter(stream_response.streaming_content)
     assert len(next(stream)) == 256 * 1024
     submitted[2].post(f"{API}/{response.json()['transfer_id']}/revoke")
-    with pytest.raises(TransferError):
-        next(stream)
-    assert not download_events().exists()
+    assert browser.get(submitted_photo_url(submitted)).status_code == 403
+    with CaptureQueriesContext(connection) as queries:
+        assert len(next(stream)) == 256 * 1024
+        assert len(next(stream)) == 600_000 - 2 * 256 * 1024
+    assert len(queries) == 0
+    assert list(stream) == []
+    assert download_events().count() == 1
 
 
 def test_unexpected_token_failure_is_sanitized(submitted, mail, monkeypatch, caplog):
@@ -1443,3 +1447,265 @@ def test_invalid_portal_session_id_is_denied(session_id):
     session["report_portal"] = session_id
     session.save()
     assert browser.get("/reports/", secure=True).status_code == 403
+
+
+@pytest.mark.parametrize("loss", ["mailbox", "commander", "domain", "department", "tablet"])
+def test_authoritative_loss_does_not_revive_generation_on_restore(submitted, mail, loss):
+    from apps.authorization.models import DepartmentMembership
+    from apps.authorization.services import change_department_status
+    from apps.outbound_mail.services import set_department_recipient_policy
+    from apps.personnel.services import set_commander_eligibility, update_person
+    from apps.tablets.services import activate_tablet, deactivate_tablet
+
+    installation, person, _, row, _ = submitted
+    department = installation.tablet.department
+    actor = department.created_by
+    DepartmentMembership.objects.get_or_create(
+        user=actor, department=department, defaults={"created_by": actor}
+    )
+    if loss == "department":
+        SystemRole.objects.create(user=actor, role=SystemRole.Role.SYSTEM_ADMIN)
+    request_id = uuid4()
+    _, url = issue(submitted, mail, request_id=request_id)
+    browser, token_path, _ = browser_login(url)
+    transfer = ReportTransfer.objects.get()
+    assert browser.get("/reports/").status_code == 200
+
+    if loss == "mailbox":
+        for address in ("changed@example.test", person.email):
+            update_person(
+                actor=actor,
+                person=person,
+                first_name="Incident",
+                last_name="Commander",
+                personnel_number=None,
+                email=address,
+            )
+    elif loss == "commander":
+        set_commander_eligibility(actor=actor, person=person, eligible=False)
+        set_commander_eligibility(actor=actor, person=person, eligible=True)
+    elif loss == "domain":
+        for restricted in (True, False):
+            set_department_recipient_policy(
+                actor=actor,
+                department=department,
+                restriction_enabled=restricted,
+                approved_domains=["excluded.example.test"],
+            )
+    elif loss == "department":
+        change_department_status(
+            actor=actor, department=department, status=department.Status.SUSPENDED
+        )
+        change_department_status(
+            actor=actor, department=department, status=department.Status.ACTIVE
+        )
+    else:
+        deactivate_tablet(actor=actor, tablet=installation.tablet)
+        activate_tablet(actor=actor, tablet=installation.tablet)
+    transfer.refresh_from_db()
+    assert transfer.revoked_at is not None
+    assert browser.get("/reports/").status_code == 403
+    assert Client().post(token_path + "redeem/").status_code == 403
+    assert issue(submitted, mail, request_id=request_id)[0].json()["status"] == "REVOKED"
+    assert mail.send.call_count == 1
+    assert ReportSubmission.objects.get(pk=row.pk).expires_at == row.expires_at
+    replacement, _ = issue(submitted, mail)
+    assert replacement.status_code == 201 and replacement.json()["status"] == "SENT"
+
+
+@pytest.mark.parametrize("scope_name", ["PERSONNEL", "REPORT_RECIPIENT", "PHONEBOOK", None])
+def test_withdrawal_revokes_only_report_processing_before_cleanup(
+    submitted, mail, django_capture_on_commit_callbacks, scope_name
+):
+    from apps.authorization.models import DepartmentMembership
+    from apps.outbound_mail.recipients import authorized_report_recipient_records
+    from apps.personnel.services import set_commander_eligibility
+    from apps.privacy.decisions import ConsentPurpose
+    from apps.privacy.models import ConsentDefinitionVersion, OperationalCleanup, PrivacySubject
+    from apps.privacy.tests.test_consent_engine import (
+        GRANTED,
+        _publish,
+        _submit,
+        _version,
+        _withdraw,
+    )
+    from apps.privacy.types import DataScope
+
+    installation, person, _, row, _ = submitted
+    department = installation.tablet.department
+    actor = department.created_by
+    DepartmentMembership.objects.get_or_create(
+        user=actor, department=department, defaults={"created_by": actor}
+    )
+    subject = PrivacySubject.objects.create(
+        department=department, email=person.email, first_name="Confirmed", last_name="Name"
+    )
+    person.privacy_subject = subject
+    person.save(update_fields=("privacy_subject",))
+    tenant = actor, department, subject
+    personnel = _version(tenant, DataScope.PERSONNEL)
+    definitions: tuple[ConsentDefinitionVersion, ...] = (personnel,)
+    if scope_name == DataScope.PERSONNEL:
+        target = personnel
+    else:
+        target = _version(tenant, *((DataScope(scope_name),) if scope_name else ()))
+        definitions = (personnel, target)
+    published = _publish(tenant, *definitions)
+    grants = {definition.definition_id: GRANTED for definition in definitions}
+    _submit(tenant, published, grants)
+    request_id = uuid4()
+    _, url = issue(submitted, mail, request_id=request_id)
+    browser, token_path, _ = browser_login(url)
+    transfer = ReportTransfer.objects.get()
+    affected = scope_name in (DataScope.PERSONNEL, DataScope.REPORT_RECIPIENT)
+    with django_capture_on_commit_callbacks(execute=True):
+        withdrawal = _withdraw(tenant, ConsentPurpose(target.definition_id, 1))
+        transfer.refresh_from_db()
+        assert bool(transfer.revoked_at) == affected
+        assert OperationalCleanup.objects.filter(target_id=person.pk).exists() == affected
+        assert (
+            authorized_report_recipient_records(department).filter(pk=person.pk).exists()
+            != affected
+        )
+        assert browser.get("/reports/").status_code == (403 if affected else 200)
+    assert storage.payload_path(row.payload_key).exists()
+    if affected:
+        assert issue(submitted, mail, request_id=request_id)[0].json()["status"] == "REVOKED"
+        assert mail.send.call_count == 1
+        assert Client().post(token_path + "redeem/").status_code == 403
+    if scope_name == DataScope.REPORT_RECIPIENT:
+        _submit(tenant, published, grants, previous=withdrawal)
+        person.refresh_from_db()
+        assert not person.incident_commander_eligible
+        set_commander_eligibility(actor=actor, person=person, eligible=True)
+        assert browser.get("/reports/").status_code == 403
+        assert issue(submitted, mail)[0].json()["status"] == "SENT"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_authorization_mutation_can_finish_while_issuance_verifies_payload(
+    submitted, mail, monkeypatch
+):
+    from threading import Event
+
+    from apps.authorization.models import DepartmentMembership
+    from apps.personnel.services import set_commander_eligibility
+    from apps.report_transfer import exports
+
+    installation, person, _, _, _ = submitted
+    department = installation.tablet.department
+    actor = department.created_by
+    DepartmentMembership.objects.create(user=actor, department=department, created_by=actor)
+    first, url = issue(submitted, mail)
+    browser, _, _ = browser_login(url)
+    entered, finish = Event(), Event()
+    verify = exports.load_verified_payload
+
+    def blocked_verification(row):
+        entered.set()
+        assert finish.wait(timeout=10)
+        return verify(row)
+
+    def try_issue():
+        try:
+            return issue(submitted, mail)[0].status_code
+        finally:
+            close_old_connections()
+
+    def remove_eligibility():
+        try:
+            set_commander_eligibility(actor=actor, person=person, eligible=False)
+        finally:
+            close_old_connections()
+
+    monkeypatch.setattr(exports, "load_verified_payload", blocked_verification)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        request = pool.submit(try_issue)
+        try:
+            assert entered.wait(timeout=5)
+            pool.submit(remove_eligibility).result(timeout=5)
+            assert not request.done()
+        finally:
+            finish.set()
+        assert request.result(timeout=5) == 403
+    assert ReportTransfer.objects.get(pk=first.json()["transfer_id"]).revoked_at is not None
+    assert ReportTransfer.objects.count() == mail.send.call_count == 1
+    assert browser.get("/reports/").status_code == 403
+
+
+def test_download_stops_at_known_deadline_without_session_checks(submitted, mail, monkeypatch):
+    from django.test import RequestFactory
+
+    from apps.report_transfer import portal
+
+    _, url = issue(submitted, mail)
+    browser, _, _ = browser_login(url)
+    row = submitted[3]
+    request = RequestFactory().get("/reports/")
+    request.session = browser.session
+    grant, _ = transfers.portal_context(request, report_id=row.report_id)
+    response = portal.download_response(
+        request, row, b"x" * 600_000, filename="test.jpg", transfer_id=grant.pk
+    )
+    stream = iter(response.streaming_content)
+    assert len(next(stream)) == 256 * 1024
+    with monkeypatch.context() as patch:
+        patch.setattr(portal.timezone, "now", lambda: row.expires_at)
+        assert list(stream) == []
+    assert not download_events().exists()
+
+
+def test_report_overview_recipient_queries_do_not_scale_with_reports(submitted, mail, report_key):  # noqa: F811
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    _, url = issue(submitted, mail)
+    browser, _, _ = browser_login(url)
+    with CaptureQueriesContext(connection) as one_report:
+        assert len(browser.get("/reports/").context["reports"]) == 1
+    add_submission(submitted, report_key)
+    add_submission(submitted, report_key)
+    _, url = issue(submitted, mail)
+    browser, _, _ = browser_login(url)
+    with CaptureQueriesContext(connection) as three_reports:
+        assert len(browser.get("/reports/").context["reports"]) == 3
+    assert len(one_report) == len(three_reports)
+    print(f"Report overview: {len(one_report)} queries for one report and for three reports")
+
+
+def test_domain_revocation_leaves_approved_recipients_in_the_same_installation(
+    submitted,
+    mail,
+    report_key,  # noqa: F811
+):
+    from apps.authorization.models import DepartmentMembership
+    from apps.outbound_mail.services import set_department_recipient_policy
+    from apps.personnel.models import Person
+
+    installation, person, _, _, _ = submitted
+    department = installation.tablet.department
+    actor = department.created_by
+    DepartmentMembership.objects.create(user=actor, department=department, created_by=actor)
+    other = Person.objects.create(
+        department=department,
+        email="commander@approved.example.teſt",
+        incident_commander_eligible=True,
+    )
+    add_submission(submitted, report_key, recipient=other)
+    first, first_url = issue(submitted, mail)
+    second, second_url = issue(submitted, mail, recipient_id=other.pk)
+    first_browser, _, _ = browser_login(first_url)
+    second_browser, _, _ = browser_login(second_url)
+    set_department_recipient_policy(
+        actor=actor,
+        department=department,
+        restriction_enabled=True,
+        approved_domains=["approved.example.test"],
+    )
+    assert ReportTransfer.objects.get(pk=first.json()["transfer_id"], recipient=person).revoked_at
+    assert (
+        ReportTransfer.objects.get(pk=second.json()["transfer_id"], recipient=other).revoked_at
+        is None
+    )
+    assert first_browser.get("/reports/").status_code == 403
+    assert second_browser.get("/reports/").status_code == 200

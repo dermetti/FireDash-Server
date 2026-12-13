@@ -35,11 +35,10 @@ from apps.accounts.models import User
 from apps.assignments.models import PersonnelStationAssignment, effective_personnel_assignment_at
 from apps.authorization.services import require_department_admin
 from apps.organizations.models import Department
-from apps.outbound_mail.recipients import RegexpReplace, authorized_report_recipient_records
+from apps.outbound_mail.recipients import RegexpReplace, report_recipient_inventory
 from apps.personnel.models import Person
 from apps.privacy.decisions import (
     current_scope_block,
-    report_consent_blocked_subjects,
     scope_state_expression,
 )
 from apps.privacy.identities import _open_duplicate_reviews
@@ -211,14 +210,8 @@ class PrivacyOverview:
         return _open_duplicate_reviews(self.department)
 
     @cached_property
-    def report_blocks(self):
-        return report_consent_blocked_subjects(self.department, self.blocks)
-
-    @cached_property
-    def recipients(self):
-        return authorized_report_recipient_records(self.department).exclude(
-            privacy_subject_id__in=self.report_blocks.values("pk")
-        )
+    def report_recipients(self):
+        return report_recipient_inventory(self.department)
 
     def branch(self, kind: RowKind):
         department = self.department
@@ -249,13 +242,13 @@ class PrivacyOverview:
                 no_need_phonebook=suppressed_need(DataScope.PHONEBOOK),
                 in_personnel=Exists(people),
                 in_phonebook=Exists(contacts),
-                in_reports=Exists(self.recipients.filter(privacy_subject_id=OuterRef("pk"))),
-                report_candidate=Exists(
-                    people.filter(incident_commander_eligible=True).exclude(
-                        privacy_subject_id__in=self.report_blocks.values("pk")
-                    )
+                in_reports=Exists(
+                    self.report_recipients[0].filter(privacy_subject_id=OuterRef("pk"))
                 ),
-                report_blocked=Exists(self.report_blocks.filter(pk=OuterRef("pk"))),
+                report_candidate=Exists(people.filter(incident_commander_eligible=True)),
+                report_blocked=Exists(
+                    self.report_recipients[1].filter(privacy_subject_id=OuterRef("pk"))
+                ),
                 own_station=F("station__short_code"),
                 home_stations=ArraySubquery(
                     home.filter(person__privacy_subject_id=OuterRef("pk"), person__active=True)
@@ -290,7 +283,8 @@ class PrivacyOverview:
             email = F("email")
             annotations.update(
                 in_personnel=Value(True),
-                in_reports=Exists(self.recipients.filter(pk=OuterRef("pk"))),
+                in_reports=Exists(self.report_recipients[0].filter(pk=OuterRef("pk"))),
+                report_blocked=Exists(self.report_recipients[1].filter(pk=OuterRef("pk"))),
                 report_candidate=F("incident_commander_eligible"),
                 own_station=Subquery(
                     home.filter(person_id=OuterRef("pk"))

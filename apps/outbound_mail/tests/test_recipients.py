@@ -107,3 +107,149 @@ def test_recipient_policy_is_observational(report_scope):
     before = AuditEvent.objects.count()
     resolve_report_recipient(department=department, recipient_personnel_id=person.pk)
     assert AuditEvent.objects.count() == before
+
+
+def test_recipient_inventory_and_overview_share_conflict_and_pending_rules(report_scope):
+    from django.utils import timezone
+
+    from apps.outbound_mail.recipients import authorized_report_recipient_records
+    from apps.privacy.models import IdentityReconciliation, OperationalCleanup, PrivacySubject
+    from apps.privacy.overview import PrivacyOverview, RowKind
+    from apps.privacy.tests.test_consent_engine import (
+        DECLINED,
+        PERSONNEL,
+        _publish,
+        _submit,
+        _version,
+    )
+    from apps.privacy.types import DataScope
+
+    actor, department, other_department, allowed = report_scope
+    subject = PrivacySubject.objects.create(
+        department=department,
+        email="privacy@example.test",
+        first_name="Confirmed",
+        last_name="Name",
+    )
+    pending_subject = PrivacySubject.objects.create(
+        department=department, email="pending@example.test"
+    )
+    tenant = actor, department, subject
+    purpose = _version(tenant, PERSONNEL)
+    version = _publish(tenant, purpose)
+
+    def commander(email, **fields):
+        return Person.objects.create(
+            department=department, email=email, incident_commander_eligible=True, **fields
+        )
+
+    conflict = commander("corrected@example.test")
+    IdentityReconciliation.objects.create(
+        department=department,
+        person=conflict,
+        subject=subject,
+        status=IdentityReconciliation.Status.CONFLICT,
+        basis=IdentityReconciliation.Basis.EMAIL,
+        conflict=IdentityReconciliation.Conflict.IDENTITY_CHANGED,
+        identity_fingerprint="e" * 64,
+    )
+    linked = commander("privacy@example.test", privacy_subject=subject)
+    plausible = commander("possible@example.test", first_name="Confirmed", last_name="Name")
+    pending_target = commander("cleanup-target@example.test")
+    pending_family = commander("pending@example.test", privacy_subject=pending_subject)
+    OperationalCleanup.objects.create(
+        subject=pending_subject,
+        scope=DataScope.REPORT_RECIPIENT,
+        target_id=pending_target.pk,
+        target_created_at=pending_target.created_at,
+        retry_at=timezone.now(),
+    )
+    unrelated = commander("unrelated@example.test")
+    OperationalCleanup.objects.create(
+        subject=pending_subject,
+        scope=DataScope.PHONEBOOK,
+        target_id=unrelated.pk,
+        target_created_at=unrelated.created_at,
+        retry_at=timezone.now(),
+    )
+    foreign = Person.objects.create(
+        department=other_department, email=conflict.email, incident_commander_eligible=True
+    )
+    _submit(tenant, version, {purpose.definition_id: DECLINED})
+    for person in (conflict, linked, plausible, pending_target, pending_family, foreign):
+        with pytest.raises(ReportRecipientError, match="recipient_not_authorized"):
+            resolve_report_recipient(department=department, recipient_personnel_id=person.pk)
+    assert set(authorized_report_recipient_records(department).values_list("pk", flat=True)) == {
+        allowed.pk,
+        unrelated.pk,
+    }
+    assert (
+        resolve_report_recipient(
+            department=other_department, recipient_personnel_id=foreign.pk
+        ).personnel_id
+        == foreign.pk
+    )
+
+    overview = PrivacyOverview(actor=actor, department=department)
+    assert {
+        row["id"]
+        for row in overview.queryset({"presence": "present", "scope": DataScope.REPORT_RECIPIENT})
+    } == {allowed.pk, unrelated.pk}
+    assert overview.branch(RowKind.PERSON).values("report_blocked").get(pk=conflict.pk) == {
+        "report_blocked": True,
+    }
+
+
+def test_targeted_recipient_gate_avoids_loading_unrelated_operational_inventory(report_scope):
+    from statistics import median
+    from time import perf_counter
+
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from apps.privacy.models import PrivacySubject
+    from apps.privacy.operations import OperationalConsent
+    from apps.reference_data.models import PhonebookEntry
+
+    _, department, _, person = report_scope
+    PrivacySubject.objects.create(department=department, email=person.email)
+    PrivacySubject.objects.bulk_create(
+        [PrivacySubject(department=department, email=f"member{i}@example.test") for i in range(249)]
+    )
+    Person.objects.bulk_create(
+        [
+            Person(department=department, email=f"staff{i}@example.test", first_name=f"Staff {i}")
+            for i in range(750)
+        ]
+    )
+    PhonebookEntry.objects.bulk_create(
+        [
+            PhonebookEntry(
+                department=department,
+                first_name=f"Contact {i}",
+                last_name="Name",
+                phone_number=f"+492211{i:04}",
+            )
+            for i in range(750)
+        ]
+    )
+
+    def brief_measurement(people):
+        durations = []
+        for _ in range(7):
+            started = perf_counter()
+            with CaptureQueriesContext(connection) as queries:
+                gate = OperationalConsent(department, report_people=people)
+                assert gate.commander_allowed(person)
+            durations.append(perf_counter() - started)
+        assert gate.inventory is not None
+        return len(queries), len(gate.inventory.records), median(durations) * 1000
+
+    full = brief_measurement(None)
+    targeted = brief_measurement([person])
+    assert full[1] == 1501 and targeted[1] == 1
+    assert targeted[0] < full[0]
+    print(
+        f"Recipient consent gate, full vs targeted: {full[0]} vs {targeted[0]} queries, "
+        f"{full[1]} vs {targeted[1]} records, {full[2]:.1f} vs {targeted[2]:.1f} ms median"
+    )

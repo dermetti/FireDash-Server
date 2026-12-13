@@ -41,20 +41,53 @@ def authorize(installation):
     return installation, vehicle
 
 
-@sensitive_variables()
-def submit(*, installation, envelope):
-    header = inspect_envelope(envelope)
-    installation, vehicle = authorize(installation)
+def recipient_for(installation, person_id):
+    try:
+        return resolve_report_recipient(
+            department=installation.tablet.department, recipient_personnel_id=person_id
+        )
+    except ReportRecipientError:
+        raise TransferError("recipient_not_authorized", 403) from None
+
+
+def _check_scope(installation, vehicle, header):
     if (
         header["installation_id"] != str(installation.pk)
         or header["department_id"] != str(installation.tablet.department_id)
         or header["station_id"] != str(vehicle.station_id)
     ):
         raise TransferError("scope_not_authorized", 403)
+
+
+def _submission_replay(installation, header, digest):
+    existing = (
+        ReportSubmission.objects.filter(installation=installation)
+        .filter(Q(submission_id=header["submission_id"]) | Q(report_id=header["report_id"]))
+        .first()
+    )
+    if existing is not None and (
+        str(existing.submission_id) != header["submission_id"] or existing.payload_digest != digest
+    ):
+        raise TransferError("idempotency_conflict", 409)
+    return existing
+
+
+@sensitive_variables()
+def submit(*, installation, envelope):
+    header = inspect_envelope(envelope)
+    installation, vehicle = authorize(installation)
+    _check_scope(installation, vehicle, header)
     raw = canonical(envelope)
     digest = hashlib.sha256(raw).hexdigest()
     if len(raw) > settings.REPORT_TRANSFER_MAX_REQUEST_BYTES:
         raise TransferError("package_too_large", 413)
+    existing = _submission_replay(installation, header, digest)
+    if existing is not None:
+        return result(existing), False
+    # Keep cryptography and document validation outside the acceptance locks.
+    # write_payload checks capacity again under the spool lock.
+    storage.check_capacity(len(raw))
+    _, _, document_digest = decrypt_and_validate(envelope, header)
     # The spool lock spans write and commit. If commit fails ambiguously, the
     # sweeper can distinguish an orphan from a committed reference.
     with transaction.atomic():
@@ -63,33 +96,11 @@ def submit(*, installation, envelope):
         lock_department_sources(installation.tablet.department_id, shared=True)
         AppInstallation.objects.select_for_update().get(pk=installation.pk)
         installation, vehicle = authorize(installation)
-        if header["department_id"] != str(installation.tablet.department_id) or header[
-            "station_id"
-        ] != str(vehicle.station_id):
-            raise TransferError("scope_not_authorized", 403)
-        try:
-            resolve_report_recipient(
-                department=installation.tablet.department,
-                recipient_personnel_id=header["recipient_personnel_id"],
-            )
-        except ReportRecipientError:
-            raise TransferError("recipient_not_authorized", 403) from None
-        existing = (
-            ReportSubmission.objects.filter(installation=installation)
-            .filter(Q(submission_id=header["submission_id"]) | Q(report_id=header["report_id"]))
-            .first()
-        )
-        if existing:
-            if (
-                str(existing.submission_id) != header["submission_id"]
-                or existing.payload_digest != digest
-            ):
-                raise TransferError("idempotency_conflict", 409)
+        _check_scope(installation, vehicle, header)
+        existing = _submission_replay(installation, header, digest)
+        if existing is not None:
             return result(existing), False
-        # Optimistic preflight avoids decrypting when capacity is already exhausted.
-        # The final check in write_payload is authoritative under the spool lock.
-        storage.check_capacity(len(raw))
-        _, _, document_digest = decrypt_and_validate(envelope, header)
+        recipient_for(installation, header["recipient_personnel_id"])
         storage.lock_spool()
         payload_key = storage.write_payload(raw)
         try:

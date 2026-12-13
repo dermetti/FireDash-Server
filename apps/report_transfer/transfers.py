@@ -19,13 +19,12 @@ from apps.audit.models import AuditEvent
 from apps.audit.services import record_event
 from apps.file_library.locking import lock_department_sources
 from apps.outbound_mail.addresses import recipient_to_mail_address
-from apps.outbound_mail.recipients import ReportRecipientError, resolve_report_recipient
 from apps.outbound_mail.resolution import resolve_department_mail_provider
 from apps.outbound_mail.runtime import MailSendResult, MessageRejectedError, OutboundMessage
 from apps.report_transfer.contract import TransferError, canonical, require
 from apps.report_transfer.models import ReportPortalSession, ReportSubmission, ReportTransfer
 from apps.report_transfer.retention import CONTENT_RETENTION, effective_expiry
-from apps.report_transfer.services import authorize
+from apps.report_transfer.services import authorize, recipient_for
 from apps.tablets.models import AppInstallation
 
 PORTAL_IDLE_TIMEOUT = timedelta(minutes=30)
@@ -46,23 +45,18 @@ def lock_installation(pk):
     return AppInstallation.objects.select_for_update().get(pk=pk)
 
 
-def recipient_for(installation, person_id):
-    try:
-        return resolve_report_recipient(
-            department=installation.tablet.department, recipient_personnel_id=person_id
-        )
-    except ReportRecipientError:
-        raise TransferError("recipient_not_authorized", 403) from None
+def revoke_transfers(**scope):
+    """Call within the authoritative mutation transaction with a bounded scope."""
+    ReportTransfer.objects.filter(revoked_at__isnull=True, **scope).update(
+        revoked_at=timezone.now()
+    )
 
 
 def check_transfer(row):
     if row.revoked_at or row.mail_state != "SENT":
         raise TransferError("access_unavailable", 403)
-    # Issued grants outlive operational leases/assignments, but never explicit
-    # asset, installation or department revocation. Always reload persisted state.
-    installation = AppInstallation.objects.select_related("tablet__department").get(
-        pk=row.installation_id
-    )
+    # Callers load this relation with the current transfer.
+    installation = row.installation
     if (
         installation.status not in (AppInstallation.Status.ACTIVE, AppInstallation.Status.STALE)
         or installation.revoked_at is not None
@@ -77,21 +71,74 @@ def check_transfer(row):
     return installation
 
 
-def check_report(row, transfer, installation):
-    if (
-        row.installation_id != installation.pk
-        or row.recipient_id != transfer.recipient_id
-        or row.department_id != installation.tablet.department_id
-        or row.document_schema_version != 1
-        or row.state != "READY"
-        or effective_expiry(row) <= timezone.now()
-    ):
-        raise TransferError("report_unavailable", 404)
-
-
 def transfer_result(row):
     # No bearer material, mailbox or report contents in tablet responses.
     return {"transfer_id": str(row.pk), "status": "REVOKED" if row.revoked_at else row.mail_state}
+
+
+def _transfer_replay(installation, request_id, fingerprint):
+    prior = ReportTransfer.objects.filter(
+        installation=installation, transfer_request_id=request_id
+    ).first()
+    if prior and prior.request_digest != fingerprint:
+        raise TransferError("idempotency_conflict", 409)
+    return prior
+
+
+def _eligible_reports(reports, installation, recipient_id, *, now):
+    return reports.filter(
+        installation=installation,
+        recipient_id=recipient_id,
+        department_id=installation.tablet.department_id,
+        state="READY",
+        document_schema_version=1,
+        expires_at__gt=now,
+        created_at__gt=now - CONTENT_RETENTION,
+    )
+
+
+def _check_transfer_quota(installation, person_id, *, now):
+    attempts = ReportTransfer.objects.filter(installation=installation)
+    if (
+        attempts.filter(issued_at__gt=now - timedelta(hours=1)).count()
+        >= settings.REPORT_TRANSFER_MAILS_PER_HOUR
+        or attempts.filter(recipient_id=person_id, issued_at__gt=now - timedelta(minutes=1)).count()
+        >= settings.REPORT_TRANSFER_MAILS_PER_MINUTE
+    ):
+        raise TransferError("transfer_rate_limited", 429)
+
+
+def _prepare_transfer(installation, person_id):
+    from apps.report_transfer.exports import load_available_payload
+    from config.settings.base import validate_public_origin
+
+    limit = min(max(settings.REPORT_TRANSFER_MAX_REPORTS, 1), 100)
+    with transaction.atomic():
+        # Order the snapshot against acceptance commits, then release the
+        # installation lock before reading or decrypting any payload.
+        lock_installation(installation.pk)
+        now = timezone.now()
+        eligible = _eligible_reports(ReportSubmission.objects, installation, person_id, now=now)
+        rows = list(eligible.order_by("pk")[: limit + 1])
+    if not rows:
+        raise TransferError("no_reports_available", 409)
+    _check_transfer_quota(installation, person_id, now=now)
+    if len(rows) > limit:
+        raise TransferError("too_many_reports", 409)
+    try:
+        validate_public_origin(settings.FIREDASH_PUBLIC_ORIGIN)
+    except (RuntimeError, ValueError):
+        raise TransferError("portal_unavailable", 503) from None
+    verified = []
+    for row in rows:
+        try:
+            load_available_payload(row)
+        except TransferError as error:
+            if error.code != "submission_expired":
+                raise
+        else:
+            verified.append(row.pk)
+    return verified
 
 
 @sensitive_variables()
@@ -106,69 +153,40 @@ def request_transfer(*, installation, data):
         raise TransferError("invalid_package", 400) from None
     fingerprint = hashlib.sha256(canonical({"recipient_personnel_id": str(person_id)})).hexdigest()
     installation, _ = authorize(installation)
+    prior = _transfer_replay(installation, request_id, fingerprint)
+    if prior:
+        return transfer_result(prior), False
+    preparation_error: TransferError | OSError | None = None
+    try:
+        verified = _prepare_transfer(installation, person_id)
+    except (TransferError, OSError) as error:
+        # Keep recipient denials and a concurrent exact replay authoritative.
+        preparation_error = error
+        verified = []
+
     with transaction.atomic():
         lock_department_sources(installation.tablet.department_id, shared=True)
-        # submit() uses this same lock: acceptance is wholly before or after
-        # this immutable snapshot, including concurrent submissions.
         lock_installation(installation.pk)
         installation, _ = authorize(installation)
-        prior = ReportTransfer.objects.filter(
-            installation=installation, transfer_request_id=request_id
-        ).first()
+        prior = _transfer_replay(installation, request_id, fingerprint)
         if prior:
-            if prior.request_digest != fingerprint:
-                raise TransferError("idempotency_conflict", 409)
-            recipient_for(installation, person_id)
             return transfer_result(prior), False
         recipient = recipient_for(installation, person_id)
+        if preparation_error is not None:
+            raise preparation_error
         now = timezone.now()
-        eligible = ReportSubmission.objects.filter(
-            installation=installation,
-            recipient_id=person_id,
-            department_id=installation.tablet.department_id,
-            state="READY",
-            document_schema_version=1,
-            expires_at__gt=now,
-            created_at__gt=now - CONTENT_RETENTION,
+        rows = list(
+            _eligible_reports(
+                ReportSubmission.objects.filter(pk__in=verified), installation, person_id, now=now
+            )
+            .select_for_update()
+            .order_by("pk")
         )
-        attempts = ReportTransfer.objects.filter(installation=installation)
-        # Three immediate replacements remain possible; no cooldown on revocation.
-        if (
-            attempts.filter(issued_at__gt=now - timedelta(hours=1)).count()
-            >= settings.REPORT_TRANSFER_MAILS_PER_HOUR
-            or attempts.filter(
-                recipient_id=recipient.personnel_id, issued_at__gt=now - timedelta(minutes=1)
-            ).count()
-            >= settings.REPORT_TRANSFER_MAILS_PER_MINUTE
-        ):
-            if not eligible.exists():
-                raise TransferError("no_reports_available", 409)
-            raise TransferError("transfer_rate_limited", 429)
-        rows = []
-        for row in eligible.select_for_update().order_by("pk").iterator():
-            try:
-                check_report(row, row, installation)
-            except TransferError:
-                continue
-            rows.append(row)
-            if len(rows) > min(max(settings.REPORT_TRANSFER_MAX_REPORTS, 1), 100):
-                raise TransferError("too_many_reports", 409)
-        if not rows:
-            raise TransferError("no_reports_available", 409)
-        from apps.report_transfer.exports import load_verified_payload
-
-        for row in rows:
-            load_verified_payload(row)
         now = timezone.now()
         rows = [row for row in rows if effective_expiry(row) > now]
         if not rows:
             raise TransferError("no_reports_available", 409)
-        from config.settings.base import validate_public_origin
-
-        try:
-            validate_public_origin(settings.FIREDASH_PUBLIC_ORIGIN)
-        except (RuntimeError, ValueError):
-            raise TransferError("portal_unavailable", 503) from None
+        _check_transfer_quota(installation, person_id, now=now)
         token = secrets.token_urlsafe(32)
         previous = ReportTransfer.objects.filter(
             installation=installation, recipient_id=recipient.personnel_id, revoked_at__isnull=True
@@ -271,20 +289,22 @@ def revoke_tablet(*, installation, transfer_id):
             raise TransferError("transfer_not_found", 404)
         if row.revoked_at is None:
             row.revoked_at = timezone.now()
-            row.save(update_fields=("revoked_at",))
-            record_event(
-                action="report_transfer.revoked",
-                actor_installation_uuid=installation.installation_uuid,
-                department=installation.tablet.department,
-                target_type="report_transfer",
-                target_uuid=row.pk,
-                metadata={"source": "tablet", "revoked_at": row.revoked_at.isoformat()},
-            )
+            if ReportTransfer.objects.filter(pk=row.pk, revoked_at__isnull=True).update(
+                revoked_at=row.revoked_at
+            ):
+                record_event(
+                    action="report_transfer.revoked",
+                    actor_installation_uuid=installation.installation_uuid,
+                    department=installation.tablet.department,
+                    target_type="report_transfer",
+                    target_uuid=row.pk,
+                    metadata={"source": "tablet", "revoked_at": row.revoked_at.isoformat()},
+                )
         return transfer_result(row)
 
 
 @sensitive_variables()
-def token_transfer(token):
+def token_transfer(token, *, authorize_recipient=True):
     if not isinstance(token, str) or len(token) != 43:
         raise TransferError("access_unavailable", 403)
     row = (
@@ -301,7 +321,7 @@ def token_transfer(token):
         raise TransferError("access_unavailable", 403)
     # Possession of a used token remains sufficient to revoke this generation
     # even when recipient eligibility or the installation lease has changed.
-    if row.consumed_at is None:
+    if authorize_recipient and row.consumed_at is None:
         check_transfer(row)
     return row
 
@@ -354,21 +374,17 @@ def redeem(request, token):
 
 @sensitive_variables()
 def _redeem(request, token):
-    candidate = token_transfer(token)
+    candidate = token_transfer(token, authorize_recipient=False)
     with transaction.atomic():
+        lock_department_sources(candidate.installation.tablet.department_id, shared=True)
         lock_installation(candidate.installation_id)
-        row = token_transfer(token)
+        row = token_transfer(token, authorize_recipient=False)
         if row.consumed_at:
             raise TransferError("access_used", 409)
         installation = check_transfer(row)
-        available = False
-        for report in row.submissions.all():
-            try:
-                check_report(report, row, installation)
-            except TransferError:
-                continue
-            available = True
-            break
+        available = _eligible_reports(
+            row.submissions, installation, row.recipient_id, now=timezone.now()
+        ).exists()
         # Flush also removes any administrator identity: portal grants never carry
         # general FireDash rights. Dedicated server-side session key is rotated.
         request.session.flush()
@@ -395,16 +411,17 @@ def _redeem(request, token):
 
 @sensitive_variables()
 def revoke_token(token):
-    candidate = token_transfer(token)
+    candidate = token_transfer(token, authorize_recipient=False)
     with transaction.atomic():
         lock_installation(candidate.installation_id)
-        # Reload under the same lock used for new issuance. Never target recipient
-        # or 'current generation': only this token's immutable transfer UUID.
-        row = token_transfer(token)
+        row = token_transfer(token, authorize_recipient=False)
         if row.consumed_at is None:
             raise TransferError("access_unavailable", 403)
         row.revoked_at = timezone.now()
-        row.save(update_fields=("revoked_at",))
+        if not ReportTransfer.objects.filter(pk=row.pk, revoked_at__isnull=True).update(
+            revoked_at=row.revoked_at
+        ):
+            raise TransferError("access_unavailable", 403)
         record_event(
             action="report_transfer.revoked",
             target_type="report_transfer",
@@ -413,70 +430,58 @@ def revoke_token(token):
         )
 
 
-def portal_context(request, *, report_id=None, end_if_empty=False):
-    """Reauthorize actual recipient grant; no tablet-export impersonation."""
+def portal_context(request, *, report_id=None, end_if_empty=False, lock=False):
+    """Authorize a request once. Destructive callers hold locks until commit."""
     key = request.session.get("report_portal")
     try:
         pk = UUID(key) if isinstance(key, str) else None
     except ValueError:
         pk = None
-    if pk is None:
+    if pk is None or not request.session.session_key:
         raise TransferError("access_unavailable", 403)
-    candidate = ReportPortalSession.objects.filter(pk=pk).first()
-    if candidate is None or not request.session.session_key:
+    sessions = ReportPortalSession.objects.filter(pk=pk)
+    if lock:
+        candidate = sessions.values_list(
+            "transfer__installation_id", "transfer__installation__tablet__department_id"
+        ).first()
+        if candidate is None:
+            raise TransferError("access_unavailable", 403)
+        installation_id, department_id = candidate
+        lock_department_sources(department_id, shared=True)
+        lock_installation(installation_id)
+        sessions = sessions.select_for_update(of=("self",))
+    portal = sessions.select_related("transfer__installation__tablet__department").first()
+    now = timezone.now()
+    if (
+        portal is None
+        or portal.logged_out_at
+        or portal.last_seen_at + PORTAL_IDLE_TIMEOUT <= now
+        or not hmac.compare_digest(portal.session_digest, digest(request.session.session_key))
+    ):
         raise TransferError("access_unavailable", 403)
-    with transaction.atomic():
-        transfer = ReportTransfer.objects.get(pk=candidate.transfer_id)
-        lock_installation(transfer.installation_id)
-        portal = (
-            ReportPortalSession.objects.select_for_update(of=("self",))
-            .select_related("transfer__installation__tablet__department")
-            .filter(pk=pk)
-            .first()
-        )
-        if portal is None:
-            raise TransferError("access_unavailable", 403)
-        transfer = portal.transfer
-        now = timezone.now()
-        if (
-            portal.logged_out_at
-            or portal.last_seen_at + PORTAL_IDLE_TIMEOUT <= now
-            or not hmac.compare_digest(portal.session_digest, digest(request.session.session_key))
-        ):
-            raise TransferError("access_unavailable", 403)
-        installation = check_transfer(transfer)
-        if transfer.consumed_at is None:
-            raise TransferError("access_unavailable", 403)
-        rows = list(
-            transfer.submissions.filter(report_id=report_id)
-            if report_id
-            else transfer.submissions.all()
-        )
-        available = []
-        for row in rows:
-            try:
-                check_report(row, transfer, installation)
-            except TransferError:
-                if report_id:
-                    raise
-            else:
-                available.append(row)
-        if report_id and not available:
-            raise TransferError("report_unavailable", 404)
-        if end_if_empty and not available:
-            logout(request)
-        else:
-            portal.last_seen_at = now
-            portal.save(update_fields=("last_seen_at",))
-            request.session.set_expiry(int(PORTAL_IDLE_TIMEOUT.total_seconds()))
-        return transfer, available
+    transfer = portal.transfer
+    if transfer.consumed_at is None:
+        raise TransferError("access_unavailable", 403)
+    installation = check_transfer(transfer)
+    reports = transfer.submissions.all()
+    if report_id is not None:
+        reports = reports.filter(report_id=report_id)
+    available = list(_eligible_reports(reports, installation, transfer.recipient_id, now=now))
+    if report_id is not None and not available:
+        raise TransferError("report_unavailable", 404)
+    if end_if_empty and not available:
+        logout(request)
+    else:
+        sessions.filter(logged_out_at__isnull=True, last_seen_at__lt=now).update(last_seen_at=now)
+        request.session.set_expiry(int(PORTAL_IDLE_TIMEOUT.total_seconds()))
+    return transfer, available
 
 
 def revoke_portal(request):
     # Keep the installation and session locks acquired during authorization
     # through the revocation and its audit commit.
     with transaction.atomic(durable=True):
-        transfer, _ = portal_context(request)
+        transfer, _ = portal_context(request, lock=True)
         now = timezone.now()
         if not ReportTransfer.objects.filter(pk=transfer.pk, revoked_at__isnull=True).update(
             revoked_at=now

@@ -628,9 +628,13 @@ def _complete_successful_adoption(*, request_id: UUID) -> tuple[AppInstallation,
             code="invalid_request",
         )
     credential = generate_credential()
-    AppInstallation.objects.filter(
+    from apps.report_transfer.transfers import revoke_transfers
+
+    current = AppInstallation.objects.filter(
         tablet=tablet, status__in=(AppInstallation.Status.ACTIVE, AppInstallation.Status.STALE)
-    ).update(status=AppInstallation.Status.REPLACED)
+    )
+    revoke_transfers(installation__in=current)
+    current.update(status=AppInstallation.Status.REPLACED)
     try:
         # Keep an inner savepoint so a concurrent direct writer which claims
         # this UUID can be translated without leaving the outer completion
@@ -977,6 +981,9 @@ def _revoke_tablet_installations(*, tablet: Tablet, reason: str, now) -> None:
     ``purge_provisioned_data`` directive remains reachable through the existing
     narrow post-revocation ``/api/v1/tablet/status`` path.
     """
+    from apps.report_transfer.transfers import revoke_transfers
+
+    revoke_transfers(installation__tablet=tablet)
     AppInstallation.objects.filter(
         tablet=tablet, status__in=(AppInstallation.Status.ACTIVE, AppInstallation.Status.STALE)
     ).update(status=AppInstallation.Status.REVOKED, revoked_at=now, revocation_reason=reason[:512])
@@ -1061,6 +1068,9 @@ def deactivate_tablet(*, actor, tablet: Tablet, reason: str = "") -> Tablet:
             completed_at=timezone.now(),
             error_message="Tablet asset was deactivated.",
         )
+    from apps.report_transfer.transfers import revoke_transfers
+
+    revoke_transfers(installation__tablet=tablet)
     tablet.status = Tablet.Status.INACTIVE
     tablet.active = True
     tablet.save(update_fields=("status", "active"))
@@ -1175,6 +1185,9 @@ def revoke_installation(
     if installation.status not in (AppInstallation.Status.ACTIVE, AppInstallation.Status.STALE):
         raise TabletError("Only a current installation can be revoked.")
     now = timezone.now()
+    from apps.report_transfer.transfers import revoke_transfers
+
+    revoke_transfers(installation=installation)
     installation.status = AppInstallation.Status.REVOKED
     installation.revoked_at = now
     installation.revocation_reason = reason[:512]

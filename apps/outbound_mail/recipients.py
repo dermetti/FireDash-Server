@@ -9,8 +9,7 @@ from uuid import UUID
 
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db.models import BooleanField, CharField, Func, Q, QuerySet, Value
-from django.db.models.functions import Length, Lower
+from django.db.models import CharField, Func, QuerySet
 
 from apps.organizations.models import Department
 from apps.outbound_mail.services import (
@@ -19,9 +18,6 @@ from apps.outbound_mail.services import (
 )
 from apps.personnel.models import Person
 
-_EDGE_WHITESPACE = "".join(
-    character for character in map(chr, range(0x3001)) if character.isspace()
-)
 _RECIPIENT_ELIGIBILITY = {
     "active": True,
     "lifecycle_status": Person.LifecycleStatus.ACTIVE,
@@ -78,15 +74,13 @@ def resolve_report_recipient(
     )
     if person is None:
         raise ReportRecipientError("recipient_not_authorized")
-    from apps.privacy.operations import OperationalConsentError, operational_consent
+    from apps.privacy.operations import OperationalConsent
 
-    try:
-        operational_consent(department).check(person, commander=True)
-    except OperationalConsentError:
-        raise ReportRecipientError("recipient_not_authorized") from None
     email = report_recipient_email(
         person=person, policy=get_department_recipient_policy(department=department)
     )
+    if not OperationalConsent(department, report_people=[person]).commander_allowed(person):
+        raise ReportRecipientError("recipient_not_authorized")
     return AdmittedReportRecipient(personnel_id=person.id, email=email)
 
 
@@ -114,48 +108,43 @@ def _normalized_valid_email(value: str | None) -> str | None:
 
 
 def authorized_report_recipient_records(department: Department) -> QuerySet[Person]:
-    """Set-based read of current recipients for inventory filtering.
+    return report_recipient_inventory(department)[0]
 
-    Uses the same active/eligible, Django email and exact-domain requirements as
-    delivery. It is an observational query, independent of delivery authorization.
-    """
-    email = "email"
-    records = (
-        Person.objects.filter(department=department, **_RECIPIENT_ELIGIBILITY, email__isnull=False)
-        .alias(
-            address_length=Length(email),
-            local_part=RegexpReplace(email, Value(r"@[^@]*\Z"), Value("")),
-            domain_part=Lower(RegexpReplace(email, Value(r"^.*@"), Value(""))),
+
+def report_recipient_inventory(
+    department: Department,
+) -> tuple[QuerySet[Person], QuerySet[Person]]:
+    """Evaluate the same policy in one batch, then filter and paginate in SQL."""
+    from apps.privacy.operations import OperationalConsent
+
+    records = Person.objects.filter(department=department, **_RECIPIENT_ELIGIBILITY)
+    candidates = list(
+        records.exclude(email__isnull=True)
+        .exclude(email="")
+        .only(
+            "email",
+            "department",
+            "first_name",
+            "last_name",
+            "privacy_subject",
+            *_RECIPIENT_ELIGIBILITY,
         )
-        .filter(address_length__lte=320, email__contains="@")
-        .exclude(email__regex=f"^[{_EDGE_WHITESPACE}]|[{_EDGE_WHITESPACE}]\\Z")
-        .filter(local_part__iregex=validate_email.user_regex.pattern)
     )
+    if not candidates:
+        return records.none(), records.none()
     policy = get_department_recipient_policy(department=department)
-    if policy.restriction_enabled:
-        return records.filter(
-            domain_part__in=policy.approved_domains,
-            domain_part__iregex=validate_email.domain_regex.pattern,
-        ).exclude(email__regex=r"@.*@")
-
-    literal = RegexpReplace("domain_part", Value(r"^\[|\]\Z"), Value(""), Value("g"))
-    # PostgreSQL inet accepts abbreviated IPv4 input. Restrict its syntax to
-    # what Django's IP validator accepts before checking validity.
-    ipv4 = r"(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}"
-    records = records.alias(
-        literal_length=Length(literal),
-        valid_literal=Func(
-            literal, Value("inet"), function="pg_input_is_valid", output_field=BooleanField()
-        ),
-    )
-    return records.filter(
-        Q(domain_part__in=validate_email.domain_allowlist)
-        | Q(domain_part__iregex=validate_email.domain_regex.pattern)
-        | (
-            Q(domain_part__iregex=validate_email.literal_regex.pattern, valid_literal=True)
-            & (
-                Q(domain_part__regex=rf"^\[{ipv4}\]\Z")
-                | Q(domain_part__contains=":", literal_length__lte=39)
-            )
-        )
-    )
+    people = []
+    for person in candidates:
+        try:
+            report_recipient_email(person=person, policy=policy)
+        except ReportRecipientError:
+            continue
+        people.append(person)
+    if not people:
+        return records.none(), records.none()
+    gate = OperationalConsent(department, report_people=people)
+    allowed: list[UUID] = []
+    blocked: list[UUID] = []
+    for person in people:
+        (allowed if gate.commander_allowed(person) else blocked).append(person.pk)
+    return records.filter(pk__in=allowed), records.filter(pk__in=blocked)

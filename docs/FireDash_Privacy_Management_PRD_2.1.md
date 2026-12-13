@@ -1239,7 +1239,7 @@ die Einsatzleitungsberechtigung. PERSONNEL-Ablehnung beendet diese
 Berechtigung ebenfalls. Die Datenschutzidentität bleibt für Verwaltung,
 Nachweis und erneute Entscheidungen erreichbar. Technische
 Berichtsreferenzen behalten erforderliche pseudonyme UUIDs. Die vollständige
-Widerrufung bereits ausgegebener Berichtszugänge bleibt PM-09.
+PM-09 regelt die dauerhafte Sperrung bereits ausgegebener Berichtszugänge.
 
 ### 17.3 Fehlerbehandlung
 
@@ -1898,3 +1898,16 @@ Das endgültige Ausscheiden erzeugt keine Einwilligungsereignisse. R-37
 berücksichtigt auch persistierte ungeklärte Identitätsbeziehungen ohne
 gegenwärtigen Namens- oder Adresstreffer. D-42 und D-43 beschreiben die weitere
 Nachweislöschung und Backup-Strategie für PM-12.
+
+
+### Freigegebene Präzisierung für PM-09
+
+[D-51, D-52 und D-53](privacy-consent-domain.md#pm-09-report-access-revocation-and-processing-boundaries)
+präzisieren die Zugriffsprüfung, die dauerhafte Sperrung von Berichtszugängen
+und die Transaktionsgrenzen. Die Datenschutzübersicht und der Berichtsversand
+verwenden dieselben Regeln zur Empfängerberechtigung. Maßgebliche Ablehnungen,
+Adress- und Berechtigungsänderungen sperren die betroffenen Zugangsgenerationen
+dauerhaft. Eine spätere Wiederfreigabe erfordert einen neuen Zugang. Bereits
+autorisierte Antworten und Versandvorgänge können noch enden. Bei Downloads
+gilt die bekannte Inhaltsfrist weiter. Berichtsaufbewahrung und technischer
+Wiederholungsvertrag bleiben bestehen.

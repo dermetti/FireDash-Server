@@ -507,7 +507,7 @@ def test_empty_snapshot_safe_explicit_error(context, mail):
 def test_concurrent_acceptance_and_snapshot_share_installation_lock(
     context, runner, mail, monkeypatch, first
 ):
-    from apps.report_transfer import exports
+    from apps.report_transfer import exports, storage
 
     installation, person, _, _ = context
     runner.send(str(person.pk), storm=True)
@@ -527,7 +527,7 @@ def test_concurrent_acceptance_and_snapshot_share_installation_lock(
         return wrapped
 
     if first == "submission":
-        monkeypatch.setattr(services, "decrypt_and_validate", pause(services.decrypt_and_validate))
+        monkeypatch.setattr(storage, "write_payload", pause(storage.write_payload))
         original_lock = transfers.lock_installation
 
         def lock(pk):

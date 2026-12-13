@@ -6,7 +6,6 @@
 
 import hashlib
 
-from django.db import transaction
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 
@@ -23,7 +22,7 @@ from apps.report_transfer.retention import effective_expiry
 
 @sensitive_variables()
 def load_verified_payload(row):
-    """Internal primitive: caller MUST authorize the row and guard cleanup/read."""
+    """Verify an authorized immutable payload reference."""
     if row.document_schema_version != 1:
         raise TransferError("legacy_report_document", 409)
     raw = storage.payload_path(row.payload_key).read_bytes()
@@ -50,12 +49,26 @@ def load_verified_payload(row):
 
 
 @sensitive_variables()
+def load_available_payload(row):
+    if effective_expiry(row) <= timezone.now():
+        raise TransferError("submission_expired", 410)
+    try:
+        verified = load_verified_payload(row)
+    except FileNotFoundError:
+        # Purge can win before the file is opened. A missing READY payload
+        # remains a storage failure, rather than silently dropping a report.
+        if not ReportSubmission.objects.filter(pk=row.pk, state="READY").exists():
+            raise TransferError("submission_expired", 410) from None
+        raise
+    if effective_expiry(row) <= timezone.now():
+        raise TransferError("submission_expired", 410)
+    return verified
+
+
+@sensitive_variables()
 def load_portal_submission(request, report_id):
     from apps.report_transfer.transfers import portal_context
 
-    with transaction.atomic():
-        _, rows = portal_context(request, report_id=report_id)
-        row = ReportSubmission.objects.select_for_update().filter(pk=rows[0].pk).first()
-        if row is None or row.state != "READY" or effective_expiry(row) <= timezone.now():
-            raise TransferError("submission_expired", 410)
-        return load_verified_payload(row)
+    transfer, rows = portal_context(request, report_id=report_id)
+    row, document, attachments = load_available_payload(rows[0])
+    return transfer, row, document, attachments

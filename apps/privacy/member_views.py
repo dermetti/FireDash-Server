@@ -103,18 +103,21 @@ def _member_page(
 
 def _member_endpoint(view: Callable[..., HttpResponse]) -> Callable[..., HttpResponse]:
     @wraps(view)
-    @transaction.atomic
     @sensitive_variables()
-    def authorized(request: HttpRequest, department_id: UUID, **kwargs: Any) -> HttpResponse:
-        # Keep the source, Department, subject and credential locks until
-        # rendering or recording is complete. A write never uses a detached
-        # subject or a credential checked before its transaction.
+    def dispatch(request: HttpRequest, department_id: UUID, **kwargs: Any) -> HttpResponse:
         binding = authenticated_member(request, department_id)
         if binding is None:
             response = page(request, "session", department_id)
             response.delete_cookie(COOKIE, path="/privacy/", samesite="Lax")
             return response
         return view(request, *binding, **kwargs)
+
+    @wraps(view)
+    def authorized(request: HttpRequest, department_id: UUID, **kwargs: Any) -> HttpResponse:
+        if request.method == "POST":
+            with transaction.atomic():
+                return dispatch(request, department_id, **kwargs)
+        return dispatch(request, department_id, **kwargs)
 
     return authorized
 

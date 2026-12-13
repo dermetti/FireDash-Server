@@ -708,6 +708,8 @@ def _report_reauthorization_required(
     department_id: UUID,
     blocks: Sequence[PortalBlock],
     subject_id: UUID | None = None,
+    *,
+    subject_ids: set[UUID] | None = None,
 ) -> set[UUID]:
     """History of a personnel refusal makes an applicable, later report grant necessary."""
     subjects = PrivacySubject.objects.filter(
@@ -718,24 +720,9 @@ def _report_reauthorization_required(
     )
     if subject_id is not None:
         subjects = subjects.filter(pk=subject_id)
+    if subject_ids is not None:
+        subjects = subjects.filter(pk__in=subject_ids)
     return set(subjects.values_list("pk", flat=True))
-
-
-def report_consent_blocked_subjects(department: Department, blocks: Sequence[PortalBlock]):
-    return (
-        PrivacySubject.objects.filter(
-            department=department, merged_into__isnull=True, closed_at__isnull=True
-        )
-        .alias(
-            personnel_decision=scope_state_expression(DataScope.PERSONNEL, blocks),
-            report_decision=scope_state_expression(DataScope.REPORT_RECIPIENT, blocks),
-        )
-        .filter(
-            Q(personnel_decision=ConsentState.DECLINED)
-            | Q(report_decision=ConsentState.DECLINED)
-            | Q(_historical_personnel_refusal_after_report_grant(blocks))
-        )
-    )
 
 
 def validate_report_answers(

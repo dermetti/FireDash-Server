@@ -80,22 +80,30 @@ def queue_refusal_cleanup(
     scopes: Iterable[DataScope] = DataScope,
 ) -> None:
     """Persist exact UUIDs in the declaration or identity-resolution transaction."""
+    from apps.report_transfer.models import ReportTransfer
+    from apps.report_transfer.transfers import revoke_transfers
+
+    scopes = set(scopes)
+    report_scopes = {DataScope.PERSONNEL, DataScope.REPORT_RECIPIENT}
     refused = set(
         EffectiveScopeConsent.objects.filter(subject_id=subject_id, scope__in=scopes)
         .exclude(event__kind=ConsentEventKind.CONSENT_GRANTED)
         .values_list("scope", flat=True)
     )
-    if refused:
+    report_check = bool(scopes & report_scopes) and (
+        bool(refused & report_scopes)
+        or ReportTransfer.objects.filter(
+            installation__tablet__department=department, revoked_at__isnull=True
+        ).exists()
+    )
+    if refused or report_check:
         gate = OperationalConsent(department, prepare_reviews=True)
         targets = gate.related_targets(subject_id)
         work: list[OperationalCleanup] = []
+        report_targets: list[UUID] = []
         for model in (Person, PhonebookEntry):
-            applicable = refused & (
-                {DataScope.PERSONNEL, DataScope.REPORT_RECIPIENT}
-                if model is Person
-                else {DataScope.PHONEBOOK}
-            )
-            if not applicable:
+            applicable = refused & (report_scopes if model is Person else {DataScope.PHONEBOOK})
+            if not applicable and not (model is Person and report_check):
                 continue
             if DataScope.PERSONNEL in applicable:
                 # This same record's personnel cleanup also ends commander eligibility.
@@ -106,6 +114,12 @@ def queue_refusal_cleanup(
             ):
                 if subject_id not in gate.candidates(record, proposed=False):
                     continue
+                if (
+                    report_check
+                    and isinstance(record, Person)
+                    and not gate.commander_allowed(record)
+                ):
+                    report_targets.append(record.pk)
                 work.extend(
                     OperationalCleanup(
                         subject_id=subject_id,
@@ -122,6 +136,10 @@ def queue_refusal_cleanup(
                         and record.incident_commander_eligible
                     )
                 )
+        if report_targets:
+            revoke_transfers(
+                recipient_id__in=report_targets, installation__tablet__department=department
+            )
         OperationalCleanup.objects.bulk_create(work, ignore_conflicts=True)
     # Reconciliation may unblock an existing obligation even after a later grant.
     pending = tuple(

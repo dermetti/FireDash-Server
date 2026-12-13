@@ -175,9 +175,9 @@ routes/resources are 404; a queued manifest is 202; conditional matches are
 | `POST /api/v1/tablet/check-in` | Bearer | Optional empty JSON object or no body; optional version/build headers | 200 lease JSON | 400, 403, 426 | ACTIVE operational; eligible current STALE recovers automatically; INACTIVE records control-plane contact without operational renewal |
 | `POST /api/v1/tablet/refresh` | Bearer | No body; optional version/build headers | 200 lease JSON | 403, 426 | ACTIVE, unexpired, operational |
 | `GET /api/v1/tablet/status` | Bearer | None | 200 status JSON | 403 | Any recognized credential, including REPLACED |
-| `POST /api/v1/tablet/report-submissions` | Bearer | Flattened JWE JSON | 201 new / 200 replay submission | 400, 403, 409, 413, 426, 503 | Active assigned installation; authorized recipient |
+| `POST /api/v1/tablet/report-submissions` | Bearer | Flattened JWE JSON | 201 new / 200 replay submission | 400, 403, 409, 413, 426, 503 | Active assigned installation; authorized recipient for new submissions |
 | `GET /api/v1/tablet/report-submissions/<submission_id>/status` | Bearer | None | 200 submission status | 403, 404, 426, 503 | Owning active assigned installation |
-| `POST /api/v1/tablet/report-transfers` | Bearer | UUID `transfer_request_id`, UUID `recipient_personnel_id` | 201 new / 200 replay `{transfer_id,status}` | 400, 403, 409, 413, 426, 429, 503 | Active assigned installation; authorized recipient and available reports |
+| `POST /api/v1/tablet/report-transfers` | Bearer | UUID `transfer_request_id`, UUID `recipient_personnel_id` | 201 new / 200 replay `{transfer_id,status}` | 400, 403, 409, 413, 426, 429, 503 | Active assigned installation; authorized recipient and available reports for new transfers |
 | `POST /api/v1/tablet/report-transfers/<transfer_id>/revoke` | Bearer | None | 200 `{transfer_id,status:"REVOKED"}` | 403, 404, 426, 503 | Owning active assigned installation |
 | `GET /api/v1/tablet/configuration` | Bearer | None | 200 configuration JSON | 403, 426 | ACTIVE or INACTIVE current installation with a valid assignment |
 | `GET /api/v1/tablet/signing-keys/{version}` | Bearer | None | 200 public key JSON | 403, 404, 426 | ACTIVE or INACTIVE current installation; exact configured public key version |

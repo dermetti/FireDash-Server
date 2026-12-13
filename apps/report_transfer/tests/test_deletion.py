@@ -580,7 +580,10 @@ def test_parallel_confirmation_replay_stream_and_expiry_cleanup(
     original = json.loads(storage.payload_path(row.payload_key).read_bytes())
     request = RequestFactory().get("/reports/")
     request.session = browser.session
-    response = download_response(request, row, b"x" * 600_000, filename="test.jpg")
+    grant, _ = portal.transfers.portal_context(request, report_id=row.report_id)
+    response = download_response(
+        request, row, b"x" * 600_000, filename="test.jpg", transfer_id=grant.pk
+    )
     stream = iter(response.streaming_content)
     assert len(next(stream)) == 256 * 1024
     cutoff_committed = Event()
@@ -607,8 +610,8 @@ def test_parallel_confirmation_replay_stream_and_expiry_cleanup(
         try:
             assert cutoff_committed.wait(10)
             assert browser.post(completion_url(row), {"confirm": "yes"}).status_code == 404
-            with pytest.raises(TransferError):
-                next(stream)
+            assert browser.get(submitted_photo_url(submitted)).status_code == 404
+            response.close()
             assert post(submitted[2], original).json()["state"] == "EXPIRED"
             # Scheduled cleanup finishes the same committed cutoff while the
             # original request is interrupted between cutoff and purge.
