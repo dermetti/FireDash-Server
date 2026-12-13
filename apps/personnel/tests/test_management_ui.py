@@ -5,7 +5,6 @@
 import pytest
 from django.test import Client
 from django.urls import reverse
-from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.audit.models import AuditEvent
@@ -58,20 +57,17 @@ def test_personnel_list_is_bounded_active_default_filtered_and_scoped(client, pe
             for index in range(101)
         ]
     )
-    departed = Person.objects.create(
+    removed = Person.objects.create(
         department=department,
-        display_name="Former member",
-        lifecycle_status=Person.LifecycleStatus.DEPARTED,
         active=False,
-        departed_at=timezone.now(),
+        lifecycle_status=Person.LifecycleStatus.REMOVED,
     )
     response = client.get(reverse("personnel-list", args=(department.id,)))
     assert response.status_code == 200 and len(response.context["people"]) == 100
     assert response.context["total_count"] == 102
-    departed_response = client.get(
-        reverse("personnel-list", args=(department.id,)), {"status": "DEPARTED"}
+    assert (
+        client.get(reverse("personnel-detail", args=(department.id, removed.id))).status_code == 404
     )
-    assert list(departed_response.context["people"]) == [departed]
 
     client.force_login(station_admin)
     scoped = client.get(reverse("personnel-list", args=(department.id,)))
@@ -82,8 +78,8 @@ def test_personnel_list_is_bounded_active_default_filtered_and_scoped(client, pe
 
 
 @pytest.mark.django_db
-def test_personnel_modal_edit_delete_protection_audit_and_dirtying(client, personnel_scope):
-    _, _, department, station, _, person = personnel_scope
+def test_personnel_modal_edit_and_offboard_audit_and_dirtying(client, personnel_scope):
+    actor, _, department, station, _, person = personnel_scope
     detail_url = reverse("personnel-detail", args=(department.id, person.id))
     detail = client.get(detail_url)
     assert detail.status_code == 200
@@ -105,23 +101,13 @@ def test_personnel_modal_edit_delete_protection_audit_and_dirtying(client, perso
     assert htmx_success.status_code == 204
     assert htmx_success["HX-Redirect"] == detail_url
 
-    protected = client.post(reverse("personnel-delete", args=(department.id, person.id)))
-    assert protected.status_code == 200
-    assert Person.objects.filter(pk=person.id).exists()
-    assert not AuditEvent.objects.filter(action="personnel.deleted", target_uuid=person.id).exists()
+    from apps.personnel.tests.test_lifecycle import confirmed_offboard
 
-    safe = Person.objects.create(
-        department=department,
-        personnel_number="ERR-1",
-        first_name="Erroneous",
-        last_name="Record",
-        display_name="Erroneous Record",
-    )
-    delete_url = reverse("personnel-delete", args=(department.id, safe.id))
-    assert client.get(delete_url, HTTP_HX_REQUEST="true").status_code == 200
-    assert client.post(delete_url).status_code == 302
-    assert not Person.objects.filter(pk=safe.id).exists()
-    assert AuditEvent.objects.filter(action="personnel.deleted", target_uuid=safe.id).exists()
+    url = reverse("personnel-offboard", args=(department.id, person.id))
+    person_id = person.id
+    assert confirmed_offboard(client, actor, url).status_code == 302
+    assert not Person.objects.filter(pk=person_id).exists()
+    assert AuditEvent.objects.filter(action="privacy.offboarded", target_uuid=person_id).exists()
 
 
 @pytest.mark.django_db

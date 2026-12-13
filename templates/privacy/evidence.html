@@ -6,21 +6,25 @@
 <div hx-history="false">
   <header class="mb-4">{% include "components/_page_header.html" with breadcrumb=department.name title="Erklärungsnachweis" %}</header>
   <div class="d-flex gap-2 flex-wrap mb-4">
-    <a class="btn btn-outline-secondary" href="{% url 'privacy-detail' department.id 'subject' subject.id %}">Zur Datenschutzidentität</a>
+    {% if subject.closed_at %}
+      <a class="btn btn-outline-secondary" href="{% url 'privacy-compliance' department.id %}?view=closed&amp;subject={{ subject.id }}">Zu den Erklärungsnachweisen</a>
+    {% else %}
+      <a class="btn btn-outline-secondary" href="{% url 'privacy-detail' department.id 'subject' subject.id %}">Zur Datenschutzidentität</a>
+    {% endif %}
     <a class="btn btn-outline-primary" href="?{{ download_query }}">TXT herunterladen</a>
-    <a class="btn btn-outline-secondary" href="?{{ json_query }}">Kanonisches JSON herunterladen</a>
+    <a class="btn btn-outline-secondary" href="?{{ json_query }}">JSON herunterladen</a>
   </div>
   <section class="mb-4">
     <h2 class="h5">Erfasste Erklärung</h2>
     <dl>
       <dt>Zeitpunkt und Art der Erklärung</dt><dd>{{ snapshot.recorded_at }} · {{ declaration.kind|privacy_label }}</dd>
-      <dt>Ursprüngliche Identität</dt><dd>{{ snapshot.identity.first_name }} {{ snapshot.identity.last_name }} · <span class="text-break">{{ snapshot.identity.email }}</span><br><span class="small text-body-secondary">{{ snapshot.subject_id }}</span></dd>
-      {% if snapshot.station %}<dt>Ursprüngliche Wache</dt><dd>{{ snapshot.station.name }} · {{ snapshot.station.short_code }}</dd>{% endif %}
+      <dt>Ursprüngliche Identität</dt><dd>{% if identity %}{{ identity.snapshot.first_name }} {{ identity.snapshot.last_name }} · {% else %}Name und Wache wurden entfernt. {% endif %}<span class="text-break">{{ snapshot.email }}</span><br><span class="small text-body-secondary">{{ snapshot.subject_id }}</span></dd>
+      {% if identity.snapshot.station %}<dt>Ursprüngliche Wache</dt><dd>{{ identity.snapshot.station.name }} · {{ identity.snapshot.station.short_code }}</dd>{% endif %}
       <dt>Authentifizierung</dt><dd>{{ declaration.authentication_method|privacy_label }}</dd>
       {% if snapshot.portal %}
         <dt>Ursprüngliches Formular</dt><dd>Version {{ snapshot.portal.snapshot.version_number }} · {{ snapshot.portal.snapshot.id }}<br><span class="text-break">{{ snapshot.portal.digest }}</span></dd>
       {% endif %}
-      <dt>Prüfsumme des Nachweises</dt><dd class="text-break">{{ declaration.evidence_digest }}</dd>
+      <dt>Prüfsumme des Kernnachweises</dt><dd class="text-break">{{ declaration.evidence_digest }}</dd>
       {% if snapshot.previous_id %}<dt>Vorherige Erklärung</dt><dd><a href="{% url 'privacy-evidence' department.id subject.id snapshot.previous_id %}">{{ snapshot.previous_id }}</a></dd>{% endif %}
     </dl>
   </section>

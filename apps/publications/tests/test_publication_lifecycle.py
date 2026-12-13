@@ -11,13 +11,15 @@ from datetime import timedelta
 
 import pytest
 from django.test import override_settings
+from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.assignments.services import create_temporary_assignment, end_temporary_assignment
 from apps.authorization.models import DepartmentMembership
 from apps.organizations.models import Department, Station
-from apps.personnel.services import create_person, offboard_person, set_retention_policy
+from apps.personnel.services import create_person
+from apps.personnel.tests.test_lifecycle import confirmed_offboard
 from apps.publications.builders import build_artifact, build_source_payload
 from apps.publications.models import DatasetScopeState, PublicationJob
 from apps.publications.registry import get_dataset_definition
@@ -98,9 +100,8 @@ def test_personnel_temporary_assignment_included_in_receiving_station(lifecycle_
 
 
 @pytest.mark.django_db(transaction=True)
-def test_offboarded_person_removed_from_publication(lifecycle_context):
+def test_offboarded_person_removed_from_publication(lifecycle_context, client):
     admin, department, station, _ = lifecycle_context
-    set_retention_policy(actor=admin, department=department, retention_period=timedelta(days=30))
     person = create_person(
         actor=admin,
         department=department,
@@ -109,7 +110,12 @@ def test_offboarded_person_removed_from_publication(lifecycle_context):
         first_name="Grace",
         last_name="Hopper",
     )
-    offboard_person(actor=admin, person=person)
+    assert (
+        confirmed_offboard(
+            client, admin, reverse("personnel-offboard", args=(department.id, person.id))
+        ).status_code
+        == 302
+    )
 
     definition = get_dataset_definition("station_personnel")
     artifact = build_artifact(

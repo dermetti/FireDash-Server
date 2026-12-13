@@ -282,15 +282,6 @@ class FileLibraryQuotaForm(forms.Form):
         return cleaned
 
 
-class DepartmentPersonnelRetentionForm(forms.Form):
-    retention_days = forms.IntegerField(
-        min_value=1,
-        max_value=36500,
-        label="Personnel retention period after offboarding (days)",
-        widget=forms.NumberInput(attrs={"class": "form-control"}),
-    )
-
-
 class LocaleTimePolicyForm(forms.Form):
     locale = forms.ChoiceField(
         choices=DEPARTMENT_LOCALE_CHOICES,

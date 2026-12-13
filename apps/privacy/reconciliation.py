@@ -140,7 +140,7 @@ class _Inventory:
         self.subjects = {
             subject.id: _subject_identity(subject)
             for subject in PrivacySubject.objects.filter(
-                department=department, merged_into__isnull=True
+                department=department, merged_into__isnull=True, closed_at__isnull=True
             )
         }
         self.records: dict[IdentityTarget, _Identity] = {}
@@ -159,10 +159,9 @@ class _Inventory:
             homes[person_id].append(str(station_id))
 
         for person in Person.objects.filter(department=department).filter(
-            ~Q(lifecycle_status=Person.LifecycleStatus.ANONYMIZED)
-            | Q(privacy_subject__isnull=False)
+            ~Q(lifecycle_status=Person.LifecycleStatus.REMOVED) | Q(privacy_subject__isnull=False)
         ):
-            eligible = person.lifecycle_status != Person.LifecycleStatus.ANONYMIZED
+            eligible = person.lifecycle_status != Person.LifecycleStatus.REMOVED
             self.records[IdentityTarget(person.id, Person)] = _Identity(
                 _email(person.email) if eligible else "",
                 normalize_identity_name(person.first_name),
@@ -368,7 +367,7 @@ def _require_subject(
 ) -> None:
     subjects = PrivacySubject.objects.filter(department=department, pk=subject_id)
     if active:
-        subjects = subjects.filter(merged_into__isnull=True)
+        subjects = subjects.filter(merged_into__isnull=True, closed_at__isnull=True)
     if lock:
         subjects = subjects.select_for_update()
     if not subjects.exists():
@@ -387,7 +386,9 @@ def _open_identity_cases(
     cases: QuerySet[IdentityReconciliation],
 ) -> QuerySet[IdentityReconciliation]:
     return cases.filter(
-        status__in=(Status.PROPOSED, Status.CONFLICT), subject__merged_into__isnull=True
+        status__in=(Status.PROPOSED, Status.CONFLICT),
+        subject__merged_into__isnull=True,
+        subject__closed_at__isnull=True,
     )
 
 
@@ -509,7 +510,7 @@ def _refresh_identity_cases(
 ) -> tuple[IdentityReconciliation, ...]:
     inventory = _Inventory(department)
     active_cases = IdentityReconciliation.objects.filter(
-        department=department, subject__merged_into__isnull=True
+        department=department, subject__merged_into__isnull=True, subject__closed_at__isnull=True
     )
     conflicts_by_record = (
         {_target(case) for case in active_cases.filter(status=Status.CONFLICT)}
@@ -528,7 +529,7 @@ def _refresh_identity_cases(
         )
     else:
         cases = _case_queryset(department, subject_id, target)
-    cases = cases.filter(subject__merged_into__isnull=True)
+    cases = cases.filter(subject__merged_into__isnull=True, subject__closed_at__isnull=True)
     if affected_subject_ids is not None:
         cases = cases.filter(subject_id__in=affected_subject_ids)
     existing = {(case.subject_id, _target(case)): case for case in cases}
@@ -668,10 +669,10 @@ def _resolve(
 
     _set_case(case, assessment, status)
     case.save()
-    if linked and not automatic and target.model is Person:
-        from apps.privacy.operations import remove_invalid_commander_eligibility
+    if linked or reject:
+        from apps.privacy.cleanup import queue_refusal_cleanup
 
-        remove_invalid_commander_eligibility(department, person_id=target.id)
+        queue_refusal_cleanup(department, subject_id)
     if status != Status.CONFLICT:
         record_event(
             action="privacy.identity_match_auto_linked"
@@ -887,6 +888,10 @@ def correct_identity_link(
     cases = _refresh_identity_cases(
         actor=actor, department=department, target=target, allow_automatic=True
     )
+    from apps.privacy.cleanup import queue_refusal_cleanup
+
+    for candidate_id in sorted(subjects):
+        queue_refusal_cleanup(department, candidate_id)
     if target.model is Person:
         from apps.privacy.operations import remove_invalid_commander_eligibility
 

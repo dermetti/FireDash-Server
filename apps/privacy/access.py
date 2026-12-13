@@ -83,6 +83,7 @@ def eligible(subject: PrivacySubject, department: Department, policy: PrivacyPol
     return bool(
         subject.department_id == department.id
         and subject.merged_into_id is None
+        and subject.closed_at is None
         and subject.admitted_at
         and not subject.access_revoked_at
         and subject.email

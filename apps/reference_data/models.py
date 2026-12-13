@@ -139,7 +139,10 @@ class PhonebookEntry(models.Model):
         if (
             self.privacy_subject_id is not None
             and not PrivacySubject.objects.filter(
-                pk=self.privacy_subject_id, department_id=self.department_id
+                pk=self.privacy_subject_id,
+                department_id=self.department_id,
+                merged_into__isnull=True,
+                closed_at__isnull=True,
             ).exists()
         ):
             raise ValidationError({"privacy_subject": "Select a subject in this department."})

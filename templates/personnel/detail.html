@@ -23,8 +23,7 @@
       <div class="d-flex flex-wrap gap-2">
         {% url 'personnel-edit' person.department_id person.id as edit_url %}
         <a class="btn btn-outline-primary" href="{{ edit_url }}" hx-get="{{ edit_url }}" hx-target="#person-action-modal-container">Edit Data</a>
-        {% url 'personnel-delete' person.department_id person.id as delete_url %}
-        <a class="btn btn-outline-danger" href="{{ delete_url }}" hx-get="{{ delete_url }}" hx-target="#person-action-modal-container">Delete Data</a>
+        {% if operational %}<a class="btn btn-outline-danger" href="{% url 'personnel-offboard' person.department_id person.id %}">Offboard</a>{% endif %}
       </div>
     </div>
   </section>
@@ -64,34 +63,6 @@
       {% endif %}
       <p class="small text-body-secondary mb-0">Manage the email address via Edit Data.</p>
     {% endif %}
-  </div>
-</section>
-<section class="card mb-4" aria-labelledby="person-lifecycle-heading">
-  <div class="card-body">
-    <h2 class="h5" id="person-lifecycle-heading">Lifecycle</h2>
-    <div class="d-flex flex-wrap align-items-center justify-content-between gap-3">
-      <div class="flex-grow-1 w-75">
-        <h3 class="h6">Offboard</h3>
-        <p class="small text-body-secondary mb-0">Offboard ends active operational use and current assignments while retaining the record until its Department retention period expires.</p>
-      </div>
-      {% if department_admin %}
-        <form method="post" action="{% url 'personnel-offboard' person.department_id person.id %}">
-          {% csrf_token %}<button type="submit" class="btn btn-warning btn-sm">Offboard</button>
-        </form>
-      {% endif %}
-    </div>
-    <hr>
-    <div class="d-flex flex-wrap align-items-center justify-content-between gap-3">
-      <div class="flex-grow-1 w-75">
-        <h3 class="h6">Anonymize</h3>
-        <p class="small text-body-secondary mb-0">Anonymize is a later privacy action: it is available only after offboarding and the configured retention period, and replaces identifying fields under the existing retention policy.</p>
-      </div>
-      {% if department_admin %}
-        <form method="post" action="{% url 'personnel-anonymize' person.department_id person.id %}">
-          {% csrf_token %}<button type="submit" class="btn btn-danger btn-sm">Anonymize</button>
-        </form>
-      {% endif %}
-    </div>
   </div>
 </section>
 {% include "components/_htmx_action_modal.html" with modal_container_id="person-action-modal-container" %}

@@ -25,7 +25,10 @@ def test_cutover_clamps_legacy_deadlines_and_reconciles_spool_and_history(tmp_pa
     with disposable_database() as db, override_settings(REPORT_TRANSFER_ROOT=tmp_path / "spool"):
         executor = MigrationExecutor(db)
         targets = executor.loader.graph.leaf_nodes()
-        previous = [key for key in targets if key != migration] + [baseline]
+        previous = [key for key in targets if key[0] not in {"report_transfer", "personnel"}] + [
+            baseline,
+            ("personnel", "0005_person_official_email"),
+        ]
         executor.migrate(previous)
         old = executor.loader.project_state(previous).apps
         now = timezone.now()
@@ -121,6 +124,11 @@ def test_cutover_clamps_legacy_deadlines_and_reconciles_spool_and_history(tmp_pa
         earlier_receipt = storage.write_download_receipt(earlier.pk, now - timedelta(hours=1))
 
         executor = MigrationExecutor(db)
+        assert (migration[0], migration[1]) in {
+            (step.app_label, step.name)
+            for step, backwards in executor.migration_plan(targets)
+            if not backwards
+        }
         executor.migrate(targets)
         assert effective_expiry(ReportSubmission.objects.get(pk=overdue.pk)) == now - timedelta(
             hours=12

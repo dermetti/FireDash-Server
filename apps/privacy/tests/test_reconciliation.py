@@ -112,15 +112,8 @@ def test_link_constraints_and_optional_email(scope):
     ):
         Person.objects.create(department=department, privacy_subject=subject)
     for _ in range(2):
-        Person.objects.create(
-            department=department,
-            privacy_subject=subject,
-            active=False,
-            lifecycle_status=Person.LifecycleStatus.DEPARTED,
-            departed_at=timezone.now(),
-        )
         _phonebook(department, privacy_subject=subject)
-    assert subject.person_records.count() == 3
+    assert subject.person_records.count() == 1
     assert subject.phonebook_records.count() == 2
 
     for model, record in ((Person, person), (PhonebookEntry, entry)):
@@ -340,23 +333,19 @@ def test_equal_rank_candidates_manual_selection_and_historical_links(scope):
         target=IdentityTarget(first.id, Person),
     )
     assert blocked.conflict == Conflict.ACTIVE_PERSON and blocked.status == Status.CONFLICT
-    historical = Person.objects.create(
+    removed = Person.objects.create(
         department=department,
-        first_name="Different",
         active=False,
-        lifecycle_status=Person.LifecycleStatus.DEPARTED,
-        departed_at=timezone.now(),
+        lifecycle_status=Person.LifecycleStatus.REMOVED,
     )
-    assert (
+    with pytest.raises(ValidationError, match="ineligible"):
         select_identity_record(
             actor=actor,
             department=department,
             subject_id=subject.id,
-            target=IdentityTarget(historical.id, Person),
-        ).status
-        == Status.CONFIRMED
-    )
-    assert subject.person_records.count() == 2
+            target=IdentityTarget(removed.id, Person),
+        )
+    assert subject.person_records.count() == 1
 
 
 def test_no_match_no_records_and_excluded_contacts(scope):
@@ -369,19 +358,15 @@ def test_no_match_no_records_and_excluded_contacts(scope):
         organization_unit="Office",
         personal_email=subject.email,
     )
-    anonymized = Person.objects.create(
+    removed = Person.objects.create(
         department=department,
-        first_name="Ada",
-        last_name="Lovelace",
-        email=subject.email,
         active=False,
-        lifecycle_status=Person.LifecycleStatus.ANONYMIZED,
-        anonymized_at=timezone.now(),
+        lifecycle_status=Person.LifecycleStatus.REMOVED,
     )
     _phonebook(other, personal_email=subject.email)
     unmatched = Person.objects.create(department=department, first_name="Unrelated")
     assert reconcile_identities(actor=actor, department=department) == ()
-    for record in (functional, anonymized):
+    for record in (functional, removed):
         with pytest.raises(ValidationError, match="ineligible"):
             select_identity_record(
                 actor=actor,

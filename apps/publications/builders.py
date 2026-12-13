@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from django.conf import settings
-from django.db.models import Count, Sum
+from django.db.models import BooleanField, Case, Count, Exists, F, OuterRef, Sum, Value, When
 from django.utils import timezone
 
 from apps.assignments.models import (
@@ -17,6 +17,8 @@ from apps.assignments.models import (
     effective_personnel_assignment_at,
 )
 from apps.personnel.models import Person
+from apps.privacy.models import OperationalCleanup
+from apps.privacy.types import DataScope
 from apps.publications.models import DatasetSourceRevision
 from apps.publications.registry import DatasetTypeDefinition
 from apps.reference_data.models import FirePlan, Hydrant, KlgvPlan, PhonebookEntry
@@ -199,7 +201,21 @@ def _station_personnel(*, department, station):
         station=station,
         station__active=True,
     ).values("person_id")
-    return Person.objects.filter(department=department, active=True, pk__in=assignments)
+    pending = OperationalCleanup.objects.filter(
+        subject__department=department, target_id=OuterRef("pk")
+    )
+    return Person.objects.filter(
+        ~Exists(pending.filter(scope=DataScope.PERSONNEL)),
+        department=department,
+        active=True,
+        pk__in=assignments,
+    ).annotate(
+        publication_eligible=Case(
+            When(Exists(pending.filter(scope=DataScope.REPORT_RECIPIENT)), then=Value(False)),
+            default=F("incident_commander_eligible"),
+            output_field=BooleanField(),
+        ),
+    )
 
 
 def _build_personnel(*, department, station, source_revision: int) -> dict[str, Any]:
@@ -391,7 +407,7 @@ def _personnel_source_payload(*, department, station) -> dict[str, Any]:
                 "incident_commander_eligible": eligible,
             }
             for person_id, display_name, eligible in people.values_list(
-                "id", "display_name", "incident_commander_eligible"
+                "id", "display_name", "publication_eligible"
             )
         ],
     }
@@ -451,7 +467,14 @@ def _klgv_source_payload(*, department, station) -> dict[str, Any]:
 def _phonebook_source_payload(*, department, station) -> dict[str, Any]:
     if station is not None and station.department_id != department.id:
         raise PublicationBuildError("Phonebook source requires a station in the department.")
-    entries = PhonebookEntry.objects.filter(department=department)
+    entries = PhonebookEntry.objects.filter(
+        ~Exists(
+            OperationalCleanup.objects.filter(
+                subject__department=department, scope=DataScope.PHONEBOOK, target_id=OuterRef("pk")
+            )
+        ),
+        department=department,
+    )
     entries = (
         entries.filter(station=station, station__active=True)
         if station is not None

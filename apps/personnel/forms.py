@@ -11,7 +11,6 @@ from django.forms.utils import from_current_timezone
 from django.utils import timezone
 
 from apps.organizations.models import Station
-from apps.personnel.models import Person
 
 
 class PersonForm(forms.Form):
@@ -64,18 +63,9 @@ class PersonnelFilterForm(forms.Form):
             attrs={"class": "form-control", "placeholder": "Search name or personnel number"}
         ),
     )
-    status = forms.ChoiceField(
-        choices=[("", "All statuses"), *Person.LifecycleStatus.choices],
-        required=False,
-        initial=Person.LifecycleStatus.ACTIVE,
-    )
     home_station = forms.UUIDField(
         required=False, widget=forms.Select(attrs={"class": "form-select"})
     )
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields["status"].widget.attrs["class"] = "form-select"
 
 
 class StationAssignmentChoiceField(forms.ModelChoiceField):  # type: ignore[type-arg]

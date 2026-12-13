@@ -274,7 +274,13 @@ def phonebook_create_duplicate_review(request: HttpRequest, department_id) -> Ht
 @require_http_methods(["GET"])
 def phonebook_detail(request: HttpRequest, entry_id) -> HttpResponse:
     entry = _phonebook_entry_or_404(request, entry_id)
-    return render(request, "reference_data/phonebook_detail.html", {"entry": entry})
+    from apps.privacy.offboarding import personal_entry
+
+    return render(
+        request,
+        "reference_data/phonebook_detail.html",
+        {"entry": entry, "can_offboard": personal_entry(entry)},
+    )
 
 
 @login_required

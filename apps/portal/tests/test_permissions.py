@@ -208,8 +208,7 @@ def test_department_admin_cannot_grant_cross_department_station_scope(client, po
         ),
         ("personnel-list", "department", "get", {}),
         ("personnel-create", "department", "post", {"first_name": "Changed"}),
-        ("personnel-retention-policy", "department", "get", {}),
-        ("personnel-retention-policy", "department", "post", {"retention_days": "42"}),
+        ("privacy-compliance", "department", "get", {}),
     ],
 )
 def test_foreign_web_objects_match_missing_objects(

@@ -2,7 +2,6 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
-from datetime import timedelta
 from uuid import UUID
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -23,11 +22,10 @@ from apps.authorization.scopes import (
 )
 from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department, Station
-from apps.personnel.models import Person, PersonnelRetentionPolicy
+from apps.personnel.models import Person
 from apps.privacy.operations import (
     OperationalConsentError,
     operational_consent,
-    reconcile_after_removal,
 )
 from apps.privacy.types import DataScope
 from apps.publications.services import mark_dirty
@@ -287,6 +285,10 @@ def update_person_official_email(*, actor, person: Person, email: str | None) ->
     normalized = normalize_personnel_email(email or "")
     if person.privacy_subject is None or person.privacy_subject.email != normalized:
         raise PersonnelError("The linked privacy identity must authorize this address.")
+    previous_email = person.email
+    if previous_email != normalized:
+        gate = operational_consent(person.department)
+        _check_processing(gate, person)
     return _save_person_update(actor=actor, person=person, changes={"email": normalized})
 
 
@@ -318,46 +320,6 @@ def _save_person_update(*, actor, person: Person, changes: dict[str, str | None]
     if "display_name" in changed_fields:
         _mark_visible_station_scopes(person=person, actor=actor)
     return person
-
-
-@transaction.atomic
-def delete_person(*, actor, person: Person) -> None:
-    """Permanently remove only an erroneous person with no protected history."""
-    lock_department_sources(
-        Person.objects.values_list("department_id", flat=True).get(pk=person.pk)
-    )
-    person = Person.objects.select_for_update().select_related("department").get(pk=person.pk)
-    _require_department_person_admin(actor, person)
-    affected_station_ids = _visible_station_ids(person)
-    candidates = operational_consent(person.department).candidates(person, proposed=False)
-    person_id = person.id
-    department = person.department
-    metadata: dict[str, str | int | bool | None] = {
-        "personnel_number": person.personnel_number,
-        "display_name": person.display_name,
-    }
-    try:
-        person.delete()
-    except ProtectedError as error:
-        raise PersonnelError(
-            "Personnel cannot be deleted while protected assignment or history records exist."
-        ) from error
-    reconcile_after_removal(actor=actor, record=person, candidates=candidates)
-    record_event(
-        action="personnel.deleted",
-        actor_user=actor,
-        department=department,
-        target_type="person",
-        target_uuid=person_id,
-        metadata=metadata,
-    )
-    for station_id in affected_station_ids:
-        mark_dirty(
-            department=department,
-            station=Station.objects.get(pk=station_id),
-            dataset_type_code="station_personnel",
-            actor=actor,
-        )
 
 
 @transaction.atomic
@@ -406,115 +368,41 @@ def _remove_commander_eligibility_for_privacy(person: Person) -> None:
     _mark_visible_station_scopes(person=person, actor=None)
 
 
-@transaction.atomic
-def set_retention_policy(
-    *, actor, department: Department, retention_period: timedelta
-) -> PersonnelRetentionPolicy:
-    if not _is_department_admin(actor, department.id) or retention_period <= timedelta(0):
-        raise PermissionDenied("A positive retention period and department scope are required.")
-    # Serialize initialization as well as updates when no policy row exists yet.
-    Department.objects.select_for_update().get(pk=department.pk)
-    policy = (
-        PersonnelRetentionPolicy.objects.select_for_update().filter(department=department).first()
-    )
-    if policy is not None and policy.retention_period == retention_period:
-        return policy
-    if policy is None:
-        policy = PersonnelRetentionPolicy.objects.create(
-            department=department, retention_period=retention_period, updated_by=actor
+def _remove_operational_person(person: Person, *, actor=None) -> None:
+    """Remove a locked record and retain its UUID only when history protects it."""
+    from apps.privacy.models import IdentityReconciliation
+
+    stations = _visible_station_ids(person)
+    person_id = person.id
+    department = person.department
+    if person.incident_commander_eligible:
+        record_event(
+            action="personnel.commander_eligibility_removed_for_privacy",
+            department=department,
+            target_type="person",
+            target_uuid=person_id,
         )
-    else:
-        policy.retention_period = retention_period
-        policy.updated_by = actor
-        policy.save(update_fields=("retention_period", "updated_by", "updated_at"))
-    record_event(
-        action="personnel.retention_policy_changed",
-        actor_user=actor,
-        department=department,
-        target_type="personnel_retention_policy",
-        target_uuid=department.id,
-    )
-    from apps.file_library.services import revoke_temporary_access
-
-    revoke_temporary_access(actor=actor, reason="department_mutation")
-    return policy
-
-
-@transaction.atomic
-def offboard_person(*, actor, person: Person) -> Person:
-    lock_department_sources(
-        Person.objects.values_list("department_id", flat=True).get(pk=person.pk)
-    )
-    person = Person.objects.select_for_update().select_related("department").get(pk=person.pk)
-    if not _is_department_admin(actor, person.department_id):
-        raise PermissionDenied("Only department administrators can offboard personnel.")
-    policy = PersonnelRetentionPolicy.objects.filter(department=person.department).first()
-    if policy is None:
-        raise PersonnelError("A department retention policy is required before offboarding.")
-    now = timezone.now()
-    affected_station_ids = _visible_station_ids(person)
-    candidates = operational_consent(person.department).candidates(person, proposed=False)
-    outstanding = PersonnelStationAssignment.objects.filter(
-        person=person, ended_at__isnull=True
-    ).filter(Q(valid_until__isnull=True) | Q(valid_until__gt=now))
-    outstanding.filter(valid_from__lt=now).update(valid_until=now, ended_at=now, ended_by=actor)
-    outstanding.update(ended_at=now, ended_by=actor)
-    person.lifecycle_status = Person.LifecycleStatus.DEPARTED
-    person.active = False
-    person.departed_at = now
-    person.retention_until = now + policy.retention_period
-    person.incident_commander_eligible = False
-    person.email = None
-    person.save()
-    reconcile_after_removal(actor=actor, record=person, candidates=candidates)
-    record_event(
-        action="personnel.offboarded",
-        actor_user=actor,
-        department=person.department,
-        target_type="person",
-        target_uuid=person.id,
-    )
-    for station_id in affected_station_ids:
+    IdentityReconciliation.objects.filter(person=person).delete()
+    person.station_assignments.all().delete()
+    try:
+        person.delete()
+    except ProtectedError:
+        Person.objects.filter(pk=person_id).update(
+            lifecycle_status=Person.LifecycleStatus.REMOVED,
+            active=False,
+            privacy_subject=None,
+            personnel_number=None,
+            first_name=None,
+            last_name=None,
+            display_name="",
+            email=None,
+            incident_commander_eligible=False,
+            updated_at=timezone.now(),
+        )
+    for station in Station.objects.filter(pk__in=stations, department=department).order_by("pk"):
         mark_dirty(
-            department=person.department,
-            station=Station.objects.get(pk=station_id),
+            department=department,
+            station=station,
             dataset_type_code="station_personnel",
             actor=actor,
         )
-    return person
-
-
-@transaction.atomic
-def anonymize_person(*, actor, person: Person) -> Person:
-    lock_department_sources(
-        Person.objects.values_list("department_id", flat=True).get(pk=person.pk)
-    )
-    person = Person.objects.select_for_update().select_related("department").get(pk=person.pk)
-    if not _is_department_admin(actor, person.department_id):
-        raise PermissionDenied("Only department administrators can anonymize personnel.")
-    if (
-        person.lifecycle_status != Person.LifecycleStatus.DEPARTED
-        or not person.retention_until
-        or person.retention_until > timezone.now()
-    ):
-        raise PersonnelError("Personnel retention period has not expired.")
-    person.personnel_number = None
-    person.first_name = None
-    person.last_name = None
-    person.display_name = "Former member"
-    person.incident_commander_eligible = False
-    person.email = None
-    person.lifecycle_status = Person.LifecycleStatus.ANONYMIZED
-    person.active = False
-    person.anonymized_at = timezone.now()
-    person.anonymized_by = actor
-    person.save()
-    record_event(
-        action="personnel.anonymized",
-        actor_user=actor,
-        department=person.department,
-        target_type="person",
-        target_uuid=person.id,
-    )
-    _mark_visible_station_scopes(person=person, actor=actor)
-    return person

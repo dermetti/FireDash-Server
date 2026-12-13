@@ -262,13 +262,15 @@ def _candidate_page(request: HttpRequest, department, operation: str, anchor_id:
     kind = request.GET.get("kind", RowKind.PERSON)
     records: QuerySet[Any]
     if operation in {"correct", "consolidate", "link"}:
-        records = PrivacySubject.objects.filter(department=department, merged_into__isnull=True)
+        records = PrivacySubject.objects.filter(
+            department=department, merged_into__isnull=True, closed_at__isnull=True
+        )
         if anchor_id is not None:
             records = records.exclude(pk=anchor_id)
         kind, email = RowKind.SUBJECT, "email"
     elif kind == RowKind.PERSON:
         records = Person.objects.filter(department=department).exclude(
-            lifecycle_status=Person.LifecycleStatus.ANONYMIZED
+            lifecycle_status=Person.LifecycleStatus.REMOVED
         )
         email = "email"
     elif kind == RowKind.PHONEBOOK:
@@ -304,7 +306,7 @@ def identity_action(
     actor = cast(User, request.user)
     inventory = overview_for_request(request, department)
     active_subjects = PrivacySubject.objects.filter(
-        department=department, merged_into__isnull=True
+        department=department, merged_into__isnull=True, closed_at__isnull=True
     ).select_related("station")
     review = None
     record = None

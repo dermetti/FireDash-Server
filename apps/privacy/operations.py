@@ -15,7 +15,12 @@ from django.core.exceptions import ValidationError
 from apps.organizations.models import Department
 from apps.personnel.models import Person
 from apps.privacy.consent_policy import ConsentAction, ConsentEligibility, evaluate_consent
-from apps.privacy.models import EffectiveScopeConsent, IdentityReconciliation, PrivacySubject
+from apps.privacy.models import (
+    EffectiveScopeConsent,
+    IdentityReconciliation,
+    OperationalCleanup,
+    PrivacySubject,
+)
 from apps.privacy.reconciliation import (
     IdentityTarget,
     _email,
@@ -49,8 +54,10 @@ class OperationalConsent:
         self.events: dict[tuple[UUID, DataScope], int] = {}
         self.states: dict[tuple[UUID, DataScope], ConsentState] = {}
         self.report_reapproval: set[UUID] = set()
+        self.pending_scopes: set[tuple[UUID, DataScope]] = set()
+        self.pending_targets: set[tuple[UUID, DataScope]] = set()
         if not PrivacySubject.objects.filter(
-            department=department, merged_into__isnull=True
+            department=department, merged_into__isnull=True, closed_at__isnull=True
         ).exists():
             return
         self.inventory = _Inventory(department)
@@ -58,6 +65,7 @@ class OperationalConsent:
             for case in IdentityReconciliation.objects.filter(
                 department=department,
                 subject__merged_into__isnull=True,
+                subject__closed_at__isnull=True,
             ).exclude(status=IdentityReconciliation.Status.CONFIRMED):
                 self.cases.setdefault(_target(case), {})[case.subject_id] = case
         self.prepare_reviews = prepare_reviews
@@ -68,7 +76,9 @@ class OperationalConsent:
         )
         blocks = portal["blocks"] if portal else ()
         projections = EffectiveScopeConsent.objects.filter(
-            subject__department=department, subject__merged_into__isnull=True
+            subject__department=department,
+            subject__merged_into__isnull=True,
+            subject__closed_at__isnull=True,
         ).select_related("event__declaration__portal_version")
         for projection in projections:
             scope = DataScope(projection.scope)
@@ -77,6 +87,11 @@ class OperationalConsent:
                 projection.event, scope, blocks
             )
         self.report_reapproval = _report_reauthorization_required(department.pk, blocks)
+        for subject_id, pending_scope, target_id in OperationalCleanup.objects.filter(
+            subject__department=department
+        ).values_list("subject_id", "scope", "target_id"):
+            self.pending_scopes.add((subject_id, DataScope(pending_scope)))
+            self.pending_targets.add((target_id, DataScope(pending_scope)))
 
     def _identity(self, record: Record, station_id: UUID | None) -> _Identity:
         name = (
@@ -86,7 +101,7 @@ class OperationalConsent:
         if isinstance(record, Person):
             address = record.email
             lifecycle = record.lifecycle_status
-            eligible = lifecycle != Person.LifecycleStatus.ANONYMIZED
+            eligible = lifecycle != Person.LifecycleStatus.REMOVED
         else:
             address = record.personal_email
             lifecycle = ""
@@ -120,6 +135,7 @@ class OperationalConsent:
                 for case in IdentityReconciliation.objects.filter(
                     department=self.department,
                     subject__merged_into__isnull=True,
+                    subject__closed_at__isnull=True,
                     **{target.field: target.id},
                 ).exclude(status=IdentityReconciliation.Status.CONFIRMED)
             }
@@ -164,6 +180,18 @@ class OperationalConsent:
     def state(self, subject_id: UUID, scope: DataScope) -> ConsentState:
         return self.states.get((subject_id, scope), ConsentState.UNDECIDED)
 
+    def related_targets(self, subject_id: UUID) -> set[IdentityTarget]:
+        """Include persisted reviews even when their original evidence has disappeared."""
+        if self.inventory is None:
+            return set()
+        return set(self.inventory.by_subject[subject_id]) | {
+            target
+            for target, cases in self.cases.items()
+            if subject_id in cases
+            and cases[subject_id].status
+            in (IdentityReconciliation.Status.PROPOSED, IdentityReconciliation.Status.CONFLICT)
+        }
+
     def import_status(
         self,
         record: Record,
@@ -192,7 +220,7 @@ class OperationalConsent:
                     commander and subject_id in self.report_reapproval,
                 ]
             )
-        if self._blocked(
+        if self.target_pending(record, scope, commander=commander) or self._blocked(
             candidates, scope, commander=commander, action=ConsentAction.REGULAR_IMPORT
         ):
             label = "Verarbeitung gesperrt"
@@ -219,24 +247,32 @@ class OperationalConsent:
         from apps.privacy.consent_policy import commander_consent_allowed
 
         return any(
-            not commander_consent_allowed(
-                self.state(subject_id, scope),
-                self.state(subject_id, DataScope.REPORT_RECIPIENT),
-                requires_fresh_report_grant=subject_id in self.report_reapproval,
+            (subject_id, scope) in self.pending_scopes
+            or (commander and (subject_id, DataScope.REPORT_RECIPIENT) in self.pending_scopes)
+            or (
+                not commander_consent_allowed(
+                    self.state(subject_id, scope),
+                    self.state(subject_id, DataScope.REPORT_RECIPIENT),
+                    requires_fresh_report_grant=subject_id in self.report_reapproval,
+                )
+                if commander
+                else evaluate_consent(
+                    action=action, scope=scope, state=self.state(subject_id, scope), expected=False
+                ).eligibility
+                != ConsentEligibility.ELIGIBLE
             )
-            if commander
-            else evaluate_consent(
-                action=action,
-                scope=scope,
-                state=self.state(subject_id, scope),
-                expected=False,
-            ).eligibility
-            != ConsentEligibility.ELIGIBLE
             for subject_id in candidates
         )
 
+    def target_pending(self, record: Record, scope: DataScope, *, commander: bool) -> bool:
+        return (record.pk, scope) in self.pending_targets or (
+            commander and (record.pk, DataScope.REPORT_RECIPIENT) in self.pending_targets
+        )
+
     def commander_allowed(self, person: Person, *, station_id: UUID | None = None) -> bool:
-        return not self._blocked(
+        return not self.target_pending(
+            person, DataScope.PERSONNEL, commander=True
+        ) and not self._blocked(
             self.candidates(person, station_id=station_id), DataScope.PERSONNEL, commander=True
         )
 
@@ -250,7 +286,9 @@ class OperationalConsent:
     ) -> None:
         scope = DataScope.PERSONNEL if isinstance(record, Person) else DataScope.PHONEBOOK
         candidates = self.candidates(record, station_id=station_id)
-        if self._blocked(candidates, scope, commander=commander):
+        if self.target_pending(record, scope, commander=commander) or self._blocked(
+            candidates, scope, commander=commander
+        ):
             raise OperationalConsentError(BLOCKED)
         if portal_subject_id is not None:
             if (
@@ -364,11 +402,19 @@ def remove_invalid_commander_eligibility(
     if person_id is not None:
         people = people.filter(pk=person_id)
     if subject_id is not None:
+        if subject_id not in gate.inventory.subjects:
+            subject_id = (
+                PrivacySubject.objects.filter(
+                    department=department, pk=subject_id, closed_at__isnull=True
+                )
+                .values_list("merged_into_id", flat=True)
+                .first()
+            )
+        if subject_id is None:
+            return
         people = people.filter(
             pk__in=[
-                target.id
-                for target in gate.inventory.by_subject[subject_id]
-                if target.model is Person
+                target.id for target in gate.related_targets(subject_id) if target.model is Person
             ]
         )
     for person in people.select_for_update().order_by("pk"):

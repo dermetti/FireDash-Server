@@ -544,6 +544,35 @@ retention still needs an explicit privacy policy. The daily
 at every ingress. Native filesystem, systemd credentials and real timer execution
 require [target acceptance](acceptance.md#report-transfer-beta-acceptance).
 
+## Privacy cleanup and evidence
+
+The existing `fire-privacy-delivery.timer` runs confirmation delivery and
+bounded refusal cleanup through `deliver_privacy_mail`. The initial cleanup
+attempt follows the committed consent decision immediately. A failure leaves
+the original scope and record restricted, with a retry after five minutes.
+Open conflicts wait for administrator identity reconciliation. The worker
+rechecks ownership and the original record UUID and creation time before
+physical deletion.
+
+Department administrators can follow **Datenbereinigung nicht abgeschlossen**
+from the Privacy Overview or open **Datenschutzeinstellungen →
+Datenbereinigung und Nachweise** while the portal is disabled. The list shows
+the affected identity, scope, restriction and status. Resolve the linked
+identity case where required. Pending tasks disappear after completion. The
+same settings entry gives authorized access to reduced evidence for closed
+families. The original official email remains personal data. The operator
+should treat exported TXT and JSON as personal records.
+
+A confirmation is delivered once, with a verified UTF-8 privacy information
+attachment for the applicable versions. Address correction, access revocation
+and closure invalidate pending delivery. A provider-accepted message remains
+outside FireDash control and may still arrive. Existing report credentials and
+historical tablet publications have separate lifecycle boundaries. PM-09 will
+permanently revoke report grants and sessions. PM-10/11 will replace and
+synchronize affected tablet publications. PM-12 owns final deletion, audit
+cleanup, encrypted short-retention backup policy and credential invalidation
+after restore.
+
 ## Publication retention policy and audit
 
 The application default is `PUBLICATION_RETENTION_RESTORE_AWARE_ENABLED=False`:

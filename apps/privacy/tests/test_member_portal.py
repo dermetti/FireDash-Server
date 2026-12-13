@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 from django.db import connection
 from django.test import Client
+from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
@@ -38,6 +39,7 @@ from apps.privacy.portal_versions import (
     _digest,
     _portal_identity,
     _utc_timestamp,
+    canonical_portal_bytes,
 )
 from apps.privacy.tests import test_invitations_access as invitation_fixtures
 from apps.privacy.tests.test_consent_engine import (
@@ -219,7 +221,7 @@ def test_decline_repeat_replay_and_original_evidence(member, provider):
         "Muster",
         station.id,
     )
-    assert first.evidence_snapshot["station"]["id"] == str(station.id)
+    assert first.supplement.snapshot["station"]["id"] == str(station.id)
     assert set(first.events.values_list("kind", flat=True)) == {ConsentEventKind.CONSENT_DECLINED}
     assert _scope_state(subject, PERSONNEL) == DECLINED
     repeated, _, second_data = _form(browser, department, versions, value=DECLINED)
@@ -236,7 +238,12 @@ def test_decline_repeat_replay_and_original_evidence(member, provider):
     exact = browser.get(address + "?download=json", secure=True)
     assert exact.status_code == 200 and exact["X-Content-Type-Options"] == "nosniff"
     assert "no-store" in exact["Cache-Control"]
-    assert hashlib.sha256(exact.content).hexdigest() == first.evidence_digest
+    downloaded = exact.json()
+    assert (
+        hashlib.sha256(canonical_portal_bytes(downloaded["core"])).hexdigest()
+        == first.evidence_digest
+    )
+    assert downloaded["identity"]["digest"] == first.supplement.digest
     txt = browser.get(address + "?download=txt", secure=True).content.decode()
     assert "Ada Muster" in txt and GERMAN.privacy_information_content in txt
     assert b"privacy_contact" not in exact.content and "Datenschutzkontakt" not in txt
@@ -320,7 +327,7 @@ def test_historical_contact_stays_in_canonical_evidence_only(member):
         assert "Ursprüngliche Informationen" in page.content.decode()
     exact = browser.get(evidence_url + "?download=json", secure=True)
     assert exact.status_code == 200 and old_contact.encode() in exact.content
-    assert hashlib.sha256(exact.content).hexdigest() == recorded.evidence_digest
+    assert _digest(exact.json()["core"]) == recorded.evidence_digest
 
 
 def test_historical_and_scope_free_withdrawal_and_new_grant(member):
@@ -384,7 +391,7 @@ def test_standalone_withdrawal_preselection_and_explicit_regrant(member, complet
     withdrawn = PrivacyDeclaration.objects.get(kind="WITHDRAWAL")
     assert withdrawn.portal_version_id is None
     archive = _url(department, "member-evidence", withdrawn.id) + "?download=json"
-    original_evidence = browser.get(archive, secure=True).content
+    original_evidence = browser.get(archive, secure=True).json()
 
     editorial = _version(
         tenant, PERSONNEL, previous=personnel, editorial=True, title="Personal – Erläuterung"
@@ -406,8 +413,8 @@ def test_standalone_withdrawal_preselection_and_explicit_regrant(member, complet
 
     assert _post(browser, url, regrant).status_code == 200
     assert _scope_state(subject, PERSONNEL) == GRANTED
-    assert browser.get(archive, secure=True).content == original_evidence
-    assert hashlib.sha256(original_evidence).hexdigest() == withdrawn.evidence_digest
+    assert browser.get(archive, secure=True).json() == original_evidence
+    assert _digest(original_evidence["core"]) == withdrawn.evidence_digest
 
 
 @pytest.mark.parametrize("change", ["semantic", "reintroduced", "reassigned"])
@@ -518,9 +525,11 @@ def test_invalid_standalone_grant_reference_fails_closed(member, invalid):
         recorded_at=recorded_at,
         evidence_snapshot=snapshot,
         evidence_digest=_digest(snapshot),
-        request_digest=withdrawal.request_digest,
         idempotency_key=uuid4(),
     )
+    from apps.privacy.tests.test_consent_engine import _test_supplement
+
+    _test_supplement(forged)
     event = withdrawal.events.get()
     bogus_event = forged.events.create(
         subject=subject,
@@ -586,7 +595,7 @@ def test_quota_failure_and_address_change(member, provider):
     assert PrivacyConfirmation.objects.count() == 5
     original = PrivacyDeclaration.objects.order_by("sequence").first()
     assert original is not None
-    assert original.evidence_snapshot["identity"]["email"] == "member@example.test"
+    assert original.evidence_snapshot["email"] == "member@example.test"
 
 
 def test_consolidation_personal_family_quota_and_tenant_denial(member, provider):
@@ -823,11 +832,110 @@ def test_corrupt_evidence_fails_closed(member):
         kind=previous.kind,
         authentication_method=previous.authentication_method,
         recorded_at=timezone.now(),
-        evidence_snapshot={"identity": {"first_name": "Confidential"}},
+        evidence_snapshot={"format": "firedash-privacy-declaration-v2", "email": "Confidential"},
         evidence_digest="a" * 64,
-        request_digest="b" * 64,
         idempotency_key=uuid4(),
     )
+    from apps.privacy.tests.test_consent_engine import _test_supplement
+
+    _test_supplement(corrupt)
     for name in ("member-evidence", "member-historical-information"):
         response = browser.get(_url(department, name, corrupt.id) + "?download=txt", secure=True)
         assert response.status_code == 409 and b"Confidential" not in response.content
+
+
+def test_confirmation_contains_only_deduplicated_applicable_information(member, provider):
+    tenant, (personnel, scope_free), _, browser, _ = member
+    _, department, _ = tenant
+    before = replace(
+        GERMAN,
+        privacy_information_version="Alt",
+        privacy_information_content="Information für frühere Einwilligungen. Grüße",
+    )
+    _publish(tenant, personnel, scope_free, content=before)
+    _, url, data = _form(browser, department, (personnel, scope_free))
+    assert _post(browser, url, data).status_code == 200
+    after = replace(
+        GERMAN,
+        privacy_information_version="Aktuell",
+        privacy_information_content="Ausgeschlossenes zusätzliches Dokument",
+    )
+    _publish(tenant, personnel, scope_free, content=after)
+    _withdraw(browser, department)
+    delivery.run_delivery_batch()
+    assert len(provider.messages) == 2
+    for message in provider.messages:
+        (attached,) = message.attachments
+        assert (
+            attached.filename == "Datenschutzinformationen.txt"
+            and attached.mime_type == "text/plain"
+        )
+        payload = attached.content.decode("utf-8")
+        assert (
+            payload
+            == f"{before.privacy_information_version}\n\n{before.privacy_information_content}\n"
+        )
+        assert not any(word in payload for word in ("Ada", "Muster", "/access/", "Widerrufen"))
+
+
+def test_confirmation_and_member_evidence_do_not_follow_closed_mailbox(member, provider, client):
+    tenant, versions, _, browser, _ = member
+    actor, department, subject = tenant
+    _, url, data = _form(browser, department, versions)
+    assert _post(browser, url, data).status_code == 200
+    declaration = PrivacyDeclaration.objects.get()
+    email = subject.email
+    from apps.personnel.tests.test_lifecycle import confirmed_offboard
+
+    assert (
+        confirmed_offboard(
+            client, actor, reverse("privacy-subject-offboard", args=(department.id, subject.pk))
+        ).status_code
+        == 302
+    )
+    assert PrivacyConfirmation.objects.get().delivery == DeliveryState.FAILED
+    assert subject.privacyaccessgrant_set.filter(revoked_at__isnull=False).exists()
+    assert subject.privacyportalsession_set.filter(revoked_at__isnull=False).exists()
+    delivery.run_delivery_batch()
+    assert not provider.messages
+    closed_evidence = _url(department, "member-evidence", declaration.id)
+    assert b"Datenschutzerkl" not in browser.get(closed_evidence, secure=True).content
+    replacement = _admit((actor, department), email=email)
+    assert replacement.id != subject.id
+    new_browser = _browser(department, provider, email)
+    assert new_browser.get(closed_evidence, secure=True).status_code == 404
+
+
+def test_confirmation_contains_multiple_historical_information_versions(member, provider):
+    tenant, (personnel, scope_free), _, browser, _ = member
+    _, department, _ = tenant
+    first = replace(
+        GERMAN, privacy_information_version="Erste", privacy_information_content="Erster Wortlaut"
+    )
+    second = replace(
+        GERMAN, privacy_information_version="Zweite", privacy_information_content="Zweiter Wortlaut"
+    )
+    latest = replace(
+        GERMAN,
+        privacy_information_version="Dritte",
+        privacy_information_content="Aktueller Wortlaut",
+    )
+    for purpose, content in ((personnel, first), (scope_free, second)):
+        _publish(tenant, purpose, content=content)
+        _, url, data = _form(browser, department, (purpose,))
+        assert _post(browser, url, data).status_code == 200
+    _publish(tenant, content=latest)
+    _withdraw(browser, department)
+    delivery.run_delivery_batch()
+    assert len(provider.messages) == 3
+    (attached,) = provider.messages[-1].attachments
+    text = attached.content.decode("utf-8")
+    assert (
+        text.count(f"{first.privacy_information_version}\n\n{first.privacy_information_content}")
+        == 1
+    )
+    assert (
+        text.count(f"{second.privacy_information_version}\n\n{second.privacy_information_content}")
+        == 1
+    )
+    assert latest.privacy_information_content not in text

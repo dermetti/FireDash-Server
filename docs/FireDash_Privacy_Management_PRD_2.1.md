@@ -175,13 +175,12 @@ Die Einstellung steuert Hinweise, Attention Grabber und administrative Onboardin
 
 Die Einstellung stellt keine automatische rechtliche Freigabe einer Verarbeitung dar.
 
-**Personalaufbewahrung**
+**Operative Bereinigung**
 
-Die bereits implementierte Personnel Retention Policy wird in diesen Bereich integriert.
-
-Die bestehende fachliche Logik für ausgeschiedene Mitglieder und deren Anonymisierung bleibt unverändert.
-
-Es darf keine zusätzliche konkurrierende Retention Policy entstehen.
+Über die Datenschutzeinstellungen sind offene Datenbereinigungen und
+Nachweise geschlossener Identitäten erreichbar. PM-08.3 entfernt die
+operative Personalaufbewahrung und ersetzt sie durch das endgültige
+Ausscheiden. Fristen für den Nachweis verbleiben in PM-12.
 
 **Datenschutzidentitäten und Nachweise**
 
@@ -1038,61 +1037,40 @@ Bei zwischenzeitlicher Veröffentlichung einer neuen Formularversion muss sicher
 
 ### 14.1 Erklärungsnachweis
 
-Jede bestätigte Erklärung erzeugt einen unveränderbaren Nachweis.
-
-Dieser umfasst:
-
-- Erklärungs-UUID.
-- Privacy-UUID.
-- Department.
-- Vorname und Nachname.
-- Verwendete E-Mail-Adresse.
-- Wachzuordnung zum Erklärungszeitpunkt.
-- Formularversion.
-- Datenschutzinformationsversion.
-- Vollständigen Wortlaut der Einwilligungstexte.
-- Tatsächlich angezeigte Antworttexte.
-- Zugeordnete Data Scopes.
-- Individuelle Entscheidungen.
-- Serverseitigen UTC-Zeitstempel.
-- Authentifizierungsverfahren.
-- Dokument-Hash.
-- Gegebenenfalls Referenz auf vorherige Erklärungen.
-
-Die Nachweise müssen unabhängig von späteren Änderungen der Personaldaten oder Datenschutzidentität nachvollziehbar bleiben.
-
-Eine Speicherung der IP-Adresse als Bestandteil des eigentlichen Einwilligungsnachweises ist nicht vorgesehen.
+Jede bestätigte Erklärung speichert einen unveränderbaren Kernnachweis und
+einen getrennten, eigenständig prüfbaren Identitätszusatz. Der Kern umfasst
+Erklärungs- und Privacy-UUID, Department, Art, Reihenfolge und Verkettung,
+UTC-Zeitpunkt, ursprünglich verwendete E-Mail-Adresse, Authentifizierungsart,
+maßgebliche Portalversionen und Prüfsummen, Einwilligungstexte, Antworten,
+Scopes und gegebenenfalls ursprüngliche Erteilungen. Der Identitätszusatz
+enthält den bestätigten Namen und die historische Wache. Beim endgültigen
+Ausscheiden wird der Zusatz einschließlich des Wiederholungs-Fingerabdrucks
+entfernt. Der ursprüngliche Kern und seine Prüfsumme bleiben erhalten.
+Der reduzierte Nachweis bleibt personenbezogen.
 
 ### 14.2 Downloads
 
-Analog zur vorhandenen EULA-Funktion werden angeboten:
-
-| Dokument | Format |
-|---|---|
-| Datenschutzinformationen | `.md` beziehungsweise `.txt` |
-| Vollständiges Einwilligungsformular | `.md` |
-| Persönlicher Einwilligungsnachweis | `.txt` beziehungsweise `.md` |
-| Historische Erklärungen | `.txt` beziehungsweise `.md` |
-| Widerrufsnachweise | `.txt` beziehungsweise `.md` |
-
-Persönliche Nachweise sind ausschließlich für die betroffene Person und entsprechend autorisierte Administratoren zugänglich.
+Persönliche Nachweise sind als TXT und JSON für die authentifizierte Person und
+autorisierte Department-Administratoren verfügbar. Geschlossene Identitäten
+sind ausschließlich über die administrativen Datenschutzeinstellungen
+erreichbar. JSON weist den unveränderten Kern, den geprüften Identitätszusatz
+beziehungsweise dessen Entfernung und die jeweiligen Prüfsummen aus.
 
 ### 14.3 Bestätigungsmail
 
-Nach erfolgreicher erstmaliger Erklärung, Änderung oder Widerruf wird eine Bestätigungsmail versendet.
+Eine erfolgreiche Erklärung kann asynchron eine Bestätigung auslösen. Sie
+verwendet die allgemeine Portaladresse und den UTF-8-Anhang
+`Datenschutzinformationen.txt` mit den ausschließlich maßgeblichen
+veröffentlichten Datenschutzinformationen. Bei Widerruf gelten die
+ursprünglichen Informationen der betroffenen Erteilungen. Identische
+Versions- und Textpaare erscheinen einmal. Der Anhang enthält keine
+individuellen Entscheidungen, Identitätsdaten oder Zugangsdaten.
 
-Diese enthält:
-
-- Zeitpunkt.
-- Zusammenfassung der abgegebenen Entscheidungen.
-- Allgemeine Portaladresse.
-- Hinweise zur Änderung und zum Widerruf.
-
-Bestätigungsmails enthalten keine Zugangstokens und keine operativen Einsatzdaten.
-
-Ein Versandfehler darf eine erfolgreich gespeicherte Erklärung nicht rückgängig machen.
-
-Der Versand muss unabhängig wiederholbar sein.
+Je kanonischer Familie sind höchstens fünf Bestätigungsversuche in 24 Stunden
+möglich. Eine exakte Wiederholung erzeugt keine neue Nachricht. Fehler und
+unklare Versandzustände sind endgültig und ändern die gespeicherte Erklärung
+nicht. Adressänderung, Zugangsentzug und Schließung machen ausstehende
+Bestätigungen ungültig.
 
 ---
 
@@ -1253,32 +1231,24 @@ Ein Widerruf benötigt keine administrative Genehmigung.
 
 ### 17.2 Serverseitige Durchsetzung
 
-Bei Ablehnung oder Widerruf erfolgt unmittelbar und transaktional:
-
-- Speicherung des Entscheidungsnachweises und der zugehörigen Ereignisse sowie Aktualisierung des wirksamen Consent-Status.
-- Sperrung neuer betroffener optionaler Verarbeitungen im aktuellen Serverdatenbestand und Entfernung aus relevanten Portal-Übernahmelisten.
-- Entzug betroffener Berichtszugangsfreigaben beziehungsweise unmittelbar wirksame Verweigerung des Zugriffs.
-- Dauerhaftes Auslösen erforderlicher technischer Bereinigungen; Versand einer Bestätigung nach erfolgreicher Speicherung.
-
-Die technische Entfernung, Anonymisierung und Publikationsbereinigung können nachgelagert und wiederholbar erfolgen. Wenn die Bereinigung den veröffentlichten Personal- oder Telefonbuchdatenbestand verändert, wird über den vorhandenen Publication-Workflow eine bereinigte Nachfolgepublikation gestagt. Der bestehende Build- und administrative Freigabeprozess bleibt erhalten. Für die bisher aktive Publikation gilt die ausdrückliche Übergangsausnahme nach Abschnitt 19.3. Neue Berichtstransfers werden davon nicht ausgenommen.
-
-Die Entfernung nicht mehr rechtmäßig benötigter operativer Daten erfolgt unter Berücksichtigung bestehender Aufbewahrungs- und Referenzanforderungen.
-
-Historische Einsatzdokumentationen mit eigenständiger Aufbewahrungsgrundlage werden nicht pauschal gelöscht.
+Die Erklärung, wirksame Sperre und konkrete Bereinigungsziele werden gemeinsam
+gespeichert. Direkt danach folgt der erste Versuch in einer eigenen Transaktion.
+Bei PERSONNEL werden die operativen Personaldaten und Zuordnungen entfernt,
+bei PHONEBOOK die bestätigten persönlichen Einträge und bei REPORT_RECIPIENT
+die Einsatzleitungsberechtigung. PERSONNEL-Ablehnung beendet diese
+Berechtigung ebenfalls. Die Datenschutzidentität bleibt für Verwaltung,
+Nachweis und erneute Entscheidungen erreichbar. Technische
+Berichtsreferenzen behalten erforderliche pseudonyme UUIDs. Die vollständige
+Widerrufung bereits ausgegebener Berichtszugänge bleibt PM-09.
 
 ### 17.3 Fehlerbehandlung
 
-Es wird kein separates Bearbeitungsauftrags- oder Ticketsystem eingeführt.
-
-Erforderliche technische Bereinigungen laufen über vorhandene geeignete FireDash-Services und Maintenance-Mechanismen.
-
-Hintergrundvorgänge müssen zuverlässig wiederholbar sein.
-
-Fehlgeschlagene Bereinigungen bleiben persistent sichtbar und erzeugen einen Attention Grabber.
-
-Der Administrator kann den Fehler über die betroffene Personen-Detailansicht prüfen und den Vorgang erneut auslösen.
-
-Ein fehlgeschlagener Bereinigungsvorgang hebt die wirksame Sperrung nicht auf.
+Offene Vorgänge bleiben auch bei einem späteren Grant gesperrt. Der vorhandene
+Wartungsdienst wiederholt fehlgeschlagene Versuche. Die Datenschutzübersicht
+und die Datenschutzeinstellungen verlinken **Datenbereinigung nicht
+abgeschlossen** mit Identität, Datenbereich und Status. Offene
+Identitätskonflikte verhindern irreversible Löschung bis zur autorisierten
+Klärung. Die Bereinigung verwendet die ursprünglich gebundenen Datensätze.
 
 ### 17.4 Erneute Zustimmung
 
@@ -1350,7 +1320,7 @@ Eine fehlende digitale Einwilligung allein bleibt kein Blocker. Die bestehende a
 
 ### 19.3 Bereits aktive Publikationen – akzeptierte Übergangslimitation
 
-Wird eine Verarbeitung innerhalb einer aktiven Publikation ausdrücklich abgelehnt, wird die betreffende neue Verarbeitung im aktuellen Serverdatenbestand sofort gesperrt. Erforderliche Löschung oder Anonymisierung und das Staging einer bereinigten Nachfolgepublikation werden ausgelöst.
+Wird eine Verarbeitung innerhalb einer aktiven Publikation ausdrücklich abgelehnt, wird die betreffende neue Verarbeitung im aktuellen Serverdatenbestand sofort gesperrt. Die bestätigten operativen Datensätze werden bereinigt und die betroffenen Publikationsbereiche für eine Nachfolgepublikation vorgemerkt.
 
 **Bis zur Aktivierung der bereinigten Nachfolgepublikation darf die bereits aktive Publikation weiterhin regulär an berechtigte Tablets ausgeliefert werden, obwohl sie noch widerrufene Daten enthält.** Das betrifft auch die zugehörigen Manifest- und Schlüsselfreigaben innerhalb der bestehenden Autorisierung. Die bisherige Known-Good-Logik bleibt insoweit bestehen. Ein fehlgeschlagener Build oder eine ausstehende administrative Freigabe kann diesen Übergang verlängern.
 
@@ -1449,13 +1419,14 @@ Die individuell zugeordnete dienstliche E-Mail-Adresse ist unabhängig von der B
 
 ### 22.1 Eigenständiger Lebenszyklus
 
-PrivacySubjects und Einwilligungsnachweise besitzen einen eigenständigen Lebenszyklus, unabhängig von operativen Personaldatensätzen.
-
-Eine vollständige Ablehnung oder ein Widerruf führt nicht automatisch zur sofortigen Löschung der Datenschutzidentität.
-
-Eine minimale Identität kann weiterhin erforderlich sein, um bereits erklärte Ablehnungen durchzusetzen und deren Nachweis zu ermöglichen.
-
-Diese Aufbewahrung benötigt eine eigenständige dokumentierte Rechtsgrundlage.
+Ablehnung und Widerruf beschränken die betroffene Verarbeitung.
+**Endgültiges Ausscheiden** ist die irreversible administrative Schließung der
+gesamten Identitätsfamilie. Die Aktion erfordert Department-Administratorrechte,
+eine aktuelle Reauthentifizierung und ausdrückliche Bestätigung der konkret
+betroffenen Datensätze. Sie entfernt operative Identitätsdaten, Wachzuordnungen
+und bestätigte persönliche Telefonbucheinträge, gibt frühere Adressen frei und
+entzieht Portalzugänge. Eine spätere Aufnahme erhält neue UUIDs und beginnt
+ohne wirksame Zustimmung oder Ablehnung.
 
 ### 22.2 Zu unterscheidende Datenkategorien
 
@@ -1471,7 +1442,7 @@ Diese Aufbewahrung benötigt eine eigenständige dokumentierte Rechtsgrundlage.
 
 ### 22.3 Löschkonzept
 
-Aufbewahrungsfristen müssen entsprechend den Anforderungen des jeweiligen Verantwortlichen konfigurierbar beziehungsweise administrativ dokumentierbar sein.
+PM-12 legt die Aufbewahrungsfristen für Nachweise und die endgültige Löschung fest. Die frühere operative Personalaufbewahrung entfällt. Sie bestimmt keine Nachweisfrist.
 
 Soweit technisch und fachlich möglich, erfolgt die fristgerechte Bereinigung über die vorhandene Maintenance-Infrastruktur.
 
@@ -1615,7 +1586,7 @@ Fehlende erwartete digitale Einwilligungen erzeugen administrative Hinweise, abe
 - Migrationen.
 - Administrative Autorisierung.
 - Department Privacy Settings.
-- Integration der bestehenden Personnel Retention Policy.
+- Datenschutzeinstellungen als Einstieg für offene Bereinigungsvorgänge und reduzierte Nachweise.
 - Consent-Status und Data Scopes einschließlich zentraler Entscheidungsauswertung, unveränderbarer Historie und wirksamer Projektion.
 - Portal-Builder.
 - Markdown und Dokumentversionierung.
@@ -1670,7 +1641,7 @@ Der produktive Betrieb mit echten Einwilligungen setzt eine funktionsfähige ser
 
 - Das Datenschutzmenü besitzt ausschließlich die Ansichten Übersicht und Portal-Builder.
 - Datenschutzbezogene Einstellungen sind über eine separate Seite der Department System Settings erreichbar.
-- Die bestehende Personnel Retention Policy ist ohne duplizierte Konfiguration integriert.
+- Das endgültige Ausscheiden erfordert keine operative Aufbewahrungsfrist. Geschlossene Identitäten und offene Bereinigungen sind über die Datenschutzeinstellungen erreichbar.
 - Einwilligungserwartungen sind separat für alle drei Data Scopes konfigurierbar.
 - Die Oberfläche entspricht dem vorhandenen FireDash UI Styleguide.
 - Attention Grabber verlinken direkt auf gefilterte Arbeitsansichten.
@@ -1755,7 +1726,7 @@ Der produktive Betrieb mit echten Einwilligungen setzt eine funktionsfähige ser
 
 - Einzelne oder sämtliche erteilten Einwilligungen können selbstständig widerrufen werden.
 - Widerrufe werden unmittelbar im aktuellen Serverdatenbestand wirksam; technische Bereinigung kann nachgelagert erfolgen und Fehler heben die Sperrung nicht auf.
-- Erforderliche Löschung oder Anonymisierung löst über den bestehenden Workflow das Staging einer bereinigten Nachfolgepublikation aus; administrativer Handlungsbedarf und Fehler sind sichtbar.
+- Die Bereinigung markiert die betroffenen Publikationsbereiche im bestehenden Workflow. Administrativer Handlungsbedarf und Fehler sind sichtbar. Die vollständige Nachfolgedurchsetzung bleibt PM-10.
 - Neue Publikationen enthalten keine ausdrücklich abgelehnte Verarbeitung. Gleichzeitiger Widerruf und Publikationsaktivierung sowie ältere STAGED-, BUILDING- und READY_FOR_REVIEW-Kandidaten sind sicher abgesichert.
 - Die bisher aktive Version darf bis zur Aktivierung der bereinigten Nachfolgeversion weiterhin ausgeliefert werden. Nach dem Wechsel ist eine erneute reguläre Auslieferung oder Reaktivierung der Vorgängerversion ausgeschlossen.
 - Explizite und implizite Rollbacks für `station_personnel`, `department_phonebook` und `station_phonebook` sind serverseitig ausgeschlossen; andere Dataset-Typen bleiben unverändert.
@@ -1894,7 +1865,6 @@ CSV-Abgleich und den Personal-Tablet-Datensatz ohne E-Mail-Adressen.
 | Publication Retention | Konkrete numerische Löschfrist für historische personenbezogene Publikationen und terminale Build-Reste; tatsächlich eingesetzte Maintenance-Intervalle, Wiederholungen und technische Restmetadaten. Keine Frist aus dem bisherigen 30-Tage-Default ableiten. |
 | Dauer der Übergangsauslieferung | Keine zusätzliche technische Sperrfrist beschlossen. Organisatorische Zuständigkeit, zeitnahe Bearbeitung und Freigabe sowie Risikobewertung festlegen. |
 | Aufbewahrung von Privacy-Daten | Konkrete Fristen und Rechtsgrundlagen für Einladungen, Identitäten, Nachweise, Ablehnungsnachweise und technische Zugangsreste festlegen. |
-| Operative Bereinigung | Scope-spezifische Lösch-/Anonymisierungsregeln, insbesondere bei historischen Einsatzreferenzen, aktiver Mitgliedschaft und bestehenden Personnel-Retention-Vorgaben, präzisieren. Widerruf ist nicht automatisch ein Austritt aus der Feuerwehr. |
 | Consent- und Identity-Modell | Konkrete Tabellen, Zweck-/Versionsprojektion, Konsolidierungsregeln, Konfliktzustände und transaktionale Lock-Reihenfolge ausarbeiten. |
 | Rollen und UI | Vorhandene administrative Autorisierung, Station-Scope, Styleguide und Nachweiszugriffe vollständig analysieren und Berechtigungsmatrix festlegen. |
 | Portal und Outbound Mail | Wiederverwendbare EULA-, Magic-Link-, Mail- und Maintenance-Komponenten im Detail prüfen. |
@@ -1917,3 +1887,14 @@ deaktivierte Portaloberfläche hebt bestehende Beschränkungen nicht auf.
 R-34 und R-35 berücksichtigen das aktuelle Personalschema bei Neubau und
 Aktivierung. Allgemeine Bereinigung und Fail Forward bleiben den späteren
 Paketen vorbehalten.
+
+
+### Freigegebene Präzisierung für PM-08.3
+
+[D-30, D-31, D-38, D-39, D-41 bis D-50 und R-37](privacy-consent-domain.md#pm-083-offboarding-refusal-cleanup-and-reduced-evidence)
+haben Vorrang für die Abschnitte 4, 7, 9, 14–17, 19, 21–24 und 26–27. Der operative
+Wartungsdienst bereinigt nach einer wirksamen Ablehnung oder einem Widerruf.
+Das endgültige Ausscheiden erzeugt keine Einwilligungsereignisse. R-37
+berücksichtigt auch persistierte ungeklärte Identitätsbeziehungen ohne
+gegenwärtigen Namens- oder Adresstreffer. D-42 und D-43 beschreiben die weitere
+Nachweislöschung und Backup-Strategie für PM-12.

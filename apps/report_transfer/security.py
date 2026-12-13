@@ -23,7 +23,8 @@ from apps.health.tokens import APPLICATION_PATH
 TOKEN_PATH = re.compile(r"/reports/access/[^/\s?\"'<>]+")
 PRIVACY_PATH = re.compile(r"""/privacy(?=[/\s?"'<>]|$)[^\s"'<>]*""", re.IGNORECASE)
 PRIVACY_ADMIN_PATH = re.compile(
-    r"/departments/[^/\s]+/(?:settings/privacy|privacy)(?:/[^\s\"'<>]*)?", re.IGNORECASE
+    r"/departments/[^/\s]+/(?:settings/privacy|privacy|(?:people|phonebook)/[^/\s]+/offboard)(?:/[^\s\"'<>]*)?",
+    re.IGNORECASE,
 )
 PRIVACY_TOKEN = re.compile(r"/privacy/[^/]+/access/([^/\s?\"'<>]+)", re.IGNORECASE)
 SETUP_PATH = re.compile(r"/accounts/setup[^\s\"'<>]*", re.IGNORECASE)

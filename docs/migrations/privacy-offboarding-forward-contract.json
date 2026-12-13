@@ -1,0 +1,600 @@
+{
+  "additions": {
+    "columns": [
+      [
+        "privacy_declarationidentity",
+        "declaration_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_declarationidentity",
+        "digest",
+        "character varying(64)",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_declarationidentity",
+        "request_digest",
+        "character varying(64)",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_declarationidentity",
+        "snapshot",
+        "jsonb",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_operationalcleanup",
+        "id",
+        "bigint",
+        true,
+        "d",
+        null
+      ],
+      [
+        "privacy_operationalcleanup",
+        "retry_at",
+        "timestamp with time zone",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_operationalcleanup",
+        "scope",
+        "character varying(16)",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_operationalcleanup",
+        "status",
+        "character varying(12)",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_operationalcleanup",
+        "subject_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_operationalcleanup",
+        "target_created_at",
+        "timestamp with time zone",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_operationalcleanup",
+        "target_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacysubject",
+        "closed_at",
+        "timestamp with time zone",
+        false,
+        "",
+        null
+      ]
+    ],
+    "constraints": [
+      [
+        "personnel_person",
+        "person_lifecycle_state_consistency",
+        "c",
+        "CHECK (((active AND ((lifecycle_status)::text = 'ACTIVE'::text)) OR ((NOT active) AND ((display_name)::text = ''::text) AND (email IS NULL) AND (first_name IS NULL) AND (NOT incident_commander_eligible) AND (last_name IS NULL) AND ((lifecycle_status)::text = 'REMOVED'::text) AND (personnel_number IS NULL) AND (privacy_subject_id IS NULL))))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_declarationidentity",
+        "privacy_declaration_identity_binding",
+        "c",
+        "CHECK (((((snapshot ->> 'format'::text) = 'firedash-privacy-declaration-identity-v1'::text) IS TRUE) AND (((snapshot ->> 'declaration_id'::text) = (declaration_id)::text) IS TRUE)))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_declarationidentity",
+        "privacy_declaration_identity_digests",
+        "c",
+        "CHECK ((((digest)::text ~ '^[0-9a-f]{64}$'::text) AND ((request_digest)::text ~ '^[0-9a-f]{64}$'::text)))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_declarationidentity",
+        "privacy_declarationi_declaration_id_18ecc360_fk_privacy_p",
+        "f",
+        "FOREIGN KEY (declaration_id) REFERENCES privacy_privacydeclaration(id) DEFERRABLE INITIALLY DEFERRED",
+        true,
+        true,
+        true
+      ],
+      [
+        "privacy_declarationidentity",
+        "privacy_declarationidentity_pkey",
+        "p",
+        "PRIMARY KEY (declaration_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_operationalcleanup",
+        "privacy_cleanup_scope_valid",
+        "c",
+        "CHECK (((scope)::text = ANY ((ARRAY['PERSONNEL'::character varying, 'PHONEBOOK'::character varying, 'REPORT_RECIPIENT'::character varying])::text[])))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_operationalcleanup",
+        "privacy_cleanup_target_unique",
+        "u",
+        "UNIQUE (subject_id, scope, target_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_operationalcleanup",
+        "privacy_operationalc_subject_id_9ea8a114_fk_privacy_p",
+        "f",
+        "FOREIGN KEY (subject_id) REFERENCES privacy_privacysubject(id) DEFERRABLE INITIALLY DEFERRED",
+        true,
+        true,
+        true
+      ],
+      [
+        "privacy_operationalcleanup",
+        "privacy_operationalcleanup_pkey",
+        "p",
+        "PRIMARY KEY (id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacydeclaration",
+        "privacy_declaration_core_v2",
+        "c",
+        "CHECK (((((evidence_snapshot ->> 'format'::text) = 'firedash-privacy-declaration-v2'::text) IS TRUE) AND (NOT (evidence_snapshot ?| ARRAY['identity'::text, 'station'::text, 'request_digest'::text]))))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacydeclaration",
+        "privacy_declaration_digest_format",
+        "c",
+        "CHECK (((evidence_digest)::text ~ '^[0-9a-f]{64}$'::text))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacydeclaration",
+        "privacy_declaration_supplement_required",
+        "t",
+        "TRIGGER DEFERRABLE INITIALLY DEFERRED",
+        true,
+        true,
+        true
+      ],
+      [
+        "privacy_privacysubject",
+        "privacy_closed_subject_reduced",
+        "c",
+        "CHECK (((closed_at IS NULL) OR ((access_email_digest IS NULL) AND (email IS NULL) AND ((first_name)::text = ''::text) AND ((last_name)::text = ''::text) AND (station_id IS NULL))))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacysubject",
+        "privacy_closure_complete",
+        "t",
+        "TRIGGER DEFERRABLE INITIALLY DEFERRED",
+        true,
+        true,
+        true
+      ]
+    ],
+    "indexes": [
+      [
+        "privacy_declarationidentity",
+        "privacy_declarationidentity_pkey",
+        "CREATE UNIQUE INDEX privacy_declarationidentity_pkey ON public.privacy_declarationidentity USING btree (declaration_id)"
+      ],
+      [
+        "privacy_operationalcleanup",
+        "privacy_cleanup_target_unique",
+        "CREATE UNIQUE INDEX privacy_cleanup_target_unique ON public.privacy_operationalcleanup USING btree (subject_id, scope, target_id)"
+      ],
+      [
+        "privacy_operationalcleanup",
+        "privacy_operationalcleanup_pkey",
+        "CREATE UNIQUE INDEX privacy_operationalcleanup_pkey ON public.privacy_operationalcleanup USING btree (id)"
+      ],
+      [
+        "privacy_operationalcleanup",
+        "privacy_operationalcleanup_retry_at_9fbee633",
+        "CREATE INDEX privacy_operationalcleanup_retry_at_9fbee633 ON public.privacy_operationalcleanup USING btree (retry_at)"
+      ],
+      [
+        "privacy_operationalcleanup",
+        "privacy_operationalcleanup_subject_id_9ea8a114",
+        "CREATE INDEX privacy_operationalcleanup_subject_id_9ea8a114 ON public.privacy_operationalcleanup USING btree (subject_id)"
+      ],
+      [
+        "privacy_operationalcleanup",
+        "privacy_operationalcleanup_target_id_7118846b",
+        "CREATE INDEX privacy_operationalcleanup_target_id_7118846b ON public.privacy_operationalcleanup USING btree (target_id)"
+      ]
+    ],
+    "functions": [
+      [
+        "personnel_prevent_reactivation",
+        "",
+        "CREATE OR REPLACE FUNCTION public.personnel_prevent_reactivation()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n            BEGIN\n                IF OLD.lifecycle_status = 'REMOVED' AND (\n                    NEW.lifecycle_status IS DISTINCT FROM OLD.lifecycle_status OR NEW.id IS DISTINCT FROM OLD.id\n                ) THEN\n                    RAISE EXCEPTION 'Removed personnel cannot be reactivated or assigned a new identity'\n                        USING ERRCODE = 'check_violation';\n                END IF;\n                RETURN NEW;\n            END;\n            $function$\n",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_check_closure",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_check_closure()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n            BEGIN\n                IF EXISTS (\n                    SELECT 1 FROM public.privacy_privacysubject AS family\n                    WHERE (family.merged_into_id = NEW.id OR family.id = NEW.merged_into_id)\n                        AND family.closed_at IS NULL\n                ) OR EXISTS (\n                    SELECT 1 FROM public.personnel_person WHERE privacy_subject_id = NEW.id\n                ) OR EXISTS (\n                    SELECT 1 FROM public.reference_data_phonebookentry WHERE privacy_subject_id = NEW.id\n                ) OR EXISTS (\n                    SELECT 1 FROM public.privacy_privacydeclaration AS declaration\n                    JOIN public.privacy_declarationidentity AS identity\n                      ON identity.declaration_id = declaration.id\n                    WHERE declaration.subject_id = NEW.id\n                ) THEN\n                    RAISE EXCEPTION 'Closure requires the entire family, detached records and reduced evidence'\n                        USING ERRCODE = 'check_violation';\n                END IF;\n                RETURN NULL;\n            END;\n            $function$\n",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_guard_closure",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_guard_closure()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n            BEGIN\n                IF TG_OP = 'INSERT' THEN\n                    IF NEW.closed_at IS NULL THEN\n                        RETURN NEW;\n                    END IF;\n                ELSIF OLD.closed_at IS NOT NULL THEN\n                    IF NEW.closed_at = OLD.closed_at AND NEW.closed_at IS NOT NULL\n                        AND NEW.merged_into_id IS NOT DISTINCT FROM OLD.merged_into_id THEN\n                        RETURN NEW;\n                    END IF;\n                ELSIF NEW.merged_into_id IS NULL OR NOT EXISTS (\n                    SELECT 1 FROM public.privacy_privacysubject\n                    WHERE id = NEW.merged_into_id AND closed_at IS NOT NULL\n                ) OR (\n                    NEW.merged_into_id IS NOT DISTINCT FROM OLD.merged_into_id\n                    AND NEW.closed_at IS NOT NULL\n                ) THEN\n                    RETURN NEW;\n                END IF;\n                RAISE EXCEPTION 'Closed privacy identities cannot be created, reopened or merged'\n                    USING ERRCODE = 'check_violation';\n            END;\n            $function$\n",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_guard_supplement",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_guard_supplement()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n            DECLARE\n                target_id uuid;\n                is_closed boolean;\n            BEGIN\n                target_id := CASE WHEN TG_OP = 'INSERT' THEN NEW.declaration_id\n                                  ELSE OLD.declaration_id END;\n                SELECT subject.closed_at IS NOT NULL INTO is_closed\n                    FROM public.privacy_privacydeclaration AS declaration\n                    JOIN public.privacy_privacysubject AS subject ON subject.id = declaration.subject_id\n                    WHERE declaration.id = target_id FOR SHARE OF subject;\n                IF TG_OP = 'DELETE' AND is_closed IS TRUE THEN\n                    RETURN OLD;\n                ELSIF TG_OP = 'INSERT' AND is_closed IS FALSE THEN\n                    RETURN NEW;\n                END IF;\n                RAISE EXCEPTION 'Supplementary identity evidence is immutable during active use'\n                    USING ERRCODE = 'object_not_in_prerequisite_state';\n            END;\n            $function$\n",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_invalidate_confirmation_on_revocation",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_invalidate_confirmation_on_revocation()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n            BEGIN\n                UPDATE public.privacy_privacyconfirmation\n                SET delivery = CASE WHEN delivery = 'SENDING' THEN 'UNKNOWN' ELSE 'FAILED' END,\n                    finished_at = statement_timestamp()\n                WHERE grant_id = NEW.id AND department_id = NEW.department_id\n                    AND subject_id = NEW.subject_id AND delivery IN ('PENDING', 'SENDING');\n                RETURN NULL;\n            END;\n            $function$\n",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_keep_closed_subject",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_keep_closed_subject()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n            BEGIN\n                RAISE EXCEPTION 'Closed privacy identities require the evidence retention deletion path'\n                    USING ERRCODE = 'check_violation';\n            END;\n            $function$\n",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_reduce_closed_family",
+        "tenant uuid, root uuid",
+        "CREATE OR REPLACE FUNCTION public.privacy_reduce_closed_family(tenant uuid, root uuid)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n            BEGIN\n                PERFORM 1 FROM public.privacy_privacysubject\n                WHERE id = root AND department_id = tenant AND merged_into_id IS NULL\n                    AND closed_at IS NOT NULL FOR SHARE;\n                IF NOT FOUND OR EXISTS (\n                    SELECT 1 FROM public.privacy_privacysubject\n                    WHERE department_id = tenant AND merged_into_id = root AND closed_at IS NULL\n                ) THEN\n                    RAISE EXCEPTION 'Evidence reduction requires a closed canonical family'\n                        USING ERRCODE = 'check_violation';\n                END IF;\n                DELETE FROM public.privacy_declarationidentity AS supplement\n                USING public.privacy_privacydeclaration AS declaration,\n                      public.privacy_privacysubject AS subject\n                WHERE supplement.declaration_id = declaration.id\n                    AND subject.id = declaration.subject_id AND subject.department_id = tenant\n                    AND subject.closed_at IS NOT NULL AND COALESCE(subject.merged_into_id, subject.id) = root;\n            END;\n            $function$\n",
+        "$OWNER",
+        "{$OWNER=X/$OWNER,application_runtime=X/$OWNER}"
+      ],
+      [
+        "privacy_require_active_subject",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_require_active_subject()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n            DECLARE\n                subject uuid;\n            BEGIN\n                IF TG_TABLE_NAME = 'privacy_privacydeclaration' THEN\n                    subject := NEW.subject_id;\n                ELSE\n                    subject := NEW.privacy_subject_id;\n                END IF;\n                IF subject IS NOT NULL THEN\n                    PERFORM 1 FROM public.privacy_privacysubject\n                        WHERE id = subject AND department_id = NEW.department_id\n                            AND merged_into_id IS NULL AND closed_at IS NULL FOR SHARE;\n                    IF NOT FOUND AND EXISTS (\n                        SELECT 1 FROM public.privacy_privacysubject\n                        WHERE id = subject AND department_id = NEW.department_id\n                    ) THEN\n                        RAISE EXCEPTION 'New links and declarations require an active privacy subject'\n                            USING ERRCODE = 'check_violation';\n                    END IF;\n                END IF;\n                RETURN NEW;\n            END;\n            $function$\n",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_require_supplement",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_require_supplement()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n            BEGIN\n                IF EXISTS (\n                    SELECT 1 FROM public.privacy_privacysubject\n                    WHERE id = NEW.subject_id AND closed_at IS NULL\n                ) AND NOT EXISTS (\n                    SELECT 1 FROM public.privacy_declarationidentity WHERE declaration_id = NEW.id\n                ) THEN\n                    RAISE EXCEPTION 'A new declaration requires its identity supplement'\n                        USING ERRCODE = 'check_violation';\n                END IF;\n                RETURN NULL;\n            END;\n            $function$\n",
+        "$OWNER",
+        null
+      ]
+    ],
+    "triggers": [
+      [
+        "personnel_person",
+        "personnel_removed_irreversible",
+        "CREATE TRIGGER personnel_removed_irreversible BEFORE UPDATE ON public.personnel_person FOR EACH ROW EXECUTE FUNCTION personnel_prevent_reactivation()",
+        "O"
+      ],
+      [
+        "privacy_declarationidentity",
+        "privacy_supplement_immutable",
+        "CREATE TRIGGER privacy_supplement_immutable BEFORE INSERT OR DELETE OR UPDATE ON public.privacy_declarationidentity FOR EACH ROW EXECUTE FUNCTION privacy_guard_supplement()",
+        "O"
+      ],
+      [
+        "privacy_declarationidentity",
+        "privacy_supplement_truncate",
+        "CREATE TRIGGER privacy_supplement_truncate BEFORE TRUNCATE ON public.privacy_declarationidentity FOR EACH STATEMENT EXECUTE FUNCTION privacy_guard_evidence()",
+        "O"
+      ],
+      [
+        "privacy_privacyaccessgrant",
+        "privacy_confirmation_grant_revoked",
+        "CREATE TRIGGER privacy_confirmation_grant_revoked AFTER UPDATE OF revoked_at ON public.privacy_privacyaccessgrant FOR EACH ROW WHEN (((old.revoked_at IS NULL) AND (new.revoked_at IS NOT NULL))) EXECUTE FUNCTION privacy_invalidate_confirmation_on_revocation()",
+        "O"
+      ],
+      [
+        "privacy_privacydeclaration",
+        "privacy_declaration_supplement_required",
+        "CREATE CONSTRAINT TRIGGER privacy_declaration_supplement_required AFTER INSERT ON public.privacy_privacydeclaration DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION privacy_require_supplement()",
+        "O"
+      ],
+      [
+        "privacy_privacysubject",
+        "privacy_closed_identity_retained",
+        "CREATE TRIGGER privacy_closed_identity_retained BEFORE DELETE ON public.privacy_privacysubject FOR EACH ROW WHEN ((old.closed_at IS NOT NULL)) EXECUTE FUNCTION privacy_keep_closed_subject()",
+        "O"
+      ],
+      [
+        "privacy_privacysubject",
+        "privacy_closure_complete",
+        "CREATE CONSTRAINT TRIGGER privacy_closure_complete AFTER UPDATE OF closed_at ON public.privacy_privacysubject DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (((old.closed_at IS NULL) AND (new.closed_at IS NOT NULL))) EXECUTE FUNCTION privacy_check_closure()",
+        "O"
+      ],
+      [
+        "privacy_privacysubject",
+        "privacy_closure_immutable",
+        "CREATE TRIGGER privacy_closure_immutable BEFORE INSERT OR UPDATE OF closed_at, merged_into_id ON public.privacy_privacysubject FOR EACH ROW EXECUTE FUNCTION privacy_guard_closure()",
+        "O"
+      ]
+    ],
+    "ownership": [
+      [
+        "privacy_declarationidentity",
+        "r",
+        "$OWNER",
+        "{$OWNER=arwdDxtm/$OWNER,application_runtime=ar/$OWNER}"
+      ],
+      [
+        "privacy_operationalcleanup",
+        "r",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_operationalcleanup_id_seq",
+        "S",
+        "$OWNER",
+        null
+      ]
+    ]
+  },
+  "removals": {
+    "columns": [
+      [
+        "personnel_person",
+        "anonymized_at",
+        "timestamp with time zone",
+        false,
+        "",
+        null
+      ],
+      [
+        "personnel_person",
+        "anonymized_by_id",
+        "uuid",
+        false,
+        "",
+        null
+      ],
+      [
+        "personnel_person",
+        "departed_at",
+        "timestamp with time zone",
+        false,
+        "",
+        null
+      ],
+      [
+        "personnel_person",
+        "retention_until",
+        "timestamp with time zone",
+        false,
+        "",
+        null
+      ],
+      [
+        "personnel_personnelretentionpolicy",
+        "department_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "personnel_personnelretentionpolicy",
+        "id",
+        "bigint",
+        true,
+        "d",
+        null
+      ],
+      [
+        "personnel_personnelretentionpolicy",
+        "retention_period",
+        "interval",
+        true,
+        "",
+        null
+      ],
+      [
+        "personnel_personnelretentionpolicy",
+        "updated_at",
+        "timestamp with time zone",
+        true,
+        "",
+        null
+      ],
+      [
+        "personnel_personnelretentionpolicy",
+        "updated_by_id",
+        "uuid",
+        true,
+        "",
+        null
+      ],
+      [
+        "privacy_privacydeclaration",
+        "request_digest",
+        "character varying(64)",
+        true,
+        "",
+        null
+      ]
+    ],
+    "constraints": [
+      [
+        "personnel_person",
+        "person_lifecycle_state_consistency",
+        "c",
+        "CHECK (((active AND (departed_at IS NULL) AND ((lifecycle_status)::text = 'ACTIVE'::text)) OR ((NOT active) AND (departed_at IS NOT NULL) AND ((lifecycle_status)::text = 'DEPARTED'::text)) OR ((NOT active) AND (anonymized_at IS NOT NULL) AND ((lifecycle_status)::text = 'ANONYMIZED'::text))))",
+        false,
+        false,
+        true
+      ],
+      [
+        "personnel_person",
+        "personnel_person_anonymized_by_id_791c23d5_fk_accounts_user_id",
+        "f",
+        "FOREIGN KEY (anonymized_by_id) REFERENCES accounts_user(id) DEFERRABLE INITIALLY DEFERRED",
+        true,
+        true,
+        true
+      ],
+      [
+        "personnel_personnelretentionpolicy",
+        "personnel_personnelr_department_id_acc6fc01_fk_organizat",
+        "f",
+        "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED",
+        true,
+        true,
+        true
+      ],
+      [
+        "personnel_personnelretentionpolicy",
+        "personnel_personnelr_updated_by_id_83fd5999_fk_accounts_",
+        "f",
+        "FOREIGN KEY (updated_by_id) REFERENCES accounts_user(id) DEFERRABLE INITIALLY DEFERRED",
+        true,
+        true,
+        true
+      ],
+      [
+        "personnel_personnelretentionpolicy",
+        "personnel_personnelretentionpolicy_department_id_key",
+        "u",
+        "UNIQUE (department_id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "personnel_personnelretentionpolicy",
+        "personnel_personnelretentionpolicy_pkey",
+        "p",
+        "PRIMARY KEY (id)",
+        false,
+        false,
+        true
+      ],
+      [
+        "personnel_personnelretentionpolicy",
+        "personnel_retention_period_positive",
+        "c",
+        "CHECK ((retention_period > '00:00:00'::interval))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacydeclaration",
+        "privacy_declaration_digest_format",
+        "c",
+        "CHECK ((((evidence_digest)::text ~ '^[0-9a-f]{64}$'::text) AND ((request_digest)::text ~ '^[0-9a-f]{64}$'::text)))",
+        false,
+        false,
+        true
+      ]
+    ],
+    "indexes": [
+      [
+        "personnel_person",
+        "personnel_person_anonymized_by_id_791c23d5",
+        "CREATE INDEX personnel_person_anonymized_by_id_791c23d5 ON public.personnel_person USING btree (anonymized_by_id)"
+      ],
+      [
+        "personnel_personnelretentionpolicy",
+        "personnel_personnelretentionpolicy_department_id_key",
+        "CREATE UNIQUE INDEX personnel_personnelretentionpolicy_department_id_key ON public.personnel_personnelretentionpolicy USING btree (department_id)"
+      ],
+      [
+        "personnel_personnelretentionpolicy",
+        "personnel_personnelretentionpolicy_pkey",
+        "CREATE UNIQUE INDEX personnel_personnelretentionpolicy_pkey ON public.personnel_personnelretentionpolicy USING btree (id)"
+      ],
+      [
+        "personnel_personnelretentionpolicy",
+        "personnel_personnelretentionpolicy_updated_by_id_83fd5999",
+        "CREATE INDEX personnel_personnelretentionpolicy_updated_by_id_83fd5999 ON public.personnel_personnelretentionpolicy USING btree (updated_by_id)"
+      ]
+    ],
+    "functions": [
+      [
+        "privacy_require_active_subject",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_require_active_subject()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n                DECLARE\n                    subject uuid;\n                BEGIN\n                    IF TG_TABLE_NAME = 'privacy_privacydeclaration' THEN\n                        subject := NEW.subject_id;\n                    ELSE\n                        subject := NEW.privacy_subject_id;\n                    END IF;\n                    IF subject IS NOT NULL THEN\n                        PERFORM 1 FROM public.privacy_privacysubject\n                            WHERE id = subject AND department_id = NEW.department_id\n                                AND merged_into_id IS NULL\n                            FOR SHARE;\n                        IF NOT FOUND THEN\n                            -- Keep the composite foreign keys responsible for tenant/missing references.\n                            IF EXISTS (\n                                SELECT 1 FROM public.privacy_privacysubject\n                                WHERE id = subject AND department_id = NEW.department_id\n                            ) THEN\n                                RAISE EXCEPTION 'New links and declarations require an active privacy subject'\n                                    USING ERRCODE = 'check_violation';\n                            END IF;\n                        END IF;\n                    END IF;\n                    RETURN NEW;\n                END;\n                $function$\n",
+        "$OWNER",
+        null
+      ]
+    ],
+    "ownership": [
+      [
+        "personnel_personnelretentionpolicy",
+        "r",
+        "$OWNER",
+        null
+      ],
+      [
+        "personnel_personnelretentionpolicy_id_seq",
+        "S",
+        "$OWNER",
+        null
+      ]
+    ]
+  }
+}

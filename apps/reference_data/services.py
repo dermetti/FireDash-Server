@@ -151,6 +151,7 @@ def update_phonebook_official_email(*, actor, entry: PhonebookEntry, email: str 
     if entry.privacy_subject is None or entry.privacy_subject.email != entry.personal_email:
         raise ValidationError("The linked privacy identity must authorize this address.")
     if entry.personal_email != previous_email:
+        operational_consent(entry.department).check(entry)
         entry.save(update_fields=("personal_email", "updated_at"))
         _audit_phonebook_update(actor=actor, entry=entry, old_station=entry.station)
 

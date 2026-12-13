@@ -141,7 +141,10 @@ def candidate_for(
     if record.privacy_subject_id:
         linked_email = (
             PrivacySubject.objects.filter(
-                department=department, pk=record.privacy_subject_id, merged_into__isnull=True
+                department=department,
+                pk=record.privacy_subject_id,
+                merged_into__isnull=True,
+                closed_at__isnull=True,
             )
             .values_list("email", flat=True)
             .first()
@@ -190,7 +193,9 @@ def _resolve_existing(
     # An exact complete name with a different address is a review, not a
     # reason to overwrite an existing address or silently create a duplicate.
     if row.first_name and row.last_name and (candidate is None or candidate.subject_id is None):
-        matches = PrivacySubject.objects.filter(department=department, merged_into__isnull=True)
+        matches = PrivacySubject.objects.filter(
+            department=department, merged_into__isnull=True, closed_at__isnull=True
+        )
         if existing is not None:
             matches = matches.exclude(pk=existing.pk)
         names = (normalize_identity_name(row.first_name), normalize_identity_name(row.last_name))
@@ -404,6 +409,7 @@ def change_access(
     if (
         confirm is not True
         or subject is None
+        or subject.closed_at is not None
         or (subject.merged_into_id and operation != "release")
     ):
         raise ValidationError(

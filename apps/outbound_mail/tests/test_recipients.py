@@ -3,7 +3,6 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 import pytest
-from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.authorization.models import DepartmentMembership
@@ -73,7 +72,7 @@ def test_recipient_policy_uses_persisted_email_and_exact_domain_policy(report_sc
 @pytest.mark.parametrize(
     "mutation,code",
     [
-        ({"lifecycle_status": Person.LifecycleStatus.DEPARTED}, "recipient_not_authorized"),
+        ({"lifecycle_status": Person.LifecycleStatus.REMOVED}, "recipient_not_authorized"),
         ({"incident_commander_eligible": False}, "recipient_not_authorized"),
         ({"email": ""}, "recipient_email_unavailable"),
         ({"email": "private invalid email"}, "recipient_email_unavailable"),
@@ -83,8 +82,17 @@ def test_recipient_policy_fails_closed_on_fresh_persisted_state(report_scope, mu
     _, department, _, person = report_scope
     admitted = resolve_report_recipient(department=department, recipient_personnel_id=person.pk)
     assert person.email not in f"{admitted!r} {admitted!s}"
-    if mutation.get("lifecycle_status") == Person.LifecycleStatus.DEPARTED:
-        mutation = {**mutation, "active": False, "departed_at": timezone.now()}
+    if mutation.get("lifecycle_status") == Person.LifecycleStatus.REMOVED:
+        mutation = {
+            **mutation,
+            "active": False,
+            "first_name": None,
+            "last_name": None,
+            "personnel_number": None,
+            "email": None,
+            "display_name": "",
+            "incident_commander_eligible": False,
+        }
     Person.objects.filter(pk=person.pk).update(**mutation)
     with pytest.raises(ReportRecipientError) as error:
         resolve_report_recipient(department=department, recipient_personnel_id=person.pk)

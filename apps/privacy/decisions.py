@@ -20,9 +20,10 @@ from apps.authorization.services import require_department_admin
 from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department, Station
 from apps.privacy.consent_policy import ConsentAction, ConsentEvaluation, evaluate_consent
-from apps.privacy.evidence import family_declarations, verified_evidence
+from apps.privacy.evidence import family_declarations, verified_evidence, verified_identity
 from apps.privacy.models import (
     ConsentEvent,
+    DeclarationIdentity,
     EffectiveConsent,
     EffectiveScopeConsent,
     PrivacyDeclaration,
@@ -93,7 +94,7 @@ def _lock_subject(department_id: UUID, subject_id: UUID) -> PrivacySubject:
         .filter(pk=subject_id, department_id=department_id)
         .first()
     )
-    if subject is None:
+    if subject is None or subject.closed_at is not None:
         raise PermissionDenied("Privacy subject is unavailable in this department.")
     return subject
 
@@ -118,7 +119,7 @@ def _request_digest(
 
 def _replay(subject: PrivacySubject, key: UUID, digest: str) -> PrivacyDeclaration | None:
     replay = PrivacyDeclaration.objects.filter(subject=subject, idempotency_key=key).first()
-    if replay is not None and replay.request_digest != digest:
+    if replay is not None and verified_identity(replay).request_digest != digest:
         raise ConsentConflict(
             "This idempotency key already belongs to a different consent request."
         )
@@ -158,30 +159,19 @@ def _record_decisions(
         kind=kind,
         authentication_method=authentication,
         idempotency_key=idempotency_key,
-        request_digest=request_digest,
         recorded_at=timezone.now(),
     )
     declaration.evidence_snapshot = {
-        "format": "firedash-privacy-declaration-v1",
+        "format": "firedash-privacy-declaration-v2",
         "id": str(declaration.id),
         "department_id": str(subject.department_id),
         "subject_id": str(subject.id),
         "previous_id": str(previous.id) if previous else None,
         "sequence": declaration.sequence,
         "kind": kind,
-        "request_digest": request_digest,
         "authentication": authentication,
         "recorded_at": _utc_timestamp(declaration.recorded_at),
-        "identity": {
-            "first_name": first_name,
-            "last_name": last_name,
-            "email": subject.email or "",
-        },
-        "station": (
-            {"id": str(station.id), "name": station.name, "short_code": station.short_code}
-            if station
-            else None
-        ),
+        "email": subject.email or "",
         "portal": {"digest": portal.content_digest, "snapshot": portal.content_snapshot}
         if portal
         else None,
@@ -189,6 +179,23 @@ def _record_decisions(
     }
     declaration.evidence_digest = _digest(declaration.evidence_snapshot)
     declaration.save()
+    identity = {
+        "format": "firedash-privacy-declaration-identity-v1",
+        "declaration_id": str(declaration.id),
+        "first_name": first_name,
+        "last_name": last_name,
+        "station": (
+            {"id": str(station.id), "name": station.name, "short_code": station.short_code}
+            if station
+            else None
+        ),
+    }
+    DeclarationIdentity.objects.create(
+        declaration=declaration,
+        snapshot=identity,
+        digest=_digest(identity),
+        request_digest=request_digest,
+    )
     events = ConsentEvent.objects.bulk_create(
         [
             ConsentEvent(
@@ -241,13 +248,18 @@ def _record_decisions(
 
         NoOperationalNeed.objects.filter(subject=subject).delete()
         review_confirmed_identity(subject)
-    if identity_changed or any(
-        set(event.scopes).intersection((DataScope.PERSONNEL, DataScope.REPORT_RECIPIENT))
+    refused = {
+        DataScope(scope)
         for event in events
-    ):
-        from apps.privacy.operations import remove_invalid_commander_eligibility
+        if event.state == ConsentState.DECLINED
+        for scope in event.scopes
+    }
+    if refused or identity_changed:
+        from apps.privacy.cleanup import queue_refusal_cleanup
 
-        remove_invalid_commander_eligibility(subject.department, subject_id=subject.id)
+        queue_refusal_cleanup(
+            subject.department, subject.id, DataScope if identity_changed else refused
+        )
     return declaration
 
 
@@ -558,7 +570,7 @@ def _withdraw_consent(
         raise ValidationError("There is no matching granted consent to withdraw.")
     # A subject may have been invited with no names. Use their most recent
     # recorded confirmation for any name still unset on the subject.
-    identity = previous.evidence_snapshot["identity"] if previous else {}
+    identity = verified_identity(previous).snapshot if previous else {}
     return _record_decisions(
         subject=subject,
         previous=previous,
@@ -624,6 +636,7 @@ def operational_scope_expression(department: Department, scope: DataScope) -> Ex
         department=department,
         pk=OuterRef("privacy_subject_id"),
         merged_into__isnull=True,
+        closed_at__isnull=True,
     ).annotate(
         scope_state=scope_state_expression(scope, _verified_blocks(portal) if portal else ())
     )
@@ -701,6 +714,7 @@ def _report_reauthorization_required(
         _historical_personnel_refusal_after_report_grant(blocks),
         department_id=department_id,
         merged_into__isnull=True,
+        closed_at__isnull=True,
     )
     if subject_id is not None:
         subjects = subjects.filter(pk=subject_id)
@@ -709,7 +723,9 @@ def _report_reauthorization_required(
 
 def report_consent_blocked_subjects(department: Department, blocks: Sequence[PortalBlock]):
     return (
-        PrivacySubject.objects.filter(department=department, merged_into__isnull=True)
+        PrivacySubject.objects.filter(
+            department=department, merged_into__isnull=True, closed_at__isnull=True
+        )
         .alias(
             personnel_decision=scope_state_expression(DataScope.PERSONNEL, blocks),
             report_decision=scope_state_expression(DataScope.REPORT_RECIPIENT, blocks),

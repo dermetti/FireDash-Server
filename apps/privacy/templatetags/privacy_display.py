@@ -33,8 +33,7 @@ LABELS = {
     "AMBIGUOUS": "Mehrere mögliche Zuordnungen",
     "IDENTITY_CHANGED": "Identitätsmerkmale haben sich geändert",
     "ACTIVE": "Aktiv",
-    "DEPARTED": "Ausgeschieden",
-    "ANONYMIZED": "Anonymisiert",
+    "REMOVED": "Entfernt",
 }
 
 

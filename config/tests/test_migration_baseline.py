@@ -265,7 +265,16 @@ OLD_OFFICIAL_EMAIL = (
 NEW_OFFICIAL_EMAIL = ("personnel_person", "email", "character varying(254)", False, "", None)
 PRIVACY_OPERATIONAL_NEED_MIGRATION = ("privacy", "0010_no_operational_need")
 PRIVACY_OPERATIONAL_NEED_TABLE = "privacy_nooperationalneed"
+PRIVACY_OFFBOARDING_MIGRATIONS = {
+    ("privacy", "0011_closure_and_evidence"),
+    ("privacy", "0012_operational_cleanup"),
+    ("personnel", "0006_remove_legacy_retention"),
+}
+PERSONNEL_REMOVED_COLUMNS = {"anonymized_at", "anonymized_by_id", "departed_at", "retention_until"}
+PERSONNEL_RETENTION_TABLE = "personnel_personnelretentionpolicy"
+
 APPROVED_FORWARD_MIGRATIONS = {
+    *PRIVACY_OFFBOARDING_MIGRATIONS,
     PRIVACY_OPERATIONAL_NEED_MIGRATION,
     OFFICIAL_EMAIL_MIGRATION,
     PERSONNEL_SCHEMA_MIGRATION,
@@ -528,6 +537,14 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
     for category, rows in member["removals"].items():
         assert rows <= additions[category]
         additions[category] -= rows
+    offboarding = privacy_offboarding_forward_contract(department_owner, pg_version=pg_version)
+    legacy_removed = {}
+    for category, rows in offboarding["removals"].items():
+        added = additions.get(category, set())
+        legacy_removed[category] = rows - added
+        additions[category] = added - rows
+    for category, rows in offboarding["additions"].items():
+        additions[category] = additions.get(category, set()) | rows
     assert after.keys() == before.keys()
     for category, previous in before.items():
         expected = additions.get(category, set())
@@ -537,6 +554,7 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
         )
         if category == "columns":
             removed = removed | {OLD_OFFICIAL_EMAIL}
+        removed |= legacy_removed.get(category, set())
         assert set(previous) - set(after[category]) == removed, category
         assert [row for row in after[category] if row not in expected] == [
             row for row in previous if row not in removed
@@ -556,6 +574,20 @@ def contract_rows(contract, owner):
         }
         for category, rows in contract.items()
     }
+
+
+def privacy_offboarding_forward_contract(owner, *, pg_version=170000):
+    document = json.loads(
+        (HISTORY_DIR / "privacy-offboarding-forward-contract.json").read_text(encoding="utf-8")
+    )
+    contract = {key: contract_rows(rows, owner) for key, rows in document.items()}
+    if pg_version < 170000:
+        acl = f"{{{owner}=arwdDxtm/{owner},application_runtime=ar/{owner}}}"
+        contract["additions"]["ownership"] = {
+            (name, kind, role, access.replace("arwdDxtm/", "arwdDxt/") if access == acl else access)
+            for name, kind, role, access in contract["additions"]["ownership"]
+        }
+    return contract
 
 
 def privacy_operational_need_forward_additions(owner):
@@ -681,6 +713,12 @@ def assert_unassigned_upgrade_fingerprints(db, before):
     ):
         assert table not in before
         assert after.pop(table) == (0, None)
+    for table in ("privacy_declarationidentity", "privacy_operationalcleanup"):
+        assert table not in before
+        assert after.pop(table) == (0, None)
+    assert PERSONNEL_RETENTION_TABLE not in after
+    assert before[PERSONNEL_RETENTION_TABLE] == (0, None)
+    before = {key: value for key, value in before.items() if key != PERSONNEL_RETENTION_TABLE}
     assert after == before
 
 
@@ -1043,6 +1081,7 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
             for key in executor.loader.graph.leaf_nodes()
             if key
             not in {
+                *PRIVACY_OFFBOARDING_MIGRATIONS,
                 OFFICIAL_EMAIL_MIGRATION,
                 PERSONNEL_SCHEMA_MIGRATION,
                 PRIVACY_OPERATIONAL_NEED_MIGRATION,
@@ -1349,7 +1388,9 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
     with disposable_database() as db:
         state = migrate_all(db, phase_one=True, historical=True)
         make_records(state)
-        before = business_fingerprints(db)
+        before = business_fingerprints(
+            db, omit_columns={"personnel_person": PERSONNEL_REMOVED_COLUMNS}
+        )
         schema = catalog(db)
         owners = index_ownership(db)
         records = MigrationRecorder(db).applied_migrations()
@@ -1374,9 +1415,20 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
         assert_only_approved_forward_changes(schema, upgraded, pg_version=db.pg_version)
         assert upgraded == fresh_current
         current_owners = index_ownership(db)
-        assert owners.keys() - current_owners.keys() == {PERSONNEL_EMAIL_FK_INDEX}
-        assert {name: current_owners[name] for name in owners.keys() & current_owners.keys()} == {
-            name: value for name, value in owners.items() if name != PERSONNEL_EMAIL_FK_INDEX
+        offboarding = privacy_offboarding_forward_contract(
+            next(
+                owner
+                for name, kind, owner, _ in schema["ownership"]
+                if name == "organizations_department" and kind == "r"
+            ),
+            pg_version=db.pg_version,
+        )
+        assert owners.keys() - current_owners.keys() == {PERSONNEL_EMAIL_FK_INDEX} | {
+            row[1] for row in offboarding["removals"]["indexes"]
+        }
+        retained_indexes = owners.keys() & current_owners.keys()
+        assert {name: current_owners[name] for name in retained_indexes} == {
+            name: owners[name] for name in retained_indexes
         }
         assert current_owners.keys() - owners.keys() == {
             row[1]
@@ -1397,7 +1449,9 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
                 | privacy_canonical_forward_contract("")["additions"]["indexes"]
                 | privacy_member_forward_contract("")["additions"]["indexes"]
                 | privacy_operational_need_forward_additions("")["indexes"]
+                | offboarding["additions"]["indexes"]
             )
+            - offboarding["removals"]["indexes"]
         }
         for table, indexes in (
             ("tablets_appinstallation", TABLET_INDEXES),
@@ -1430,6 +1484,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
             | privacy_canonical_forward_contract("")["additions"]["indexes"]
             | privacy_member_forward_contract("")["additions"]["indexes"]
             | privacy_operational_need_forward_additions("")["indexes"]
+            | offboarding["additions"]["indexes"]
         ):
             owner = next(owner for name, _, owner, _ in upgraded["ownership"] if name == table)
             assert current_owners[index] == (owner, None)

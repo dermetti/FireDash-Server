@@ -9,6 +9,7 @@ from apps.privacy import (
     builder_views,
     identity_views,
     invitation_views,
+    offboarding_views,
     overview_views,
     transfer_views,
 )
@@ -120,6 +121,17 @@ urlpatterns = [
         name="privacy-overview",
     ),
     path(
+        "departments/<uuid:department_id>/settings/privacy/compliance/",
+        overview_views.compliance,
+        name="privacy-compliance",
+    ),
+    path(
+        "departments/<uuid:department_id>/privacy/subject/<uuid:record_id>/offboard/",
+        offboarding_views.confirmation,
+        {"kind": "subject"},
+        name="privacy-subject-offboard",
+    ),
+    path(
         "departments/<uuid:department_id>/privacy/subject/<uuid:subject_id>/need/",
         overview_views.operational_need,
         name="privacy-operational-need",
@@ -203,12 +215,6 @@ urlpatterns = [
         "departments/<uuid:department_id>/privacy/builder/versions/<uuid:version_id>/",
         builder_views.publication,
         name="privacy-portal-version",
-    ),
-    path(
-        "departments/<uuid:department_id>/retention-policy/",
-        views.department_privacy,
-        {"legacy_retention": True},
-        name="personnel-retention-policy",
     ),
     path(
         "departments/<uuid:department_id>/outbound-email/",

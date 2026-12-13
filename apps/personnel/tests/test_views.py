@@ -14,16 +14,14 @@ from django.utils import timezone
 from apps.accounts.models import User
 from apps.assignments.models import PersonnelStationAssignment
 from apps.audit.models import AuditEvent
-from apps.authorization.models import DepartmentMembership, StationAdminAssignment, SystemRole
+from apps.authorization.models import DepartmentMembership, StationAdminAssignment
 from apps.organizations.models import Department, Station
 from apps.outbound_mail.recipients import ReportRecipientError, resolve_report_recipient
 from apps.outbound_mail.services import set_department_recipient_policy
 from apps.personnel.models import Person
 from apps.personnel.services import (
     create_person,
-    offboard_person,
     set_commander_eligibility,
-    set_retention_policy,
 )
 from apps.publications.builders import build_summary
 from apps.publications.models import DatasetPublication, DatasetScopeState, PublicationJob
@@ -53,70 +51,26 @@ def _messages(response) -> list[str]:
     return [str(message) for message in get_messages(response.wsgi_request)]
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "role", ["owner", "foreign", "station", "system", "suspended", "revoked", "none"]
-)
-def test_retention_policy_requires_owning_department_authority(client, department_admin, role):
+def test_offboarding_requires_reauthentication_and_fresh_confirmation(client, department_admin):
     actor, department, station = department_admin
-    set_retention_policy(actor=actor, department=department, retention_period=timedelta(days=137))
-    if role == "owner":
-        user = actor
-    else:
-        user = User.objects.create_user("reader@example.test", "Reader", "safe-password")
-        if role in {"foreign", "suspended", "revoked"}:
-            scope = department
-            if role == "foreign":
-                scope = Department.objects.create(name="Foreign", short_code="F", created_by=actor)
-            membership = DepartmentMembership.objects.create(
-                user=user, department=scope, created_by=actor
-            )
-            if role != "foreign":
-                membership.status = role.upper()
-                if role == "revoked":
-                    membership.revoked_at = timezone.now()
-                    membership.revoked_by = actor
-                membership.save()
-        elif role == "station":
-            StationAdminAssignment.objects.create(user=user, station=station, created_by=actor)
-        elif role == "system":
-            SystemRole.objects.create(user=user)
-    _login_with_reauth(client, user)
-    audit_before = AuditEvent.objects.count()
-    url = reverse("personnel-retention-policy", args=(department.id,))
-    read = client.get(url)
-    update = client.post(url, {"retention_days": "42"})
-    department.refresh_from_db()
-    if role == "owner":
-        settings = reverse("portal-department-privacy", args=(department.id,))
-        assert read.status_code == 302
-        assert read.url == settings
-        assert update.status_code == 302
-        assert update.url == settings
-        assert department.personnel_retention_policy.retention_period == timedelta(days=42)
-        assert AuditEvent.objects.count() > audit_before
-    else:
-        expected_status = 403 if role in {"station", "system"} else 404
-        assert read.status_code == update.status_code == expected_status
-        assert b"137" not in read.content
-        assert b"137" not in update.content
-        assert department.personnel_retention_policy.retention_period == timedelta(days=137)
-        assert AuditEvent.objects.count() == audit_before
-
-
-def test_retention_policy_update_still_requires_reauthentication(client, department_admin):
-    actor, department, _ = department_admin
-    set_retention_policy(actor=actor, department=department, retention_period=timedelta(days=137))
-    client.force_login(actor)
-    audits = AuditEvent.objects.count()
-    response = client.post(
-        reverse("personnel-retention-policy", args=(department.pk,)), {"retention_days": "42"}
+    person = create_person(
+        actor=actor,
+        department=department,
+        home_station=station,
+        first_name="Ada",
+        last_name="Member",
     )
-    assert response.status_code == 302
-    assert response.url.startswith(reverse("accounts-reauthenticate"))
-    department.refresh_from_db()
-    assert department.personnel_retention_policy.retention_period == timedelta(days=137)
-    assert AuditEvent.objects.count() == audits
+    client.force_login(actor)
+    url = reverse("personnel-offboard", args=(department.id, person.id))
+    token = client.get(url).context["token"]
+    assert client.post(url, {"confirmation": token, "confirmed": "on"}).url.startswith(
+        reverse("accounts-reauthenticate")
+    )
+    _login_with_reauth(client, actor)
+    assert client.post(url, {"confirmation": token}).status_code == 409
+    Person.objects.filter(pk=person.id).update(first_name="Changed")
+    assert client.post(url, {"confirmation": token, "confirmed": "on"}).status_code == 409
+    assert Person.objects.get(pk=person.id).first_name == "Changed"
 
 
 def test_edit_contact_validates_normalizes_and_preserves_noop(client, department_admin):
@@ -185,73 +139,9 @@ def test_obsolete_email_endpoints_are_removed(client, department_admin):
     )
     client.force_login(actor)
     detail = reverse("personnel-detail", args=(department.id, person.id))
-    for endpoint in ("email/", "verify-email/", "eligibility/"):
+    for endpoint in ("email/", "verify-email/", "eligibility/", "delete/", "anonymize/"):
         assert client.get(detail + endpoint).status_code == 404
         assert client.post(detail + endpoint).status_code == 404
-
-
-@pytest.mark.django_db
-def test_offboard_without_retention_policy_is_handled(client, department_admin):
-    actor, department, station = department_admin
-    person = create_person(
-        actor=actor,
-        department=department,
-        home_station=station,
-        personnel_number="44",
-        first_name="Jordan",
-        last_name="Member",
-    )
-    _login_with_reauth(client, actor)
-    response = client.post(reverse("personnel-offboard", args=(department.id, person.id)))
-
-    assert response.status_code == 302
-    assert any("retention policy" in message.lower() for message in _messages(response))
-    person.refresh_from_db()
-    assert person.lifecycle_status == Person.LifecycleStatus.ACTIVE
-
-
-@pytest.mark.django_db
-def test_anonymize_before_retention_expiry_is_handled(client, department_admin):
-    actor, department, station = department_admin
-    set_retention_policy(actor=actor, department=department, retention_period=timedelta(days=30))
-    person = create_person(
-        actor=actor,
-        department=department,
-        home_station=station,
-        personnel_number="45",
-        first_name="Morgan",
-        last_name="Member",
-    )
-    offboard_person(actor=actor, person=person)
-    _login_with_reauth(client, actor)
-    response = client.post(reverse("personnel-anonymize", args=(department.id, person.id)))
-
-    assert response.status_code == 302
-    assert any("retention" in message.lower() for message in _messages(response))
-    person.refresh_from_db()
-    assert person.lifecycle_status == Person.LifecycleStatus.DEPARTED
-
-
-@pytest.mark.django_db
-def test_commander_eligibility_for_departed_person_is_handled(client, department_admin):
-    actor, department, station = department_admin
-    set_retention_policy(actor=actor, department=department, retention_period=timedelta(days=30))
-    person = create_person(
-        actor=actor,
-        department=department,
-        home_station=station,
-        personnel_number="46",
-        first_name="Casey",
-        last_name="Member",
-    )
-    offboard_person(actor=actor, person=person)
-    client.force_login(actor)
-    response = client.post(
-        reverse("personnel-eligibility", args=(department.id, person.id, "grant"))
-    )
-
-    assert response.status_code == 200
-    assert "Only active personnel" in response.context["error"]
 
 
 @pytest.mark.django_db
@@ -382,7 +272,6 @@ def test_explicit_eligibility_confirmation_and_recipient_authorization(departmen
         ("disallowed", b"Email domain not permitted for report delivery.", b"person@example.test"),
         ("invalid", b"Email address is invalid.", b"invalid&lt;address"),
         ("ineligible", b"Not eligible for report delivery.", b"person@example.test"),
-        ("inactive", b"Not eligible for report delivery.", b"person@example.test"),
     ],
 )
 def test_detail_cards_and_delivery_state(client, department_admin, state, message, visible_address):
@@ -406,19 +295,12 @@ def test_detail_cards_and_delivery_state(client, department_admin, state, messag
         )
     elif state == "invalid":
         Person.objects.filter(pk=person.pk).update(email="invalid<address")
-    elif state == "inactive":
-        Person.objects.filter(pk=person.pk).update(
-            active=False,
-            lifecycle_status=Person.LifecycleStatus.DEPARTED,
-            departed_at=timezone.now(),
-        )
     client.force_login(actor)
     content = client.get(reverse("personnel-detail", args=(department.id, person.id))).content
     headings = [
         b"person-data-heading",
         b"station-assignments-heading",
         b"person-commander-heading",
-        b"person-lifecycle-heading",
     ]
     positions = [
         content.index(b'<section class="card mb-4" aria-labelledby="' + heading + b'"')
@@ -430,15 +312,13 @@ def test_detail_cards_and_delivery_state(client, department_admin, state, messag
         assert content.count(visible_address) == 1
     else:
         assert b"person@example.test" not in content
-    assert b"Edit Data" in content and b"Delete Data" in content
-    assert b"Offboard" in content and b"Anonymize" in content
+    assert b"Edit Data" in content and b"Delete Data" not in content
+    assert b"Offboard" in content and b"Anonymize" not in content
     assert b"Assignment history" not in content
-    commander = content[positions[2] : positions[3]]
+    commander = content[positions[2] :]
     assert b"<input" not in commander and b"Verify email" not in commander
     if state == "ineligible":
         assert b"Not commander eligible" in commander and b"Grant eligibility" in commander
-    elif state == "inactive":
-        assert b"Remove eligibility" not in commander
     else:
         assert b"Commander eligible" in commander and b"Remove eligibility" in commander
 
@@ -470,30 +350,6 @@ def test_permission_denied_is_not_converted_to_302(client, department_admin):
     )
     assert response.status_code == 403
     assert response.status_code != 302
-
-
-@pytest.mark.django_db
-def test_offboard_success_message_only_on_success(client, department_admin):
-    actor, department, station = department_admin
-    person = create_person(
-        actor=actor,
-        department=department,
-        home_station=station,
-        personnel_number="50",
-        first_name="Riley",
-        last_name="Member",
-    )
-    _login_with_reauth(client, actor)
-
-    failed = client.post(reverse("personnel-offboard", args=(department.id, person.id)))
-    failed_messages = _messages(failed)
-    assert any("retention policy" in message.lower() for message in failed_messages)
-    assert not any("offboarded" in message.lower() for message in failed_messages)
-
-    set_retention_policy(actor=actor, department=department, retention_period=timedelta(days=30))
-    succeeded = client.post(reverse("personnel-offboard", args=(department.id, person.id)))
-    succeeded_messages = _messages(succeeded)
-    assert any("offboarded" in message.lower() for message in succeeded_messages)
 
 
 @pytest.mark.parametrize(
@@ -607,31 +463,22 @@ def test_email_and_eligibility_reject_inactive_or_foreign_authority(
     assert not person.incident_commander_eligible
 
 
-def test_departed_person_contact_cannot_be_edited(client, department_admin):
-    actor, department, station = department_admin
-    set_retention_policy(actor=actor, department=department, retention_period=timedelta(days=30))
-    person = create_person(
-        actor=actor,
+def test_technical_record_cannot_be_edited_or_granted_eligibility(client, department_admin):
+    actor, department, _ = department_admin
+    person = Person.objects.create(
         department=department,
-        home_station=station,
-        personnel_number="92",
-        first_name="Alex",
-        last_name="Member",
-        email="person@example.test",
+        active=False,
+        lifecycle_status=Person.LifecycleStatus.REMOVED,
     )
-    offboard_person(actor=actor, person=person)
     client.force_login(actor)
-    edit = reverse("personnel-edit", args=(department.id, person.id))
-    response = client.post(
-        edit,
-        {
-            "personnel_number": "92",
-            "first_name": "Alex",
-            "last_name": "Member",
-            "email": "updated@example.test",
-        },
+    assert (
+        client.post(reverse("personnel-edit", args=(department.id, person.id))).status_code == 404
     )
-    assert response.status_code == 200
-    assert "Only active personnel can be edited." in response.context["form"].non_field_errors()
+    assert (
+        client.post(
+            reverse("personnel-eligibility", args=(department.id, person.id, "grant"))
+        ).status_code
+        == 404
+    )
     person.refresh_from_db()
-    assert person.email is None
+    assert person.email is None and not person.incident_commander_eligible

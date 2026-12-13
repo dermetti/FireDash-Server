@@ -16,7 +16,6 @@ from apps.audit.models import AuditEvent
 from apps.audit.services import record_event
 from apps.authorization.models import DepartmentMembership, StationAdminAssignment
 from apps.organizations.models import Department, Station, Vehicle
-from apps.personnel.models import PersonnelRetentionPolicy
 from apps.tablets.models import AppInstallation, Tablet
 
 
@@ -117,7 +116,6 @@ def test_department_settings_are_validated_scoped_and_audited(client, stage4_sco
     assert valid.status_code == 302
     department.refresh_from_db()
     assert department.tablet_lease_days == 14
-    assert not PersonnelRetentionPolicy.objects.filter(department=department).exists()
     assert (
         client.post(
             url,
@@ -125,25 +123,18 @@ def test_department_settings_are_validated_scoped_and_audited(client, stage4_sco
         ).status_code
         == 403
     )
-    assert not PersonnelRetentionPolicy.objects.filter(department=department).exists()
     privacy_url = reverse("portal-department-privacy", args=(department.id,))
     assert (
         client.post(
             privacy_url,
             {"action": "personnel-retention", "retention_days": "45", "tablet_lease_days": "35"},
-        ).url
-        == privacy_url
+        ).status_code
+        == 403
     )
     department.refresh_from_db()
     assert department.tablet_lease_days == 14
-    assert PersonnelRetentionPolicy.objects.get(
-        department=department
-    ).retention_period == timedelta(days=45)
     assert AuditEvent.objects.filter(
         action="authorization.department_tablet_lease_changed", department=department
-    ).exists()
-    assert AuditEvent.objects.filter(
-        action="personnel.retention_policy_changed", department=department
     ).exists()
     assert (
         client.get(

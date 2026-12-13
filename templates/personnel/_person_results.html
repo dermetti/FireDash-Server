@@ -5,7 +5,6 @@
     <thead><tr>
       <th scope="col">Person</th>
       {% if department_admin %}<th scope="col">Home station</th>{% endif %}
-      <th scope="col">Status</th>
     {% if privacy_enabled %}<th scope="col"><a href="{% url 'privacy-overview' department.id %}?scope=PERSONNEL">Einwilligung</a></th>{% endif %}</tr></thead>
     <tbody>
       {% for person in people %}
@@ -26,11 +25,10 @@
               {% endif %}
             </td>
           {% endif %}
-          <td><span class="badge text-bg-{% if person.lifecycle_status == 'ACTIVE' %}success{% else %}secondary{% endif %}">{{ person.get_lifecycle_status_display }}</span></td>
           {% if privacy_enabled %}<td>{% include "privacy/_operational_state.html" with state=person.privacy_state %}</td>{% endif %}
         </tr>
       {% empty %}
-        <tr><td colspan="{% if privacy_enabled %}4{% elif department_admin %}3{% else %}2{% endif %}" class="text-body-secondary">No personnel records match the current filters.</td></tr>
+        <tr><td colspan="{% if privacy_enabled %}3{% elif department_admin %}2{% else %}1{% endif %}" class="text-body-secondary">No personnel records match the current filters.</td></tr>
       {% endfor %}
     </tbody>
   </table>

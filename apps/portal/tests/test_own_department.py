@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
-from django.db import IntegrityError, connection, transaction
+from django.db import IntegrityError, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.test import Client
 from django.urls import reverse
@@ -283,18 +283,23 @@ def test_scope_form_is_stale_after_removal_and_redesignation(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_association_migration_leaves_prior_departments_unassigned(system_scope):
-    _, _, _, department, _ = system_scope
-    executor = MigrationExecutor(connection)
-    current_targets = executor.loader.graph.leaf_nodes()
+def test_association_migration_leaves_prior_departments_unassigned():
+    from tools.migration_catalog import disposable_database
+
     previous = [("organizations", "0001_squashed_0007_beta")]
     target = [("organizations", "0008_infrastructure_department_association")]
-    try:
+    with disposable_database() as db:
+        executor = MigrationExecutor(db)
         executor.migrate(previous)
-        assert Department.objects.filter(pk=department.pk).exists()
-        MigrationExecutor(connection).migrate(target)
+        state = executor.loader.project_state(previous).apps
+        creator = state.get_model("accounts", "User").objects.create(email="owner@example.test")
+        department = state.get_model("organizations", "Department").objects.create(
+            name="Prior Department",
+            short_code="PRIOR",
+            created_by_id=creator.pk,
+        )
+        MigrationExecutor(db).migrate(target)
         assert not InfrastructureDepartmentAssociation.objects.exists()
-    finally:
-        MigrationExecutor(connection).migrate(current_targets)
-    assert Department.objects.get(pk=department.pk).short_code == department.short_code
-    assert not InfrastructureDepartmentAssociation.objects.exists()
+        MigrationExecutor(db).migrate(executor.loader.graph.leaf_nodes())
+        assert Department.objects.get(pk=department.pk).short_code == department.short_code
+        assert not InfrastructureDepartmentAssociation.objects.exists()

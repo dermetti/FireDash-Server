@@ -4,6 +4,7 @@
 
 from django.urls import path
 
+from apps.privacy import offboarding_views
 from apps.reference_data import views
 
 urlpatterns = [
@@ -37,6 +38,12 @@ urlpatterns = [
         "phonebook/<uuid:entry_id>/edit/",
         views.phonebook_edit_modal,
         name="reference-data-phonebook-edit",
+    ),
+    path(
+        "departments/<uuid:department_id>/phonebook/<uuid:record_id>/offboard/",
+        offboarding_views.confirmation,
+        {"kind": "phonebook"},
+        name="reference-data-phonebook-offboard",
     ),
     path(
         "phonebook/<uuid:entry_id>/delete/",

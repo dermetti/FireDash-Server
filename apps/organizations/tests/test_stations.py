@@ -308,36 +308,46 @@ def test_retirement_revokes_scoped_access_and_rolls_back_all_changes(department_
 
 
 @pytest.mark.django_db(transaction=True)
-def test_station_migration_preserves_existing_state_and_identity(department_admin):
-    from django.db import IntegrityError, connection, transaction
+def test_station_migration_preserves_existing_state_and_identity():
+    from django.db import IntegrityError, transaction
     from django.db.migrations.executor import MigrationExecutor
 
-    actor, department = department_admin
-    executor = MigrationExecutor(connection)
-    latest = executor.loader.graph.leaf_nodes()
+    from tools.migration_catalog import disposable_database
+
     previous = [("organizations", "0012_system_impressum")]
-    try:
+    with disposable_database() as db:
+        executor = MigrationExecutor(db)
         executor.migrate(previous)
-        old_station = executor.loader.project_state(previous).apps.get_model(
-            "organizations", "Station"
+        old = executor.loader.project_state(previous).apps
+        creator = old.get_model("accounts", "User").objects.create(email="admin@example.test")
+        department = old.get_model("organizations", "Department").objects.create(
+            name="Department",
+            short_code="DEP",
+            created_by_id=creator.pk,
         )
+        old_station = old.get_model("organizations", "Station")
         active = old_station.objects.create(
             department_id=department.pk, name="Active", short_code="A"
         )
         inactive = old_station.objects.create(
             department_id=department.pk, name="Inactive", short_code="I", active=False
         )
-    finally:
-        MigrationExecutor(connection).migrate(latest)
+        MigrationExecutor(db).migrate(executor.loader.graph.leaf_nodes())
 
-    assert list(
-        Station.objects.filter(pk__in=[active.pk, inactive.pk])
-        .order_by("-active")
-        .values_list("pk", "department_id", "active", "retired_at")
-    ) == [(active.pk, department.pk, True, None), (inactive.pk, department.pk, False, None)]
-    with pytest.raises(IntegrityError), transaction.atomic():
-        Station.objects.filter(pk=active.pk).update(retired_at=timezone.now())
-    assert activate_station(actor=actor, station=Station.objects.get(pk=inactive.pk)).active
+        assert list(
+            Station.objects.filter(pk__in=[active.pk, inactive.pk])
+            .order_by("-active")
+            .values_list("pk", "department_id", "active", "retired_at")
+        ) == [(active.pk, department.pk, True, None), (inactive.pk, department.pk, False, None)]
+        with pytest.raises(IntegrityError), transaction.atomic():
+            Station.objects.filter(pk=active.pk).update(retired_at=timezone.now())
+        actor = User.objects.get(pk=creator.pk)
+        DepartmentMembership.objects.create(
+            user=actor,
+            department_id=department.pk,
+            created_by=actor,
+        )
+        assert activate_station(actor=actor, station=Station.objects.get(pk=inactive.pk)).active
 
 
 @pytest.mark.django_db(transaction=True)

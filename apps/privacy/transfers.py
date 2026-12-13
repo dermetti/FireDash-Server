@@ -10,7 +10,12 @@ from django.db.models import Exists, OuterRef, Q
 from apps.authorization.services import require_department_admin
 from apps.personnel.models import Person
 from apps.privacy.decisions import scope_state_expression
-from apps.privacy.models import EffectiveScopeConsent, IdentityReconciliation, PrivacySubject
+from apps.privacy.models import (
+    EffectiveScopeConsent,
+    IdentityReconciliation,
+    OperationalCleanup,
+    PrivacySubject,
+)
 from apps.privacy.portal_versions import _latest_portal_versions, _verified_blocks
 from apps.privacy.services import _lock_department_admin, _read_policy
 from apps.privacy.types import ConsentState, DataScope
@@ -26,7 +31,9 @@ def transfer_candidates(*, actor, department, scope: DataScope):
     portal = _latest_portal_versions(department.pk).first()
     blocks = _verified_blocks(portal) if portal else ()
     candidates = (
-        PrivacySubject.objects.filter(department=department, merged_into__isnull=True)
+        PrivacySubject.objects.filter(
+            department=department, merged_into__isnull=True, closed_at__isnull=True
+        )
         .alias(consent_state=scope_state_expression(scope, blocks))
         .filter(consent_state=ConsentState.GRANTED)
     )
@@ -40,7 +47,10 @@ def transfer_candidates(*, actor, department, scope: DataScope):
     duplicates = _open_duplicate_reviews(department).filter(
         Q(first_id=OuterRef("pk")) | Q(second_id=OuterRef("pk"))
     )
-    candidates = candidates.filter(~Exists(duplicates))
+    candidates = candidates.filter(
+        ~Exists(duplicates),
+        ~Exists(OperationalCleanup.objects.filter(subject_id=OuterRef("pk"), scope=scope)),
+    )
     if scope == DataScope.PERSONNEL:
         candidates = candidates.filter(
             ~Exists(

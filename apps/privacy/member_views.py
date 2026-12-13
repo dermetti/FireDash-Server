@@ -37,7 +37,9 @@ from apps.privacy.decisions import (
 )
 from apps.privacy.delivery import queue_confirmation
 from apps.privacy.evidence import (
+    applicable_information,
     attachment,
+    display_identity,
     evidence_decisions,
     evidence_download,
     family_declarations,
@@ -655,32 +657,19 @@ def evidence(
     try:
         snapshot = verified_evidence(recorded)
         decisions = evidence_decisions(snapshot)
-        original_ids = {
-            UUID(decision["original_grant"]["declaration_id"])
-            for decision in decisions
-            if decision.get("original_grant")
-        }
-        originals = (
-            family_declarations(subject).select_related("portal_version").in_bulk(original_ids)
-        )
-        for decision in decisions:
-            if original := decision.get("original_grant"):
-                source = originals.get(UUID(original["declaration_id"]))
-                if source is None or source.evidence_digest != original["evidence_digest"]:
-                    raise ValidationError(INVALID_DOCUMENT)
-                source_portal = verified_evidence(source)["portal"]
-                if source_portal is None or (
-                    source_portal["digest"] != original["portal_digest"]
-                    or source_portal["snapshot"]["id"] != original["portal_version_id"]
-                ):
-                    raise ValidationError(INVALID_DOCUMENT)
-                decision["original_information"] = source_portal["snapshot"]["content"]
+        identity = display_identity(recorded)
+        applicable_information(recorded, snapshot, decisions)
     except ValidationError:
         return _member_page(request, subject, "unpublished", status=409)
     download = request.GET.get("download")
     if download in ("txt", "json"):
         return evidence_download(
-            recorded, snapshot, decisions, download, filename="datenschutznachweis"
+            recorded,
+            snapshot,
+            decisions,
+            download,
+            filename="datenschutznachweis",
+            identity=identity,
         )
     return _member_page(
         request,
@@ -688,6 +677,7 @@ def evidence(
         "evidence",
         declaration=recorded,
         snapshot=snapshot,
+        identity=identity,
         decisions=decisions,
     )
 

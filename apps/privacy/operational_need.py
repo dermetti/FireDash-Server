@@ -12,7 +12,12 @@ from apps.audit.services import record_event
 from apps.file_library.locking import lock_department_sources
 from apps.personnel.models import Person
 from apps.privacy.decisions import _scope_state
-from apps.privacy.models import EffectiveScopeConsent, NoOperationalNeed, PrivacySubject
+from apps.privacy.models import (
+    EffectiveScopeConsent,
+    NoOperationalNeed,
+    OperationalCleanup,
+    PrivacySubject,
+)
 from apps.privacy.services import _lock_department_admin
 from apps.privacy.types import ConsentState, DataScope
 
@@ -44,6 +49,7 @@ def set_no_operational_need(
             department=department,
             pk=subject_id,
             merged_into__isnull=True,
+            closed_at__isnull=True,
         )
         .first()
     )
@@ -58,7 +64,11 @@ def set_no_operational_need(
             if scope == DataScope.PERSONNEL
             else subject.phonebook_records.all()
         )
-        if present.exists() or _scope_state(subject, scope) != ConsentState.GRANTED:
+        if (
+            present.exists()
+            or _scope_state(subject, scope) != ConsentState.GRANTED
+            or OperationalCleanup.objects.filter(subject=subject, scope=scope).exists()
+        ):
             raise ValidationError("Für diesen Datenbereich kann kein Bedarf zurückgestellt werden.")
         marker = EffectiveScopeConsent.objects.values_list("event_id", flat=True).get(
             subject=subject, scope=scope

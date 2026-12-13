@@ -104,3 +104,10 @@ GRANT SELECT, INSERT ON TABLE privacy_privacyportalversion, privacy_privacydecla
     privacy_consentevent, privacy_consentdefinitionversion, privacy_consentdefinition
     TO application_runtime;
 GRANT UPDATE (id) ON privacy_consentdefinition TO application_runtime;
+
+
+REVOKE ALL ON TABLE privacy_declarationidentity FROM PUBLIC;
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE privacy_declarationidentity FROM application_runtime;
+GRANT SELECT, INSERT ON TABLE privacy_declarationidentity TO application_runtime;
+REVOKE ALL ON FUNCTION public.privacy_reduce_closed_family(uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.privacy_reduce_closed_family(uuid, uuid) TO application_runtime;

@@ -157,6 +157,7 @@ def catalog(connection):
             FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
             WHERE n.nspname='public' AND (p.proname LIKE 'publications_%'
                 OR p.proname LIKE 'file_library_%' OR p.proname LIKE 'privacy_%'
+                OR p.proname='personnel_prevent_reactivation'
                 OR p.proname='reject_audit_event_mutation'
                 OR p.proname='reject_department_acceptance_mutation')
             ORDER BY 1,2

@@ -5,6 +5,7 @@
 from django.urls import path
 
 from apps.personnel import views
+from apps.privacy import offboarding_views
 
 urlpatterns = [
     path("departments/<uuid:department_id>/people/", views.people, name="personnel-list"),
@@ -39,23 +40,14 @@ urlpatterns = [
         name="personnel-end-temporary-assignment",
     ),
     path(
-        "departments/<uuid:department_id>/people/<uuid:person_id>/delete/",
-        views.person_delete_modal,
-        name="personnel-delete",
-    ),
-    path(
         "departments/<uuid:department_id>/people/<uuid:person_id>/eligibility/<str:intent>/",
         views.commander_eligibility,
         name="personnel-eligibility",
     ),
     path(
-        "departments/<uuid:department_id>/people/<uuid:person_id>/offboard/",
-        views.offboard,
+        "departments/<uuid:department_id>/people/<uuid:record_id>/offboard/",
+        offboarding_views.confirmation,
+        {"kind": "person"},
         name="personnel-offboard",
-    ),
-    path(
-        "departments/<uuid:department_id>/people/<uuid:person_id>/anonymize/",
-        views.anonymize,
-        name="personnel-anonymize",
     ),
 ]

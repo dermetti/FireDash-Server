@@ -496,6 +496,33 @@ files from application backups and infrastructure snapshots. Check the Swift
 client's acceptance of the changed [configuration object](tablet-api.md#configuration-and-signing-keys)
 before coordinated rollout.
 
+### Privacy Management offboarding upgrade
+
+Use the standard quiesced upgrade and database-owner migration procedure for
+`privacy.0011_closure_and_evidence`, `privacy.0012_operational_cleanup` and
+`personnel.0006_remove_legacy_retention`. The latter removes legacy departed
+and previously anonymized personnel and clears their assignment and
+reconciliation data. Existing report submissions and transfers keep required
+foreign keys through reduced inactive personnel rows. Active personnel and the
+existing privacy subjects remain intact. Historical publication artifacts and
+report deadlines remain intact. The operational personnel retention policy
+table is removed. No evidence retention period is derived from it.
+
+The declaration format migration requires an empty pre-upgrade declaration
+table. An unexpected V1 declaration stops the transaction before any change to
+its evidence. Preserve it and obtain a reviewed migration decision before
+continuing. The migrations are forward-only. The [forward catalog contract](migrations/privacy-offboarding-forward-contract.json) and
+disposable upgrade tests cover the supported empty-evidence upgrade and
+protected personnel references. Apply the existing database privilege
+verification to the supplementary read/append table and closed-family
+reduction function.
+
+The installed privacy delivery timer also performs refusal cleanup. Confirm it
+is enabled and check pending cleanup through Department settings. The member
+portal continues to be disabled by the database and activation service.
+Practical acceptance remains scheduled for the Proxmox test server after the
+remaining development packages.
+
 ### Debian systemd property rendering
 
 Report Transfer verification does not require printable complex `systemctl show`

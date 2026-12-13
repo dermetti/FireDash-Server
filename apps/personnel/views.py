@@ -17,7 +17,6 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
-from apps.accounts.reauth import require_recent_reauthentication
 from apps.assignments.models import (
     PersonnelStationAssignment,
     effective_personnel_assignment_at,
@@ -50,10 +49,7 @@ from apps.personnel.forms import (
 from apps.personnel.models import Person
 from apps.personnel.services import (
     PersonnelError,
-    anonymize_person,
     create_person,
-    delete_person,
-    offboard_person,
     set_commander_eligibility,
     update_person,
     visible_to_user,
@@ -97,7 +93,9 @@ def _person_or_404(request: HttpRequest, department_id, person_id) -> Person:
     return cast(
         Person,
         get_object_or_404(
-            visible_to_user(user=request.user, department_id=department_id), pk=person_id
+            visible_to_user(user=request.user, department_id=department_id),
+            pk=person_id,
+            active=True,
         ),
     )
 
@@ -148,8 +146,6 @@ def people(request: HttpRequest, department_id) -> HttpResponse:
                 Q(display_name__icontains=filters["q"])
                 | Q(personnel_number__icontains=filters["q"])
             )
-        if filters.get("status"):
-            queryset = queryset.filter(lifecycle_status=filters["status"])
         if filters.get("home_station"):
             if department_admin:
                 matching_homes = PersonnelStationAssignment.objects.filter(
@@ -166,8 +162,7 @@ def people(request: HttpRequest, department_id) -> HttpResponse:
                     station_assignments__ended_at__isnull=True,
                     station_assignments__valid_until__isnull=True,
                 )
-    if "status" not in request.GET:
-        queryset = queryset.filter(lifecycle_status=Person.LifecycleStatus.ACTIVE)
+    queryset = queryset.filter(active=True)
     queryset = queryset.order_by("display_name", "personnel_number", "id").distinct()
     if department_admin:
         queryset = queryset.prefetch_related(
@@ -344,7 +339,10 @@ def _assignment_person(request: HttpRequest, department_id, person_id) -> Person
     department = get_object_or_404(visible_departments(request.user), pk=department_id)
     require_department_admin(request.user, department)
     return get_object_or_404(
-        Person.objects.select_related("department"), department=department, pk=person_id
+        Person.objects.select_related("department"),
+        department=department,
+        pk=person_id,
+        active=True,
     )
 
 
@@ -545,42 +543,6 @@ def person_edit_modal(request: HttpRequest, department_id, person_id) -> HttpRes
 
 @require_http_methods(["GET", "POST"])
 @login_required
-def person_delete_modal(request: HttpRequest, department_id, person_id) -> HttpResponse:
-    person = _person_or_404(request, department_id, person_id)
-    if person.department_id not in active_department_ids(request.user):
-        raise PermissionDenied("Department administrator scope is required.")
-    error_message = ""
-    if request.method == "POST":
-        try:
-            delete_person(actor=request.user, person=person)
-        except PersonnelError as error:
-            error_message = str(error)
-        else:
-            return _modal_redirect(request, reverse("personnel-list", args=[person.department_id]))
-    if request.headers.get("HX-Request") != "true":
-        return _assignment_dialog(
-            request,
-            person=person,
-            title="Delete Data",
-            submit_label="Delete Data",
-            body_template="personnel/_person_delete_confirmation.html",
-            danger=True,
-            error=error_message,
-        )
-    return render(
-        request,
-        "portal/_delete_modal.html",
-        {
-            "object": person,
-            "error": error_message,
-            "action_url": request.path,
-            "modal_container_id": "person-action-modal-container",
-        },
-    )
-
-
-@require_http_methods(["GET", "POST"])
-@login_required
 def commander_eligibility(
     request: HttpRequest, department_id, person_id, intent: str
 ) -> HttpResponse:
@@ -615,35 +577,3 @@ def commander_eligibility(
         danger=not grant,
         error=error_message,
     )
-
-
-@require_http_methods(["POST"])
-@login_required
-def offboard(request: HttpRequest, department_id, person_id) -> HttpResponse:
-    require_recent_reauthentication(
-        request,
-        return_url=reverse("personnel-detail", args=(department_id, person_id)),
-    )
-    person = _person_or_404(request, department_id, person_id)
-    try:
-        offboard_person(actor=request.user, person=person)
-    except PersonnelError as error:
-        messages.error(request, str(error))
-    else:
-        messages.success(request, "Personnel record offboarded.")
-    return redirect("personnel-list", department_id=department_id)
-
-
-@require_http_methods(["POST"])
-@login_required
-def anonymize(request: HttpRequest, department_id, person_id) -> HttpResponse:
-    require_recent_reauthentication(
-        request,
-        return_url=reverse("personnel-detail", args=(department_id, person_id)),
-    )
-    person = _person_or_404(request, department_id, person_id)
-    try:
-        anonymize_person(actor=request.user, person=person)
-    except PersonnelError as error:
-        messages.error(request, str(error))
-    return redirect("personnel-list", department_id=department_id)

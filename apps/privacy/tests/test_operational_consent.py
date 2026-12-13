@@ -12,7 +12,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.assignments.services import AssignmentError, create_temporary_assignment
+from apps.assignments.services import create_temporary_assignment
 from apps.audit.models import AuditEvent
 from apps.ingestion.models import ImportBatch
 from apps.ingestion.services import ImportError, apply_preview, create_preview, set_review_decision
@@ -105,9 +105,12 @@ def test_operational_identity_matching_with_disabled_portal(tenant, decision):
     assert AuditEvent.objects.filter(action="privacy.identity_match_auto_linked").count() == 2
 
 
-def test_withdrawal_removes_eligibility_and_post_refusal_reauthorization(tenant):
+def test_withdrawal_removes_personnel_and_requires_fresh_report_grant(
+    tenant, django_capture_on_commit_callbacks
+):
     actor, department, subject = tenant
     person = _person(tenant, incident_commander_eligible=True)
+    entry = _entry(tenant)
     station = Station.objects.create(department=department, name="Temporary", short_code="TMP")
     expired = Station.objects.create(department=department, name="Expired", short_code="EXP")
     create_temporary_assignment(
@@ -120,9 +123,10 @@ def test_withdrawal_removes_eligibility_and_post_refusal_reauthorization(tenant)
     personnel, report = _version(tenant, PERSONNEL), _version(tenant, REPORT)
     portal = _publish(tenant, personnel, report)
     _submit(tenant, portal, {personnel.definition_id: GRANTED, report.definition_id: GRANTED})
-    withdrawn = _withdraw(tenant, ConsentPurpose(personnel.definition_id, 1))
-    person.refresh_from_db()
-    assert not person.incident_commander_eligible
+    with django_capture_on_commit_callbacks(execute=True):
+        withdrawn = _withdraw(tenant, ConsentPurpose(personnel.definition_id, 1))
+    assert not Person.objects.filter(pk=person.pk).exists()
+    assert PhonebookEntry.objects.filter(pk=entry.pk, privacy_subject=subject).exists()
     after = dict(scopes.values_list("station_id", "source_revision"))
     for site_id in (subject.station_id, station.id):
         assert after[site_id] > before[site_id]
@@ -133,19 +137,14 @@ def test_withdrawal_removes_eligibility_and_post_refusal_reauthorization(tenant)
         ).count()
         == 1
     )
-    with pytest.raises(AssignmentError, match="gesperrt"):
-        create_temporary_assignment(
-            person=person,
-            station=expired,
-            actor=actor,
-            valid_until=timezone.now() + timedelta(days=1),
-        )
     personnel_only = _publish(tenant, personnel)
     renewed = _submit(
         tenant, personnel_only, {personnel.definition_id: GRANTED}, previous=withdrawn
     )
+    replacement = _person(tenant)
+    assert replacement.id != person.id and replacement.privacy_subject_id == subject.id
     with pytest.raises(PersonnelError, match="gesperrt"):
-        set_commander_eligibility(actor=actor, person=person, eligible=True)
+        set_commander_eligibility(actor=actor, person=replacement, eligible=True)
     portal = _publish(tenant, personnel, report)
     _submit(
         tenant,
@@ -153,10 +152,10 @@ def test_withdrawal_removes_eligibility_and_post_refusal_reauthorization(tenant)
         {personnel.definition_id: GRANTED, report.definition_id: GRANTED},
         previous=renewed,
     )
-    person.refresh_from_db()
-    assert not person.incident_commander_eligible
+    replacement.refresh_from_db()
+    assert not replacement.incident_commander_eligible
     assert set_commander_eligibility(
-        actor=actor, person=person, eligible=True
+        actor=actor, person=replacement, eligible=True
     ).incident_commander_eligible
 
 
@@ -277,27 +276,71 @@ def test_rejected_review_does_not_ignore_existing_link(tenant):
     assert entry.department_id == department.id and entry.privacy_subject_id == subject.id
 
 
-def test_audit_failure_rolls_back_eligibility_removal_and_withdrawal(tenant):
+def test_report_refusal_removes_commander_with_persisted_conflict(
+    tenant, django_capture_on_commit_callbacks
+):
+    actor, department, subject = tenant
+    person = _person(tenant, incident_commander_eligible=True, email="different@example.test")
+    assert person.privacy_subject_id is None
+    case = IdentityReconciliation.objects.get(subject=subject, person=person)
+    assert case.status == IdentityReconciliation.Status.CONFLICT
+    # Current evidence can disappear while the unresolved relationship persists.
+    Person.objects.filter(pk=person.pk).update(first_name="Corrected")
+    from apps.privacy.operations import OperationalConsent
+    from apps.privacy.reconciliation import IdentityTarget
+
+    gate = OperationalConsent(department, prepare_reviews=True)
+    assert gate.inventory is not None
+    assert IdentityTarget(person.pk, Person) not in gate.inventory.by_subject[subject.id]
+
+    personnel, report = _version(tenant, PERSONNEL), _version(tenant, REPORT)
+    portal = _publish(tenant, personnel, report)
+    with django_capture_on_commit_callbacks(execute=True):
+        _submit(tenant, portal, {personnel.definition_id: GRANTED, report.definition_id: DECLINED})
+    person.refresh_from_db()
+    assert not person.incident_commander_eligible
+    assert person.email == "different@example.test"
+    assert IdentityReconciliation.objects.filter(pk=case.pk, status="CONFLICT").exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_cleanup_failure_keeps_refusal_and_retries_after_regrant(tenant, client):
     from unittest.mock import patch
 
-    from apps.privacy.models import PrivacyDeclaration
+    from apps.privacy.cleanup import retry_cleanup_batch
+    from apps.privacy.decisions import _scope_state
+    from apps.privacy.models import OperationalCleanup
 
-    _, department, _ = tenant
+    actor, department, subject = tenant
     person = _person(tenant, incident_commander_eligible=True)
     purpose = _version(tenant, PERSONNEL)
     portal = _publish(tenant, purpose)
-    first = _submit(tenant, portal, {purpose.definition_id: GRANTED})
-    scope = DatasetScopeState.objects.get(
-        department=department, dataset_type_code="station_personnel"
+    _submit(tenant, portal, {purpose.definition_id: GRANTED})
+    with patch(
+        "apps.privacy.cleanup.remove_operational_record", side_effect=RuntimeError("test rollback")
+    ):
+        withdrawal = _withdraw(tenant, ConsentPurpose(purpose.definition_id, 1))
+    assert _scope_state(subject, PERSONNEL) == DECLINED
+    assert OperationalCleanup.objects.get().status == "FAILED"
+    assert Person.objects.get(pk=person.id).incident_commander_eligible
+    client.force_login(actor)
+    assert (
+        "Datenbereinigung nicht abgeschlossen"
+        in client.get(reverse("privacy-compliance", args=(department.id,))).content.decode()
     )
-    revision = scope.source_revision
-    with patch("apps.personnel.services.record_event", side_effect=RuntimeError("test rollback")):
-        with pytest.raises(RuntimeError, match="test rollback"):
-            _withdraw(tenant, ConsentPurpose(purpose.definition_id, 1))
-    scope.refresh_from_db()
-    person.refresh_from_db()
-    assert scope.source_revision == revision and person.incident_commander_eligible
-    assert list(PrivacyDeclaration.objects.values_list("pk", flat=True)) == [first.id]
+    _submit(tenant, portal, {purpose.definition_id: GRANTED}, previous=withdrawal)
+    with pytest.raises(PersonnelError, match="gesperrt"):
+        _person(tenant)
+    OperationalCleanup.objects.update(retry_at=timezone.now())
+    retry_cleanup_batch(50)
+    retry_cleanup_batch(50)
+    assert not Person.objects.filter(pk=person.pk).exists()
+    assert not OperationalCleanup.objects.exists()
+    assert (
+        "Datenbereinigung nicht abgeschlossen"
+        not in client.get(reverse("privacy-compliance", args=(department.id,))).content.decode()
+    )
+    assert _person(tenant).pk != person.pk
 
 
 @pytest.mark.django_db(transaction=True)
@@ -330,7 +373,9 @@ def test_operational_write_waits_for_current_consent(tenant):
     assert not Person.objects.exists()
 
 
-def test_reviewed_different_person_does_not_inherit_refusal(tenant):
+def test_reviewed_different_person_does_not_inherit_refusal(
+    tenant, django_capture_on_commit_callbacks
+):
     from apps.privacy.reconciliation import reconcile_identities, resolve_identity_reconciliation
 
     actor, department, subject = tenant
@@ -342,14 +387,15 @@ def test_reviewed_different_person_does_not_inherit_refusal(tenant):
     _submit(tenant, portal, {purpose.definition_id: DECLINED})
     with pytest.raises(ValidationError, match="gesperrt"):
         update_phonebook_entry(actor=actor, entry=entry, function="First attempt")
-    resolve_identity_reconciliation(
-        actor=actor,
-        department=department,
-        case_id=case.id,
-        expected_fingerprint=case.identity_fingerprint,
-        expected_conflict=case.conflict,
-        accept=False,
-    )
+    with django_capture_on_commit_callbacks(execute=True):
+        resolve_identity_reconciliation(
+            actor=actor,
+            department=department,
+            case_id=case.id,
+            expected_fingerprint=case.identity_fingerprint,
+            expected_conflict=case.conflict,
+            accept=False,
+        )
     updated = update_phonebook_entry(actor=actor, entry=entry, function="Permitted")
     assert updated.function == "Permitted" and updated.privacy_subject_id is None
 
@@ -473,3 +519,199 @@ def test_concurrent_personnel_transfer_creates_one_link(tenant):
                 "ALTER TABLE privacy_privacypolicy ADD CONSTRAINT privacy_policy_portal_disabled "
                 "CHECK (NOT portal_enabled)"
             )
+
+
+@pytest.mark.parametrize("record_email", [None, "different@example.test"])
+def test_initial_phonebook_refusal_waits_for_confirmed_ownership(
+    tenant,
+    django_capture_on_commit_callbacks,
+    record_email,
+):
+    from apps.privacy.models import OperationalCleanup
+    from apps.privacy.reconciliation import resolve_identity_reconciliation
+
+    actor, department, subject = tenant
+    person = _person(tenant, incident_commander_eligible=True)
+    entry = _entry(tenant, personal_email=record_email)
+    assert entry.privacy_subject_id is None
+    review = IdentityReconciliation.objects.get(phonebook_entry=entry)
+    purpose = _version(tenant, PHONEBOOK)
+    portal = _publish(tenant, purpose)
+    with django_capture_on_commit_callbacks(execute=True):
+        _submit(tenant, portal, {purpose.definition_id: DECLINED})
+    assert OperationalCleanup.objects.get().status == "CONFLICT"
+    assert PhonebookEntry.objects.filter(pk=entry.pk).exists()
+
+    with django_capture_on_commit_callbacks(execute=True):
+        resolve_identity_reconciliation(
+            actor=actor,
+            department=department,
+            case_id=review.id,
+            expected_fingerprint=review.identity_fingerprint,
+            expected_conflict=review.conflict,
+            accept=True,
+        )
+    assert not PhonebookEntry.objects.filter(pk=entry.pk).exists()
+    assert not OperationalCleanup.objects.exists()
+    person.refresh_from_db()
+    assert person.active and person.incident_commander_eligible and person.email == subject.email
+
+
+def test_scope_free_refusal_leaves_operational_records_and_eligibility(
+    tenant, django_capture_on_commit_callbacks
+):
+    from apps.privacy.models import OperationalCleanup
+
+    person, entry = _person(tenant, incident_commander_eligible=True), _entry(tenant)
+    purpose = _version(tenant)
+    with django_capture_on_commit_callbacks(execute=True):
+        _submit(tenant, _publish(tenant, purpose), {purpose.definition_id: DECLINED})
+    assert not OperationalCleanup.objects.exists()
+    assert Person.objects.get(pk=person.pk).incident_commander_eligible
+    assert PhonebookEntry.objects.filter(pk=entry.pk).exists()
+
+
+def test_cleanup_targets_original_record_incarnation(tenant):
+    from apps.privacy.cleanup import retry_cleanup_batch
+    from apps.privacy.models import OperationalCleanup
+
+    _, department, subject = tenant
+    entry = _entry(tenant)
+    purpose = _version(tenant, PHONEBOOK)
+    _submit(tenant, _publish(tenant, purpose), {purpose.definition_id: DECLINED})
+    original_id = entry.id
+    entry.delete()
+    replacement = PhonebookEntry.objects.create(
+        id=original_id,
+        department=department,
+        privacy_subject=subject,
+        first_name=subject.first_name,
+        last_name=subject.last_name,
+        phone_number="+4930123456",
+    )
+    retry_cleanup_batch(50)
+    assert PhonebookEntry.objects.filter(pk=replacement.pk).exists()
+    assert not OperationalCleanup.objects.exists()
+
+
+@pytest.mark.parametrize("scope", (PERSONNEL, PHONEBOOK, REPORT))
+@pytest.mark.parametrize("standalone", (False, True))
+def test_effective_refusal_cleans_only_affected_scope(
+    tenant,
+    django_capture_on_commit_callbacks,
+    scope,
+    standalone,
+):
+    _, _, subject = tenant
+    person = _person(tenant, incident_commander_eligible=True)
+    entry = _entry(tenant)
+    definitions = {current: _version(tenant, current) for current in (PERSONNEL, PHONEBOOK, REPORT)}
+    portal = _publish(tenant, *definitions.values())
+    answers = {version.definition_id: GRANTED for version in definitions.values()}
+    if standalone:
+        _submit(tenant, portal, answers)
+        with django_capture_on_commit_callbacks(execute=True):
+            _withdraw(tenant, ConsentPurpose(definitions[scope].definition_id, 1))
+    else:
+        answers[definitions[scope].definition_id] = DECLINED
+        if scope == PERSONNEL:
+            answers[definitions[REPORT].definition_id] = DECLINED
+        with django_capture_on_commit_callbacks(execute=True):
+            _submit(tenant, portal, answers)
+
+    current_person = Person.objects.filter(pk=person.pk).first()
+    if scope == PERSONNEL:
+        assert current_person is None
+    else:
+        assert current_person and current_person.email == subject.email
+        assert current_person.incident_commander_eligible == (scope == PHONEBOOK)
+    assert PhonebookEntry.objects.filter(pk=entry.pk).exists() == (scope != PHONEBOOK)
+    subject.refresh_from_db()
+    assert subject.closed_at is None and subject.email
+
+
+@pytest.mark.django_db(transaction=True)
+def test_regrant_serializes_with_cleanup_of_original_person(tenant):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from unittest.mock import patch
+
+    from django.db import close_old_connections, transaction
+
+    from apps.privacy.cleanup import attempt_cleanup
+    from apps.privacy.models import OperationalCleanup
+
+    _, department, _ = tenant
+    person = _person(tenant)
+    purpose = _version(tenant, PERSONNEL)
+    portal = _publish(tenant, purpose)
+    _submit(tenant, portal, {purpose.definition_id: GRANTED})
+    with patch("apps.privacy.cleanup.remove_operational_record", side_effect=RuntimeError("test")):
+        withdrawal = _withdraw(tenant, ConsentPurpose(purpose.definition_id, 1))
+    target = OperationalCleanup.objects.get()
+    ready = Event()
+
+    def regrant():
+        close_old_connections()
+        try:
+            ready.set()
+            _submit(tenant, portal, {purpose.definition_id: GRANTED}, previous=withdrawal)
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            attempt_cleanup(department.pk, target.pk)
+            result = pool.submit(regrant)
+            assert ready.wait(5)
+            assert not result.done()
+        result.result(timeout=10)
+    assert not Person.objects.filter(pk=person.pk).exists()
+    assert not OperationalCleanup.objects.exists()
+    assert _person(tenant).pk != person.pk
+
+
+@pytest.mark.django_db(transaction=True)
+def test_cleanup_and_identity_review_serialize_before_deletion(tenant):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from django.db import close_old_connections, transaction
+
+    from apps.privacy.cleanup import attempt_cleanup
+    from apps.privacy.models import OperationalCleanup
+    from apps.privacy.reconciliation import resolve_identity_reconciliation
+
+    actor, department, _ = tenant
+    entry = _entry(tenant, personal_email=None)
+    review = IdentityReconciliation.objects.get(phonebook_entry=entry)
+    purpose = _version(tenant, PHONEBOOK)
+    _submit(tenant, _publish(tenant, purpose), {purpose.definition_id: DECLINED})
+    target = OperationalCleanup.objects.get(status="CONFLICT")
+    ready = Event()
+
+    def confirm():
+        close_old_connections()
+        try:
+            ready.set()
+            resolve_identity_reconciliation(
+                actor=actor,
+                department=department,
+                case_id=review.pk,
+                expected_fingerprint=review.identity_fingerprint,
+                expected_conflict=review.conflict,
+                accept=True,
+            )
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            attempt_cleanup(department.pk, target.pk)
+            result = pool.submit(confirm)
+            assert ready.wait(5)
+            assert not result.done()
+            assert PhonebookEntry.objects.filter(pk=entry.pk).exists()
+        result.result(timeout=10)
+    assert not PhonebookEntry.objects.filter(pk=entry.pk).exists()
+    assert not OperationalCleanup.objects.exists()

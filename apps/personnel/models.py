@@ -3,9 +3,7 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 import uuid
-from datetime import timedelta
 
-from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
@@ -16,8 +14,7 @@ from apps.organizations.models import Department
 class Person(models.Model):
     class LifecycleStatus(models.TextChoices):
         ACTIVE = "ACTIVE", "Active"
-        DEPARTED = "DEPARTED", "Departed"
-        ANONYMIZED = "ANONYMIZED", "Anonymized"
+        REMOVED = "REMOVED", "Removed"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     department = models.ForeignKey(
@@ -41,16 +38,6 @@ class Person(models.Model):
     active = models.BooleanField(default=True)
     incident_commander_eligible = models.BooleanField(default=False)
     email = models.EmailField(null=True, blank=True)
-    departed_at = models.DateTimeField(null=True, blank=True)
-    retention_until = models.DateTimeField(null=True, blank=True)
-    anonymized_at = models.DateTimeField(null=True, blank=True)
-    anonymized_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        null=True,
-        blank=True,
-        on_delete=models.PROTECT,
-        related_name="anonymized_people",
-    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -69,9 +56,18 @@ class Person(models.Model):
             ),
             models.CheckConstraint(
                 condition=(
-                    Q(lifecycle_status="ACTIVE", active=True, departed_at__isnull=True)
-                    | Q(lifecycle_status="DEPARTED", active=False, departed_at__isnull=False)
-                    | Q(lifecycle_status="ANONYMIZED", active=False, anonymized_at__isnull=False)
+                    Q(lifecycle_status="ACTIVE", active=True)
+                    | Q(
+                        lifecycle_status="REMOVED",
+                        active=False,
+                        privacy_subject__isnull=True,
+                        personnel_number__isnull=True,
+                        first_name__isnull=True,
+                        last_name__isnull=True,
+                        display_name="",
+                        email__isnull=True,
+                        incident_commander_eligible=False,
+                    )
                 ),
                 name="person_lifecycle_state_consistency",
             ),
@@ -84,28 +80,10 @@ class Person(models.Model):
         if (
             self.privacy_subject_id is not None
             and not PrivacySubject.objects.filter(
-                pk=self.privacy_subject_id, department_id=self.department_id
+                pk=self.privacy_subject_id,
+                department_id=self.department_id,
+                merged_into__isnull=True,
+                closed_at__isnull=True,
             ).exists()
         ):
             raise ValidationError({"privacy_subject": "Select a subject in this department."})
-
-
-class PersonnelRetentionPolicy(models.Model):
-    department = models.OneToOneField(
-        Department, on_delete=models.PROTECT, related_name="personnel_retention_policy"
-    )
-    retention_period = models.DurationField()
-    updated_at = models.DateTimeField(auto_now=True)
-    updated_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.PROTECT,
-        related_name="updated_personnel_retention_policies",
-    )
-
-    class Meta:
-        constraints = [
-            models.CheckConstraint(
-                condition=Q(retention_period__gt=timedelta(0)),
-                name="personnel_retention_period_positive",
-            )
-        ]

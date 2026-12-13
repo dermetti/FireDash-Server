@@ -85,6 +85,10 @@ def enabled(scope):
         cursor.execute(
             "ALTER TABLE privacy_privacypolicy DROP CONSTRAINT privacy_policy_portal_disabled"
         )
+        cursor.execute(
+            "SET CONSTRAINTS privacy_declaration_supplement_required, "
+            "privacy_closure_complete DEFERRED"
+        )
     PrivacyPolicy.objects.filter(department=scope[1]).update(portal_enabled=True)
     return scope
 
@@ -639,7 +643,7 @@ def test_release_reassignment_preserves_original_evidence_and_revokes(client, en
     replacement = _admit(enabled, first_name="Nele", last_name="West")
     assert replacement.id != subject.id
     original.refresh_from_db()
-    assert original.evidence_snapshot["identity"]["email"] == "member@example.test"
+    assert original.evidence_snapshot["email"] == "member@example.test"
     assert original.subject_id == subject.id
 
 

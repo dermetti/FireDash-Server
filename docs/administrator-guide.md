@@ -153,11 +153,20 @@ are included when they meet these conditions. Removing eligibility retains the
 email address. Department Administrators manage personnel contact data and can
 review the **Report delivery** status in the Commander card.
 
-Offboarding closes active assignments, removes commander eligibility and
-clears the email address, and retains the historical person record. After the
-department retention period, authorised anonymisation replaces personal
-identifiers while retaining a stable historical record. Do not delete history
-to work around retention.
+**Offboard** opens the same irreversible confirmation used by **Endgültiges
+Ausscheiden** on personal phonebook and privacy identity records. A Department
+Administrator must reauthenticate, review the affected records, and explicitly
+confirm. The action removes personnel data, assignments and confirmed personal
+phonebook entries, ends commander eligibility, and closes the linked privacy
+identity family. A later admission starts with new identifiers. Ordinary
+phonebook **Delete** still removes only the selected entry.
+
+In **Datenschutzeinstellungen**, use **Datenbereinigung und Nachweise** to review
+outstanding refusal cleanup and the retained evidence of closed identities.
+An open identity conflict requires reconciliation before the associated data can
+be deleted. A closed identity's reduced evidence retains the original official
+email and remains personal data. Required report references can retain an
+inactive technical UUID.
 
 ## Reference data
 
@@ -433,8 +442,8 @@ physical asset's identity.
 System administrators use **System Settings** for **Outbound Email**,
 **FireDash App Compatibility**, **Locale and time display**, **Monitoring API**, and **Impressum**. Department
 administrators use their department's **System Settings** for department
-information and Legal, file storage quotas, tablet authorization, personnel
-retention, tablet asset numbering, locale and time display, and outbound email.
+information and Legal, file storage quotas, tablet authorization, privacy
+settings, tablet asset numbering, locale and time display, and outbound email.
 Save each inline group independently. The Outbound Email card shows saved
 status and links to a dedicated configuration page. **Back to System Settings**
 returns to the same administrative scope.

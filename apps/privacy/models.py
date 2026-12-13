@@ -95,6 +95,7 @@ class PrivacySubject(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="+")
     email = models.EmailField(null=True, blank=True)
+    closed_at = models.DateTimeField(null=True, blank=True, editable=False)
     admitted_at = models.DateTimeField(null=True, blank=True)
     access_revoked_at = models.DateTimeField(null=True, blank=True)
     access_changed_at = models.DateTimeField(null=True, blank=True)
@@ -128,6 +129,17 @@ class PrivacySubject(models.Model):
 
     class Meta:
         constraints = [
+            models.CheckConstraint(
+                condition=models.Q(closed_at__isnull=True)
+                | models.Q(
+                    email__isnull=True,
+                    access_email_digest__isnull=True,
+                    station__isnull=True,
+                    first_name="",
+                    last_name="",
+                ),
+                name="privacy_closed_subject_reduced",
+            ),
             models.CheckConstraint(
                 condition=~models.Q(id=models.F("merged_into")),
                 name="privacy_subject_no_self_merge",
@@ -186,7 +198,10 @@ class PrivacySubject(models.Model):
         if self.merged_into_id is not None and (
             self.merged_into_id == self.id
             or not PrivacySubject.objects.filter(
-                pk=self.merged_into_id, department_id=self.department_id, merged_into__isnull=True
+                pk=self.merged_into_id,
+                department_id=self.department_id,
+                merged_into__isnull=True,
+                closed_at__isnull=True,
             ).exists()
         ):
             raise ValidationError(
@@ -394,7 +409,6 @@ class PrivacyDeclaration(_ImmutableEvidence):
     evidence_snapshot = models.JSONField()
     evidence_digest = models.CharField(max_length=64, editable=False)
     idempotency_key = models.UUIDField()
-    request_digest = models.CharField(max_length=64, editable=False)
 
     class Meta:
         constraints = [
@@ -426,11 +440,25 @@ class PrivacyDeclaration(_ImmutableEvidence):
                 name="privacy_declaration_auth_valid",
             ),
             models.CheckConstraint(
-                condition=models.Q(
-                    evidence_digest__regex=r"^[0-9a-f]{64}$",
-                    request_digest__regex=r"^[0-9a-f]{64}$",
-                ),
+                condition=models.Q(evidence_digest__regex=SHA256_HEX),
                 name="privacy_declaration_digest_format",
+            ),
+        ]
+
+
+class DeclarationIdentity(_ImmutableEvidence):
+    declaration = models.OneToOneField(
+        PrivacyDeclaration, primary_key=True, on_delete=models.PROTECT, related_name="supplement"
+    )
+    snapshot = models.JSONField()
+    digest = models.CharField(max_length=64, editable=False)
+    request_digest = models.CharField(max_length=64, editable=False)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(digest__regex=SHA256_HEX, request_digest__regex=SHA256_HEX),
+                name="privacy_declaration_identity_digests",
             ),
         ]
 
@@ -878,5 +906,35 @@ class NoOperationalNeed(models.Model):
             models.CheckConstraint(
                 condition=models.Q(scope__in=(DataScope.PERSONNEL, DataScope.PHONEBOOK)),
                 name="privacy_no_need_transfer_scope",
+            ),
+        ]
+
+
+class OperationalCleanup(models.Model):
+    """A refusal obligation bound to one original operational UUID."""
+
+    subject = models.ForeignKey(PrivacySubject, on_delete=models.PROTECT, related_name="cleanup")
+    scope = models.CharField(max_length=16, choices=DataScope.choices)
+    target_id = models.UUIDField(db_index=True)
+    target_created_at = models.DateTimeField()
+    retry_at = models.DateTimeField(db_index=True)
+    status = models.CharField(
+        max_length=12,
+        choices=[
+            ("PENDING", "Ausstehend"),
+            ("CONFLICT", "Identitätsklärung erforderlich"),
+            ("FAILED", "Fehlgeschlagen"),
+        ],
+        default="PENDING",
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("subject", "scope", "target_id"), name="privacy_cleanup_target_unique"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(scope__in=DataScope.values),
+                name="privacy_cleanup_scope_valid",
             ),
         ]

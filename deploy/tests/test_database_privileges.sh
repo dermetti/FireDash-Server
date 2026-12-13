@@ -49,6 +49,11 @@ for table in privacy_privacyportalversion privacy_privacydeclaration privacy_con
     expect_sqlstate database_owner "$OWNER_PW" 55000 "UPDATE public.$table SET id = id WHERE false"
     owner -c "DELETE FROM public.$table WHERE false"
 done
+expect_sqlstate application_runtime "$RUNTIME_PW" 42501 'UPDATE public.privacy_declarationidentity SET digest = digest'
+expect_sqlstate application_runtime "$RUNTIME_PW" 42501 'DELETE FROM public.privacy_declarationidentity'
+expect_sqlstate application_runtime "$RUNTIME_PW" 42501 'TRUNCATE public.privacy_declarationidentity'
+expect_sqlstate application_runtime "$RUNTIME_PW" 23514 'SELECT public.privacy_reduce_closed_family(NULL, NULL)'
+expect_sqlstate backup_role "$BACKUP_PW" 42501 'SELECT public.privacy_reduce_closed_family(NULL, NULL)'
 expect_sqlstate application_runtime "$RUNTIME_PW" 55000 'UPDATE public.privacy_consentdefinition SET id = id'
 expect_sqlstate application_runtime "$RUNTIME_PW" 42501 'UPDATE public.privacy_consentdefinition SET department_id = department_id'
 expect_sqlstate application_runtime "$RUNTIME_PW" 42501 'DELETE FROM public.privacy_consentdefinition'

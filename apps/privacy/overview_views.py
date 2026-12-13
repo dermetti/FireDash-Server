@@ -20,10 +20,22 @@ from django.views.decorators.http import require_POST, require_safe
 from django.views.decorators.vary import vary_on_headers
 
 from apps.accounts.models import User
+from apps.file_library.locking import lock_department_sources
 from apps.portal.views import _department_or_403
-from apps.privacy.evidence import evidence_decisions, evidence_download, verified_evidence
+from apps.privacy.evidence import (
+    applicable_information,
+    display_identity,
+    evidence_decisions,
+    evidence_download,
+    verified_evidence,
+)
 from apps.privacy.identities import reconcile_duplicate_subjects
-from apps.privacy.models import EffectiveConsent, PrivacyDeclaration, PrivacySubject
+from apps.privacy.models import (
+    EffectiveConsent,
+    OperationalCleanup,
+    PrivacyDeclaration,
+    PrivacySubject,
+)
 from apps.privacy.overview import OVERVIEW, PAGE_SIZE, RowKind, overview_for_request
 from apps.privacy.overview_forms import OverviewFilters
 from apps.privacy.reconciliation import reconcile_identities
@@ -68,7 +80,11 @@ def overview(request: HttpRequest, department_id: UUID) -> HttpResponse:
             **context,
             "privacy_attention": inventory.attention
             if inventory.policy.portal_enabled
-            else [item for item in inventory.attention if "Prüffälle" == item.description],
+            else [
+                item
+                for item in inventory.attention
+                if item.description in {"Prüffälle", "Bereinigung"}
+            ],
             "publication": inventory.publication,
         },
     )
@@ -104,12 +120,14 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
     data = get_object_or_404(inventory.branch(row_kind).values(), pk=record_id)
     cases = inventory.identity_cases.select_related("subject", "person", "phonebook_entry")
     related: dict[str, QuerySet[Any]] = {}
+    pending_scopes: set[str] = set()
     if row_kind == RowKind.SUBJECT:
         subject = get_object_or_404(
             PrivacySubject.objects.select_related("station"),
             department=department,
             pk=record_id,
             merged_into__isnull=True,
+            closed_at__isnull=True,
         )
         family = PrivacySubject.objects.filter(department=department).filter(
             Q(pk=record_id) | Q(merged_into_id=record_id)
@@ -119,7 +137,10 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
             | Q(person__privacy_subject_id=record_id)
             | Q(phonebook_entry__privacy_subject_id=record_id)
         )
+        cleanup = OperationalCleanup.objects.filter(subject__in=family)
+        pending_scopes.update(cleanup.values_list("scope", flat=True).distinct())
         related.update(
+            cleanup=cleanup.order_by("scope", "pk"),
             people=subject.person_records.filter(department=department).order_by(
                 "-active", "display_name", "pk"
             ),
@@ -175,7 +196,9 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
             "transfer_dispositions": [
                 (scope, data.get(f"no_need_{scope.lower()}", False))
                 for scope, present in (("PERSONNEL", "in_personnel"), ("PHONEBOOK", "in_phonebook"))
-                if not data[present] and data[f"state_{scope}"] == "GRANTED"
+                if scope not in pending_scopes
+                and not data[present]
+                and data[f"state_{scope}"] == "GRANTED"
             ]
             if subject
             else [],
@@ -186,31 +209,36 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
 @login_required
 @never_cache
 @require_safe
+@transaction.atomic
 def evidence(
     request: HttpRequest, department_id: UUID, subject_id: UUID, declaration_id: UUID
 ) -> HttpResponse:
     department = _department_or_403(request, department_id)
+    lock_department_sources(department.id, shared=True)
     subject = get_object_or_404(
         PrivacySubject, pk=subject_id, department=department, merged_into__isnull=True
     )
     declaration = get_object_or_404(
-        PrivacyDeclaration.objects.filter(department=department).filter(
-            Q(subject_id=subject.id) | Q(subject__merged_into_id=subject.id)
-        ),
+        PrivacyDeclaration.objects.select_related("subject", "portal_version")
+        .filter(department=department)
+        .filter(Q(subject_id=subject.id) | Q(subject__merged_into_id=subject.id)),
         pk=declaration_id,
     )
     try:
         snapshot = verified_evidence(declaration)
+        identity = display_identity(declaration)
+        decisions = evidence_decisions(snapshot)
+        applicable_information(declaration, snapshot, decisions)
     except ValidationError:
         return HttpResponse(
             "Der gespeicherte Erklärungsnachweis konnte nicht geprüft werden.", status=409
         )
-    decisions = evidence_decisions(snapshot)
     context = {
         "department": department,
         "subject": subject,
         "declaration": declaration,
         "snapshot": snapshot,
+        "identity": identity,
         "decisions": decisions,
     }
     download = request.GET.get("download")
@@ -221,6 +249,7 @@ def evidence(
             decisions,
             download,
             filename=f"privacy-declaration-{declaration.id}",
+            identity=identity,
         )
 
     return render(
@@ -260,3 +289,65 @@ def operational_need(request: HttpRequest, department_id: UUID, subject_id: UUID
     except ValidationError as error:
         messages.error(request, " ".join(error.messages))
     return redirect("privacy-detail", department.id, "subject", subject_id)
+
+
+@login_required
+@never_cache
+@require_safe
+def compliance(request: HttpRequest, department_id: UUID) -> HttpResponse:
+    department = _department_or_403(request, department_id)
+    view = request.GET.get("view", "cleanup")
+    subject_id = request.GET.get("subject")
+    subject = None
+    rows: QuerySet[Any]
+    if view == "cleanup":
+        rows = (
+            OperationalCleanup.objects.filter(subject__department=department)
+            .select_related("subject", "subject__merged_into")
+            .order_by("subject_id", "scope", "pk")
+        )
+    elif view == "closed":
+        if subject_id:
+            try:
+                identifier = UUID(subject_id)
+            except ValueError as exc:
+                raise Http404 from exc
+            subject = get_object_or_404(
+                PrivacySubject,
+                department=department,
+                pk=identifier,
+                merged_into__isnull=True,
+                closed_at__isnull=False,
+            )
+            rows = (
+                PrivacyDeclaration.objects.filter(department=department)
+                .filter(Q(subject=subject) | Q(subject__merged_into=subject))
+                .defer("evidence_snapshot")
+                .order_by("-recorded_at", "pk")
+            )
+        else:
+            rows = PrivacySubject.objects.filter(
+                department=department,
+                merged_into__isnull=True,
+                closed_at__isnull=False,
+            ).order_by("-closed_at", "pk")
+    else:
+        raise Http404
+    page = Paginator(rows, PAGE_SIZE).get_page(request.GET.get("page"))
+    query = request.GET.copy()
+    query.pop("page", None)
+    if query:
+        page_query = query.urlencode() + "&"
+    else:
+        page_query = ""
+    return render(
+        request,
+        "privacy/compliance.html",
+        {
+            "department": department,
+            "view": view,
+            "subject": subject,
+            "page": page,
+            "page_query": page_query,
+        },
+    )

@@ -68,6 +68,29 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'Privacy subject identity trigger missing or unsafe';
     END IF;
+    IF NOT has_table_privilege('application_runtime', 'public.privacy_declarationidentity', 'SELECT')
+        OR NOT has_table_privilege('application_runtime', 'public.privacy_declarationidentity', 'INSERT')
+        OR has_table_privilege('application_runtime', 'public.privacy_declarationidentity', 'UPDATE,DELETE,TRUNCATE')
+        OR NOT EXISTS (
+            SELECT FROM pg_trigger WHERE tgrelid = 'public.privacy_declarationidentity'::regclass
+                AND tgname = 'privacy_supplement_immutable' AND tgenabled = 'O' AND tgtype = 31
+                AND tgfoid = 'public.privacy_guard_supplement()'::regprocedure
+        )
+        OR EXISTS (
+            SELECT FROM pg_attribute WHERE attrelid = 'public.privacy_declarationidentity'::regclass
+                AND attnum > 0 AND NOT attisdropped
+                AND has_column_privilege('application_runtime', attrelid, attnum, 'UPDATE')
+        )
+        OR NOT EXISTS (
+            SELECT FROM pg_proc WHERE oid = 'public.privacy_reduce_closed_family(uuid, uuid)'::regprocedure
+                AND proowner = 'database_owner'::regrole AND prosecdef
+                AND proconfig = ARRAY['search_path=pg_catalog, public']
+        )
+        OR NOT has_function_privilege('application_runtime', 'public.privacy_reduce_closed_family(uuid, uuid)', 'EXECUTE')
+        OR has_function_privilege('backup_role', 'public.privacy_reduce_closed_family(uuid, uuid)', 'EXECUTE')
+    THEN
+        RAISE EXCEPTION 'Unsafe supplementary evidence privileges';
+    END IF;
     FOREACH role_name IN ARRAY ARRAY['application_runtime', 'backup_role'] LOOP
         IF NOT EXISTS (
             SELECT FROM pg_roles WHERE rolname = role_name AND rolcanlogin

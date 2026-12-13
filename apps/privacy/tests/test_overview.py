@@ -2,7 +2,6 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
-from hashlib import sha256
 from time import time
 from uuid import uuid4
 
@@ -58,6 +57,10 @@ def _enable_test_portal(department):
         cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
         cursor.execute(
             "ALTER TABLE privacy_privacypolicy DROP CONSTRAINT privacy_policy_portal_disabled"
+        )
+        cursor.execute(
+            "SET CONSTRAINTS privacy_declaration_supplement_required, "
+            "privacy_closure_complete DEFERRED"
         )
     PrivacyPolicy.objects.filter(department=department).update(portal_enabled=True)
 
@@ -206,20 +209,10 @@ def test_operational_population_search_station_and_same_email_isolation(client, 
         first_name="Phone name",
         personal_email="contact@example.test",
     )
-    Person.objects.create(
+    removed = Person.objects.create(
         department=department,
-        display_name="Hidden Anonymized",
         active=False,
-        lifecycle_status=Person.LifecycleStatus.ANONYMIZED,
-        anonymized_at=timezone.now(),
-    )
-    historical = Person.objects.create(
-        department=department,
-        display_name="Historical Personnel",
-        active=False,
-        lifecycle_status=Person.LifecycleStatus.DEPARTED,
-        departed_at=timezone.now(),
-        privacy_subject=subject,
+        lifecycle_status=Person.LifecycleStatus.REMOVED,
     )
     client.force_login(actor)
     url = _url(department)
@@ -238,10 +231,10 @@ def test_operational_population_search_station_and_same_email_isolation(client, 
     assert client.get(url, {"q": "Foreign"}).context["page"].paginator.count == 0
     assert client.get(_url(foreign), {"q": subject.email}).status_code == 404
     assert (
-        str(historical.id).encode()
-        in client.get(_url(department, "detail", "subject", subject.id)).content
+        str(removed.id).encode()
+        not in client.get(_url(department, "detail", "subject", subject.id)).content
     )
-    assert client.get(_url(department, "detail", "person", historical.id)).status_code == 404
+    assert client.get(_url(department, "detail", "person", removed.id)).status_code == 404
     assert client.get(_url(department, "detail", "invalid", person.id)).status_code == 404
 
 
@@ -513,7 +506,9 @@ def test_evidence_from_original_family_snapshot_and_plain_text_export(client, te
     assert "no-store" in txt["Cache-Control"]
     assert txt["Content-Disposition"].startswith("attachment;")
     canonical = client.get(url, {"download": "json"})
-    assert sha256(canonical.content).hexdigest() == original_digest
+    from apps.privacy.portal_versions import _digest
+
+    assert _digest(canonical.json()["core"]) == original_digest
     assert (
         "Ursprüngliche Einwilligung".encode()
         in client.get(_url(department, "evidence", survivor.id, withdrawal.id)).content
@@ -644,11 +639,13 @@ def test_evidence_digest_failure_and_foreign_reference_are_closed(client, tenant
         kind=DeclarationKind.SUBMISSION,
         authentication_method=ConsentAuthenticationMethod.MAGIC_LINK,
         recorded_at=timezone.now(),
-        evidence_snapshot={},
+        evidence_snapshot={"format": "firedash-privacy-declaration-v2"},
         evidence_digest="0" * 64,
-        request_digest="1" * 64,
         idempotency_key=uuid4(),
     )
+    from apps.privacy.tests.test_consent_engine import _test_supplement
+
+    _test_supplement(corrupted)
     client.force_login(actor)
     url = _url(department, "evidence", subject.id, corrupted.id)
     for download in ("", "txt", "json"):

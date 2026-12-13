@@ -532,7 +532,7 @@ _PERSONNEL_IMPORT_CONTRACT = 3
 def _personnel_inventory(*, department):
     return (
         Person.objects.filter(department=department)
-        .exclude(lifecycle_status=Person.LifecycleStatus.ANONYMIZED)
+        .exclude(lifecycle_status=Person.LifecycleStatus.REMOVED)
         .select_related("privacy_subject")
         .order_by("id")
     )

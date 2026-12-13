@@ -2,23 +2,16 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
-from datetime import timedelta
+from time import time
 
 import pytest
 from django.urls import reverse
-from django.utils import timezone
 
 from apps.assignments.models import PersonnelStationAssignment
 from apps.authorization.models import DepartmentMembership
 from apps.organizations.models import Department, Station
 from apps.personnel.models import Person
-from apps.personnel.services import (
-    PersonnelError,
-    anonymize_person,
-    create_person,
-    offboard_person,
-    set_retention_policy,
-)
+from apps.personnel.services import create_person
 
 
 @pytest.fixture
@@ -34,8 +27,18 @@ def department_admin(db):
     return user, department, station
 
 
+def confirmed_offboard(client, actor, url):
+    client.force_login(actor)
+    session = client.session
+    session["recent_reauthentication_at"] = time()
+    session.save()
+    page = client.get(url)
+    assert page.status_code == 200
+    return client.post(url, {"confirmed": "on", "confirmation": page.context["token"]})
+
+
 @pytest.mark.django_db
-def test_offboarding_requires_policy_and_closes_current_home(department_admin):
+def test_offboarding_removes_unlinked_person_and_assignments(client, department_admin):
     actor, department, station = department_admin
     person = create_person(
         actor=actor,
@@ -45,44 +48,10 @@ def test_offboarding_requires_policy_and_closes_current_home(department_admin):
         first_name="Alex",
         last_name="Member",
     )
-
-    with pytest.raises(PersonnelError, match="retention policy"):
-        offboard_person(actor=actor, person=person)
-
-    set_retention_policy(actor=actor, department=department, retention_period=timedelta(days=30))
-    departed = offboard_person(actor=actor, person=person)
-
-    assignment = PersonnelStationAssignment.objects.get(person=person)
-    assert departed.lifecycle_status == Person.LifecycleStatus.DEPARTED
-    assert departed.active is False
-    assert departed.retention_until is not None
-    assert assignment.ended_at is not None
-    assert assignment.valid_until is not None
-
-
-@pytest.mark.django_db
-def test_anonymization_removes_identifying_fields_after_retention(department_admin):
-    actor, department, station = department_admin
-    set_retention_policy(actor=actor, department=department, retention_period=timedelta(days=1))
-    person = create_person(
-        actor=actor,
-        department=department,
-        home_station=station,
-        personnel_number="43",
-        first_name="Taylor",
-        last_name="Member",
-    )
-    offboard_person(actor=actor, person=person)
-    person.retention_until = timezone.now() - timedelta(seconds=1)
-    person.save(update_fields=("retention_until",))
-
-    anonymized = anonymize_person(actor=actor, person=person)
-
-    assert anonymized.lifecycle_status == Person.LifecycleStatus.ANONYMIZED
-    assert anonymized.display_name == "Former member"
-    assert anonymized.first_name is None
-    assert anonymized.last_name is None
-    assert anonymized.personnel_number is None
+    url = reverse("personnel-offboard", args=(department.id, person.id))
+    assert confirmed_offboard(client, actor, url).status_code == 302
+    assert not Person.objects.filter(pk=person.pk).exists()
+    assert not PersonnelStationAssignment.objects.filter(person_id=person.id).exists()
 
 
 @pytest.mark.django_db

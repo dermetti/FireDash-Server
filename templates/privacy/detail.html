@@ -26,10 +26,18 @@
     <h2 class="h5">Einwilligungen nach Datenbereich</h2>
     <dl>{% for status in row.scopes %}<dt>{{ status.scope|privacy_label }}</dt><dd class="mb-3">{% include "privacy/_scope_status.html" %}</dd>{% endfor %}</dl>
   </section>
+  {% if lists.cleanup %}
+    <section class="alert alert-warning" aria-labelledby="cleanup-heading">
+      <h2 class="h5" id="cleanup-heading">Datenbereinigung nicht abgeschlossen</h2>
+      <ul class="mb-0">{% for job in lists.cleanup %}<li>{{ job.scope|privacy_label }} · Verarbeitung gesperrt · {{ job.get_status_display }}</li>{% endfor %}</ul>
+      <a href="{% url 'privacy-compliance' department.id %}?view=cleanup">Offene Datenbereinigungen</a>
+    </section>
+  {% endif %}
   <section class="mb-4">
     <h2 class="h5">Aktionen</h2>
     <div class="d-flex gap-2 flex-wrap">
       {% if subject %}
+        <a class="btn btn-outline-danger" href="{% url 'privacy-subject-offboard' department.id subject.id %}">Endgültiges Ausscheiden</a>
         <a class="btn btn-outline-secondary" href="{% url 'privacy-access-action' department.id subject.id 'correct' %}">Dienstliche E-Mail-Adresse ändern</a>
         {% if subject.email %}
           <a class="btn btn-outline-secondary" href="{% url 'privacy-access-action' department.id subject.id 'release' %}">E-Mail-Adresse freigeben</a>

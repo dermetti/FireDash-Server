@@ -113,7 +113,9 @@ def _open_duplicate_reviews(department: Department) -> QuerySet[SubjectDuplicate
     return _duplicate_reviews(department).filter(
         status=ReviewStatus.PROPOSED,
         first__merged_into__isnull=True,
+        first__closed_at__isnull=True,
         second__merged_into__isnull=True,
+        second__closed_at__isnull=True,
     )
 
 
@@ -251,7 +253,7 @@ def consolidate_privacy_subjects(
         .order_by("pk")
     )
     roots = {subject.id: subject for subject in family if subject.merged_into_id is None}
-    if roots.keys() != set(pair):
+    if roots.keys() != set(pair) or any(subject.closed_at is not None for subject in family):
         raise PermissionDenied("Select active privacy subjects in this department.")
     survivor, source = roots[survivor_id], roots[source_id]
     family_ids = [subject.id for subject in family]
@@ -300,10 +302,24 @@ def consolidate_privacy_subjects(
             + [IdentityTarget(key, PhonebookEntry) for key in phonebook_ids]
         ),
     )
-    from apps.privacy.models import NoOperationalNeed
+    from apps.privacy.cleanup import queue_refusal_cleanup
+    from apps.privacy.models import NoOperationalNeed, OperationalCleanup
     from apps.privacy.operations import remove_invalid_commander_eligibility
 
+    for job in OperationalCleanup.objects.filter(subject_id__in=source_ids):
+        OperationalCleanup.objects.get_or_create(
+            subject=survivor,
+            target_id=job.target_id,
+            scope=job.scope,
+            defaults={
+                "status": job.status,
+                "retry_at": job.retry_at,
+                "target_created_at": job.target_created_at,
+            },
+        )
+        job.delete()
     NoOperationalNeed.objects.filter(subject_id__in=source_ids | {survivor.id}).delete()
+    queue_refusal_cleanup(department, survivor.id)
     remove_invalid_commander_eligibility(department, subject_id=survivor.id)
     _duplicate_reviews(department).filter(
         Q(first_id__in=source_ids) | Q(second_id__in=source_ids), status=ReviewStatus.PROPOSED

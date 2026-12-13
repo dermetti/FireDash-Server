@@ -141,11 +141,11 @@
     </div>
     <dl class="text-break mb-4">
       <dt>Zeitpunkt und Art der Erklärung</dt><dd>{{ declaration.recorded_at|date:"d.m.Y H:i:s T" }} · {{ declaration.kind|privacy_label }}</dd>
-      <dt>Ursprüngliche Identität</dt><dd>{{ snapshot.identity.first_name }} {{ snapshot.identity.last_name }} · {{ snapshot.identity.email }}</dd>
-      {% if snapshot.station %}<dt>Ursprüngliche Wache</dt><dd>{{ snapshot.station.name }} · {{ snapshot.station.short_code }}</dd>{% endif %}
+      <dt>Ursprüngliche Identität</dt><dd>{% if identity %}{{ identity.snapshot.first_name }} {{ identity.snapshot.last_name }} · {% else %}Name und Wache wurden entfernt. {% endif %}{{ snapshot.email }}</dd>
+      {% if identity.snapshot.station %}<dt>Ursprüngliche Wache</dt><dd>{{ identity.snapshot.station.name }} · {{ identity.snapshot.station.short_code }}</dd>{% endif %}
       <dt>Authentifizierung</dt><dd>{{ declaration.authentication_method|privacy_label }}</dd>
       {% if snapshot.portal %}<dt>Ursprüngliches Formular</dt><dd>Version {{ snapshot.portal.snapshot.version_number }}</dd>{% endif %}
-      <dt>Prüfsumme des Nachweises (SHA-256)</dt><dd>{{ declaration.evidence_digest }}</dd>
+      <dt>Prüfsumme des Kernnachweises (SHA-256)</dt><dd>{{ declaration.evidence_digest }}</dd>
       {% if snapshot.previous_id %}<dt>Vorherige Erklärung</dt><dd><a href="{% url 'privacy-member-evidence' department_id snapshot.previous_id %}">Vorherigen Nachweis ansehen</a></dd>{% endif %}
     </dl>
     {% if snapshot.portal %}

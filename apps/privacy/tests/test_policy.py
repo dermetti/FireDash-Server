@@ -3,7 +3,6 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
 from threading import Barrier, Event
 from time import time
 from unittest.mock import patch
@@ -22,8 +21,7 @@ from apps.authorization.models import DepartmentMembership, StationAdminAssignme
 from apps.authorization.services import require_department_admin
 from apps.organizations.models import Department, Station
 from apps.outbound_mail.models import DepartmentRecipientPolicy, TabletReportDeliveryRequest
-from apps.personnel.models import Person, PersonnelRetentionPolicy
-from apps.personnel.services import set_retention_policy
+from apps.personnel.models import Person
 from apps.privacy.models import PrivacyPolicy
 from apps.privacy.services import get_privacy_policy, update_privacy_policy
 from apps.privacy.types import ConsentState, DataScope
@@ -116,7 +114,6 @@ def test_draft_updates_normalize_and_keep_forms_independent(client, scope):
         TabletReportDeliveryRequest,
         DatasetPublication,
         PublicationJob,
-        PersonnelRetentionPolicy,
     )
     counts = [model.objects.count() for model in unaffected]
 
@@ -219,7 +216,6 @@ def test_activation_attempt_rejected_in_any_form_and_the_service(client, scope):
         )
         assert response.status_code == 400
     assert not PrivacyPolicy.objects.exists()
-    assert not PersonnelRetentionPolicy.objects.exists()
     assert not AuditEvent.objects.filter(action=AUDIT_ACTION).exists()
 
 
@@ -289,7 +285,6 @@ def test_persisted_department_scope_is_required_for_get_post_and_service(
     [
         PORTAL_VALUES,
         {"action": "consent-expectations", "expect_personnel_consent": "on"},
-        {"action": "personnel-retention", "retention_days": "45"},
     ],
 )
 def test_saves_require_csrf_and_recent_reauthentication(scope, values):
@@ -304,7 +299,6 @@ def test_saves_require_csrf_and_recent_reauthentication(scope, values):
     assert blocked["Location"].startswith(reverse("accounts-reauthenticate"))
     assert client.session["pending_reauth"]["return_url"] == url
     assert not PrivacyPolicy.objects.exists()
-    assert not PersonnelRetentionPolicy.objects.exists()
     _reauth(client)
     assert client.post(url, values, HTTP_X_CSRFTOKEN=csrf)["Location"] == url
 
@@ -392,24 +386,13 @@ def test_write_rechecks_authorization_after_acquiring_the_department_lock(scope)
     assert not AuditEvent.objects.filter(action=AUDIT_ACTION).exists()
 
 
-def test_personnel_retention_uses_existing_policy_and_validation(client, scope):
+def test_personnel_retention_settings_are_removed(client, scope):
     actor, department = scope
-    set_retention_policy(actor=actor, department=department, retention_period=timedelta(days=137))
     client.force_login(actor)
-    _reauth(client)
-    url = _url(department)
-    settings = client.get(reverse("portal-department-settings", args=(department.id,)))
-    assert "retention_form" not in settings.context
-    assert settings.context["retention_policy"].retention_period == timedelta(days=137)
-    assert client.get(url).context["retention_form"].initial["retention_days"] == 137
-    response = client.post(url, {"action": "personnel-retention", "retention_days": "0"})
-    assert response.context["retention_form"].has_error("retention_days")
-    assert PersonnelRetentionPolicy.objects.get(
-        department=department
-    ).retention_period == timedelta(days=137)
-    assert client.post(url, {"action": "personnel-retention", "retention_days": "42"}).url == url
-    assert PersonnelRetentionPolicy.objects.get(
-        department=department
-    ).retention_period == timedelta(days=42)
-    assert AuditEvent.objects.filter(action="personnel.retention_policy_changed").count() == 2
-    assert not PrivacyPolicy.objects.exists()
+    assert (
+        client.post(
+            _url(department), {"action": "personnel-retention", "retention_days": "42"}
+        ).status_code
+        == 403
+    )
+    assert b"retention_days" not in client.get(_url(department)).content

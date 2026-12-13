@@ -5,7 +5,6 @@
 # ruff: noqa: E501
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import timedelta
 from typing import Any, cast
 from uuid import UUID
 
@@ -88,7 +87,6 @@ from apps.organizations.services import (
     update_station,
     update_vehicle,
 )
-from apps.personnel.services import set_retention_policy
 from apps.portal.forms import (
     AdministratorForm,
     AdministratorRemovalForm,
@@ -96,7 +94,6 @@ from apps.portal.forms import (
     BrevoMailConfigurationForm,
     DepartmentForm,
     DepartmentOutboundEmailSettingsForm,
-    DepartmentPersonnelRetentionForm,
     DepartmentStatusForm,
     DepartmentTabletAssetNumberPolicyForm,
     DepartmentTabletLeaseForm,
@@ -1658,7 +1655,6 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
             "locale_time_form": locale_time_form,
             "quota_form": quota_form,
             "department_library": department_library,
-            "retention_policy": getattr(department, "personnel_retention_policy", None),
             "privacy_policy": get_privacy_policy(actor=request.user, department=department),
             "privacy_publication": get_latest_privacy_portal_version(
                 actor=cast(User, request.user), department=department
@@ -1671,9 +1667,7 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
 @login_required
 @never_cache
 @require_http_methods(["GET", "POST"])
-def department_privacy(
-    request: HttpRequest, department_id, *, legacy_retention=False
-) -> HttpResponse:
+def department_privacy(request: HttpRequest, department_id) -> HttpResponse:
     department = _department_or_403(request, department_id)
     return_url = reverse("portal-department-privacy", args=(department.id,))
     action = ""
@@ -1682,18 +1676,13 @@ def department_privacy(
             return HttpResponseBadRequest(
                 "Das Datenschutzportal kann derzeit nicht aktiviert werden."
             )
-        action = "personnel-retention" if legacy_retention else request.POST.get("action", "")
-        if action not in {"portal-settings", "consent-expectations", "personnel-retention"}:
+        action = request.POST.get("action", "")
+        if action not in {"portal-settings", "consent-expectations"}:
             raise PermissionDenied(
                 "Wählen Sie eine gültige Aktion in den Datenschutzeinstellungen."
             )
-        if legacy_retention:
-            require_recent_reauthentication(request, return_url=return_url)
-    elif legacy_retention:
-        return redirect(return_url)
 
     policy = get_privacy_policy(actor=request.user, department=department)
-    retention_policy = getattr(department, "personnel_retention_policy", None)
     portal_form = PrivacyPortalSettingsForm(
         request.POST if action == "portal-settings" else None,
         initial={
@@ -1705,32 +1694,15 @@ def department_privacy(
         request.POST if action == "consent-expectations" else None,
         initial={field: getattr(policy, field) for field in CONSENT_EXPECTATION_FIELDS.values()},
     )
-    retention_form = DepartmentPersonnelRetentionForm(
-        request.POST if action == "personnel-retention" else None,
-        initial={
-            "retention_days": retention_policy.retention_period.days if retention_policy else 30
-        },
-    )
-    retention_form.fields["retention_days"].label = "Aufbewahrungsfrist nach dem Ausscheiden (Tage)"
     forms = {
         "portal-settings": portal_form,
         "consent-expectations": consent_form,
-        "personnel-retention": retention_form,
     }
     form = forms.get(action)
     if form is not None and form.is_valid():
-        if not legacy_retention:
-            require_recent_reauthentication(request, return_url=return_url)
-        if action == "personnel-retention":
-            set_retention_policy(
-                actor=request.user,
-                department=department,
-                retention_period=timedelta(days=retention_form.cleaned_data["retention_days"]),
-            )
-            messages.success(request, "Aufbewahrungsfrist für Personaldaten gespeichert.")
-        else:
-            update_privacy_policy(actor=request.user, department=department, **form.cleaned_data)
-            messages.success(request, "Datenschutzeinstellungen gespeichert.")
+        require_recent_reauthentication(request, return_url=return_url)
+        update_privacy_policy(actor=request.user, department=department, **form.cleaned_data)
+        messages.success(request, "Datenschutzeinstellungen gespeichert.")
         return redirect(return_url)
 
     return render(
@@ -1740,9 +1712,9 @@ def department_privacy(
             "department": department,
             "portal_form": portal_form,
             "consent_form": consent_form,
-            "retention_form": retention_form,
-            "retention_policy": retention_policy,
-            "privacy_has_identities": PrivacySubject.objects.filter(department=department).exists(),
+            "privacy_has_identities": PrivacySubject.objects.filter(
+                department=department, closed_at__isnull=True
+            ).exists(),
             "privacy_url": return_url,
             "privacy_publication": get_latest_privacy_portal_version(
                 actor=cast(User, request.user), department=department

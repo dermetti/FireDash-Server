@@ -10,7 +10,7 @@ from apps.privacy.delivery import run_delivery_batch
 
 
 class Command(BaseCommand):
-    help = "Deliver a bounded batch of privacy portal messages and clear expired transient work."
+    help = "Deliver privacy mail, retry operational cleanup and clear expired transient work."
 
     @sensitive_variables()
     def handle(self, *args, **options) -> None:

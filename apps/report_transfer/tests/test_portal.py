@@ -249,8 +249,10 @@ def test_live_authorization_on_each_portal_access(submitted, mail, mutation, rep
     browser, _, _ = browser_login(url)
     if mutation == "inactive":
         person.active = False
-        person.lifecycle_status = "DEPARTED"
-        person.departed_at = timezone.now()
+        person.lifecycle_status = "REMOVED"
+        person.first_name = person.last_name = person.personnel_number = person.email = None
+        person.display_name = ""
+        person.incident_commander_eligible = False
     elif mutation == "invalid_email":
         person.email = "invalid-address"
     elif mutation == "ineligible":
@@ -410,8 +412,10 @@ def test_issue_rechecks_authorization(submitted, mail, invalid):
     installation, person, _, row, _ = submitted
     if invalid == "inactive":
         person.active = False
-        person.lifecycle_status = "DEPARTED"
-        person.departed_at = timezone.now()
+        person.lifecycle_status = "REMOVED"
+        person.first_name = person.last_name = person.personnel_number = person.email = None
+        person.display_name = ""
+        person.incident_commander_eligible = False
     elif invalid == "invalid_email":
         person.email = "invalid-address"
     elif invalid == "ineligible":

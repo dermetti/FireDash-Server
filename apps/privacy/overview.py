@@ -46,6 +46,7 @@ from apps.privacy.identities import _open_duplicate_reviews
 from apps.privacy.models import (
     IdentityReconciliation,
     InvitationState,
+    OperationalCleanup,
     PrivacyPolicy,
     PrivacySubject,
 )
@@ -239,7 +240,9 @@ class PrivacyOverview:
         base: QuerySet[Any]
         annotations.update(no_need_personnel=Value(False), no_need_phonebook=Value(False))
         if kind == RowKind.SUBJECT:
-            base = PrivacySubject.objects.filter(department=department, merged_into__isnull=True)
+            base = PrivacySubject.objects.filter(
+                department=department, merged_into__isnull=True, closed_at__isnull=True
+            )
             name, email = record_name(), F("email")
             annotations.update(
                 no_need_personnel=suppressed_need(DataScope.PERSONNEL),
@@ -363,7 +366,7 @@ class PrivacyOverview:
                         search_identity(
                             Person.objects.filter(
                                 department=self.department, privacy_subject_id=OuterRef("pk")
-                            ).exclude(lifecycle_status=Person.LifecycleStatus.ANONYMIZED),
+                            ).exclude(lifecycle_status=Person.LifecycleStatus.REMOVED),
                             query,
                             "email",
                         )
@@ -390,12 +393,18 @@ class PrivacyOverview:
             **{f"in_{OPERATIONAL[scope]}": True, f"state_{scope.value}": ConsentState.UNDECIDED}
         )
 
-    @staticmethod
-    def prospective(scope: DataScope) -> Q:
+    def prospective(self, scope: DataScope) -> Q:
         if scope == DataScope.REPORT_RECIPIENT:
             return Q(pk__in=())
         return Q(
-            **{f"in_{OPERATIONAL[scope]}": False, f"state_{scope.value}": ConsentState.GRANTED}
+            ~Exists(
+                OperationalCleanup.objects.filter(
+                    subject__department=self.department,
+                    subject_id=OuterRef("pk"),
+                    scope=scope,
+                )
+            ),
+            **{f"in_{OPERATIONAL[scope]}": False, f"state_{scope.value}": ConsentState.GRANTED},
         )
 
     def _filter(self, kind: RowKind, base, filters: dict[str, Any]):
@@ -514,6 +523,17 @@ class PrivacyOverview:
             for key, label in ATTENTION.items()
             if (count := counts[key])
         ]
+        pending = OperationalCleanup.objects.filter(subject__department=self.department)
+        if count := pending.values("subject_id").distinct().count():
+            items.append(
+                AttentionItem(
+                    "warning",
+                    count,
+                    "Datenbereinigung nicht abgeschlossen",
+                    reverse("privacy-compliance", args=(self.department.id,)) + "?view=cleanup",
+                    "Bereinigung",
+                )
+            )
         if self.policy.portal_enabled:
             subject_rows = self.branch(RowKind.SUBJECT)
             for scope in (DataScope.PERSONNEL, DataScope.PHONEBOOK):

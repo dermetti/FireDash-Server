@@ -486,17 +486,18 @@ def test_portal_temporary_expiry_validation_detail_and_fallback(client, scope):
     assert _mutation_state(scope) == state
 
 
-@pytest.mark.parametrize(
-    "state", [Person.LifecycleStatus.DEPARTED, Person.LifecycleStatus.ANONYMIZED]
-)
-def test_inactive_person_cannot_change_assignments(client, scope, state):
+def test_inactive_person_cannot_change_assignments(client, scope):
     temporary = _temporary(scope)
     person = scope.person
     Person.objects.filter(pk=person.pk).update(
         active=False,
-        lifecycle_status=state,
-        departed_at=timezone.now() if state == Person.LifecycleStatus.DEPARTED else None,
-        anonymized_at=timezone.now() if state == Person.LifecycleStatus.ANONYMIZED else None,
+        lifecycle_status=Person.LifecycleStatus.REMOVED,
+        first_name=None,
+        last_name=None,
+        display_name="",
+        personnel_number=None,
+        incident_commander_eligible=False,
+        email=None,
     )
     client.force_login(scope.actor)
     before = _mutation_state(scope)
@@ -505,8 +506,8 @@ def test_inactive_person_cannot_change_assignments(client, scope, state):
         scope.url("add-temporary-assignment"),
         scope.url("end-temporary-assignment", temporary.id),
     ):
-        assert client.get(route).context["error"]
-        assert client.post(route).context["error"]
+        assert client.get(route).status_code == 404
+        assert client.post(route).status_code == 404
     with pytest.raises(AssignmentError, match="Only active personnel"):
         _temporary(scope, scope.third)
     with pytest.raises(AssignmentError, match="Only active personnel"):

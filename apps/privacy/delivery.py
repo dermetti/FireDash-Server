@@ -27,7 +27,12 @@ from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department
 from apps.outbound_mail.addresses import recipient_to_mail_address
 from apps.outbound_mail.resolution import resolve_department_mail_provider
-from apps.outbound_mail.runtime import MailSendResult, MessageRejectedError, OutboundMessage
+from apps.outbound_mail.runtime import (
+    MailAttachment,
+    MailSendResult,
+    MessageRejectedError,
+    OutboundMessage,
+)
 from apps.privacy.access import (
     GRANT_LIFETIME,
     canonical_origin,
@@ -38,6 +43,7 @@ from apps.privacy.access import (
     portal_available,
     take_rate_limit,
 )
+from apps.privacy.evidence import applicable_information, evidence_decisions, verified_evidence
 from apps.privacy.models import (
     DeliveryState,
     InvitationState,
@@ -181,7 +187,13 @@ def queue_invitations(
 
 
 @sensitive_variables()
-def _send(department: Department, email: str, subject: str, body: str) -> DeliveryState:
+def _send(
+    department: Department,
+    email: str,
+    subject: str,
+    body: str,
+    attachments: tuple[MailAttachment, ...] = (),
+) -> DeliveryState:
     # Same finite one-attempt outcomes as the report portal. An adapter failure
     # after invocation is ambiguous. Never retry or propagate its diagnostics.
     try:
@@ -190,7 +202,7 @@ def _send(department: Department, email: str, subject: str, body: str) -> Delive
             return DeliveryState.FAILED
         provider = resolution.provider
         message = OutboundMessage(
-            provider.sender_identity, recipient_to_mail_address(email), subject, body
+            provider.sender_identity, recipient_to_mail_address(email), subject, body, attachments
         )
     except Exception:
         return DeliveryState.FAILED
@@ -435,7 +447,7 @@ def queue_confirmation(
 @sensitive_variables()
 def _claim_confirmation(
     attempt_id: int, department_id: UUID
-) -> tuple[Department, str, str, str] | None:
+) -> tuple[Department, str, str, str, tuple[MailAttachment, ...]] | None:
     department = lock_access_department(department_id)
     if department is None:
         return None
@@ -484,13 +496,24 @@ def _claim_confirmation(
     try:
         title, body = _template(attempt.template_version, confirmation=True)
         url = canonical_portal_url(department.id)
-    except (ValidationError, RuntimeError, ValueError):
+        snapshot = verified_evidence(attempt.declaration)
+        versions = applicable_information(
+            attempt.declaration, snapshot, evidence_decisions(snapshot)
+        )
+        attachment = MailAttachment(
+            filename="Datenschutzinformationen.txt",
+            mime_type="text/plain",
+            content=(
+                "\n\n".join(f"{version}\n\n{content}" for version, content in versions) + "\n"
+            ).encode("utf-8"),
+        )
+    except (ValidationError, RuntimeError, ValueError, KeyError, TypeError):
         _finish_confirmation(attempt, DeliveryState.FAILED)
         return None
     attempt.delivery = DeliveryState.SENDING
     attempt.claimed_at = now
     attempt.save(update_fields=("delivery", "claimed_at"))
-    return department, subject.email, title, body + "\n\n" + url
+    return department, subject.email, title, body + "\n\n" + url, (attachment,)
 
 
 def _finish_confirmation(attempt: PrivacyConfirmation, state: DeliveryState) -> None:
@@ -517,8 +540,30 @@ def _finish_confirmation_delivery(
 @sensitive_variables()
 def deliver_confirmation(attempt_id: int, department_id: UUID) -> None:
     claimed = _claim_confirmation(attempt_id, department_id)
-    if claimed is not None:
-        _finish_confirmation_delivery(attempt_id, department_id, _send(*claimed))
+    if claimed is None:
+        return
+    # Keep the committed one-attempt claim, then serialize provider handoff
+    # with address changes, revocation and closure.
+    with transaction.atomic():
+        department = lock_access_department(department_id)
+        if department is None:
+            return
+        attempt = (
+            PrivacyConfirmation.objects.select_related("subject", "grant")
+            .filter(pk=attempt_id, department=department, delivery=DeliveryState.SENDING)
+            .first()
+        )
+        if attempt is None:
+            return
+        if (
+            not eligible(attempt.subject, department, _read_policy(department))
+            or attempt.subject.email != claimed[1]
+            or attempt.grant.revoked_at is not None
+            or attempt.grant.email_digest != attempt.subject.access_email_digest
+        ):
+            _finish_confirmation(attempt, DeliveryState.FAILED)
+            return
+        _finish_confirmation(attempt, _send(*claimed))
 
 
 @transaction.atomic
@@ -537,6 +582,9 @@ def cleanup_transient() -> None:
 
 
 def run_delivery_batch(limit: int = 50) -> None:
+    from apps.privacy.cleanup import retry_cleanup_batch
+
+    retry_cleanup_batch(limit, deadline=monotonic() + 15)
     cleanup_transient()
     deadline = monotonic() + 75
     now = timezone.now()

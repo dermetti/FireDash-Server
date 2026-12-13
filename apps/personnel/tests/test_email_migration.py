@@ -122,16 +122,23 @@ def test_drop_verification_preserves_contact_identity_assignments_and_audit():
         assert list(audit.objects.order_by("pk").values()) == before_audit
         executor = MigrationExecutor(db)
         executor.migrate(executor.loader.graph.leaf_nodes())
+        removed_columns = {"anonymized_at", "anonymized_by_id", "departed_at", "retention_until"}
         assert list(
             Person.objects.order_by("pk").values(
-                *["email" if name == "incident_commander_email" else name for name in fields]
+                *[
+                    "email" if name == "incident_commander_email" else name
+                    for name in fields
+                    if name not in removed_columns
+                ]
             )
         ) == [
             {
                 ("email" if key == "incident_commander_email" else key): value
                 for key, value in row.items()
+                if key not in removed_columns
             }
             for row in before
+            if row["id"] != departed.id
         ]
         current_department = Department.objects.get(pk=department.pk)
         for person in (verified, former_unverified):

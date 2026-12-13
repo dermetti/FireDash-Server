@@ -1,7 +1,7 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "privacy/admin_base.html" %}
 {% block title %}Datenschutzeinstellungen{% endblock %}
 {% block content %}
-{% include "portal/_settings_subpage_header.html" with back_label="Zu den Systemeinstellungen" breadcrumb=department.name title="Datenschutzeinstellungen" description="Datenschutzportal vorbereiten und Aufbewahrung von Personaldaten verwalten." %}
+{% include "portal/_settings_subpage_header.html" with back_label="Zu den Systemeinstellungen" breadcrumb=department.name title="Datenschutzeinstellungen" description="Datenschutzportal vorbereiten, Datenbereinigung prüfen und Nachweise einsehen." %}
 
 <section class="card mb-4"><div class="card-body">
   <h2 class="h5">Datenschutzportal</h2>
@@ -42,15 +42,8 @@
 </div></section>
 
 <section class="card mb-4"><div class="card-body">
-  <h2 class="h5">Aufbewahrung von Personaldaten</h2>
-  <p class="text-body-secondary">Legt fest, wie lange Daten ausgeschiedener Personen vor einer ausdrücklich veranlassten Anonymisierung aufbewahrt werden.</p>
-  {% if not retention_policy %}<p>Legen Sie vor dem Ausscheiden von Personal eine Aufbewahrungsfrist fest.</p>{% endif %}
-  <form method="post" action="{{ privacy_url }}" novalidate>
-    {% csrf_token %}
-    <input type="hidden" name="action" value="personnel-retention">
-    {% include "components/_form_field.html" with field=retention_form.retention_days %}
-    <button class="btn btn-primary" type="submit">Aufbewahrungsfrist speichern</button>
-  </form>
+  <h2 class="h5">Datenbereinigung und Nachweise</h2>
+  <a href="{% url 'privacy-compliance' department.id %}">Offene Datenbereinigungen und Nachweise geschlossener Identitäten</a>
 </div></section>
 
 <section class="card mb-4"><div class="card-body">

@@ -192,10 +192,6 @@ def test_station_admin_is_denied_department_wide_routes_and_personnel_mutations(
         client.post(reverse("personnel-offboard", args=(department.id, person.id))).status_code
         == 403
     )
-    assert (
-        client.post(reverse("personnel-anonymize", args=(department.id, person.id))).status_code
-        == 403
-    )
 
 
 @pytest.mark.django_db

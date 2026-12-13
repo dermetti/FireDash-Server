@@ -163,7 +163,11 @@ def manual(request: HttpRequest, department_id: UUID) -> HttpResponse:
     if request.method == "GET" and (subject_id := request.GET.get("subject")):
         try:
             subject = get_object_or_404(
-                PrivacySubject, department=department, pk=UUID(subject_id), merged_into__isnull=True
+                PrivacySubject,
+                department=department,
+                pk=UUID(subject_id),
+                merged_into__isnull=True,
+                closed_at__isnull=True,
             )
         except ValueError as error:
             raise Http404 from error
@@ -377,7 +381,8 @@ def _selection_rows(department, kind, filters):
             queryset = queryset.filter(station=station)
         email_field = "personal_email"
     queryset = queryset.filter(
-        Q(privacy_subject__isnull=True) | Q(privacy_subject__merged_into__isnull=True)
+        Q(privacy_subject__isnull=True)
+        | Q(privacy_subject__merged_into__isnull=True, privacy_subject__closed_at__isnull=True)
     )
     if not filters.get("missing"):
         queryset = queryset.filter(
@@ -505,9 +510,9 @@ def access_action(
     department = _department_or_403(request, department_id)
     if operation not in ACCESS_ACTIONS:
         raise Http404
-    identities = PrivacySubject.objects.filter(department=department)
+    identities = PrivacySubject.objects.filter(department=department, closed_at__isnull=True)
     if operation != "release":
-        identities = identities.filter(merged_into__isnull=True)
+        identities = identities.filter(merged_into__isnull=True, closed_at__isnull=True)
     subject = get_object_or_404(identities, pk=subject_id)
     if request.method == "POST":
         try:
@@ -573,6 +578,7 @@ def send_invitations(request: HttpRequest, department_id: UUID) -> HttpResponse:
                 department=department,
                 pk__in=selected_ids,
                 merged_into__isnull=True,
+                closed_at__isnull=True,
                 admitted_at__isnull=False,
                 access_revoked_at__isnull=True,
                 email__isnull=False,

@@ -1,0 +1,41 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "base.html" %}
+{% block title %}Endgültiges Ausscheiden{% endblock %}
+{% block content %}
+<h1>Endgültiges Ausscheiden</h1>
+{% if error %}<p class="alert alert-warning" role="alert">{{ error }}</p>{% endif %}
+{% if plan %}
+  <p>Der Vorgang ist unwiderruflich. Die unten aufgeführten Personaldaten, Wachzuordnungen und persönlichen Telefonbucheinträge werden entfernt. Eine Einsatzleitungsberechtigung endet.</p>
+  {% if plan.people %}
+    <h2 class="h5">Personal</h2>
+    <ul>{% for person in plan.people %}<li>{{ person.display_name }}{% if person.personnel_number %} ({{ person.personnel_number }}){% endif %}</li>{% endfor %}</ul>
+    <p>Erforderliche Berichtsverweise behalten die technische Personal-ID.</p>
+  {% endif %}
+  {% if plan.assignment_count %}<p>Wachzuordnungen werden entfernt ({{ plan.assignment_count }} insgesamt).</p>{% endif %}
+  {% if plan.assignments %}
+    <h2 class="h5">Aktuelle und geplante Wachzuordnungen</h2>
+    <ul>{% for assignment in plan.assignments %}<li>{{ assignment.station.name }} · {% if assignment.assignment_type == 'HOME' %}Stammwache{% else %}Temporäre Zuordnung{% endif %} · {{ assignment.valid_from }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if plan.contacts %}
+    <h2 class="h5">Persönliche Telefonbucheinträge</h2>
+    <ul>{% for contact in plan.contacts %}<li>{{ contact.display_name }} · {% if contact.station %}{{ contact.station.name }}{% else %}Departmentweit{% endif %} · {{ contact.phone_number }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if plan.family %}
+    <h2 class="h5">Datenschutzidentitäten</h2>
+    <p>Die Identitäten werden dauerhaft geschlossen. Zugänge und ausstehende Bestätigungsmails werden ungültig. Erklärungsnachweise ({{ plan.declaration_count }}) bleiben mit der ursprünglich verwendeten E-Mail-Adresse erhalten. Name und Wache werden aus dem ergänzenden Nachweis entfernt.</p>
+    <ul>{% for subject in plan.family %}<li>{{ subject.first_name }} {{ subject.last_name }} {{ subject.email|default:"" }} <span class="text-body-secondary">{{ subject.id }}</span></li>{% endfor %}</ul>
+  {% endif %}
+  <form method="post" class="mb-3">
+    {% csrf_token %}
+    <input type="hidden" name="confirmation" value="{{ token }}">
+    <div class="form-check mb-3">
+      <input class="form-check-input" id="confirm-offboard" type="checkbox" name="confirmed" required>
+      <label class="form-check-label" for="confirm-offboard">Ich bestätige das unwiderrufliche Ausscheiden.</label>
+    </div>
+    <button class="btn btn-danger" type="submit">Endgültiges Ausscheiden bestätigen</button>
+    <a class="btn btn-outline-secondary" href="{{ back }}">Abbrechen</a>
+  </form>
+{% else %}
+  <a class="btn btn-outline-secondary" href="{{ back }}">Zurück</a>
+{% endif %}
+{% endblock %}

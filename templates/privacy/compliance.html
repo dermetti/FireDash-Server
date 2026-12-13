@@ -1,0 +1,38 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "privacy/admin_base.html" %}
+{% load privacy_display %}
+{% block title %}Datenbereinigung und Nachweise{% endblock %}
+{% block content %}
+<h1>Datenbereinigung und Nachweise</h1>
+<nav class="d-flex flex-wrap gap-3 mb-4" aria-label="Datenschutz">
+  <a href="{% url 'portal-department-privacy' department.id %}">Datenschutzeinstellungen</a>
+  <a href="?view=cleanup">Offene Datenbereinigungen</a>
+  <a href="?view=closed">Geschlossene Identitäten</a>
+</nav>
+{% if view == "cleanup" %}
+  {% if page.object_list %}<h2 class="h5">Datenbereinigung nicht abgeschlossen</h2>{% endif %}
+  <ul class="list-group mb-3">
+    {% for job in page %}
+      {% with root=job.subject.merged_into|default:job.subject %}
+        <li class="list-group-item">
+          <a href="{% url 'privacy-detail' department.id 'subject' root.id %}">{{ root.first_name }} {{ root.last_name }} {{ root.email|default:"" }} <span class="text-break">{{ root.id }}</span></a>
+          <div>{{ job.scope|privacy_label }} · Verarbeitung gesperrt · {{ job.get_status_display }}</div>
+        </li>
+      {% endwith %}
+    {% empty %}<li class="list-group-item">Keine offenen Datenbereinigungen.</li>{% endfor %}
+  </ul>
+{% elif subject %}
+  <h2 class="h5">Erklärungsnachweise</h2>
+  <p>Geschlossene Identität <span class="text-break">{{ subject.id }}</span></p>
+  <ul class="list-group mb-3">{% for declaration in page %}
+    <li class="list-group-item"><a href="{% url 'privacy-evidence' department.id subject.id declaration.id %}">{{ declaration.recorded_at }} · {{ declaration.kind|privacy_label }}</a></li>
+  {% empty %}<li class="list-group-item">Keine Erklärungsnachweise vorhanden.</li>{% endfor %}</ul>
+{% else %}
+  <h2 class="h5">Geschlossene Identitäten</h2>
+  <ul class="list-group mb-3">{% for root in page %}
+    <li class="list-group-item"><a href="?view=closed&amp;subject={{ root.id }}">{{ root.id }}</a> · {{ root.closed_at }}</li>
+  {% empty %}<li class="list-group-item">Keine geschlossenen Identitäten.</li>{% endfor %}</ul>
+{% endif %}
+{% if page.has_previous %}<a href="?{{ page_query }}page={{ page.previous_page_number }}">Zurück</a>{% endif %}
+{% if page.has_next %}<a href="?{{ page_query }}page={{ page.next_page_number }}">Weiter</a>{% endif %}
+{% endblock %}

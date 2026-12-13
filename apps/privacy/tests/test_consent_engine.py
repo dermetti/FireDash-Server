@@ -301,12 +301,10 @@ def test_full_submission_records_exact_evidence_scope_free_and_denies_implicit_a
     assert declaration.evidence_digest == _hash(declaration.evidence_snapshot)
     assert declaration.previous_id is None and declaration.sequence == 1
     assert declaration.evidence_snapshot["recorded_at"].endswith("+00:00")
-    assert declaration.evidence_snapshot["identity"] == {
-        "first_name": "Confirmed",
-        "last_name": "Name",
-        "email": "member@example.test",
-    }
-    assert declaration.evidence_snapshot["station"]["name"] == "Initial station"
+    assert declaration.evidence_snapshot["email"] == "member@example.test"
+    assert declaration.supplement.snapshot["first_name"] == "Confirmed"
+    assert declaration.supplement.snapshot["last_name"] == "Name"
+    assert declaration.supplement.snapshot["station"]["name"] == "Initial station"
     assert declaration.evidence_snapshot["portal"]["snapshot"] == portal.content_snapshot
     assert list(declaration.events.values_list("position", "kind", "scopes")) == [
         (1, ConsentEventKind.CONSENT_GRANTED, []),
@@ -572,10 +570,9 @@ def test_service_and_database_tenant_integrity(tenant):
             "previous": None if "subject" in declaration_changes else original,
             "authentication_method": AUTH,
             "recorded_at": original.recorded_at,
-            "evidence_snapshot": {},
+            "evidence_snapshot": {"format": "firedash-privacy-declaration-v2"},
             "evidence_digest": "a" * 64,
             "idempotency_key": uuid4(),
-            "request_digest": "b" * 64,
         }
         with pytest.raises(IntegrityError), transaction.atomic():
             PrivacyDeclaration.objects.create(**(fields | declaration_changes))
@@ -908,11 +905,9 @@ def test_inherited_single_and_full_withdrawal_start_survivor_chain_and_keep_sour
     assert _purpose_state(member, person) == _purpose_state(member, scope_free) == GRANTED
     single = _withdraw(member, ConsentPurpose(person.definition_id, 1))
     assert single.sequence == 1 and single.previous_id is None
-    assert single.evidence_snapshot["identity"] == {
-        "email": survivor.email,
-        "first_name": "",
-        "last_name": "",
-    }
+    assert single.evidence_snapshot["email"] == survivor.email
+    assert single.supplement.snapshot["first_name"] == ""
+    assert single.supplement.snapshot["last_name"] == ""
     assert single.events.get().scopes == [PERSONNEL]
     assert single.evidence_snapshot["decisions"][0]["original_grant"]["event_id"] == (
         duplicate.events.get(definition=person.definition).id
@@ -1213,3 +1208,21 @@ def test_withdrawal_wins_consolidation_until_explicit_survivor_regrant(tenant):
     _submit(tenant, portal, answers, previous=later_grant)
     assert _withdraw(retired_tenant, key=key).id == previous_withdrawal.id
     assert _state(tenant, PERSONNEL) == GRANTED
+
+
+def _test_supplement(declaration):
+    from apps.privacy.models import DeclarationIdentity
+
+    snapshot = {
+        "format": "firedash-privacy-declaration-identity-v1",
+        "declaration_id": str(declaration.id),
+        "first_name": "",
+        "last_name": "",
+        "station": None,
+    }
+    return DeclarationIdentity.objects.create(
+        declaration=declaration,
+        snapshot=snapshot,
+        digest=_hash(snapshot),
+        request_digest="b" * 64,
+    )

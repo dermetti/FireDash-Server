@@ -269,9 +269,9 @@ the same station, then exact names alone. Name comparison uses NFKC, Unicode
 case folding, and collapsed Unicode whitespace. Different or absent stations
 reduce a name match's priority. For a Person, only an effective HOME assignment
 supplies station context. A temporary assignment has no effect, and conflicting
-effective HOME assignments flag contradictory evidence. Records with anonymized personnel data and genuinely organizational phonebook
-contacts are excluded from new natural-person matches. An existing such link
-can be reviewed and detached. A missing name on a personal record with matching
+effective HOME assignments flag contradictory evidence. Reduced technical personnel rows and genuinely organizational phonebook
+contacts are excluded from new natural-person matches. A legacy link can be
+reviewed and detached. A missing name on a personal record with matching
 email can produce a proposal.
 
 A reconciliation run automatically links eligible, unlinked records when the
@@ -330,13 +330,9 @@ detachment. An ordinary candidate rejection leaves any existing link intact.
 The operation changes link metadata and review state and audits subject and
 record identifiers only.
 
-Existing offboarding and anonymization retain their current lifecycle behavior.
-A future anonymization and retention workflow must deliberately detach existing
-privacy links and review references as appropriate before treating a record
-as unlinkable. Evidence and subject history need separate retention handling.
-Automatic linking runs through the explicit reconciliation service. Wiring it
-into ordinary CRUD, imports, maintenance or authenticated member workflows
-is deferred, as are review UI and actual consent enforcement.
+[PM-08.3](#pm-083-offboarding-refusal-cleanup-and-reduced-evidence) governs
+offboarding and the operational lifecycle. Automatic linking uses the
+reconciliation service and remains subject to consent enforcement.
 
 ## Canonical subject families
 
@@ -525,9 +521,9 @@ membership. Its disjoint identity branches are active canonical subjects,
 unlinked active Person records and unlinked personal phonebook records. The row
 key is the record type and UUID. Links collapse operational records into the
 canonical subject row. Unlinked records stay independent even when their
-names or email addresses agree. Retired subjects and departed personnel appear
-in the family detail. Anonymized personnel and functional phonebook contacts
-are excluded from the active inventory. Reports use the corresponding Person
+names or email addresses agree. Consolidated predecessors appear in active family details. Closed families use
+the compliance evidence route. Technical personnel rows and functional phonebook
+contacts are excluded from the active inventory. Reports use the corresponding Person
 record and the recipient eligibility, address validation and exact Department
 domain policy. Commander eligibility with an unavailable or disallowed address
 is shown as an email configuration condition.
@@ -708,8 +704,8 @@ rate records. Grant, session and invitation lifecycle retention is PM-12 work.
 The `fire-privacy-delivery.timer` runs the bounded `deliver_privacy_mail` command
 every 30 seconds. It uses the existing backend service identity, PostgreSQL and
 application secret credential to resolve the Department provider. It does not
-have Report Transfer or publication keys. Provider I/O runs after the claim
-transaction and holds no Department source, subject or rate lock. If the
+have Report Transfer or publication keys. Magic-link and invitation provider I/O runs after claiming work. Confirmation
+mail uses the revalidated handoff in PM-08.3. If the
 provider outcome is unknown, the worker never retries automatically. A mail
 already handed to the provider may arrive after revocation, with an unusable
 credential. Native throughput and provider behavior are reviewed at practical
@@ -861,14 +857,13 @@ linking or changing operational records. The member’s own canonical family
 authorizes bounded newest-first evidence access. Document views and downloads
 use immutable, verified snapshots and verify declaration, original-subject,
 Department, and form references. TXT uses the shared human-readable renderer.
-JSON preserves the existing canonical format. Authenticated privacy information
+PM-08.3 defines the V2 JSON download and reduced evidence format. Authenticated privacy information
 is taken from the verified latest publication or the relevant original evidence.
 
 Under D-22 (R-32), administrators author contact details exclusively in
 `privacy_information_content`. The separate field is removed from configuration,
-new snapshots and human-readable documents. Canonical JSON archives retain the
-original bytes and hashes of existing publications and declarations. The schema
-is unchanged.
+new snapshots and human-readable documents. Published portal snapshots retain their original canonical bytes and hashes. The
+PM-08.3 migration stops if an existing V1 declaration requires a conversion decision.
 
 Migration `0009_member_confirmations` adds a one-attempt outbox with composite
 foreign keys tying the declaration and authorizing grant to the same subject and
@@ -939,7 +934,7 @@ can be filled with the same existing subject address without changing its
 authentication address.
 
 PM-08.2 owns operational consent, reconciliation and broader synchronization.
-PM-08.3 owns revised offboarding and clean-slate readmission. Report Transfer
+PM-08.3 provides offboarding and clean-slate readmission. Report Transfer
 permanent revocation, successor publication cleanup, native tablet acceptance,
 retention and production activation remain in PM-09 through PM-13.
 
@@ -1015,3 +1010,88 @@ from eligibility for activation. Rollback and active deletion cannot select a
 schema 1 successor. Signed historical artifacts and digests are unchanged.
 The coordinated app transition and native storage verification remain R-36.
 D-41 and final lifecycle changes remain PM-08.3. D-43 remains PM-12.
+
+## PM-08.3 offboarding, refusal cleanup and reduced evidence
+
+The three technical scopes and the PM-08.2 authorization matrix still apply.
+A refusal or withdrawal leaves the identity and its evidence available. A
+department administrator can permanently close an identity through **Endgültiges
+Ausscheiden**. This action records an administrative audit event without
+creating a declaration or consent event.
+
+| Decision | Implemented contract |
+| --- | --- |
+| D-30 | A PERSONNEL refusal removes operative personnel and assignments and ends commander eligibility. PHONEBOOK refusal removes confirmed personal entries in that scope. REPORT_RECIPIENT refusal ends commander eligibility and preserves the general official email. Scope-free and undecided purposes do not initiate operational deletion. |
+| D-31, D-39, D-50 | One offboarding service is available from the active personnel record, personal department and station phonebook entries, and the active canonical PrivacySubject. Ordinary single-entry phonebook removal remains separate. Protected report references retain an inactive technical Person UUID. |
+| D-38, D-49 | The confirmation's UTF-8 `Datenschutzinformationen.txt` contains the exact version labels and complete applicable published information texts. Historical withdrawals use the original grant's information. Identical label/content pairs appear once. Current information appears only when applicable. |
+| D-41 | An immutable V2 core and an independently hashed immutable identity supplement commit together. Offboarding removes the supplement and replay digest. It preserves the exact core and its original digest. |
+| D-42 | PM-12 must delete evidence and unnecessary individual identity history after the applicable retention period. The current schema separates the removable supplement from protected core declarations and events. |
+| D-43 | The owner accepts a limited restore data-loss window with frequent, encrypted, short-retention backups. Recent offboarding or consent can be lost on restore. Final backup policy and credential invalidation remain PM-12. |
+| D-44 | Department authority, recent reauthentication, a signed actor-bound confirmation valid for ten minutes, and explicit confirmation are required. The server re-reads the affected identity family and records under the source lock. |
+| D-45 | Refusals, projections and exact cleanup targets commit together. Cleanup is attempted after commit and retried by the privacy maintenance worker. Authorized administrators see **Datenbereinigung nicht abgeschlossen** while any obligation remains open. |
+| D-46, R-37 | Only confirmed conflict-free ownership permits deletion. The relationship set includes current matches, links, canonical families and persisted unresolved reviews. Ambiguity blocks affected processing and can remove commander eligibility. An unchanged distinct-person resolution discharges its corresponding target. |
+| D-47 | Corrections preserve UUIDs. After PERSONNEL cleanup a new operational Person UUID can be created for the existing subject when allowed. After closure, admission creates a separate PrivacySubject with UNDECIDED states and, when needed, a new Person UUID. |
+| D-48 | The forward upgrade removes former operational personnel and the obsolete retention policy. Only UUIDs protected by required references survive as technical personnel rows. |
+
+Offboarding uses one transaction with the Department source lock, the
+Department authorization lock, then stable ordering for family, personnel,
+phonebook and assignment rows. The confirmation covers the records, assignment
+history, identity evidence and declaration set visible at preview. A change
+requires a new confirmation. The operation detaches operational links, removes
+obsolete reviews and prospective need, releases the family's reserved email
+addresses and invalidates access and pending delivery. Closed families remain
+distinct from consolidated active families. Database guards reject reopening,
+merges into a closed family, and new operational or declaration associations
+to closed identities. The production portal activation constraint remains in
+force.
+
+Cleanup intents name a Department-scoped identity, scope, original record UUID
+and creation timestamp. Pending obligations block operational writes and
+readmission for the affected scope, including after a regrant, and exclude the
+exact affected records from new personnel and phonebook builds. Report-only
+obligations suppress commander eligibility. Existing tablet publications can
+still carry previous data until successor activation and tablet synchronization.
+Failed attempts store a status and retry time without exception text. The
+worker rechecks ownership, leaves unresolved records intact, and retries
+independently of member authentication. Confirmation of a link or a
+distinct-person decision schedules another attempt. The Overview links to
+the outstanding obligations. The same list and the closed-family evidence
+index are reachable through **Datenschutzeinstellungen** with the portal
+disabled.
+
+The original official email is in the V2 core. Names and the station identifier,
+name and short code are in a separate supplement bound to the declaration
+UUID. The active replay digest remains in the supplementary row and is removed
+with it. Administrative and authenticated-member downloads verify the core
+and any retained supplement. JSON wraps the exact hashed documents with their
+separate digests and reduction status. The closed-family download verifies
+the same core and explicitly indicates that names and station were removed.
+Missing active supplements and damaged documents fail verification. Production
+runtime privileges allow append and read on the supplementary table. Its
+deletion function is restricted to a closed canonical family. Core evidence
+and events retain their existing database immutability protections.
+
+A confirmation mail is claimed durably before provider handoff. The handoff
+revalidates the original grant, address and subject under the Department
+source lock. This serializes it with correction, revocation and closure. A
+provider-accepted message remains outside FireDash control. No rendered body
+or attachment is persisted. Quota, replay and terminal delivery semantics
+continue to apply.
+
+Reduced evidence is personal data while it contains the original email.
+Retained technical UUIDs, report and audit references may be pseudonymous.
+The existing report expiry (48 hours) and replay tombstones (96 hours) are
+unchanged. Report Transfer already checks live authorization through
+`apps.outbound_mail.recipients.resolve_report_recipient` and
+`apps.report_transfer.transfers.check_transfer` at issue, redemption and
+session access. PM-09 will couple personnel cleanup, report refusal and
+offboarding to permanent revocation of `ReportTransfer` and
+`ReportPortalSession` generations. It also owns parity for
+`authorized_report_recipient_records` and invalidation across A→B→A
+address changes.
+PM-10 and PM-11 cover fail-forward successor publications,
+tablet synchronization and the M4 checkpoint. R-36 / PM-08.1-App remains the
+Swift compatibility and local legacy-email work. PM-12 covers final evidence
+deletion, residual logs and audits, obsolete publications and restore policy.
+PM-13 covers final integrated release acceptance, initially on the Proxmox test
+server.
