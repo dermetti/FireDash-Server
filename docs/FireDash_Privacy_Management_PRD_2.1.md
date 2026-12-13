@@ -267,7 +267,7 @@ Die Department-Policy ändert nicht den Consent-Status einer Person.
 
 Alle Prüfungen erfolgen bezogen auf den jeweils relevanten Scope. Die Matrix betrifft neue fachliche Verarbeitungen und Neuaktivierungen. Die ausdrücklich akzeptierte vorübergehende weitere Auslieferung der bereits aktiven Publikation richtet sich ausschließlich nach Abschnitt 19.3.
 
-Die Scopes bleiben fachlich getrennt. `REPORT_RECIPIENT` begründet keine eigenständige Empfängerberechtigung ohne die bestehende operative Person und fachliche Autorisierung. Eine Ablehnung von `PERSONNEL` schließt die Person aus neuen Personalpublikationen aus, auch wenn eine Zustimmung für `REPORT_RECIPIENT` vorliegt. Eine Ablehnung von `REPORT_RECIPIENT` allein ändert weder die Personaleinwilligung noch automatisch die Führungsberechtigung; sie sperrt den Berichtsempfang anhand des aktuellen Serverdatenbestands. Eine Zustimmung für `PHONEBOOK` begründet keinen Personal- oder Berichtszugriff.
+Die Scopes bleiben fachlich getrennt. `REPORT_RECIPIENT` begründet keine eigenständige Empfängerberechtigung ohne die bestehende operative Person und fachliche Autorisierung. Eine Ablehnung von `PERSONNEL` schließt die Person aus neuen Personalpublikationen aus, auch wenn eine Zustimmung für `REPORT_RECIPIENT` vorliegt. Eine Ablehnung von `REPORT_RECIPIENT` allein ändert die Personaleinwilligung nicht. Sie sperrt die Berichtsfunktion und entzieht eine vorhandene Commander-Eignung. Nach einer Ablehnung oder einem Widerruf von `PERSONNEL` muss die Berichtseinwilligung nach der Sperre ausdrücklich erneuert und die Commander-Eignung erneut administrativ zugewiesen werden (D-40). Eine Zustimmung für `PHONEBOOK` begründet keinen Personal- oder Berichtszugriff.
 
 Eine fehlende Entscheidung bedeutet keine automatische datenschutzrechtliche Zulässigkeit. Die Verantwortung für alternative Rechtsgrundlagen verbleibt beim zuständigen Verantwortlichen.
 
@@ -696,7 +696,7 @@ Dieser arbeitet bidirektional:
 |---|---|---|
 | 1 | Bestehende Privacy-UUID | Vorhandene Zuordnung verwenden |
 | 2 | Explizit ausgewählter Bestandsdatensatz | Konfliktfreie direkte Verknüpfung |
-| 3 | Eindeutige persönliche E-Mail-Adresse | Automatische Verknüpfung bei vertrauenswürdiger Zuordnung |
+| 3 | Eindeutige dienstliche E-Mail-Adresse und vollständiger übereinstimmender Name | Automatische Verknüpfung bei widerspruchsfreier Zuordnung |
 | 4 | Identischer Vorname, Nachname und Wache | Verbindlicher administrativer Zuordnungsvorschlag |
 | 5 | Identischer Name bei abweichender Wache | Möglichen Treffer zur Prüfung anbieten |
 | 6 | Mehrere oder widersprüchliche Treffer | Persistenter Zuordnungskonflikt |
@@ -1441,7 +1441,7 @@ Bei `UNDECIDED` bleibt das vorhandene Autorisierungsverhalten bestehen.
 
 Bei `DECLINED` wird die betreffende optionale Empfängerverarbeitung unterbunden.
 
-Die Portal-E-Mail-Adresse und die operative Berichtsempfängeradresse sind logisch getrennt zu behandeln. Der Tablet-Request übermittelt weiterhin die operative Empfänger-Person-UUID; die Adresse wird ausschließlich anhand des aktuellen Serverdatenbestands aufgelöst. Die bestehende fachliche Autorisierung und Domain-Policy gelten zusätzlich zum Consent-Status. Eine alte Tablet-Publikation darf einen aktuellen serverseitigen `DECLINED`-Status nicht umgehen. Die Entfernung des E-Mail-Feldes aus dem Tablet-Datensatz ist eine separat umgesetzte Abhängigkeit (Abschnitt 20.4).
+Die individuell zugeordnete dienstliche E-Mail-Adresse ist unabhängig von der Berichtsfunktion (D-19 und D-28). Dieselbe Adresse kann am operativen Personaldatensatz und an der Datenschutzidentität gespeichert sein. Die Zugangs- und Empfängerberechtigungen bleiben getrennt. Der Tablet-Request übermittelt weiterhin die operative Empfänger-Person-UUID; die Adresse wird ausschließlich anhand des aktuellen Serverdatenbestands aufgelöst. Die bestehende fachliche Autorisierung und Domain-Policy gelten zusätzlich zum Consent-Status. Eine alte Tablet-Publikation darf einen aktuellen serverseitigen `DECLINED`-Status nicht umgehen. Die Entfernung des E-Mail-Feldes aus dem Tablet-Datensatz ist eine separat umgesetzte Abhängigkeit (Abschnitt 20.4).
 
 ---
 
@@ -1903,3 +1903,17 @@ CSV-Abgleich und den Personal-Tablet-Datensatz ohne E-Mail-Adressen.
 | Paralleler E-Mail-Vertrag | Sämtliche App-Verwendungen der Empfängeradresse, Anzeige der Empfängerverfügbarkeit, alte lokale Kopien und API-Kompatibilität im separaten Arbeitspaket klären. |
 
 Diese Liste stellt keine Erweiterung des Projektumfangs dar. Sie verhindert, dass noch nicht entschiedene Fristen, Modellnamen oder technische Details als freigegeben behandelt werden. Die freigegebenen Architekturentscheidungen bleiben maßgeblich; Änderungen bedürfen einer erneuten fachlichen Entscheidung.
+
+### Freigegebene Präzisierung für PM-08.2
+
+Die Vorgaben zu D-28, D-32, D-33, D-34, D-36, D-37 und D-40 in
+[Operational consent and identity](privacy-consent-domain.md#pm-082-operational-consent-and-identity)
+präzisieren die Abschnitte 3, 5, 6, 9, 10 und 15–19. Insbesondere bleibt eine
+fehlende Entscheidung für reguläre Verarbeitung zulässig. Die Berichtsfunktion
+setzt zulässige Personalverarbeitung voraus. Nach einer Ablehnung oder einem
+Widerruf der Personalverarbeitung sind eine erneute ausdrückliche
+Berichtseinwilligung und eine bewusste administrative Zuweisung nötig. Die
+deaktivierte Portaloberfläche hebt bestehende Beschränkungen nicht auf.
+R-34 und R-35 berücksichtigen das aktuelle Personalschema bei Neubau und
+Aktivierung. Allgemeine Bereinigung und Fail Forward bleiben den späteren
+Paketen vorbehalten.

@@ -7,14 +7,16 @@
     {% include "components/_page_header.html" with breadcrumb=department.name title="Datenschutzübersicht" description="Personenbezogene Daten, Einwilligungen und Identitätszuordnungen prüfen." %}
   </header>
   <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
-    <span class="badge text-bg-secondary">Datenschutzportal deaktiviert</span>
+    {% if privacy_enabled %}<span class="badge text-bg-success">Datenschutzportal aktiviert</span>{% else %}
+      <span class="badge text-bg-secondary">Datenschutzportal deaktiviert</span>
+    {% endif %}
     {% if publication %}
       <a href="{% url 'privacy-portal-version' department.id publication.id %}">Veröffentlichtes Formular {{ publication.version_number }}</a>
     {% else %}
       <span class="text-body-secondary">Kein Formular veröffentlicht</span>
     {% endif %}
   </div>
-  <p class="small text-body-secondary mb-4">Sie können Personen aufnehmen. Der Versand von Einladungen und die Anmeldung sind bei deaktiviertem Portal gesperrt.</p>
+  {% if not privacy_enabled %}<p class="small text-body-secondary mb-4">Einladungen und Anmeldung sind bei deaktiviertem Portal nicht verfügbar.</p>{% endif %}
 
   {% if privacy_attention %}
     <section class="mb-4" aria-labelledby="privacy-attention-heading">
@@ -34,7 +36,7 @@
   <section class="mb-4">
     <h2 class="h5">Aktionen</h2>
     <div class="d-flex gap-2 flex-wrap">
-      <details>
+      {% if privacy_enabled %}<details>
         <summary class="btn btn-primary">Personen hinzufügen</summary>
         <ul class="list-unstyled border rounded p-3 mt-2 mb-0">
           {% url 'privacy-admit-manual' department.id as manual_url %}
@@ -43,7 +45,7 @@
           <li><a href="{% url 'privacy-admit-select' department.id 'person' %}">Personal auswählen</a></li>
           <li><a href="{% url 'privacy-admit-select' department.id 'phonebook' %}">Telefonbucheinträge auswählen</a></li>
         </ul>
-      </details>
+      </details>{% endif %}
       <form method="post" action="{% url 'privacy-reconcile' department.id %}">
         {% csrf_token %}
         <button type="submit" class="btn btn-outline-primary">Identitäten abgleichen</button>
@@ -55,9 +57,9 @@
     <h2 class="h5" id="privacy-results-heading">Personenbezogene Daten und Einwilligungen</h2>
     <form id="privacy-filter-form" method="get" class="row g-2 align-items-start mb-3">
       {% for field in filter_form %}
-        <div class="col-sm-6 {% if field.name == 'q' %}col-lg-4{% else %}col-lg-3{% endif %}">
+        {% if privacy_enabled or field.name != "invitation" %}<div class="col-sm-6 {% if field.name == 'q' %}col-lg-4{% else %}col-lg-3{% endif %}">
           {% include "components/_form_field.html" %}
-        </div>
+        </div>{% endif %}
       {% endfor %}
       <div class="col-12 d-flex gap-2 flex-wrap">
         <button type="submit" class="btn btn-outline-primary">Filter anwenden</button>

@@ -230,8 +230,8 @@ resolution and legal processing checks are still required where applicable.
 Only expected, undecided consent raises the administrative attention flag.
 Portal activation is outside the evaluator's inputs, so deactivation cannot
 cancel a refusal. The evaluator is pure. An internal, tenant-scoped service
-combines it with the projected decision and current expectation. Operational
-callers and enforcement remain deferred.
+combines it with the projected decision and current expectation. The PM-08.2
+operational integration below adds identity checks and the report dependency.
 
 ## Operational identity and reconciliation
 
@@ -942,3 +942,76 @@ PM-08.2 owns operational consent, reconciliation and broader synchronization.
 PM-08.3 owns revised offboarding and clean-slate readmission. Report Transfer
 permanent revocation, successor publication cleanup, native tablet acceptance,
 retention and production activation remain in PM-09 through PM-13.
+
+## PM-08.2 operational consent and identity
+
+D-28 keeps the official address independent of report consent. D-36 allows
+ordinary processing and eligibility assignment when no decision is recorded.
+The Department's expectations affect administrative attention. An explicit
+refusal or withdrawal blocks the affected scope even with a disabled portal.
+An administrative transfer from the portal requires a current applicable grant.
+
+D-40 treats report receipt as an additional personnel function. The scopes and
+their evidence remain separate. The eligibility gate rejects a refusal in
+either scope. A historical personnel refusal requires a later explicit and
+still applicable report grant within the same canonical identity family. The
+report grant must postdate the latest personnel refusal. Regranting either scope
+never assigns commander eligibility. An administrator must deliberately assign
+eligibility after the requirements are satisfied. This rule uses existing
+immutable events and scope projections, including publication continuity, and
+creates no implied withdrawals. A currently invalid eligibility is removed and
+audited inside the consent or identity transaction, with current Home and
+temporary personnel publication scopes marked dirty. A report-only refusal
+leaves ordinary personnel processing available. Credential revocation for
+previously issued report access and general publication cleanup follow in PM-09
+and PM-10.
+
+New forms assigning the report scope must also assign the personnel scope.
+Separate purpose blocks retain their own text and answers. The report block
+explains the dependency, and a declaration cannot grant the report function
+while explicitly refusing personnel processing. Existing snapshots remain
+immutable. Portal Builder and member display retain administrator-authored
+content and continue using escaped plain text.
+
+D-11 and D-32 apply under the Department source lock. Operational writes assess
+the current identity and proposed evidence before persistence, using explicit
+links and reviewed distinct-person decisions, canonical email, complete
+normalized names and station context. A plausible identity refusal blocks
+processing before a persisted review case exists. Exact conflict-free email
+and name matches can be linked automatically. Name-only and contradictory
+matches remain reviewable. An unreleased retired address contributes review
+evidence for the canonical family without becoming an authentication alias. The operational permission to edit or reduce
+processing remains independent of the consent result. Linked address
+corrections are available from the operational details through the existing
+reauthenticated privacy workflow. That workflow maintains synchronized official
+addresses, revokes obsolete privacy credentials, and leaves phonebook entries
+without an address unchanged. Address changes alone do not dirty email-free
+tablet datasets.
+
+D-33 stages identity and applicable consent fingerprints for import rows and
+selected targets. Apply reevaluates permitted rows under the source lock.
+Changed or blocked rows cannot be included and the existing review workflow
+allows deliberate exclusion. A batch reuses one consent and matching index, then
+reconciles affected records together. Older staged personnel and phonebook
+previews must be recreated.
+
+D-34 stores a unique subject and scope disposition for prospective personnel or
+phonebook work, keyed to the current projected event marker. It suppresses only
+the prospective attention category. It leaves the subject searchable and does
+not change eligibility for transfer, consent evidence, identity conflicts or
+missing decisions about actual processing. Changed decisions and identity or
+operational context supersede the disposition. D-37 hides navigation,
+operational consent columns, invitations, transfer actions and dashboard
+attention while disabled. Existing authorized compliance and security actions
+remain accessible. The database guard and activation service continue to keep
+the production member portal disabled.
+
+R-34 compares both source state and the current station-personnel schema in
+bounded UI and SQL projections. Legacy staged and running attempts can be
+obsoleted, and review-ready legacy attempts rejected, when requesting a current
+build. A late worker cannot activate a legacy artifact. R-35 separates
+historical readability and continued delivery of the active schema 1 generation
+from eligibility for activation. Rollback and active deletion cannot select a
+schema 1 successor. Signed historical artifacts and digests are unchanged.
+The coordinated app transition and native storage verification remain R-36.
+D-41 and final lifecycle changes remain PM-08.3. D-43 remains PM-12.

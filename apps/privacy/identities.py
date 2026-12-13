@@ -300,6 +300,11 @@ def consolidate_privacy_subjects(
             + [IdentityTarget(key, PhonebookEntry) for key in phonebook_ids]
         ),
     )
+    from apps.privacy.models import NoOperationalNeed
+    from apps.privacy.operations import remove_invalid_commander_eligibility
+
+    NoOperationalNeed.objects.filter(subject_id__in=source_ids | {survivor.id}).delete()
+    remove_invalid_commander_eligibility(department, subject_id=survivor.id)
     _duplicate_reviews(department).filter(
         Q(first_id__in=source_ids) | Q(second_id__in=source_ids), status=ReviewStatus.PROPOSED
     ).update(status=ReviewStatus.SUPERSEDED, updated_at=now)

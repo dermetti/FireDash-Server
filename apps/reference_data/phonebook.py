@@ -103,7 +103,7 @@ def find_duplicate_candidates(*, department) -> list[DuplicateCandidate]:
 
 
 def find_entry_duplicate_candidates(
-    *, entry: PhonebookEntry, department
+    *, entry: PhonebookEntry, department, inventory=None
 ) -> list[DuplicateCandidate]:
     """Rank a proposed entry against one department's canonical entries.
 
@@ -111,11 +111,13 @@ def find_entry_duplicate_candidates(
     canonical comparison rule so their candidate ordering cannot drift.
     """
     candidates = []
-    for existing in (
-        PhonebookEntry.objects.filter(department=department)
-        .select_related("station")
-        .order_by("id")
-    ):
+    if inventory is None:
+        inventory = (
+            PhonebookEntry.objects.filter(department=department)
+            .select_related("station")
+            .order_by("id")
+        )
+    for existing in inventory:
         candidate = compare_phonebook_entries(entry, existing)
         if candidate is None:
             continue

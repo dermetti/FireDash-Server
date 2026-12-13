@@ -17,7 +17,7 @@ from apps.publications.models import (
     DatasetScopeState,
     PublicationDocumentArtifactReference,
 )
-from apps.publications.registry import get_dataset_definition
+from apps.publications.registry import get_dataset_definition, personnel_schema_is_obsolete
 
 # Shared narrow projection: no source, summaries, errors or publication ciphertext.
 RESTORE_PRESENTATION_FIELDS = (
@@ -132,7 +132,12 @@ def scopes_with_eligible_predecessor(scope_ids):
             )
         else:
             non_document_schemas |= Q(
-                dataset_type_code=code, schema_version__in=definition.supported_schema_versions
+                dataset_type_code=code,
+                schema_version__in=[
+                    version
+                    for version in definition.supported_schema_versions
+                    if not personnel_schema_is_obsolete(code, version)
+                ],
             )
     # Null owners are compared explicitly; SQL NULL = NULL is not true.
     matching_scope = (
@@ -216,7 +221,9 @@ def scopes_with_eligible_predecessor(scope_ids):
     return eligible
 
 
-def publication_restore_metadata_blocked_reason(publication, *, scope, historical=True):
+def publication_restore_metadata_blocked_reason(
+    publication, *, scope, historical=True, activation=True
+):
     """Cheap necessary conditions only; document completeness requires the full policy."""
     if (
         publication.scope_state_id != scope.id
@@ -242,6 +249,10 @@ def publication_restore_metadata_blocked_reason(publication, *, scope, historica
             if document
             else "Unsupported dataset schema"
         )
+    if activation and personnel_schema_is_obsolete(
+        publication.dataset_type_code, publication.schema_version
+    ):
+        return "Rollback unavailable: legacy personnel format."
     if not publication.artifact_ready or publication.artifact_status != "READY":
         return "Publication artifact is not ready."
     if not document:

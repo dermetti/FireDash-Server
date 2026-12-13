@@ -31,6 +31,7 @@ from apps.privacy.reconciliation import (
     IdentityTarget,
     _Inventory,
     _lock_inventory_department,
+    _subject_identity,
     _unchanged_rejection,
     reconcile_identities,
     select_identity_record,
@@ -442,6 +443,20 @@ def change_access(
             .exists()
         ):
             raise ValidationError(IDENTITY_CONFLICT)
+        if new_address:
+            known_name = _subject_identity(subject).name
+            unlinked = (
+                personal_contacts(department)
+                .filter(privacy_subject__isnull=True, personal_email__iexact=new_address)
+                .values_list("first_name", "last_name")
+            )
+            if any(
+                not known_name
+                or known_name
+                != (normalize_identity_name(first_name), normalize_identity_name(last_name))
+                for first_name, last_name in unlinked
+            ):
+                raise ValidationError(IDENTITY_CONFLICT)
         people, entries = _linked_email_records(department, subject, lock=True)
         for existing in [p.email for p in people] + [e.personal_email for e in entries]:
             if existing:
@@ -494,6 +509,15 @@ def change_access(
                 "Die dienstliche E-Mail-Adresse kann in einem verknüpften Datensatz "
                 "nicht geändert werden. Prüfen Sie den Datensatz in der Verwaltung."
             ) from None
+    if operation in {"correct", "release"}:
+        from apps.privacy.models import NoOperationalNeed
+        from apps.privacy.operations import remove_invalid_commander_eligibility
+        from apps.privacy.reconciliation import review_confirmed_identity
+
+        NoOperationalNeed.objects.filter(subject=subject).delete()
+        if subject.merged_into_id is None:
+            review_confirmed_identity(subject)
+            remove_invalid_commander_eligibility(department, subject_id=subject.id)
     record_event(
         action="privacy.identity_access_changed",
         actor_user=actor,

@@ -1,0 +1,51 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "privacy/admin_base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<header class="mb-4">
+  {% include "components/_page_header.html" with breadcrumb=department.name %}
+</header>
+{% if form %}
+  {% url 'privacy-transfer' department.id kind as back_url %}
+  <a href="{{ back_url }}" class="btn btn-outline-secondary mb-3">Zurück zur Auswahl</a>
+  <p><span class="badge text-bg-success">Anwendbare Einwilligung vorhanden</span></p>
+  <form method="post" class="mb-4" novalidate>
+    {% csrf_token %}
+    <input type="hidden" name="presentation" value="{{ presentation }}">
+    {% for error in form.non_field_errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
+    {% for field in form %}
+      {% if field.name == "incident_commander_eligible" %}
+        <div class="form-check mb-3">{{ field }} <label class="form-check-label" for="{{ field.id_for_label }}">{{ field.label }}</label></div>
+      {% else %}
+        {% include "components/_form_field.html" with field=field %}
+      {% endif %}
+    {% endfor %}
+    {% if duplicates %}
+      <ul>{% for pair in duplicates %}<li>{{ pair.second }}</li>{% endfor %}</ul>
+      <button class="btn btn-primary" name="duplicate_review" value="{{ duplicate_review }}">Eigenständigen Eintrag übernehmen</button>
+    {% else %}
+      <button class="btn btn-primary">Übernehmen</button>
+    {% endif %}
+  </form>
+{% else %}
+  <form method="get" class="mb-4">
+    <label class="form-label" for="transfer-q">Name, dienstliche E-Mail-Adresse oder Wache</label>
+    <div class="d-flex gap-2 flex-wrap">
+      <input class="form-control w-auto" type="search" id="transfer-q" name="q" value="{{ q }}" maxlength="150">
+      <button class="btn btn-outline-primary">Suchen</button>
+    </div>
+  </form>
+  <div class="table-responsive">
+    <table class="table table-hover align-middle">
+      <thead><tr><th scope="col">Name</th><th scope="col">Dienstliche E-Mail-Adresse</th><th scope="col">Wache</th></tr></thead>
+      <tbody>
+        {% for subject in page %}
+          <tr><th scope="row"><a href="{% url 'privacy-transfer-subject' department.id kind subject.id %}">{{ subject.first_name }} {{ subject.last_name }}{% if not subject.first_name and not subject.last_name %}Datenschutzidentität auswählen{% endif %}</a></th>
+            <td>{{ subject.email|default:"—" }}</td><td>{{ subject.station|default:"—" }}</td></tr>
+        {% empty %}<tr><td colspan="3">Keine passenden Datenschutzidentitäten verfügbar.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% include "privacy/_pagination.html" %}
+{% endif %}
+{% endblock %}

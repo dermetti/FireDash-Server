@@ -8,6 +8,9 @@
   <p>Das Portal ist deaktiviert. Sie können seine Adresse und die zugelassenen E-Mail-Domains vorbereiten.</p>
   <p>Veröffentlichtes Formular: {% if privacy_publication %}Version {{ privacy_publication.version_number }}{% else %}Keine Veröffentlichung{% endif %}</p>
   <a class="btn btn-outline-primary mb-3" href="{% url 'privacy-portal-builder' department.id %}">Portal-Konfiguration öffnen</a>
+  {% if privacy_has_identities %}
+    <a class="btn btn-outline-secondary mb-3" href="{% url 'privacy-overview' department.id %}">Bestehende Datenschutzidentitäten prüfen</a>
+  {% endif %}
   <form method="post" action="{{ privacy_url }}" novalidate>
     {% csrf_token %}
     <input type="hidden" name="action" value="portal-settings">

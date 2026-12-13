@@ -22,6 +22,7 @@ from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department
 from apps.privacy.models import ConsentDefinitionVersion, PrivacyPortalVersion
 from apps.privacy.services import _lock_department_admin
+from apps.privacy.types import DataScope
 
 
 @dataclass(frozen=True)
@@ -147,6 +148,13 @@ def _validate_block_assignment(blocks: list[PortalBlock]) -> None:
         )
 
 
+def validate_report_scope_assignment(scopes) -> None:
+    if DataScope.REPORT_RECIPIENT in scopes and DataScope.PERSONNEL not in scopes:
+        raise ValidationError(
+            "Ordnen Sie der Berichtsfunktion auch einen Zweck für die Personaldatenverarbeitung zu."
+        )
+
+
 def _portal_identity(portal: PrivacyPortalVersion) -> dict[str, str | int]:
     return {
         "format": "firedash-privacy-portal-v1",
@@ -205,6 +213,9 @@ def publish_privacy_portal_version(
         blocks.append(block)
     _validate_block_assignment(blocks)
 
+    scopes = {scope for block in blocks for scope in block["scopes"]}
+    validate_report_scope_assignment(scopes)
+
     portal = PrivacyPortalVersion(
         id=uuid4(),
         department=department,
@@ -215,6 +226,9 @@ def publish_privacy_portal_version(
     portal.content_snapshot = {**_portal_identity(portal), "content": fields, "blocks": blocks}
     portal.content_digest = _digest(portal.content_snapshot)
     portal.save()
+    from apps.privacy.operations import remove_invalid_commander_eligibility
+
+    remove_invalid_commander_eligibility(department)
     record_event(
         action="privacy.portal_version_published",
         actor_user=actor,

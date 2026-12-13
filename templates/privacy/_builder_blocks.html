@@ -30,7 +30,7 @@
             {% for error in block.scopes.errors %}<div>{{ error }}</div>{% endfor %}
           </div>
         {% endif %}
-      </fieldset>
+      <p class="form-text">Die Berichtsfunktion ist ein Zusatz zur Personaldatenverarbeitung.</p></fieldset>
       {% if prior %}
         {% include "components/_form_field.html" with field=block.change %}
       {% else %}

@@ -27,6 +27,7 @@ from apps.privacy.portal_versions import (
     _latest_portal_versions,
     _verified_blocks,
     publish_privacy_portal_version,
+    validate_report_scope_assignment,
     verified_portal_snapshot,
 )
 from apps.privacy.services import _lock_department_admin, append_consent_definition_version
@@ -451,6 +452,7 @@ def _publication_plan(draft: BuilderDraft) -> tuple[PlannedBlock, ...]:
         and [item.prior for item in plan] == prior_blocks
     ):
         raise ValidationError("Der Entwurf entspricht bereits dem veröffentlichten Formular.")
+    validate_report_scope_assignment(assigned)
     return tuple(plan)
 
 

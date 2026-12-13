@@ -41,6 +41,8 @@ from apps.publications.models import (
 from apps.publications.registry import (
     DatasetRegistryError,
     get_dataset_definition,
+    obsolete_personnel_schema_q,
+    personnel_schema_is_obsolete,
     validate_dataset_scope,
 )
 from apps.publications.restore import (
@@ -256,11 +258,7 @@ def _scope_is_dirty(*, scope: DatasetScopeState, fingerprint: str | None = None)
     current = scope.current_published_publication
     if current is None:
         return True
-    if (
-        scope.dataset_type_code == "station_personnel"
-        and current.schema_version
-        != get_dataset_definition(scope.dataset_type_code).current_schema_version
-    ):
+    if personnel_schema_is_obsolete(scope.dataset_type_code, current.schema_version):
         return True
     current_fingerprint = fingerprint or scope.current_source_fingerprint
     # Existing scopes remain conservatively dirty until a locked mutation or
@@ -327,11 +325,41 @@ def _reconcile_clean_source(*, scope, snapshot, fingerprint, actor=None):
 
 
 def _newer_live_attempt_exists(*, scope: DatasetScopeState, version_number: int) -> bool:
-    return DatasetPublication.objects.filter(
+    return (
+        DatasetPublication.objects.filter(
+            scope_state=scope,
+            version_number__gt=version_number,
+            status__in=(DatasetPublication.Status.STAGED, DatasetPublication.Status.BUILDING),
+        )
+        .exclude(obsolete_personnel_schema_q())
+        .exists()
+    )
+
+
+def _retire_obsolete_personnel_attempts(scope: DatasetScopeState) -> None:
+    """Called with the source and scope locked, then locks jobs before attempts."""
+    if scope.dataset_type_code != "station_personnel":
+        return
+    now = timezone.now()
+    PublicationJob.objects.select_for_update().filter(
+        obsolete_personnel_schema_q("build_publication__"),
         scope_state=scope,
-        version_number__gt=version_number,
-        status__in=(DatasetPublication.Status.STAGED, DatasetPublication.Status.BUILDING),
-    ).exists()
+        status__in=("PENDING", "RUNNING"),
+    ).update(
+        status=PublicationJob.Status.OBSOLETE,
+        completed_at=now,
+        error_category="personnel_schema_changed",
+    )
+    DatasetPublication.objects.select_for_update().filter(
+        obsolete_personnel_schema_q(),
+        scope_state=scope,
+        status__in=("STAGED", "BUILDING"),
+    ).update(status=DatasetPublication.Status.OBSOLETE)
+    DatasetPublication.objects.select_for_update().filter(
+        obsolete_personnel_schema_q(),
+        scope_state=scope,
+        status="READY_FOR_REVIEW",
+    ).update(status=DatasetPublication.Status.REJECTED)
 
 
 def _eligible_predecessor(
@@ -347,6 +375,7 @@ def _eligible_predecessor(
             artifact_status=DatasetPublication.ArtifactStatus.READY,
             artifact_ready=True,
         )
+        .exclude(obsolete_personnel_schema_q())
         .order_by("-version_number")
     )
     for candidate in candidates:
@@ -454,6 +483,7 @@ def enqueue_publication_job(
         department=department, station=station, dataset_type_code=dataset_type_code
     )
     _require_operational_scope(scope)
+    _retire_obsolete_personnel_attempts(scope)
     if source_snapshot is None or source_fingerprint_value is None:
         snapshot, fingerprint = _current_source_state(scope=scope)
         stored_fingerprint = _stored_source_fingerprint(scope=scope, fingerprint=fingerprint)
@@ -615,6 +645,20 @@ def _claim_job(candidate) -> PublicationJob | None:
         .first()
     )
     if job is None:
+        return None
+    attempt = job.build_publication if job.dataset_type_code == "station_personnel" else None
+    if attempt is not None and personnel_schema_is_obsolete(
+        job.dataset_type_code, attempt.schema_version
+    ):
+        _retire_obsolete_personnel_attempts(scope)
+        enqueue_publication_job(
+            department=job.department,
+            station=job.station,
+            dataset_type_code=job.dataset_type_code,
+            requested_by=job.requested_by,
+            trigger_type=job.trigger_type,
+            allow_clean_rebuild=job.allow_clean_rebuild,
+        )
         return None
     if not _station_operational(job.station_id):
         if job.build_publication_id:
@@ -983,6 +1027,30 @@ def finalize_publication_job(
     if publication.status != DatasetPublication.Status.BUILDING:
         _schedule_artifact_removal(str(artifact.get("artifact_path", "")))
         return job
+    if personnel_schema_is_obsolete(publication.dataset_type_code, publication.schema_version):
+        _schedule_artifact_removal(str(artifact.get("artifact_path", "")))
+        _retire_obsolete_personnel_attempts(scope)
+        record_event(
+            action="publication.job_obsolete",
+            department=job.department,
+            station=job.station,
+            target_type="publication_job",
+            target_uuid=job.id,
+            metadata={
+                "dataset_type_code": job.dataset_type_code,
+                "reason": "personnel_schema_changed",
+            },
+        )
+        enqueue_publication_job(
+            department=job.department,
+            station=job.station,
+            dataset_type_code=job.dataset_type_code,
+            requested_by=job.requested_by,
+            trigger_type=job.trigger_type,
+            allow_clean_rebuild=job.allow_clean_rebuild,
+        )
+        job.refresh_from_db()
+        return job
     source_fingerprint_value = source_fingerprint_value or publication.source_fingerprint
     if publication.dataset_type_code in {"department_files", "station_files"}:
         source_fingerprint_value = publication_source_fingerprint(publication)
@@ -1006,11 +1074,6 @@ def finalize_publication_job(
         and scope.source_revision != publication.source_revision
     ):
         obsolete_reason = "source_revision_changed"
-    elif (
-        publication.dataset_type_code == "station_personnel"
-        and publication.schema_version != definition.current_schema_version
-    ):
-        obsolete_reason = "personnel_schema_changed"
     if obsolete_reason:
         _schedule_artifact_removal(str(artifact.get("artifact_path", "")))
         publication.status = DatasetPublication.Status.OBSOLETE
@@ -1317,11 +1380,7 @@ def publish_publication(*, actor, publication: DatasetPublication) -> DatasetPub
         and scope.source_revision != publication.source_revision
     ):
         raise PublicationError("Publication source revision changed; build the current source.")
-    if (
-        publication.dataset_type_code == "station_personnel"
-        and publication.schema_version
-        != get_dataset_definition("station_personnel").current_schema_version
-    ):
+    if personnel_schema_is_obsolete(publication.dataset_type_code, publication.schema_version):
         raise PublicationError("Personnel schema changed; build the current source.")
     previous = scope.current_published_publication
     if previous is not None:
@@ -1418,6 +1477,7 @@ def request_rebuild(
             )
             scope.full_clean()
             scope.save()
+        _retire_obsolete_personnel_attempts(scope)
         if (
             PublicationJob.objects.filter(
                 scope_state=scope, status__in=("PENDING", "RUNNING")
@@ -1482,6 +1542,7 @@ def stage_publication_update(
             return scope
     if not _scope_is_dirty(scope=scope):
         raise PublicationError("This dataset scope has no unpublished changes.")
+    _retire_obsolete_personnel_attempts(scope)
     live = PublicationJob.objects.select_for_update().filter(
         scope_state=scope,
         status__in=(PublicationJob.Status.PENDING, PublicationJob.Status.RUNNING),
@@ -1540,6 +1601,9 @@ def build_staged_publication(*, actor, scope: DatasetScopeState) -> PublicationJ
     )
     if publication is None or publication.status != DatasetPublication.Status.STAGED:
         raise PublicationError("Only a staged publication can be built now.")
+
+    if personnel_schema_is_obsolete(publication.dataset_type_code, publication.schema_version):
+        raise PublicationError("Personnel schema changed; stage or rebuild the current source.")
 
     if locked_scope.dataset_type_code in {"department_files", "station_files"}:
         if PublicationJob.objects.filter(
@@ -1699,6 +1763,8 @@ def _activate_publication(
     *, scope: DatasetScopeState, target: DatasetPublication, actor, action: str
 ) -> DatasetPublication:
     _require_operational_scope(scope)
+    if personnel_schema_is_obsolete(target.dataset_type_code, target.schema_version):
+        raise PublicationError("The legacy personnel schema cannot be reactivated.")
     previous = scope.current_published_publication
     if previous is not None and previous.pk != target.pk:
         revoke_publication_dataset_key_grants(publication=previous)
@@ -1882,7 +1948,9 @@ def bulk_request_rebuilds(*, actor, department) -> dict[str, int]:
         PublicationJob.objects.filter(
             department=department,
             status=PublicationJob.Status.RUNNING,
-        ).values_list("scope_state_id", flat=True)
+        )
+        .exclude(obsolete_personnel_schema_q("build_publication__"))
+        .values_list("scope_state_id", flat=True)
     )
 
     created = promoted = already_running = skipped_current = 0

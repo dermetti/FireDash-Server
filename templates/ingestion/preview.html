@@ -26,7 +26,7 @@
                 <td class="text-break">{{ row.email|default:"—" }}</td>
                 <td>{{ row.personnel_number|default:"—" }}</td>
                 <td>{{ row.home_station|default:"—" }}</td>
-                <td>{{ row.status }}</td>
+                <td>{{ row.status }}{% if privacy_enabled or row.privacy_status == "Verarbeitung gesperrt" or row.privacy_status == "Identitätsprüfung erforderlich" %}<div class="small">{{ row.privacy_status }}</div>{% endif %}</td>
                 <td>
                   {% if row.status != "Skipped" %}
                     <form method="post" action="{% url 'ingestion-review-skip' department.id batch.id row.key %}">

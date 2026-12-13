@@ -263,7 +263,10 @@ OLD_OFFICIAL_EMAIL = (
     None,
 )
 NEW_OFFICIAL_EMAIL = ("personnel_person", "email", "character varying(254)", False, "", None)
+PRIVACY_OPERATIONAL_NEED_MIGRATION = ("privacy", "0010_no_operational_need")
+PRIVACY_OPERATIONAL_NEED_TABLE = "privacy_nooperationalneed"
 APPROVED_FORWARD_MIGRATIONS = {
+    PRIVACY_OPERATIONAL_NEED_MIGRATION,
     OFFICIAL_EMAIL_MIGRATION,
     PERSONNEL_SCHEMA_MIGRATION,
     PRIVACY_POLICY_MIGRATION,
@@ -496,6 +499,7 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
         privacy_engine_forward_additions(department_owner, pg_version=pg_version),
         privacy_identity_forward_additions(department_owner),
         privacy_builder_forward_additions(department_owner),
+        privacy_operational_need_forward_additions(department_owner),
     ):
         for category, rows in contract.items():
             additions[category] = additions.get(category, set()) | rows
@@ -552,6 +556,10 @@ def contract_rows(contract, owner):
         }
         for category, rows in contract.items()
     }
+
+
+def privacy_operational_need_forward_additions(owner):
+    return forward_contract("privacy-operational-need-forward-contract.json", owner)
 
 
 def privacy_consent_forward_additions(owner):
@@ -669,6 +677,7 @@ def assert_unassigned_upgrade_fingerprints(db, before):
         PORTAL_DRAFT_TABLE,
         *PRIVACY_ACCESS_TABLES,
         "privacy_privacyconfirmation",
+        PRIVACY_OPERATIONAL_NEED_TABLE,
     ):
         assert table not in before
         assert after.pop(table) == (0, None)
@@ -1032,9 +1041,18 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
         leaves = [
             key
             for key in executor.loader.graph.leaf_nodes()
-            if key not in {OFFICIAL_EMAIL_MIGRATION, PERSONNEL_SCHEMA_MIGRATION}
+            if key
+            not in {
+                OFFICIAL_EMAIL_MIGRATION,
+                PERSONNEL_SCHEMA_MIGRATION,
+                PRIVACY_OPERATIONAL_NEED_MIGRATION,
+            }
         ]
-        leaves += [PERSON_IDENTITY_MIGRATION, ("publications", "0031_squashed_0033_beta")]
+        leaves += [
+            PERSON_IDENTITY_MIGRATION,
+            ("publications", "0031_squashed_0033_beta"),
+            PRIVACY_MEMBER_MIGRATION,
+        ]
         pm061_targets = [key for key in leaves if key != PRIVACY_MEMBER_MIGRATION] + [
             PRIVACY_INVITATION_INVALIDATION_MIGRATION
         ]
@@ -1378,6 +1396,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
                 | privacy_access_forward_contract("")["additions"]["indexes"]
                 | privacy_canonical_forward_contract("")["additions"]["indexes"]
                 | privacy_member_forward_contract("")["additions"]["indexes"]
+                | privacy_operational_need_forward_additions("")["indexes"]
             )
         }
         for table, indexes in (
@@ -1410,6 +1429,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
             | privacy_access_forward_contract("")["additions"]["indexes"]
             | privacy_canonical_forward_contract("")["additions"]["indexes"]
             | privacy_member_forward_contract("")["additions"]["indexes"]
+            | privacy_operational_need_forward_additions("")["indexes"]
         ):
             owner = next(owner for name, _, owner, _ in upgraded["ownership"] if name == table)
             assert current_owners[index] == (owner, None)

@@ -5,6 +5,10 @@
 <li class="nav-item"><a class="nav-link" href="{% url 'personnel-list' person.department_id %}">Personnel</a></li>
 {% endblock %}
 {% block content %}
+{% if department_admin and person.privacy_subject_id %}
+  <p class="mb-3"><a href="{% url 'privacy-access-action' person.department_id person.privacy_subject_id 'correct' %}">Verknüpfte dienstliche E-Mail-Adresse ändern</a></p>
+{% endif %}
+
 <a class="d-inline-block mb-2" href="{% url 'personnel-list' person.department_id %}">Back to Personnel</a>
 <h1 class="text-break">{{ person.display_name }}</h1>
 <p class="text-muted text-break">{{ person.personnel_number|default:"" }}</p>

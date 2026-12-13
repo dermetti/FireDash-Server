@@ -44,6 +44,7 @@ from apps.ingestion.services import (
     set_station_vehicle_resolution,
 )
 from apps.organizations.models import Department, Station
+from apps.privacy.services import portal_is_enabled
 from apps.publications.models import DatasetScopeState, DatasetSourceRevision
 
 
@@ -518,11 +519,20 @@ def preview(request: HttpRequest, department_id, batch_id) -> HttpResponse:
 def _render_preview_page(
     request: HttpRequest, department: Department, *, batch: ImportBatch, **context
 ) -> HttpResponse:
+    if batch.domain in {ImportBatch.Domain.PERSONNEL, ImportBatch.Domain.PHONEBOOK}:
+        context["privacy_enabled"] = portal_is_enabled(department)
     if (
         batch.domain == ImportBatch.Domain.PERSONNEL
         and batch.status == ImportBatch.Status.PREVIEW_READY
     ):
         context["personnel_page"] = Paginator(list(personnel_preview_rows(batch)), 50).get_page(
+            request.GET.get("page")
+        )
+    if (
+        batch.domain == ImportBatch.Domain.PHONEBOOK
+        and batch.status == ImportBatch.Status.PREVIEW_READY
+    ):
+        context["phonebook_page"] = Paginator(batch.normalized_intent.get("rows", []), 50).get_page(
             request.GET.get("page")
         )
     return render(

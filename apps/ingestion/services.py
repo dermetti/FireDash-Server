@@ -19,6 +19,7 @@ import shutil
 import uuid
 import zipfile
 from collections import Counter, defaultdict
+from copy import copy
 from datetime import timedelta
 from typing import Any, cast
 
@@ -46,7 +47,7 @@ from apps.ingestion.parsers import (
 )
 from apps.ingestion.pdf_packages import manifest_member_name, parse_pdf_package
 from apps.ingestion.storage import ImportStorageError, read_staged, remove_staged, stage_upload
-from apps.organizations.models import Station, Vehicle
+from apps.organizations.models import Department, Station, Vehicle
 from apps.organizations.services import create_station, create_vehicle
 from apps.personnel.models import Person
 from apps.personnel.services import (
@@ -55,6 +56,7 @@ from apps.personnel.services import (
     set_commander_eligibility,
     update_person,
 )
+from apps.privacy.operations import OperationalConsent, OperationalConsentError, operational_import
 from apps.privacy.validators import normalize_identity_name
 from apps.publications.models import DatasetScopeState, DatasetSourceRevision
 from apps.publications.services import mark_dirty
@@ -524,7 +526,7 @@ def _hydrant_changed_fields(*, current: Hydrant, proposed: dict[str, object]) ->
     return [field for field in proposed_values if current_values[field] != proposed_values[field]]
 
 
-_PERSONNEL_IMPORT_CONTRACT = 2
+_PERSONNEL_IMPORT_CONTRACT = 3
 
 
 def _personnel_inventory(*, department):
@@ -592,7 +594,28 @@ def _personnel_row_keys(row):
     )
 
 
+def _personnel_consent_record(department, row, current=None):
+    record = copy(current) if current is not None else Person(department=department)
+    record.first_name = row["first_name"]
+    record.last_name = row["last_name"]
+    record.email = row.get("email", record.email)
+    return record
+
+
+def _check_import_consent(expected, actual):
+    fingerprint, label = actual
+    if fingerprint != expected:
+        raise ImportError(
+            "Datenschutzangaben haben sich geändert. Erstellen Sie eine neue Vorschau."
+        )
+    if label == "Verarbeitung gesperrt":
+        raise ImportError("Schließen Sie die gesperrte Zeile aus oder klären Sie die Identität.")
+    if label == "Identitätsprüfung erforderlich":
+        raise ImportError("Klären Sie die Identität oder schließen Sie die Zeile aus.")
+
+
 def _personnel_import_intent(*, rows, department, fallback_station=None):
+    consent = OperationalConsent(department, prepare_reviews=True)
     existing = defaultdict(list)
     for person in _personnel_inventory(department=department):
         address = (person.email or "").strip().casefold()
@@ -736,6 +759,22 @@ def _personnel_import_intent(*, rows, department, fallback_station=None):
                         "candidate_ids": [str(station.id) for station in matches],
                     }
                 )
+        site_id = row["home_station_resolution"].get("station_id")
+        station_id = uuid.UUID(site_id) if site_id else None
+        row["privacy_fingerprint"], row["privacy_status"] = consent.import_status(
+            _personnel_consent_record(department, row, current),
+            station_id=station_id,
+            commander=bool(row["incident_commander_eligible"]),
+        )
+        row["privacy_targets"] = {
+            str(person.pk): consent.import_status(
+                _personnel_consent_record(department, row, person),
+                station_id=station_id,
+                commander=bool(row["incident_commander_eligible"]),
+            )[0]
+            for person in plausible.values()
+            if person.active
+        }
         intent.append(row)
     return intent, review_items
 
@@ -822,7 +861,13 @@ def _phonebook_baseline(*, department) -> dict[str, str]:
 
 
 def _phonebook_intent(*, rows, department):
+    consent = OperationalConsent(department, prepare_reviews=True)
     intent, review_items = [], []
+    entries = list(
+        PhonebookEntry.objects.filter(department=department)
+        .select_related("station")
+        .order_by("id")
+    )
     for index, source in enumerate(rows):
         row = dict(source)
         scope = row.pop("scope")
@@ -857,7 +902,11 @@ def _phonebook_intent(*, rows, department):
                 )
             },
         )
-        candidates = find_entry_duplicate_candidates(entry=staged, department=department)
+        candidates = find_entry_duplicate_candidates(
+            entry=staged,
+            department=department,
+            inventory=entries,
+        )
         row["candidates"] = [
             {
                 "id": str(candidate.second.id),
@@ -876,9 +925,27 @@ def _phonebook_intent(*, rows, department):
             for candidate in candidates
             if candidate.second.station is None or candidate.second.station.active
         ]
+        row["privacy_fingerprint"], row["privacy_status"] = consent.import_status(
+            staged,
+            station_id=staged.station_id,
+        )
+        by_id = {str(candidate.second.pk): candidate.second for candidate in candidates}
+        for option in row["candidates"]:
+            original = by_id[option["id"]]
+            proposal = copy(staged)
+            proposal.pk = original.pk
+            proposal.privacy_subject_id = original.privacy_subject_id
+            proposal.personal_email = proposal.personal_email or original.personal_email
+            option["privacy_fingerprint"], option["privacy_status"] = consent.import_status(
+                proposal,
+                station_id=proposal.station_id,
+            )
         row["key"] = f"phonebook:{index}"
         row["candidate_index"] = 0
-        needs_review = bool(row["candidates"])
+        needs_review = bool(row["candidates"]) or row["privacy_status"] in {
+            "Verarbeitung gesperrt",
+            "Identitätsprüfung erforderlich",
+        }
         row["resolution"] = "pending" if needs_review else "create"
         intent.append(row)
         if needs_review:
@@ -942,10 +1009,22 @@ def set_phonebook_reconciliation(*, actor, batch_id, row_index: int, action: str
             raise ImportError("No further candidate is available; create or skip this row.")
         row["candidate_index"] = index + 1
     elif action in {"create", "skip"}:
+        if action == "create" and row.get("privacy_status") in {
+            "Verarbeitung gesperrt",
+            "Identitätsprüfung erforderlich",
+        }:
+            raise ImportError("Schließen Sie die Zeile aus oder klären Sie die Identität.")
         row["resolution"] = action
     elif action == "update":
         if index >= len(candidates):
             raise ImportError("Select a valid Phonebook candidate.")
+        if (
+            row.get("privacy_status") == "Verarbeitung gesperrt"
+            or candidates[index].get("privacy_status") == "Verarbeitung gesperrt"
+        ):
+            raise ImportError(
+                "Schließen Sie die gesperrte Zeile aus oder klären Sie die Identität."
+            )
         target_id = str(candidates[index]["id"])
         if not PhonebookEntry.objects.filter(
             Q(station__isnull=True) | Q(station__active=True),
@@ -1429,9 +1508,13 @@ def apply_preview(*, actor, batch_id) -> ImportBatch:
         elif batch.domain == ImportBatch.Domain.PERSONNEL:
             _require_current_personnel_preview(batch)
             parse_personnel(payload=payload, import_format=batch.import_format)
-            scopes, counts = _apply_personnel(
-                batch=batch, actor=actor, rows=batch.normalized_intent.get("rows", [])
-            )
+            with operational_import(cast(Department, batch.department), actor=actor) as consent:
+                scopes, counts = _apply_personnel(
+                    batch=batch,
+                    actor=actor,
+                    rows=batch.normalized_intent.get("rows", []),
+                    consent=consent,
+                )
         elif batch.domain == ImportBatch.Domain.STATION_VEHICLES:
             # Re-parse the staged source to prove it is still a valid instance
             # of the documented CSV contract. Reviewer resolutions live in the
@@ -1444,7 +1527,8 @@ def apply_preview(*, actor, batch_id) -> ImportBatch:
             parse_phonebook(payload=payload, import_format=batch.import_format)
             if _phonebook_baseline(department=batch.department) != batch.baseline:
                 raise ImportError("Canonical Phonebook entries changed; re-preview is required.")
-            scopes, counts = _apply_phonebook(batch=batch, actor=actor)
+            with operational_import(cast(Department, batch.department), actor=actor) as consent:
+                scopes, counts = _apply_phonebook(batch=batch, actor=actor, consent=consent)
         elif batch.domain in {ImportBatch.Domain.FIRE_PLANS, ImportBatch.Domain.KLGV_PLANS}:
             # Reconstructing package structure proves that stored preview bytes
             # still match the staged source; accepted PDF outputs are separately
@@ -1458,6 +1542,8 @@ def apply_preview(*, actor, batch_id) -> ImportBatch:
             scopes, counts = _apply_documents(batch=batch)
         else:
             raise ImportError("This import domain is unavailable.")
+    except OperationalConsentError as error:
+        raise ImportError(error.messages[0]) from error
     except PersonnelError as error:
         raise ImportError(str(error)) from error
     for dataset_type_code, station in scopes:
@@ -1510,7 +1596,7 @@ def apply_preview(*, actor, batch_id) -> ImportBatch:
     return batch
 
 
-def _apply_phonebook(*, batch, actor):
+def _apply_phonebook(*, batch, actor, consent):
     rows = [dict(row) for row in batch.normalized_intent.get("rows", []) if isinstance(row, dict)]
     if any(row.get("resolution") == "pending" for row in rows):
         raise ImportError("Resolve each Phonebook review item before applying this import.")
@@ -1548,6 +1634,11 @@ def _apply_phonebook(*, batch, actor):
         if row.get("personal_email"):
             values["personal_email"] = row["personal_email"]
         if resolution == "create":
+            proposal = PhonebookEntry(department=batch.department, **values)
+            _check_import_consent(
+                row.get("privacy_fingerprint"),
+                consent.import_status(proposal, station_id=proposal.station_id),
+            )
             create_phonebook_entry(actor=actor, department=batch.department, **values)
             add += 1
         elif resolution == "update":
@@ -1562,6 +1653,16 @@ def _apply_phonebook(*, batch, actor):
             )
             if entry is None or entry_review_fingerprint(entry) != row.get("target_fingerprint"):
                 raise ImportError("A selected Phonebook entry changed; re-preview is required.")
+            proposal = copy(entry)
+            for field, value in values.items():
+                setattr(proposal, field, value)
+            option = next(option for option in row["candidates"] if option["id"] == str(entry.id))
+            _check_import_consent(
+                option.get("privacy_fingerprint"),
+                consent.import_status(proposal, station_id=proposal.station_id),
+            )
+            if row.get("privacy_status") == "Verarbeitung gesperrt":
+                raise ImportError("Schließen Sie die gesperrte Zeile aus.")
             try:
                 update_phonebook_entry(actor=actor, entry=entry, **values)
             except ValidationError as error:
@@ -1689,7 +1790,7 @@ def _apply_hydrants(*, batch, rows):
     return scopes, (add, update, 0, unchanged)
 
 
-def _apply_personnel(*, batch, actor, rows):
+def _apply_personnel(*, batch, actor, rows, consent):
     if _review_summary(batch)["pending"]:
         raise ImportError(
             "Resolve each Home Station and identity review item before applying this import."
@@ -1724,6 +1825,18 @@ def _apply_personnel(*, batch, actor, rows):
             raise ImportError("A selected person changed; re-preview is required.")
         if row["action"] == "review":
             raise ImportError("Confirm the identity or skip this row before applying.")
+        _check_import_consent(
+            row.get("privacy_targets", {}).get(str(person.pk), row.get("privacy_fingerprint"))
+            if person is not None
+            else row.get("privacy_fingerprint"),
+            consent.import_status(
+                _personnel_consent_record(batch.department, row, person),
+                station_id=uuid.UUID(row["home_station_resolution"]["station_id"])
+                if row["home_station_resolution"].get("station_id")
+                else None,
+                commander=bool(row["incident_commander_eligible"]),
+            ),
+        )
         if person is not None:
             row = dict(row)
         if person is not None and row["action"] == "existing":
@@ -2244,6 +2357,10 @@ def set_review_decision(
                 for sibling in (row["key"], row["identity_key"])
                 if sibling != key and sibling in review_keys
             )
+        elif row.get("privacy_status") == "Verarbeitung gesperrt":
+            raise ImportError(
+                "Schließen Sie die gesperrte Zeile aus oder klären Sie die Identität."
+            )
         elif key == row["identity_key"]:
             if personnel_identity == "new" and row.get("allow_new"):
                 row["action"], row["person_id"] = "new", None
@@ -2451,6 +2568,7 @@ def personnel_preview_rows(batch: ImportBatch):
             "personnel_number": row.get("personnel_number"),
             "home_station": row.get("home_station"),
             "status": status,
+            "privacy_status": row.get("privacy_status", ""),
         }
 
 

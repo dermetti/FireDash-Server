@@ -39,8 +39,7 @@ from apps.authorization.services import record_ambiguous_station_scope, require_
 from apps.ingestion.models import ImportBatch
 from apps.ingestion.services import ImportError, create_single_preview
 from apps.organizations.models import Department, Station
-from apps.outbound_mail.recipients import ReportRecipientError, report_recipient_email
-from apps.outbound_mail.services import get_department_recipient_policy
+from apps.outbound_mail.recipients import ReportRecipientError, resolve_report_recipient
 from apps.personnel.forms import (
     PersonCreateForm,
     PersonForm,
@@ -59,6 +58,9 @@ from apps.personnel.services import (
     update_person,
     visible_to_user,
 )
+from apps.privacy.decisions import operational_scope_expression
+from apps.privacy.services import portal_is_enabled
+from apps.privacy.types import DataScope
 
 
 def _modal_redirect(request: HttpRequest, url: str) -> HttpResponse:
@@ -119,7 +121,9 @@ def _station_admin_station_or_403(request: HttpRequest, department: Department) 
 
 @login_required
 def people(request: HttpRequest, department_id) -> HttpResponse:
-    department = get_object_or_404(visible_departments(request.user), pk=department_id)
+    department = get_object_or_404(
+        visible_departments(request.user).select_related("privacy_policy"), pk=department_id
+    )
     department_admin = department.id in active_department_ids(request.user)
     selected_station = None
     if not department_admin:
@@ -176,6 +180,11 @@ def people(request: HttpRequest, department_id) -> HttpResponse:
                 to_attr="effective_assignments",
             )
         )
+    privacy_enabled = department_admin and portal_is_enabled(department)
+    if privacy_enabled:
+        queryset = queryset.annotate(
+            privacy_state=operational_scope_expression(department, DataScope.PERSONNEL)
+        )
     paginator = Paginator(queryset, PERSONNEL_LIST_PAGE_SIZE)
     page = paginator.get_page(request.GET.get("page", 1))
     if department_admin:
@@ -198,6 +207,7 @@ def people(request: HttpRequest, department_id) -> HttpResponse:
         "total_count": paginator.count,
         "filter_form": filter_form,
         "department_admin": department_admin,
+        "privacy_enabled": privacy_enabled,
         "stations": station_queryset,
         "station_options": [
             (
@@ -296,10 +306,7 @@ def person_detail(request: HttpRequest, department_id, person_id) -> HttpRespons
     if department_admin:
         context.update(_assignment_overview(person))
         try:
-            report_recipient_email(
-                person=person,
-                policy=get_department_recipient_policy(department=person.department),
-            )
+            resolve_report_recipient(department=person.department, recipient_personnel_id=person.id)
         except ReportRecipientError as error:
             context["delivery_status"] = error.code
         else:

@@ -5,7 +5,13 @@
 from django.urls import path
 
 from apps.portal import legal_views, views
-from apps.privacy import builder_views, identity_views, invitation_views, overview_views
+from apps.privacy import (
+    builder_views,
+    identity_views,
+    invitation_views,
+    overview_views,
+    transfer_views,
+)
 
 urlpatterns = [
     path("legal/safety/", legal_views.safety_acknowledgment, name="portal-safety-acknowledgment"),
@@ -112,6 +118,21 @@ urlpatterns = [
         "departments/<uuid:department_id>/privacy/",
         overview_views.overview,
         name="privacy-overview",
+    ),
+    path(
+        "departments/<uuid:department_id>/privacy/subject/<uuid:subject_id>/need/",
+        overview_views.operational_need,
+        name="privacy-operational-need",
+    ),
+    path(
+        "departments/<uuid:department_id>/privacy/transfer/<str:kind>/",
+        transfer_views.transfer,
+        name="privacy-transfer",
+    ),
+    path(
+        "departments/<uuid:department_id>/privacy/transfer/<str:kind>/<uuid:subject_id>/",
+        transfer_views.transfer,
+        name="privacy-transfer-subject",
     ),
     path(
         "departments/<uuid:department_id>/privacy/add/",

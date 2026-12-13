@@ -48,6 +48,7 @@
         {% for row in current %}
           <article class="border-top pt-3 mb-3">
             <h3 class="h6">{{ row.block.title }}</h3>
+            {% if row.dependent_report %}<p class="small text-body-secondary">Zusatz zur Personaldatenverarbeitung.</p>{% endif %}
             {{ row.block.markdown_body|linebreaks }}
             <p class="fw-semibold">{{ row.label }}</p>
             {% if row.previous_refusal %}<p>Eine frühere Ablehnung oder ein Widerruf bleibt für diese Verarbeitung wirksam.</p>{% endif %}

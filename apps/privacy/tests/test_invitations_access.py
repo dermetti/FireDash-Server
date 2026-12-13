@@ -172,8 +172,8 @@ def _publish_invitation(scope, *, body="Bitte besuchen Sie das Datenschutzportal
     )
 
 
-def test_manual_admission_is_explicit_normalized_and_separate_from_delivery(client, scope):
-    actor, department = scope
+def test_manual_admission_is_explicit_normalized_and_separate_from_delivery(client, enabled):
+    actor, department = enabled
     client.force_login(actor)
     url = _url(department, "admit-manual")
     form = client.get(url, HTTP_HX_REQUEST="true")
@@ -190,14 +190,16 @@ def test_manual_admission_is_explicit_normalized_and_separate_from_delivery(clie
     assert not PrivacyInvitation.objects.exists()
     assert not PrivacyAccessGrant.objects.exists()
     response = client.get(_url(department, "overview"), {"invitation": "UNSENT"})
-    assert b"Datenschutz" in response.content and b"Nicht versendet" in response.content
+    assert b"Datenschutz" in response.content
+    assert b"Nicht versendet" in response.content
+    assert b"Einladungen versenden" in response.content
     assert len(response.context["rows"]) == 1
     assert client.post(url, {"email": "member@invalid.test", "confirm": "yes"}).status_code == 200
     assert PrivacySubject.objects.count() == 1
 
 
-def test_csv_preview_station_validation_partial_import_and_replay(client, scope):
-    actor, department = scope
+def test_csv_preview_station_validation_partial_import_and_replay(client, enabled):
+    actor, department = enabled
     client.force_login(actor)
     station = Station.objects.create(department=department, name="Nord", short_code="N")
     url = _url(department, "admit-csv")
@@ -244,15 +246,15 @@ def test_csv_preview_station_validation_partial_import_and_replay(client, scope)
     ],
 )
 def test_csv_confirmation_rejects_changed_identity_but_imports_unchanged_rows(
-    client, scope, change, disposition
+    client, enabled, change, disposition
 ):
-    actor, department = scope
+    actor, department = enabled
     address = "member@example.test"
     subject = None
     if change != "creation":
         subject = create_privacy_subject(actor=actor, department=department, email=address)
     if change == "revocation":
-        _admit(scope, address)
+        _admit(enabled, address)
     client.force_login(actor)
     _reauth(client)
     url = _url(department, "admit-csv")
@@ -273,7 +275,7 @@ def test_csv_confirmation_rejects_changed_identity_but_imports_unchanged_rows(
     elif change == "creation":
         create_privacy_subject(actor=actor, department=department, email=address)
     elif change == "admission":
-        _admit(scope, address)
+        _admit(enabled, address)
     elif change == "revocation":
         assert _change(client, department, subject, "revoke").status_code == 302
     elif change == "consolidation":
@@ -320,10 +322,10 @@ def test_csv_confirmation_rejects_changed_identity_but_imports_unchanged_rows(
     assert not PrivacyInvitation.objects.exists()
 
 
-def test_csv_preview_shows_conflicts_revocation_and_invalid_rows_without_writes(client, scope):
-    actor, department = scope
-    revoked = _admit(scope, "revoked@example.test")
-    other = _admit(scope, "other@example.test")
+def test_csv_preview_shows_conflicts_revocation_and_invalid_rows_without_writes(client, enabled):
+    actor, department = enabled
+    revoked = _admit(enabled, "revoked@example.test")
+    other = _admit(enabled, "other@example.test")
     Person.objects.create(
         department=department,
         privacy_subject=other,
@@ -348,8 +350,8 @@ def test_csv_preview_shows_conflicts_revocation_and_invalid_rows_without_writes(
 
 
 @pytest.mark.parametrize("kind", ["person", "phonebook"])
-def test_operational_selection_and_explicit_missing_address(client, scope, kind):
-    actor, department = scope
+def test_operational_selection_and_explicit_missing_address(client, enabled, kind):
+    actor, department = enabled
     client.force_login(actor)
     record: Person | PhonebookEntry
     if kind == "person":
@@ -387,8 +389,8 @@ def test_operational_selection_and_explicit_missing_address(client, scope, kind)
         assert record.personal_email is None
 
 
-def test_authority_csrf_and_cross_department_selection(scope):
-    _, department = scope
+def test_authority_csrf_and_cross_department_selection(enabled):
+    _, department = enabled
     other = User.objects.create_user("other@example.test", "Other")
     foreign = Department.objects.create(name="Foreign", short_code="FOR", created_by=other)
     DepartmentMembership.objects.create(user=other, department=foreign, created_by=other)
@@ -407,7 +409,7 @@ def test_authority_csrf_and_cross_department_selection(scope):
             404,
         )
     browser = Client(enforce_csrf_checks=True)
-    browser.force_login(scope[0])
+    browser.force_login(enabled[0])
     assert browser.post(url, {"email": "x@example.test", "confirm": "yes"}).status_code == 403
     assert Client().get(url).status_code == 302
     assert not PrivacySubject.objects.exists()
@@ -426,8 +428,9 @@ def test_disabled_portal_and_db_guard(client, scope, provider):
     assert not PrivacyAccessRequest.objects.exists()
     _publish_invitation(scope)
     url = _url(department, "send-invitations")
-    review = client.post(url, {"subjects": [subject.id]})
-    client.post(url, {"batch": review.context["batch"], "confirm": "yes"})
+    assert client.post(url, {"subjects": [subject.id]}).status_code == 403
+    assert client.get(_url(department, "admit-manual")).status_code == 403
+    assert b"Einladungen versenden" not in client.get(_url(department, "overview")).content
     assert not PrivacyInvitation.objects.exists()
     delivery.run_delivery_batch()
     assert provider.messages == []

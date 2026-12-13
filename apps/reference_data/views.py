@@ -22,6 +22,9 @@ from apps.authorization.services import require_department_admin
 from apps.ingestion.models import ImportBatch
 from apps.ingestion.services import ImportError, create_single_preview
 from apps.organizations.models import Department
+from apps.privacy.decisions import operational_scope_expression
+from apps.privacy.services import portal_is_enabled
+from apps.privacy.types import DataScope
 from apps.reference_data.forms import (
     DocumentFilterForm,
     FirePlanEditForm,
@@ -139,6 +142,11 @@ def _phonebook_list_context(*, request: HttpRequest, department: Department) -> 
             entries = entries.filter(station__isnull=False)
         if data.get("station"):
             entries = entries.filter(station=data["station"])
+    privacy_enabled = portal_is_enabled(department)
+    if privacy_enabled:
+        entries = entries.annotate(
+            privacy_state=operational_scope_expression(department, DataScope.PHONEBOOK)
+        )
     paginator = Paginator(entries, PHONEBOOK_LIST_PAGE_SIZE)
     page = paginator.get_page(request.GET.get("page", 1))
     page_query = urlencode(
@@ -148,6 +156,7 @@ def _phonebook_list_context(*, request: HttpRequest, department: Department) -> 
         "department": department,
         "form": form,
         "entries": page.object_list,
+        "privacy_enabled": privacy_enabled,
         "page": page,
         "total_count": paginator.count,
         "page_query": page_query,
@@ -170,8 +179,12 @@ def phonebook_create(request: HttpRequest, department_id) -> HttpResponse:
                 request,
                 reverse("reference-data-phonebook-create-review", args=[department.id]),
             )
-        create_phonebook_entry(actor=request.user, department=department, **values)
-        return _phonebook_create_success(request=request, department=department)
+        try:
+            create_phonebook_entry(actor=request.user, department=department, **values)
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            return _phonebook_create_success(request=request, department=department)
     return _modal(
         request,
         "reference_data/_phonebook_form_modal.html",
@@ -260,11 +273,8 @@ def phonebook_create_duplicate_review(request: HttpRequest, department_id) -> Ht
 @login_required
 @require_http_methods(["GET"])
 def phonebook_detail(request: HttpRequest, entry_id) -> HttpResponse:
-    return render(
-        request,
-        "reference_data/phonebook_detail.html",
-        {"entry": _phonebook_entry_or_404(request, entry_id)},
-    )
+    entry = _phonebook_entry_or_404(request, entry_id)
+    return render(request, "reference_data/phonebook_detail.html", {"entry": entry})
 
 
 @login_required

@@ -48,7 +48,13 @@ class OverviewFilters(forms.Form):
         ],
     )
     attention = forms.ChoiceField(
-        required=False, choices=[("", "Alle Hinweise"), *ATTENTION.items()]
+        required=False,
+        choices=[
+            ("", "Alle Hinweise"),
+            *ATTENTION.items(),
+            ("transfer_PERSONNEL", "Übernahme möglich · Personal"),
+            ("transfer_PHONEBOOK", "Übernahme möglich · Telefonbuch"),
+        ],
     )
     invitation = forms.ChoiceField(
         label="Einladungsstatus",

@@ -11,17 +11,20 @@
     <h2 class="h5">{% if review.current.candidate %}Review possible duplicate{% else %}Review imported entry{% endif %}</h2>
     <p class="text-body-secondary"><strong>{{ review.progress.current }} / {{ review.progress.total }}</strong> incoming rows requiring review</p>
     <p><strong>Incoming:</strong> {{ review.current.first_name }} {{ review.current.last_name }} {{ review.current.organization_unit }} &middot; {{ review.current.function|default:"—" }} &middot; {{ review.current.phone_number }} &middot; {{ review.current.scope_label }}{% if review.current.personal_email %} &middot; <span class="text-break">{{ review.current.personal_email }}</span>{% endif %}</p>
+    {% if privacy_enabled or review.current.privacy_status == "Verarbeitung gesperrt" or review.current.privacy_status == "Identitätsprüfung erforderlich" %}<p>{{ review.current.privacy_status }}</p>{% endif %}
     {% if review.current.candidate %}
     <p><strong>Candidate:</strong> {{ review.current.candidate.name }} &middot; {{ review.current.candidate.function|default:"—" }} &middot; {{ review.current.candidate.phone_number }} &middot; {{ review.current.candidate.scope }}{% if review.current.candidate.personal_email %} &middot; <span class="text-break">{{ review.current.candidate.personal_email }}</span>{% endif %}</p>
     <p>Matching: {{ review.current.candidate.reasons|join:", " }}{% if review.current.candidate.conflicts %}; differs: {{ review.current.candidate.conflicts|join:", " }}{% endif %}</p>
     {% endif %}
     <form method="post" action="{% url 'ingestion-review-phonebook' department.id batch.id review.current.row_index %}">{% csrf_token %}
+      {% if review.current.privacy_status != "Verarbeitung gesperrt" %}
       {% if review.current.candidate %}
-      <button class="btn btn-primary" name="action" value="update">Update this entry</button>
+      {% if review.current.candidate.privacy_status != "Verarbeitung gesperrt" %}<button class="btn btn-primary" name="action" value="update">Update this entry</button>{% endif %}
       {% if review.current.has_next %}<button class="btn btn-outline-secondary" name="action" value="next">Next candidate / not this one</button>{% endif %}
       <button class="btn btn-outline-primary" name="action" value="create">Create as new distinct entry</button>
       {% else %}
       <button class="btn btn-primary" name="action" value="create">Create entry</button>
+      {% endif %}
       {% endif %}
       <button class="btn btn-outline-secondary" name="action" value="skip">Skip imported row</button>
     </form>
@@ -33,6 +36,23 @@
   </div></section>
 {% elif batch.status == "APPLIED" %}
   {% include "ingestion/partials/_change_counts.html" %}
+{% endif %}
+{% if phonebook_page and privacy_enabled %}
+  <section class="mt-4">
+    <h2 class="h5">Datenschutzprüfung der Importzeilen</h2>
+    <div class="table-responsive">
+      <table class="table table-hover align-middle">
+        <thead><tr><th scope="col">Name oder Organisation</th><th scope="col">Prüfergebnis</th></tr></thead>
+        <tbody>
+          {% for row in phonebook_page %}
+            <tr><th scope="row">{{ row.first_name }} {{ row.last_name }} {{ row.organization_unit }}</th>
+                <td>{% if row.resolution == "skip" %}Ausgeschlossen{% else %}{{ row.privacy_status }}{% endif %}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% include "components/_pagination.html" with page=phonebook_page %}
+  </section>
 {% endif %}
 {% include "ingestion/partials/_review_navigation.html" %}
 {% endblock %}

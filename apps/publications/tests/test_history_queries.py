@@ -25,7 +25,7 @@ from apps.publications.tests.test_publications_ui import publication_ui_context 
 from apps.publications.views import _decorate_scope_rows, _scope_history_context
 
 
-def _publication(*, department, scope, version_number, status):
+def _publication(*, department, scope, version_number, status, schema_version=None, **fields):
     identity = uuid.uuid4()
     from apps.publications.paths import publication_artifact_relative_path
 
@@ -44,7 +44,13 @@ def _publication(*, department, scope, version_number, status):
         dataset_type_code=scope.dataset_type_code,
         scope_state=scope,
         version_number=version_number,
-        schema_version=1,
+        schema_version=(
+            schema_version
+            if schema_version is not None
+            else 2
+            if scope.dataset_type_code == "station_personnel"
+            else 1
+        ),
         source_revision=1,
         status=status,
         artifact_ready=True,
@@ -60,6 +66,7 @@ def _publication(*, department, scope, version_number, status):
         artifact_signature=b"s" * 64,
         artifact_signature_algorithm="Ed25519",
         artifact_signing_key_version="test",
+        **fields,
     )
 
 

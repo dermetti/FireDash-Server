@@ -307,8 +307,10 @@ def attention_for_request(
                 and department.id in active_department_ids(request.user)
             ):
                 from apps.privacy.overview import overview_for_request
+                from apps.privacy.services import portal_is_enabled
 
-                attention.extend(overview_for_request(request, department).attention)
+                if portal_is_enabled(department):
+                    attention.extend(overview_for_request(request, department).attention)
         setattr(request, key, attention)
     return getattr(request, key)
 

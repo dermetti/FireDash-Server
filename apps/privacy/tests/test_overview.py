@@ -50,6 +50,18 @@ def tenant(request):
     return request.getfixturevalue("consent_tenant")
 
 
+def _enable_test_portal(department):
+    from apps.privacy.models import PrivacyPolicy
+
+    assert connection.in_atomic_block
+    with connection.cursor() as cursor:
+        cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        cursor.execute(
+            "ALTER TABLE privacy_privacypolicy DROP CONSTRAINT privacy_policy_portal_disabled"
+        )
+    PrivacyPolicy.objects.filter(department=department).update(portal_enabled=True)
+
+
 def test_inventory_read_only_and_rendered_filters(client, tenant):
     actor, department, subject = tenant
     person = Person.objects.create(department=department, first_name="Unlinked", last_name="Person")
@@ -559,6 +571,7 @@ def test_roles_tenant_and_csrf(client, tenant):
 def test_review_and_configuration_attention_in_department_navigation(client, tenant):
     actor, department, subject = tenant
     _expected(department, actor)
+    _enable_test_portal(department)
     other = PrivacySubject.objects.create(
         department=department,
         email="duplicate@example.test",
@@ -607,7 +620,7 @@ def test_available_transfer_is_informational_and_blocked_by_real_operational_pre
     client.force_login(actor)
     response = client.get(_url(department), {"presence": "transfer", "scope": DataScope.PERSONNEL})
     assert [row.id for row in response.context["rows"]] == [subject.id]
-    assert "Für spätere Übernahme verfügbar".encode() in response.content
+    assert "Übernahme möglich".encode() in response.content
     assert not any(
         "transfer" in item.text.lower() for item in response.context["privacy_attention"]
     )

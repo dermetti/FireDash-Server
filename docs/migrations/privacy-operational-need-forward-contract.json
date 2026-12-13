@@ -1,0 +1,124 @@
+{
+  "columns": [
+    [
+      "privacy_nooperationalneed",
+      "consent_event_marker",
+      "bigint",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_nooperationalneed",
+      "id",
+      "bigint",
+      true,
+      "d",
+      null
+    ],
+    [
+      "privacy_nooperationalneed",
+      "recorded_at",
+      "timestamp with time zone",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_nooperationalneed",
+      "scope",
+      "character varying(16)",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_nooperationalneed",
+      "subject_id",
+      "uuid",
+      true,
+      "",
+      null
+    ]
+  ],
+  "constraints": [
+    [
+      "privacy_nooperationalneed",
+      "privacy_no_need_scope_uniq",
+      "u",
+      "UNIQUE (subject_id, scope)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_nooperationalneed",
+      "privacy_no_need_transfer_scope",
+      "c",
+      "CHECK (((scope)::text = ANY ((ARRAY['PERSONNEL'::character varying, 'PHONEBOOK'::character varying])::text[])))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_nooperationalneed",
+      "privacy_nooperationa_subject_id_811b282f_fk_privacy_p",
+      "f",
+      "FOREIGN KEY (subject_id) REFERENCES privacy_privacysubject(id) DEFERRABLE INITIALLY DEFERRED",
+      true,
+      true,
+      true
+    ],
+    [
+      "privacy_nooperationalneed",
+      "privacy_nooperationalneed_consent_event_marker_check",
+      "c",
+      "CHECK ((consent_event_marker >= 0))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_nooperationalneed",
+      "privacy_nooperationalneed_pkey",
+      "p",
+      "PRIMARY KEY (id)",
+      false,
+      false,
+      true
+    ]
+  ],
+  "indexes": [
+    [
+      "privacy_nooperationalneed",
+      "privacy_no_need_scope_uniq",
+      "CREATE UNIQUE INDEX privacy_no_need_scope_uniq ON public.privacy_nooperationalneed USING btree (subject_id, scope)"
+    ],
+    [
+      "privacy_nooperationalneed",
+      "privacy_nooperationalneed_pkey",
+      "CREATE UNIQUE INDEX privacy_nooperationalneed_pkey ON public.privacy_nooperationalneed USING btree (id)"
+    ],
+    [
+      "privacy_nooperationalneed",
+      "privacy_nooperationalneed_subject_id_811b282f",
+      "CREATE INDEX privacy_nooperationalneed_subject_id_811b282f ON public.privacy_nooperationalneed USING btree (subject_id)"
+    ]
+  ],
+  "functions": [],
+  "triggers": [],
+  "ownership": [
+    [
+      "privacy_nooperationalneed",
+      "r",
+      "$OWNER",
+      null
+    ],
+    [
+      "privacy_nooperationalneed_id_seq",
+      "S",
+      "$OWNER",
+      null
+    ]
+  ]
+}

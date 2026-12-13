@@ -11,8 +11,8 @@
     {% if subject %}
       <dl>
         <dt>Dienstliche E-Mail-Adresse</dt><dd class="text-break">{{ subject.email|default:"Keine E-Mail-Adresse hinterlegt" }}</dd>
-        <dt>Einladung und Zugang</dt><dd>{{ row.invitation_status }}</dd>
-        {% if subject.invitation_sent_at %}<dt>Zuletzt versendet</dt><dd>{{ subject.invitation_sent_at|date:"DATETIME_FORMAT" }}</dd>{% endif %}
+        {% if privacy_enabled %}<dt>Einladung und Zugang</dt><dd>{{ row.invitation_status }}</dd>
+        {% if subject.invitation_sent_at %}<dt>Zuletzt versendet</dt><dd>{{ subject.invitation_sent_at|date:"DATETIME_FORMAT" }}</dd>{% endif %}{% endif %}
         <dt>Wache der Datenschutzidentität</dt><dd>{{ subject.station|default:"Keine Wache zugeordnet" }}</dd>
         <dt>ID der Datenschutzidentität</dt><dd class="small text-body-secondary text-break">{{ subject.id }}</dd>
       </dl>
@@ -34,13 +34,24 @@
         {% if subject.email %}
           <a class="btn btn-outline-secondary" href="{% url 'privacy-access-action' department.id subject.id 'release' %}">E-Mail-Adresse freigeben</a>
         {% endif %}
-        {% if subject.access_revoked_at and subject.email %}
+        {% if privacy_enabled %}{% if subject.access_revoked_at and subject.email %}
           <a class="btn btn-outline-secondary" href="{% url 'privacy-access-action' department.id subject.id 'readmit' %}">Zugang erneut zulassen</a>
         {% elif not subject.access_revoked_at and subject.admitted_at %}
           <a class="btn btn-outline-danger" href="{% url 'privacy-access-action' department.id subject.id 'revoke' %}">Zugang entziehen</a>
         {% elif subject.email %}
           {% url 'privacy-admit-manual' department.id as manual_url %}
           <a class="btn btn-outline-primary" href="{{ manual_url }}?subject={{ subject.id }}">Zur Einladung aufnehmen</a>
+        {% endif %}{% endif %}
+        {% if privacy_enabled %}
+          {% for scope, dismissed in transfer_dispositions %}
+            <form method="post" action="{% url 'privacy-operational-need' department.id subject.id %}">
+              {% csrf_token %}
+              <input type="hidden" name="scope" value="{{ scope }}">
+              <button class="btn btn-outline-secondary" name="action" value="{% if dismissed %}restore{% else %}dismiss{% endif %}">
+                {{ scope|privacy_label }} · {% if dismissed %}Bedarf wieder anzeigen{% else %}Derzeit kein Bedarf{% endif %}
+              </button>
+            </form>
+          {% endfor %}
         {% endif %}
         <a class="btn btn-outline-primary" href="{% url 'privacy-identity-action' department.id 'select' 'subject' subject.id %}">Operativen Datensatz auswählen</a>
         <a class="btn btn-outline-secondary" href="{% url 'privacy-identity-action' department.id 'consolidate' 'subject' subject.id %}">Datenschutzidentität zum Zusammenführen suchen</a>

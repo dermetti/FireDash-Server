@@ -861,3 +861,22 @@ class PrivacyConfirmation(models.Model):
                 name="privacy_confirmation_lifecycle",
             )
         ]
+
+
+class NoOperationalNeed(models.Model):
+    """Dismissal of prospective work for a specific current effective decision."""
+
+    subject = models.ForeignKey(PrivacySubject, on_delete=models.CASCADE)
+    scope = models.CharField(max_length=16, choices=DataScope.choices)
+    # This marker is compared only to the same subject's effective event pointer.
+    consent_event_marker = models.PositiveBigIntegerField()
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("subject", "scope"), name="privacy_no_need_scope_uniq"),
+            models.CheckConstraint(
+                condition=models.Q(scope__in=(DataScope.PERSONNEL, DataScope.PHONEBOOK)),
+                name="privacy_no_need_transfer_scope",
+            ),
+        ]

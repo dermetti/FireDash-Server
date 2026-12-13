@@ -6,6 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
+from django.db.models import Q
+
 
 class DatasetRegistryError(ValueError):
     pass
@@ -322,3 +324,22 @@ def validate_dataset_scope(
     else:
         raise DatasetRegistryError("Unknown publication scope type.")
     return definition
+
+
+def personnel_schema_is_obsolete(dataset_type_code: str, schema_version: int) -> bool:
+    """The historical personnel format is readable but cannot be activated again."""
+    return (
+        dataset_type_code == "station_personnel"
+        and schema_version != get_dataset_definition("station_personnel").current_schema_version
+    )
+
+
+def obsolete_personnel_schema_q(prefix: str = "") -> Q:
+    """SQL equivalent for bounded publication projections."""
+    return Q(**{f"{prefix}dataset_type_code": "station_personnel"}) & ~Q(
+        **{
+            f"{prefix}schema_version": get_dataset_definition(
+                "station_personnel"
+            ).current_schema_version
+        }
+    )

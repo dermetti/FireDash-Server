@@ -1,0 +1,475 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+from datetime import timedelta
+
+# ruff: noqa: F811
+from itertools import product
+
+import pytest
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.urls import reverse
+from django.utils import timezone
+
+from apps.assignments.services import AssignmentError, create_temporary_assignment
+from apps.audit.models import AuditEvent
+from apps.ingestion.models import ImportBatch
+from apps.ingestion.services import ImportError, apply_preview, create_preview, set_review_decision
+from apps.organizations.models import Station
+from apps.personnel.models import Person
+from apps.personnel.services import PersonnelError, create_person, set_commander_eligibility
+from apps.privacy.consent_policy import commander_consent_allowed
+from apps.privacy.decisions import ConsentPurpose
+from apps.privacy.models import IdentityReconciliation, PrivacyPolicy
+from apps.privacy.operational_need import set_no_operational_need
+from apps.privacy.overview import PrivacyOverview, RowKind
+from apps.privacy.tests.test_consent_engine import (
+    DECLINED,
+    GRANTED,
+    PERSONNEL,
+    PHONEBOOK,
+    REPORT,
+    _publish,
+    _submit,
+    _version,
+    _withdraw,
+    tenant,  # noqa: F401
+)
+from apps.privacy.tests.test_overview import _enable_test_portal
+from apps.privacy.types import ConsentState
+from apps.publications.models import DatasetScopeState
+from apps.reference_data.models import PhonebookEntry
+from apps.reference_data.services import create_phonebook_entry, update_phonebook_entry
+
+pytestmark = pytest.mark.django_db
+
+
+def _person(tenant, **overrides):
+    actor, department, subject = tenant
+    return create_person(
+        **dict(
+            actor=actor,
+            department=department,
+            home_station=subject.station,
+            first_name=subject.first_name,
+            last_name=subject.last_name,
+            email=subject.email,
+        )
+        | overrides
+    )
+
+
+def _entry(tenant, **overrides):
+    actor, department, subject = tenant
+    return create_phonebook_entry(
+        **dict(
+            actor=actor,
+            department=department,
+            first_name=subject.first_name,
+            last_name=subject.last_name,
+            station=subject.station,
+            personal_email=subject.email,
+            phone_number="+4930123456",
+            function="Office",
+        )
+        | overrides
+    )
+
+
+@pytest.mark.parametrize(("personnel", "report"), product(ConsentState, repeat=2))
+def test_commander_matrix(personnel, report):
+    assert commander_consent_allowed(personnel, report, requires_fresh_report_grant=False) == (
+        DECLINED not in (personnel, report)
+    )
+    assert not commander_consent_allowed(personnel, report, requires_fresh_report_grant=True)
+
+
+@pytest.mark.parametrize("decision", ConsentState)
+def test_operational_identity_matching_with_disabled_portal(tenant, decision):
+    _, _, subject = tenant
+    block = _version(tenant, PERSONNEL, PHONEBOOK)
+    portal = _publish(tenant, block)
+    if decision != ConsentState.UNDECIDED:
+        _submit(tenant, portal, {block.definition_id: decision})
+    assert not IdentityReconciliation.objects.exists()
+    if decision == DECLINED:
+        with pytest.raises(PersonnelError, match="gesperrt"):
+            _person(tenant, personnel_number="different", email="changed@example.test")
+        with pytest.raises(ValidationError, match="gesperrt"):
+            _entry(tenant, personal_email=None)
+        return
+    person, entry = _person(tenant), _entry(tenant)
+    assert person.privacy_subject_id == entry.privacy_subject_id == subject.id
+    assert not person.incident_commander_eligible
+    assert AuditEvent.objects.filter(action="privacy.identity_match_auto_linked").count() == 2
+
+
+def test_withdrawal_removes_eligibility_and_post_refusal_reauthorization(tenant):
+    actor, department, subject = tenant
+    person = _person(tenant, incident_commander_eligible=True)
+    station = Station.objects.create(department=department, name="Temporary", short_code="TMP")
+    expired = Station.objects.create(department=department, name="Expired", short_code="EXP")
+    create_temporary_assignment(
+        person=person, station=station, actor=actor, valid_until=timezone.now() + timedelta(days=1)
+    )
+    scopes = DatasetScopeState.objects.filter(
+        department=department, dataset_type_code="station_personnel"
+    )
+    before = dict(scopes.values_list("station_id", "source_revision"))
+    personnel, report = _version(tenant, PERSONNEL), _version(tenant, REPORT)
+    portal = _publish(tenant, personnel, report)
+    _submit(tenant, portal, {personnel.definition_id: GRANTED, report.definition_id: GRANTED})
+    withdrawn = _withdraw(tenant, ConsentPurpose(personnel.definition_id, 1))
+    person.refresh_from_db()
+    assert not person.incident_commander_eligible
+    after = dict(scopes.values_list("station_id", "source_revision"))
+    for site_id in (subject.station_id, station.id):
+        assert after[site_id] > before[site_id]
+    assert after.get(expired.id) == before.get(expired.id)
+    assert (
+        AuditEvent.objects.filter(
+            action="personnel.commander_eligibility_removed_for_privacy", target_uuid=person.pk
+        ).count()
+        == 1
+    )
+    with pytest.raises(AssignmentError, match="gesperrt"):
+        create_temporary_assignment(
+            person=person,
+            station=expired,
+            actor=actor,
+            valid_until=timezone.now() + timedelta(days=1),
+        )
+    personnel_only = _publish(tenant, personnel)
+    renewed = _submit(
+        tenant, personnel_only, {personnel.definition_id: GRANTED}, previous=withdrawn
+    )
+    with pytest.raises(PersonnelError, match="gesperrt"):
+        set_commander_eligibility(actor=actor, person=person, eligible=True)
+    portal = _publish(tenant, personnel, report)
+    _submit(
+        tenant,
+        portal,
+        {personnel.definition_id: GRANTED, report.definition_id: GRANTED},
+        previous=renewed,
+    )
+    person.refresh_from_db()
+    assert not person.incident_commander_eligible
+    assert set_commander_eligibility(
+        actor=actor, person=person, eligible=True
+    ).incident_commander_eligible
+
+
+def test_linked_phonebook_cannot_become_functional_to_evade_refusal(tenant):
+    actor, _, _ = tenant
+    entry = _entry(tenant)
+    block = _version(tenant, PHONEBOOK)
+    portal = _publish(tenant, block)
+    _submit(tenant, portal, {block.definition_id: DECLINED})
+    with pytest.raises(ValidationError, match="gesperrt|Datenschutzübersicht"):
+        update_phonebook_entry(
+            actor=actor,
+            entry=entry,
+            first_name="",
+            last_name="",
+            personal_email=None,
+            organization_unit="Dispatch",
+        )
+    entry.refresh_from_db()
+    assert entry.privacy_subject_id
+
+
+def test_portal_transfer_and_no_need_disposition(tenant, client):
+    actor, department, subject = tenant
+    PrivacyPolicy.objects.create(department=department, updated_by=actor)
+    grant = _version(tenant, PERSONNEL, PHONEBOOK)
+    portal = _publish(tenant, grant)
+    client.force_login(actor)
+    url = reverse("privacy-transfer", args=(department.id, "personnel"))
+    assert client.get(url).status_code == 403
+    with pytest.raises(PermissionDenied):
+        _person(tenant, portal_subject_id=subject.id)
+    _enable_test_portal(department)
+    assert not client.get(url).context["page"].object_list
+    _submit(tenant, portal, {grant.definition_id: GRANTED})
+    assert [row.pk for row in client.get(url).context["page"]] == [subject.pk]
+    assert client.get(reverse("personnel-list", args=(department.id,))).status_code == 200
+    set_no_operational_need(
+        actor=actor,
+        department=department,
+        subject_id=subject.id,
+        scope=PERSONNEL,
+        dismiss=True,
+    )
+    inventory = PrivacyOverview(actor=actor, department=department)
+    row = inventory.branch(RowKind.SUBJECT).values().get(pk=subject.id)
+    assert row["no_need_personnel"] and not row["no_need_phonebook"]
+    assert row["state_PERSONNEL"] == GRANTED
+    assert not list(inventory.queryset({"attention": "transfer_PERSONNEL"}))
+    assert list(inventory.queryset({"presence": "transfer", "scope": PERSONNEL}))
+    set_no_operational_need(
+        actor=actor,
+        department=department,
+        subject_id=subject.id,
+        scope=PERSONNEL,
+        dismiss=False,
+    )
+    assert list(inventory.queryset({"attention": "transfer_PERSONNEL"}))
+    detail = reverse("privacy-transfer-subject", args=(department.id, "personnel", subject.id))
+    form = client.get(detail)
+    values = {
+        "presentation": form.context["presentation"],
+        "first_name": subject.first_name,
+        "last_name": subject.last_name,
+        "home_station": subject.station_id,
+    }
+    assert client.post(detail, values).status_code == 302
+    assert Person.objects.get(privacy_subject=subject).active
+    assert client.post(detail, values).status_code == 404
+    assert _entry(tenant, portal_subject_id=subject.id).privacy_subject_id == subject.id
+
+
+def test_stale_import_preview_requires_repreview_then_allows_exclusion(tenant, settings, tmp_path):
+    settings.INGESTION_STAGING_ROOT = tmp_path / "ingestion-staging"
+    actor, department, subject = tenant
+    block = _version(tenant, PERSONNEL)
+    portal = _publish(tenant, block)
+    payload = (
+        "first_name,last_name,home_station,incident_commander_eligible,email\n"
+        f"{subject.first_name},{subject.last_name},STA,false,{subject.email}\n"
+        "Unrelated,Person,STA,false,\n"
+    ).encode()
+
+    def preview():
+        return create_preview(
+            actor=actor,
+            department=department,
+            domain=ImportBatch.Domain.PERSONNEL,
+            import_format=ImportBatch.Format.CSV,
+            import_mode=ImportBatch.Mode.UPSERT,
+            filename="personnel.csv",
+            payload=payload,
+        )
+
+    stale = preview()
+    assert stale.status == ImportBatch.Status.PREVIEW_READY
+    _submit(tenant, portal, {block.definition_id: DECLINED})
+    with pytest.raises(ImportError, match="neue Vorschau"):
+        apply_preview(actor=actor, batch_id=stale.pk)
+    assert not Person.objects.exists()
+    current = preview()
+    assert current.normalized_intent["rows"][0]["privacy_status"] == "Verarbeitung gesperrt"
+    set_review_decision(actor=actor, batch_id=current.pk, key="personnel:0", decision="skipped")
+    assert apply_preview(actor=actor, batch_id=current.pk).status == ImportBatch.Status.APPLIED
+    assert Person.objects.get().first_name == "Unrelated"
+
+
+def test_rejected_review_does_not_ignore_existing_link(tenant):
+    actor, department, subject = tenant
+    entry = _entry(tenant)
+    IdentityReconciliation.objects.filter(phonebook_entry=entry).update(status="REJECTED")
+    block = _version(tenant, PHONEBOOK)
+    portal = _publish(tenant, block)
+    _submit(tenant, portal, {block.definition_id: DECLINED})
+    with pytest.raises(ValidationError, match="gesperrt"):
+        update_phonebook_entry(actor=actor, entry=entry, function="Changed")
+    entry.refresh_from_db()
+    assert entry.department_id == department.id and entry.privacy_subject_id == subject.id
+
+
+def test_audit_failure_rolls_back_eligibility_removal_and_withdrawal(tenant):
+    from unittest.mock import patch
+
+    from apps.privacy.models import PrivacyDeclaration
+
+    _, department, _ = tenant
+    person = _person(tenant, incident_commander_eligible=True)
+    purpose = _version(tenant, PERSONNEL)
+    portal = _publish(tenant, purpose)
+    first = _submit(tenant, portal, {purpose.definition_id: GRANTED})
+    scope = DatasetScopeState.objects.get(
+        department=department, dataset_type_code="station_personnel"
+    )
+    revision = scope.source_revision
+    with patch("apps.personnel.services.record_event", side_effect=RuntimeError("test rollback")):
+        with pytest.raises(RuntimeError, match="test rollback"):
+            _withdraw(tenant, ConsentPurpose(purpose.definition_id, 1))
+    scope.refresh_from_db()
+    person.refresh_from_db()
+    assert scope.source_revision == revision and person.incident_commander_eligible
+    assert list(PrivacyDeclaration.objects.values_list("pk", flat=True)) == [first.id]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_operational_write_waits_for_current_consent(tenant):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from django.db import close_old_connections, transaction
+
+    ready = Event()
+    purpose = _version(tenant, PERSONNEL)
+    portal = _publish(tenant, purpose)
+
+    def try_create():
+        close_old_connections()
+        try:
+            ready.set()
+            with pytest.raises(PersonnelError, match="gesperrt"):
+                _person(tenant)
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            _submit(tenant, portal, {purpose.definition_id: DECLINED})
+            future = pool.submit(try_create)
+            assert ready.wait(5)
+            assert not future.done()
+        future.result(timeout=10)
+    assert not Person.objects.exists()
+
+
+def test_reviewed_different_person_does_not_inherit_refusal(tenant):
+    from apps.privacy.reconciliation import reconcile_identities, resolve_identity_reconciliation
+
+    actor, department, subject = tenant
+    entry = _entry(tenant, personal_email="different@example.test")
+    case = reconcile_identities(actor=actor, department=department, subject_id=subject.id)[0]
+    assert entry.privacy_subject_id is None and case.phonebook_entry_id == entry.id
+    purpose = _version(tenant, PHONEBOOK)
+    portal = _publish(tenant, purpose)
+    _submit(tenant, portal, {purpose.definition_id: DECLINED})
+    with pytest.raises(ValidationError, match="gesperrt"):
+        update_phonebook_entry(actor=actor, entry=entry, function="First attempt")
+    resolve_identity_reconciliation(
+        actor=actor,
+        department=department,
+        case_id=case.id,
+        expected_fingerprint=case.identity_fingerprint,
+        expected_conflict=case.conflict,
+        accept=False,
+    )
+    updated = update_phonebook_entry(actor=actor, entry=entry, function="Permitted")
+    assert updated.function == "Permitted" and updated.privacy_subject_id is None
+
+
+def test_new_report_only_form_rejected(tenant):
+    with pytest.raises(ValidationError, match="Personaldatenverarbeitung"):
+        _publish(tenant, _version(tenant, REPORT))
+
+
+def test_unreleased_retired_address_cannot_bypass_family_refusal(tenant):
+    from apps.privacy.identities import (
+        consolidate_privacy_subjects,
+        get_subject_consolidation_fingerprint,
+    )
+    from apps.privacy.models import PrivacySubject
+
+    actor, department, subject = tenant
+    other = PrivacySubject.objects.create(
+        department=department,
+        email="retired@example.test",
+        first_name="Old",
+        last_name="Name",
+    )
+    purpose = _version(tenant, PERSONNEL)
+    portal = _publish(tenant, purpose)
+    _submit(tenant, portal, {purpose.definition_id: DECLINED})
+    fingerprint = get_subject_consolidation_fingerprint(
+        actor=actor,
+        department=department,
+        survivor_id=subject.id,
+        source_id=other.id,
+    )
+    consolidate_privacy_subjects(
+        actor=actor,
+        department=department,
+        survivor_id=subject.id,
+        source_id=other.id,
+        expected_fingerprint=fingerprint,
+        confirm=True,
+    )
+    with pytest.raises(PersonnelError, match="gesperrt"):
+        _person(tenant, first_name="Old", email=other.email)
+
+
+def test_phonebook_import_allows_skipping_refused_row(tenant, settings, tmp_path, client):
+    from apps.ingestion.services import set_phonebook_reconciliation
+
+    settings.INGESTION_STAGING_ROOT = tmp_path / "ingestion-staging"
+    actor, department, subject = tenant
+    purpose = _version(tenant, PHONEBOOK)
+    portal = _publish(tenant, purpose)
+    _submit(tenant, portal, {purpose.definition_id: DECLINED})
+    payload = (
+        "first_name,last_name,organization_unit,function,phone_number,scope,personal_email\n"
+        f"{subject.first_name},{subject.last_name},,Office,+4930123456,department,{subject.email}\n"
+        "Unrelated,Contact,,Office,+4930987654,department,\n"
+    ).encode()
+    batch = create_preview(
+        actor=actor,
+        department=department,
+        domain=ImportBatch.Domain.PHONEBOOK,
+        import_format=ImportBatch.Format.CSV,
+        import_mode=ImportBatch.Mode.UPSERT,
+        filename="phonebook.csv",
+        payload=payload,
+    )
+    assert batch.status == ImportBatch.Status.PREVIEW_READY
+    client.force_login(actor)
+    response = client.get(reverse("ingestion-preview", args=(department.id, batch.id)))
+    assert "Verarbeitung gesperrt" in response.content.decode()
+    assert "Datenschutzprüfung der Importzeilen" not in response.content.decode()
+    with pytest.raises(ImportError, match="Identität"):
+        set_phonebook_reconciliation(actor=actor, batch_id=batch.id, row_index=0, action="create")
+    set_phonebook_reconciliation(actor=actor, batch_id=batch.id, row_index=0, action="skip")
+    apply_preview(actor=actor, batch_id=batch.id)
+    assert PhonebookEntry.objects.get().first_name == "Unrelated"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_personnel_transfer_creates_one_link(tenant):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from django.db import close_old_connections, connection
+
+    actor, department, subject = tenant
+    privacy = PrivacyPolicy.objects.create(department=department, updated_by=actor)
+    purpose = _version(tenant, PERSONNEL)
+    portal = _publish(tenant, purpose)
+    _submit(tenant, portal, {purpose.definition_id: GRANTED})
+    workers = Barrier(2)
+
+    def transfer():
+        close_old_connections()
+        try:
+            workers.wait(timeout=5)
+            try:
+                return _person(tenant, portal_subject_id=subject.id).pk
+            except ValidationError:
+                return None
+        finally:
+            close_old_connections()
+
+    # Transactional workers need to see the test-only setting on both
+    # connections. Restore the exact production guard before test teardown.
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "ALTER TABLE privacy_privacypolicy DROP CONSTRAINT privacy_policy_portal_disabled"
+        )
+    try:
+        PrivacyPolicy.objects.filter(pk=privacy.pk).update(portal_enabled=True)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(lambda _: transfer(), range(2)))
+        assert [outcome for outcome in outcomes if outcome] == [
+            Person.objects.get(privacy_subject=subject).pk
+        ]
+    finally:
+        PrivacyPolicy.objects.filter(pk=privacy.pk).update(portal_enabled=False)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "ALTER TABLE privacy_privacypolicy ADD CONSTRAINT privacy_policy_portal_disabled "
+                "CHECK (NOT portal_enabled)"
+            )

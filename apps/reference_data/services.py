@@ -11,6 +11,8 @@ from apps.audit.services import record_event
 from apps.authorization.services import require_department_admin
 from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Station
+from apps.privacy.operations import operational_consent, reconcile_after_removal
+from apps.privacy.types import DataScope
 from apps.publications.services import mark_dirty
 from apps.reference_data.models import (
     FirePlan,
@@ -37,7 +39,9 @@ def _mark_phonebook_scope_dirty(*, department, station, actor) -> None:
 
 
 @transaction.atomic
-def create_phonebook_entry(*, actor, department, **values) -> PhonebookEntry:
+def create_phonebook_entry(
+    *, actor, department, portal_subject_id=None, **values
+) -> PhonebookEntry:
     lock_department_sources(department.pk)
     require_department_admin(actor, department)
     if "privacy_subject" in values or "privacy_subject_id" in values:
@@ -48,8 +52,34 @@ def create_phonebook_entry(*, actor, department, **values) -> PhonebookEntry:
             raise PermissionDenied("Select an active station in this department.")
     entry = PhonebookEntry(department=department, **values)
     entry.phone_number = normalize_phone_number(entry.phone_number)
+    if portal_subject_id is not None:
+        from apps.privacy.transfers import lock_transfer_subject
+
+        entry.privacy_subject = lock_transfer_subject(
+            actor=actor,
+            department=department,
+            subject_id=portal_subject_id,
+            scope=DataScope.PHONEBOOK,
+        )
     entry.full_clean()
+    if entry.personal_email and not (entry.first_name.strip() and entry.last_name.strip()):
+        raise ValidationError("Eine dienstliche E-Mail-Adresse erfordert Vor- und Nachnamen.")
+    gate = operational_consent(department)
+    gate.check(entry, station_id=entry.station_id, portal_subject_id=portal_subject_id)
+    if (
+        portal_subject_id is not None
+        and PhonebookEntry.objects.filter(
+            department=department,
+            privacy_subject_id=portal_subject_id,
+            station=entry.station,
+            function=entry.function,
+            phone_number=entry.phone_number,
+            organization_unit=entry.organization_unit,
+        ).exists()
+    ):
+        raise ValidationError("Für diese Person gibt es bereits einen entsprechenden Eintrag.")
     entry.save()
+    gate.changed(entry, actor=actor, station_id=entry.station_id)
     record_event(
         action="reference_data.phonebook_created",
         actor_user=actor,
@@ -94,7 +124,10 @@ def update_phonebook_entry(*, actor, entry: PhonebookEntry, **values) -> Phonebo
         )
     changes = [field for field, value in original.items() if getattr(entry, field) != value]
     if changes:
+        gate = operational_consent(entry.department)
+        gate.check(entry, station_id=entry.station_id)
         entry.save(update_fields=(*changes, "updated_at"))
+        gate.changed(entry, actor=actor, station_id=entry.station_id)
         _audit_phonebook_update(actor=actor, entry=entry, old_station=old_station)
         if set(changes).intersection(published_fields):
             _mark_phonebook_scope_dirty(
@@ -184,7 +217,9 @@ def delete_phonebook_entry(*, actor, entry: PhonebookEntry) -> None:
     entry = PhonebookEntry.objects.select_for_update().get(pk=entry.pk)
     require_department_admin(actor, entry.department)
     entry_id, department, station = entry.id, entry.department, entry.station
+    candidates = operational_consent(department).candidates(entry, proposed=False)
     entry.delete()
+    reconcile_after_removal(actor=actor, record=entry, candidates=candidates)
     record_event(
         action="reference_data.phonebook_deleted",
         actor_user=actor,

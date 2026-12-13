@@ -37,9 +37,19 @@ from apps.authorization.services import require_department_admin
 from apps.organizations.models import Department
 from apps.outbound_mail.recipients import RegexpReplace, authorized_report_recipient_records
 from apps.personnel.models import Person
-from apps.privacy.decisions import current_scope_block, scope_state_expression
+from apps.privacy.decisions import (
+    current_scope_block,
+    report_consent_blocked_subjects,
+    scope_state_expression,
+)
 from apps.privacy.identities import _open_duplicate_reviews
-from apps.privacy.models import IdentityReconciliation, InvitationState, PrivacySubject
+from apps.privacy.models import (
+    IdentityReconciliation,
+    InvitationState,
+    PrivacyPolicy,
+    PrivacySubject,
+)
+from apps.privacy.operational_need import suppressed_need
 from apps.privacy.portal_versions import _latest_portal_versions
 from apps.privacy.reconciliation import _open_identity_cases
 from apps.privacy.services import _read_policy
@@ -176,8 +186,12 @@ class PrivacyOverview:
         return self.publication.overview_blocks if self.publication else ()
 
     @cached_property
+    def policy(self) -> PrivacyPolicy:
+        return _read_policy(self.department)
+
+    @cached_property
     def expected(self) -> tuple[DataScope, ...]:
-        return _read_policy(self.department).expected_consent_scopes
+        return self.policy.expected_consent_scopes
 
     @cached_property
     def missing_mappings(self) -> tuple[DataScope, ...]:
@@ -196,8 +210,14 @@ class PrivacyOverview:
         return _open_duplicate_reviews(self.department)
 
     @cached_property
+    def report_blocks(self):
+        return report_consent_blocked_subjects(self.department, self.blocks)
+
+    @cached_property
     def recipients(self):
-        return authorized_report_recipient_records(self.department)
+        return authorized_report_recipient_records(self.department).exclude(
+            privacy_subject_id__in=self.report_blocks.values("pk")
+        )
 
     def branch(self, kind: RowKind):
         department = self.department
@@ -212,18 +232,27 @@ class PrivacyOverview:
             "in_phonebook": Value(False),
             "in_reports": Value(False),
             "report_candidate": Value(False),
+            "report_blocked": Value(False),
             "has_duplicate": Value(False),
             **{f"state_{scope.value}": Value(ConsentState.UNDECIDED.value) for scope in DataScope},
         }
         base: QuerySet[Any]
+        annotations.update(no_need_personnel=Value(False), no_need_phonebook=Value(False))
         if kind == RowKind.SUBJECT:
             base = PrivacySubject.objects.filter(department=department, merged_into__isnull=True)
             name, email = record_name(), F("email")
             annotations.update(
+                no_need_personnel=suppressed_need(DataScope.PERSONNEL),
+                no_need_phonebook=suppressed_need(DataScope.PHONEBOOK),
                 in_personnel=Exists(people),
                 in_phonebook=Exists(contacts),
                 in_reports=Exists(self.recipients.filter(privacy_subject_id=OuterRef("pk"))),
-                report_candidate=Exists(people.filter(incident_commander_eligible=True)),
+                report_candidate=Exists(
+                    people.filter(incident_commander_eligible=True).exclude(
+                        privacy_subject_id__in=self.report_blocks.values("pk")
+                    )
+                ),
+                report_blocked=Exists(self.report_blocks.filter(pk=OuterRef("pk"))),
                 own_station=F("station__short_code"),
                 home_stations=ArraySubquery(
                     home.filter(person__privacy_subject_id=OuterRef("pk"), person__active=True)
@@ -363,12 +392,11 @@ class PrivacyOverview:
 
     @staticmethod
     def prospective(scope: DataScope) -> Q:
-        eligible = Q(
+        if scope == DataScope.REPORT_RECIPIENT:
+            return Q(pk__in=())
+        return Q(
             **{f"in_{OPERATIONAL[scope]}": False, f"state_{scope.value}": ConsentState.GRANTED}
         )
-        if scope == DataScope.REPORT_RECIPIENT:
-            eligible &= Q(report_candidate=True)
-        return eligible
 
     def _filter(self, kind: RowKind, base, filters: dict[str, Any]):
         if query := normalized_search(filters.get("q", "")):
@@ -387,6 +415,12 @@ class PrivacyOverview:
             )
         if attention := filters.get("attention"):
             conditions = {"identity": Q(has_case=True), "duplicates": Q(has_duplicate=True)}
+            for transfer_scope in (DataScope.PERSONNEL, DataScope.PHONEBOOK):
+                conditions[f"transfer_{transfer_scope}"] = (
+                    self.prospective(transfer_scope)
+                    & Q(**{f"no_need_{transfer_scope.lower()}": False})
+                    & Q(has_case=False, has_duplicate=False)
+                )
             base = base.filter(
                 conditions[attention]
                 if attention in conditions
@@ -434,8 +468,11 @@ class PrivacyOverview:
             "in_phonebook",
             "in_reports",
             "report_candidate",
+            "report_blocked",
             "has_case",
             "has_duplicate",
+            "no_need_personnel",
+            "no_need_phonebook",
             *(f"state_{scope.value}" for scope in DataScope),
         )
         branches = [
@@ -477,6 +514,23 @@ class PrivacyOverview:
             for key, label in ATTENTION.items()
             if (count := counts[key])
         ]
+        if self.policy.portal_enabled:
+            subject_rows = self.branch(RowKind.SUBJECT)
+            for scope in (DataScope.PERSONNEL, DataScope.PHONEBOOK):
+                count = self._filter(
+                    RowKind.SUBJECT,
+                    subject_rows,
+                    {"attention": f"transfer_{scope}"},
+                ).count()
+                if count:
+                    items.append(
+                        AttentionItem(
+                            "info",
+                            count,
+                            f"Übernahme möglich · {privacy_label(scope)}",
+                            f"{url}?{urlencode({'attention': f'transfer_{scope}'})}",
+                        )
+                    )
         if self.missing_mappings:
             items.append(
                 AttentionItem(
@@ -496,7 +550,12 @@ class PrivacyOverview:
             state = ConsentState(data[f"state_{scope.value}"])
             present = data[f"in_{OPERATIONAL[scope]}"]
             report_candidate = scope == DataScope.REPORT_RECIPIENT and data["report_candidate"]
-            missing = present and scope in self.expected and state == ConsentState.UNDECIDED
+            missing = (
+                self.policy.portal_enabled
+                and present
+                and scope in self.expected
+                and state == ConsentState.UNDECIDED
+            )
             if present:
                 context = (
                     "Berechtigter Berichtsempfänger"
@@ -504,11 +563,12 @@ class PrivacyOverview:
                     else "Operativer Datensatz vorhanden"
                 )
             elif scope == DataScope.REPORT_RECIPIENT:
-                context = (
-                    "E-Mail für Berichtsempfang fehlt oder ist nicht zugelassen"
-                    if report_candidate
-                    else "Derzeit nicht relevant"
-                )
+                if data["report_blocked"]:
+                    context = "Berichtsfunktion gesperrt"
+                elif report_candidate:
+                    context = "E-Mail für Berichtsempfang fehlt oder ist nicht zugelassen"
+                else:
+                    context = "Derzeit nicht relevant"
             else:
                 context = "Kein operativer Datensatz"
             if missing:
@@ -516,9 +576,9 @@ class PrivacyOverview:
             if (
                 state == ConsentState.GRANTED
                 and not present
-                and (scope != DataScope.REPORT_RECIPIENT or report_candidate)
+                and scope != DataScope.REPORT_RECIPIENT
             ):
-                context += " · Available for future transfer"
+                context += " · Übernahme möglich"
             color = {
                 ConsentState.GRANTED: "success",
                 ConsentState.DECLINED: "danger",

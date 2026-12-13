@@ -37,6 +37,9 @@
     {% with block=row.block|default:row %}
     <fieldset class="mb-4"{% if form and row.answer_field.errors %} aria-describedby="{{ row.answer_field.auto_id }}_error"{% endif %}>
       <legend class="h5">{{ block.title|default:"Einwilligungsblock ohne Titel" }}</legend>
+      {% if "REPORT_RECIPIENT" in block.scopes %}
+        <p class="small text-body-secondary">Zusatz zur Personaldatenverarbeitung. Die Berichtsfunktion setzt voraus, dass die Personaldaten verarbeitet werden dürfen.</p>
+      {% endif %}
       {{ block.markdown_body|linebreaks }}
       {% if form %}
         <p class="small text-body-secondary">Bisherige Entscheidung · {{ row.label }}</p>

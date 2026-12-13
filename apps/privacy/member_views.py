@@ -29,8 +29,11 @@ from apps.privacy.decisions import (
     _historical_grant_block,
     _latest_declaration,
     _purpose_decisions,
+    _report_reauthorization_required,
     _submit_consent,
     _withdraw_consent,
+    current_scope_block,
+    validate_report_answers,
 )
 from apps.privacy.delivery import queue_confirmation
 from apps.privacy.evidence import (
@@ -56,7 +59,12 @@ from apps.privacy.portal_versions import (
     verified_portal_snapshot,
 )
 from apps.privacy.public_views import page
-from apps.privacy.types import ConsentAuthenticationMethod, ConsentEventKind, ConsentState
+from apps.privacy.types import (
+    ConsentAuthenticationMethod,
+    ConsentEventKind,
+    ConsentState,
+    DataScope,
+)
 
 SALT = "firedash.privacy.member-presentation.v1"
 STALE = (
@@ -170,12 +178,18 @@ def _current_rows(subject: PrivacySubject, blocks: list[PortalBlock]) -> list[di
         .values_list("scope", flat=True)
     )
     has_prior_decisions = bool(purposes) or _latest_declaration(subject) is not None
+    report_blocked = DataScope.PERSONNEL in refused or bool(
+        _report_reauthorization_required(subject.department_id, blocks, subject.id)
+    )
     rows = []
     for block in blocks:
         definition_id = block["definition_id"]
         purpose = ConsentPurpose(UUID(definition_id), block["purpose_revision"])
         event = applicable.get(definition_id)
         related = purposes.get(purpose)
+        dependent = DataScope.REPORT_RECIPIENT in block["scopes"]
+        if dependent and report_blocked and event and event.state == ConsentState.GRANTED:
+            event = None
         historical_withdrawal = (
             event is None
             and related is not None
@@ -184,6 +198,7 @@ def _current_rows(subject: PrivacySubject, blocks: list[PortalBlock]) -> list[di
         rows.append(
             {
                 "block": block,
+                "dependent_report": dependent,
                 "event": event,
                 "grant": related
                 if related and related.kind == ConsentEventKind.CONSENT_GRANTED
@@ -379,6 +394,14 @@ class DeclarationForm(forms.Form):
             field.error_messages.update(required=BAD_SELECTION, invalid_choice=BAD_SELECTION)
         self.fields["confirm"].widget.attrs["class"] = "form-check-input"
         self.fields["confirm"].error_messages["required"] = "Bestätigen Sie Ihre Erklärung."
+        self.blocks = [row["block"] for row in rows]
+        self.personnel_refused = bool(
+            current_scope_block(DataScope.PERSONNEL, self.blocks) is None
+            and current_scope_block(DataScope.REPORT_RECIPIENT, self.blocks) is not None
+            and EffectiveScopeConsent.objects.filter(subject=subject, scope=DataScope.PERSONNEL)
+            .exclude(event__kind=ConsentEventKind.CONSENT_GRANTED)
+            .exists()
+        )
         for row in rows:
             block = row["block"]
             event = row["event"]
@@ -407,6 +430,21 @@ class DeclarationForm(forms.Form):
             raise forms.ValidationError("Die Erklärung enthält unerwartete Angaben oder Antworten.")
         if self.data.get("confirm") != "on":
             self.add_error("confirm", "Bestätigen Sie Ihre Erklärung.")
+        if cleaned is not None and not self.errors:
+            try:
+                validate_report_answers(
+                    self.blocks,
+                    {
+                        block["definition_id"]: ConsentState(
+                            cleaned["answer-" + block["definition_id"]]
+                        )
+                        for block in self.blocks
+                    },
+                    personnel_refused=self.personnel_refused,
+                )
+            except ValidationError as error:
+                report = current_scope_block(DataScope.REPORT_RECIPIENT, self.blocks)
+                self.add_error("answer-" + report["definition_id"] if report else None, error)
         return cleaned
 
 

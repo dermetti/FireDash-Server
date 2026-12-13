@@ -48,6 +48,14 @@ def _read_policy(department: Department, *, lock: bool = False) -> PrivacyPolicy
     return policy if policy is not None else PrivacyPolicy(department=department)
 
 
+def portal_is_enabled(department: Department) -> bool:
+    """Use a policy joined by the caller when available."""
+    try:
+        return bool(department.privacy_policy.portal_enabled)
+    except PrivacyPolicy.DoesNotExist:
+        return False
+
+
 def get_privacy_policy(*, actor, department: Department) -> PrivacyPolicy:
     """Return saved settings or unsaved disabled defaults for an authorized department."""
     require_department_admin(actor, department)

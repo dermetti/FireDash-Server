@@ -18,7 +18,11 @@ from django.db.models import BooleanField, Case, Q, Value, When
 from django.utils import timezone
 
 from apps.publications.models import DatasetPublication, DatasetScopeState, PublicationJob
-from apps.publications.registry import get_dataset_definition
+from apps.publications.registry import (
+    get_dataset_definition,
+    obsolete_personnel_schema_q,
+    personnel_schema_is_obsolete,
+)
 
 STAGED_POLL_GRACE_PERIOD = timedelta(seconds=20)
 
@@ -160,11 +164,14 @@ def _state_publications_and_jobs(
         "status",
         "build_error",
         "source_fingerprint",
+        "dataset_type_code",
+        "schema_version",
         "created_at",
         "published_at",
     )
     latest_publications = (
         DatasetPublication.objects.filter(scope_state_id__in=scope_ids)
+        .exclude(obsolete_personnel_schema_q() & Q(status__in=("STAGED", "BUILDING", "FAILED")))
         .order_by("scope_state_id", "-version_number")
         .distinct("scope_state_id")
         .only(*publication_fields)
@@ -236,7 +243,17 @@ def _scope_state_inputs(
     latest_built = linked_publications.get(scope.latest_built_publication_id)
     current_published = linked_publications.get(scope.current_published_publication_id)
     current_fingerprint = scope.current_source_fingerprint
-    if current_published is None:
+
+    def is_obsolete(publication):
+        return publication is not None and personnel_schema_is_obsolete(
+            publication.dataset_type_code, publication.schema_version
+        )
+
+    if job and is_obsolete(linked_publications.get(job.build_publication_id)):
+        job = None
+    if latest_built and is_obsolete(latest_built) and latest_built.status == "READY_FOR_REVIEW":
+        latest_built = None
+    if current_published is None or is_obsolete(current_published):
         dirty = True
     elif current_fingerprint and current_published.source_fingerprint:
         dirty = current_fingerprint != current_published.source_fingerprint
@@ -303,6 +320,12 @@ def scope_operational_states_for_scopes(
                 "is_dirty": dirty,
                 "distributed_version": (
                     current_published.version_number if current_published else None
+                ),
+                "obsolete_current_schema": bool(
+                    current_published
+                    and personnel_schema_is_obsolete(
+                        scope.dataset_type_code, current_published.schema_version
+                    )
                 ),
                 "current_published_at": (
                     current_published.published_at if current_published else None

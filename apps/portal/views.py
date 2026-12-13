@@ -119,9 +119,9 @@ from apps.portal.forms import (
 from apps.portal.operational_safety import request_safety_scope
 from apps.portal.overview import attention_for_request, attention_total, operational_summary
 from apps.privacy.forms import PrivacyConsentExpectationsForm, PrivacyPortalSettingsForm
-from apps.privacy.models import CONSENT_EXPECTATION_FIELDS
+from apps.privacy.models import CONSENT_EXPECTATION_FIELDS, PrivacySubject
 from apps.privacy.portal_versions import get_latest_privacy_portal_version
-from apps.privacy.services import get_privacy_policy, update_privacy_policy
+from apps.privacy.services import get_privacy_policy, portal_is_enabled, update_privacy_policy
 from apps.tablets import versions as tablet_versions
 from deploy.lib.eula import EULAError
 from deploy.lib.eula_status import read_acceptance_identity
@@ -349,6 +349,9 @@ def _build_nav_context(request):
                 ],
             },
         ]
+        privacy_enabled = portal_is_enabled(department)
+        if not privacy_enabled:
+            sections = [section for section in sections if section["label"] != "Datenschutz"]
         _mark_active(sections, path)
         return {
             "is_system_admin": False,
@@ -1739,6 +1742,7 @@ def department_privacy(
             "consent_form": consent_form,
             "retention_form": retention_form,
             "retention_policy": retention_policy,
+            "privacy_has_identities": PrivacySubject.objects.filter(department=department).exists(),
             "privacy_url": return_url,
             "privacy_publication": get_latest_privacy_portal_version(
                 actor=cast(User, request.user), department=department

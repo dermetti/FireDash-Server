@@ -116,6 +116,23 @@ def create_person_with_home(
     return person
 
 
+def _check_personnel_processing(person: Person, *, station_id: UUID | None = None):
+    from apps.privacy.operations import OperationalConsentError, operational_consent
+
+    gate = operational_consent(person.department)
+    try:
+        gate.check(person, station_id=station_id)
+    except OperationalConsentError as error:
+        raise AssignmentError(error.messages[0]) from error
+    if person.incident_commander_eligible and not gate.commander_allowed(
+        person, station_id=station_id
+    ):
+        from apps.personnel.services import _remove_commander_eligibility_for_privacy
+
+        _remove_commander_eligibility_for_privacy(person)
+    return gate
+
+
 @transaction.atomic
 def transfer_home(
     *,
@@ -151,6 +168,7 @@ def transfer_home(
         raise AssignmentError(
             "Resolve the temporary assignment at the new home station before transferring."
         )
+    gate = _check_personnel_processing(person, station_id=station.pk)
     current.valid_until = effective
     current.ended_at = now
     current.ended_by = actor
@@ -163,6 +181,7 @@ def transfer_home(
         created_by=actor,
     )
     ensure_current_home(person)
+    gate.changed(person, actor=actor, station_id=station.pk)
     mark_dirty(
         department=person.department,
         station=current.station,
@@ -213,6 +232,7 @@ def create_temporary_assignment(
         .exists()
     ):
         raise AssignmentError("This station already has a conflicting temporary assignment.")
+    _check_personnel_processing(person)
     reason = reason.strip()
     if len(reason) > 512:
         raise AssignmentError("The reason must be at most 512 characters.")

@@ -11,7 +11,7 @@
   {% if filter_form.cleaned_data.attention == "identity" or filter_form.cleaned_data.attention == "duplicates" %}
     <p class="small text-body-secondary">Eine Prüfung kann mehrere Datensätze betreffen. Öffnen Sie einen Datensatz, um die zugehörigen Fälle zu prüfen.</p>
   {% endif %}
-  {% if rows %}
+  {% if rows and privacy_enabled %}
     <form method="post" action="{% url 'privacy-send-invitations' department.id %}" id="privacy-invitation-selection">
       {% csrf_token %}
       <button class="btn btn-outline-primary mb-3">Einladungen versenden</button>
@@ -21,7 +21,7 @@
     <table class="table table-hover align-middle">
       <thead>
         <tr><th scope="col">Person</th><th scope="col">Wache</th><th scope="col">Personal</th>
-          <th scope="col">Telefonbuch</th><th scope="col">Berichte</th><th scope="col">Handlungsbedarf</th><th scope="col">Einladung und Zugang</th></tr>
+          <th scope="col">Telefonbuch</th><th scope="col">Berichte</th><th scope="col">Handlungsbedarf</th>{% if privacy_enabled %}<th scope="col">Einladung und Zugang</th>{% endif %}</tr>
       </thead>
       <tbody>
         {% for row in rows %}
@@ -34,7 +34,7 @@
             <td>{{ row.stations|join:", "|default:"—" }}</td>
             {% for status in row.scopes %}<td>{% include "privacy/_scope_status.html" %}</td>{% endfor %}
             <td>{% for work in row.work %}<div class="small">{{ work }}</div>{% empty %}—{% endfor %}</td>
-            <td>
+            {% if privacy_enabled %}<td>
               <span class="badge text-bg-secondary">{{ row.invitation_status }}</span>
               {% if row.can_invite %}
                 <div class="form-check mt-2">
@@ -42,7 +42,7 @@
                   <label class="form-check-label" for="invite-{{ row.id }}"><span class="visually-hidden">{{ row.name }} für den </span>Versand auswählen</label>
                 </div>
               {% endif %}
-            </td>
+            </td>{% endif %}
           </tr>
         {% empty %}<tr><td colspan="7" class="text-body-secondary">Keine Datensätze für die gewählten Filter.</td></tr>{% endfor %}
       </tbody>

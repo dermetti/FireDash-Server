@@ -364,18 +364,31 @@ def test_refusal_survives_replacement_policy_and_disabled_portal_until_current_r
     assert eligibility.eligibility == ConsentEligibility.BLOCKED
     assert not eligibility.needs_attention
     replacement = _version(tenant, REPORT)
-    current = _publish(tenant, replacement)
+    renewed_personnel = _version(tenant, PERSONNEL)
+    current = _publish(tenant, replacement, renewed_personnel)
     assert _state(tenant, REPORT) == DECLINED
-    _submit(tenant, current, {replacement.definition_id: GRANTED}, previous=decline)
-    assert _state(tenant, REPORT) == GRANTED
+    with pytest.raises(ValidationError, match="Berichtsfunktion"):
+        _submit(
+            tenant,
+            current,
+            {replacement.definition_id: GRANTED, renewed_personnel.definition_id: DECLINED},
+            previous=decline,
+        )
     assert _state(tenant, PERSONNEL) == DECLINED
+    _submit(
+        tenant,
+        current,
+        {replacement.definition_id: GRANTED, renewed_personnel.definition_id: GRANTED},
+        previous=decline,
+    )
+    assert _state(tenant, REPORT) == _state(tenant, PERSONNEL) == GRANTED
     assert _purpose_state(tenant, version) == DECLINED
 
 
 def test_historical_and_full_withdrawal_block_overlapping_scopes_and_keep_original_versions(tenant):
-    first = _version(tenant, PHONEBOOK, REPORT)
+    first = _version(tenant, PERSONNEL, PHONEBOOK, REPORT)
     free = _version(tenant)
-    declined = _version(tenant, PERSONNEL)
+    declined = _version(tenant)
     old = _publish(tenant, first, free, declined)
     old_grant = _submit(
         tenant,
@@ -394,7 +407,7 @@ def test_historical_and_full_withdrawal_block_overlapping_scopes_and_keep_origin
     historical = _withdraw(tenant, ConsentPurpose(first.definition_id, 1), key=key)
     assert historical.previous_id == latest.id and historical.portal_version_id is None
     assert historical.events.get().definition_version_id == first.id
-    assert historical.events.get().scopes == [PHONEBOOK, REPORT]
+    assert historical.events.get().scopes == [PERSONNEL, PHONEBOOK, REPORT]
     decision = historical.evidence_snapshot["decisions"][0]
     assert decision["original_grant"]["portal_version_id"] == str(old.id)
     assert _state(tenant, PHONEBOOK) == _state(tenant, REPORT) == DECLINED

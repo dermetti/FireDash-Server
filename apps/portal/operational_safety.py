@@ -51,6 +51,8 @@ def safety_scope(user: User | AnonymousUser, *, lock: bool = False) -> SafetySco
     memberships = (
         effective_department_admin_memberships().filter(user=user).select_related("department")
     )
+    if not lock:
+        memberships = memberships.select_related("department__privacy_policy")
     if lock:
         system_roles = system_roles.select_for_update()
         memberships = memberships.select_for_update()

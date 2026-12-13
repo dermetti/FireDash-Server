@@ -69,11 +69,21 @@ def resolve_report_recipient(
             "lifecycle_status",
             "incident_commander_eligible",
             "email",
+            "department_id",
+            "privacy_subject_id",
+            "first_name",
+            "last_name",
         )
         .first()
     )
     if person is None:
         raise ReportRecipientError("recipient_not_authorized")
+    from apps.privacy.operations import OperationalConsentError, operational_consent
+
+    try:
+        operational_consent(department).check(person, commander=True)
+    except OperationalConsentError:
+        raise ReportRecipientError("recipient_not_authorized") from None
     email = report_recipient_email(
         person=person, policy=get_department_recipient_policy(department=department)
     )

@@ -5,12 +5,12 @@
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Case, Expression, OuterRef, Q, Subquery, Value, When
+from django.db.models import Case, Exists, Expression, OuterRef, Q, Subquery, Value, When
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -141,6 +141,7 @@ def _record_decisions(
     request_digest: str,
     first_name: str,
     last_name: str,
+    identity_changed: bool = False,
 ) -> PrivacyDeclaration:
     station = (
         Station.objects.filter(pk=subject.station_id, department_id=subject.department_id).first()
@@ -235,6 +236,18 @@ def _record_decisions(
             ),
         },
     )
+    if identity_changed:
+        from apps.privacy.models import NoOperationalNeed
+
+        NoOperationalNeed.objects.filter(subject=subject).delete()
+        review_confirmed_identity(subject)
+    if identity_changed or any(
+        set(event.scopes).intersection((DataScope.PERSONNEL, DataScope.REPORT_RECIPIENT))
+        for event in events
+    ):
+        from apps.privacy.operations import remove_invalid_commander_eligibility
+
+        remove_invalid_commander_eligibility(subject.department, subject_id=subject.id)
     return declaration
 
 
@@ -432,8 +445,18 @@ def _submit_consent(
     blocks = _verified_blocks(portal)
     if submitted_answers.keys() != {block["definition_id"] for block in blocks}:
         raise ValidationError("Exactly one explicit answer is required for every displayed block.")
+    validate_report_answers(
+        blocks,
+        submitted_answers,
+        personnel_refused=(
+            current_scope_block(DataScope.PERSONNEL, blocks) is None
+            and current_scope_block(DataScope.REPORT_RECIPIENT, blocks) is not None
+            and _scope_state(subject, DataScope.PERSONNEL) == ConsentState.DECLINED
+        ),
+    )
     if validate_presentation is not None:
         validate_presentation()
+    identity_changed = False
     if presentation_digest is not None and (
         subject.first_name,
         subject.last_name,
@@ -452,7 +475,7 @@ def _submit_consent(
             station_id,
         )
         subject.save(update_fields=("first_name", "last_name", "station", "updated_at"))
-        review_confirmed_identity(subject)
+        identity_changed = True
 
     applicable = _applicable_purpose_decisions(subject, blocks)
     decisions = []
@@ -480,6 +503,7 @@ def _submit_consent(
         request_digest=digest,
         first_name=first_name,
         last_name=last_name,
+        identity_changed=identity_changed,
     )
 
 
@@ -594,6 +618,18 @@ def current_scope_block(scope: DataScope, blocks: Sequence[PortalBlock]) -> Port
     return next((block for block in blocks if scope in block["scopes"]), None)
 
 
+def operational_scope_expression(department: Department, scope: DataScope) -> Expression:
+    portal = _latest_portal_versions(department.pk).first()
+    subjects = PrivacySubject.objects.filter(
+        department=department,
+        pk=OuterRef("privacy_subject_id"),
+        merged_into__isnull=True,
+    ).annotate(
+        scope_state=scope_state_expression(scope, _verified_blocks(portal) if portal else ())
+    )
+    return Coalesce(Subquery(subjects.values("scope_state")[:1]), Value("UNDECIDED"))
+
+
 def _applicable_scope_state(
     event: ConsentEvent, scope: DataScope, blocks: Sequence[PortalBlock]
 ) -> ConsentState:
@@ -629,6 +665,80 @@ def scope_state_expression(scope: DataScope, blocks: Sequence[PortalBlock]) -> E
         subject_id=OuterRef("pk"), scope=scope
     ).annotate(applicable_state=Case(*cases, default=Value("UNDECIDED")))
     return Coalesce(Subquery(projection.values("applicable_state")[:1]), Value("UNDECIDED"))
+
+
+def _historical_personnel_refusal_after_report_grant(blocks: Sequence[PortalBlock]) -> Exists:
+    report = current_scope_block(DataScope.REPORT_RECIPIENT, blocks)
+    refusals = ConsentEvent.objects.filter(
+        department_id=OuterRef("department_id"),
+        scopes__contains=[DataScope.PERSONNEL],
+        kind__in=(ConsentEventKind.CONSENT_DECLINED, ConsentEventKind.CONSENT_WITHDRAWN),
+    ).filter(Q(subject_id=OuterRef("pk")) | Q(subject__merged_into_id=OuterRef("pk")))
+    if report:
+        valid_report = EffectiveScopeConsent.objects.filter(
+            subject_id=OuterRef(OuterRef("pk")),
+            scope=DataScope.REPORT_RECIPIENT,
+            event__kind=ConsentEventKind.CONSENT_GRANTED,
+            event__definition_id=UUID(report["definition_id"]),
+            event__purpose_revision=report["purpose_revision"],
+            event__declaration__portal_version__version_number__gte=report["applicable_since"],
+        ).values("event__declaration__recorded_at")[:1]
+        refusals = refusals.filter(
+            declaration__recorded_at__gte=Coalesce(
+                Subquery(valid_report), Value(datetime(1970, 1, 1, tzinfo=UTC))
+            )
+        )
+    return Exists(refusals)
+
+
+def _report_reauthorization_required(
+    department_id: UUID,
+    blocks: Sequence[PortalBlock],
+    subject_id: UUID | None = None,
+) -> set[UUID]:
+    """History of a personnel refusal makes an applicable, later report grant necessary."""
+    subjects = PrivacySubject.objects.filter(
+        _historical_personnel_refusal_after_report_grant(blocks),
+        department_id=department_id,
+        merged_into__isnull=True,
+    )
+    if subject_id is not None:
+        subjects = subjects.filter(pk=subject_id)
+    return set(subjects.values_list("pk", flat=True))
+
+
+def report_consent_blocked_subjects(department: Department, blocks: Sequence[PortalBlock]):
+    return (
+        PrivacySubject.objects.filter(department=department, merged_into__isnull=True)
+        .alias(
+            personnel_decision=scope_state_expression(DataScope.PERSONNEL, blocks),
+            report_decision=scope_state_expression(DataScope.REPORT_RECIPIENT, blocks),
+        )
+        .filter(
+            Q(personnel_decision=ConsentState.DECLINED)
+            | Q(report_decision=ConsentState.DECLINED)
+            | Q(_historical_personnel_refusal_after_report_grant(blocks))
+        )
+    )
+
+
+def validate_report_answers(
+    blocks: Sequence[PortalBlock],
+    answers: Mapping[str, ConsentState],
+    *,
+    personnel_refused: bool = False,
+) -> None:
+    report = current_scope_block(DataScope.REPORT_RECIPIENT, blocks)
+    if report is None or answers.get(report["definition_id"]) != ConsentState.GRANTED:
+        return
+    personnel = current_scope_block(DataScope.PERSONNEL, blocks)
+    if personnel_refused or (
+        personnel is not None and answers.get(personnel["definition_id"]) != ConsentState.GRANTED
+    ):
+        raise ValidationError(
+            "Der Berichtsfunktion können Sie nur zusammen mit "
+            "der Personaldatenverarbeitung zustimmen."
+        )
 
 
 def _scope_state(subject: PrivacySubject, scope: DataScope) -> ConsentState:
@@ -717,9 +827,26 @@ def evaluate_subject_consent(
 ) -> ConsentEvaluation:
     subject = _read_subject(actor=actor, department=department, subject_id=subject_id)
     scope = DataScope(scope)
+    state = _scope_state(subject, scope)
+    if scope == DataScope.REPORT_RECIPIENT and action == ConsentAction.REPORT_RECEIPT:
+        from apps.privacy.consent_policy import ConsentEligibility, commander_consent_allowed
+
+        portal = _latest_portal_versions(department.pk).first()
+        if not commander_consent_allowed(
+            _scope_state(subject, DataScope.PERSONNEL),
+            state,
+            requires_fresh_report_grant=bool(
+                _report_reauthorization_required(
+                    department.pk,
+                    _verified_blocks(portal) if portal else (),
+                    subject.merged_into_id or subject.pk,
+                )
+            ),
+        ):
+            return ConsentEvaluation(ConsentEligibility.BLOCKED, False)
     return evaluate_consent(
         action=action,
         scope=scope,
-        state=_scope_state(subject, scope),
+        state=state,
         expected=scope in _read_policy(department).expected_consent_scopes,
     )

@@ -15,7 +15,7 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.sessions.backends.db import SessionStore
 from django.contrib.sessions.models import Session
 from django.core import signing
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Q, QuerySet
@@ -124,6 +124,15 @@ class SelectionFilters(forms.Form):
             }.get(name, "form-control")
 
 
+def _invitation_department(request: HttpRequest, department_id: UUID):
+    department = _department_or_403(request, department_id)
+    if not _read_policy(department).portal_enabled:
+        raise PermissionDenied(
+            "Die Einladungsverwaltung ist bei deaktiviertem Portal nicht verfügbar."
+        )
+    return department
+
+
 def _message(request, error: ValidationError) -> None:
     for detail in error.messages:
         messages.error(request, detail)
@@ -149,7 +158,7 @@ def _add_context(department, title, mode, **details):
 @require_http_methods(["GET", "POST"])
 @sensitive_post_parameters()
 def manual(request: HttpRequest, department_id: UUID) -> HttpResponse:
-    department = _department_or_403(request, department_id)
+    department = _invitation_department(request, department_id)
     initial = {}
     if request.method == "GET" and (subject_id := request.GET.get("subject")):
         try:
@@ -294,7 +303,7 @@ def _confirm_csv(request, department):
 @require_http_methods(["GET", "POST"])
 @sensitive_post_parameters()
 def csv_admission(request: HttpRequest, department_id: UUID) -> HttpResponse:
-    department = _department_or_403(request, department_id)
+    department = _invitation_department(request, department_id)
     context = _add_context(department, "CSV-Datei importieren", "csv")
     if request.method == "POST":
         if request.POST.get("action") == "preview":
@@ -401,7 +410,7 @@ def _verify(request, department, payload, salt):
 @require_http_methods(["GET", "POST"])
 @sensitive_post_parameters()
 def select_records(request: HttpRequest, department_id: UUID, kind: str) -> HttpResponse:
-    department = _department_or_403(request, department_id)
+    department = _invitation_department(request, department_id)
     if kind not in {"person", "phonebook"}:
         raise Http404
     model = Person if kind == "person" else PhonebookEntry
@@ -540,7 +549,7 @@ def access_action(
 @require_http_methods(["POST"])
 @sensitive_post_parameters()
 def send_invitations(request: HttpRequest, department_id: UUID) -> HttpResponse:
-    department = _department_or_403(request, department_id)
+    department = _invitation_department(request, department_id)
     try:
         if payload := request.POST.get("batch"):
             batch, selected = _verify(request, department, payload, "privacy-invitations")

@@ -195,28 +195,66 @@ class _Inventory:
                     eligible=eligible,
                 )
 
-        emails = {
+        self.emails = {
             identity.email: subject_id
             for subject_id, identity in self.subjects.items()
             if identity.email
         }
-        names: dict[tuple[str, str], set[UUID]] = defaultdict(set)
+        # Retired, unreleased addresses still carry identity evidence. They are
+        # reviewed against the canonical family without becoming login aliases.
+        self.retired_emails = {
+            email: (canonical_id, retired_id)
+            for email, canonical_id, retired_id in PrivacySubject.objects.filter(
+                department=department,
+                merged_into__isnull=False,
+                merged_into__department=department,
+                email__isnull=False,
+            ).values_list("email", "merged_into_id", "pk")
+            if email and canonical_id in self.subjects
+        }
+        self.names: dict[tuple[str, str], set[UUID]] = defaultdict(set)
         for subject_id, identity in self.subjects.items():
             if identity.name:
-                names[identity.name].add(subject_id)
-
+                self.names[identity.name].add(subject_id)
         for target, record in self.records.items():
-            matching = set(names.get(record.name, ())) if record.eligible and record.name else set()
-            if record.email in emails:
-                matching.add(emails[record.email])
-            if record.linked_subject and UUID(record.linked_subject) in self.subjects:
-                matching.add(UUID(record.linked_subject))
-            for subject_id in matching:
-                basis = _basis(self.subjects[subject_id], record, subject_id)
-                if basis is None:
-                    raise ValueError("An identity candidate must have matching evidence.")
-                self.by_record[target][subject_id] = basis
-                self.by_subject[subject_id][target] = basis
+            self._index_record(target, record)
+
+    def candidates(self, record: _Identity) -> set[UUID]:
+        matching = (
+            set(self.names.get(record.name, ())) if record.eligible and record.name else set()
+        )
+        if record.eligible and record.email in self.emails:
+            matching.add(self.emails[record.email])
+        if record.eligible and record.email in self.retired_emails:
+            matching.add(self.retired_emails[record.email][0])
+        if record.linked_subject and UUID(record.linked_subject) in self.subjects:
+            matching.add(UUID(record.linked_subject))
+        return matching
+
+    def _index_record(self, target: IdentityTarget, record: _Identity) -> None:
+        for subject_id in self.candidates(record):
+            basis = _basis(self.subjects[subject_id], record, subject_id)
+            historical = self.retired_emails.get(record.email)
+            if historical and historical[0] == subject_id and basis != Basis.LINKED:
+                basis = Basis.EMAIL
+            if basis is None:
+                raise ValueError("An identity candidate must have matching evidence.")
+            self.by_record[target][subject_id] = basis
+            self.by_subject[subject_id][target] = basis
+
+    def remove_record(self, target: IdentityTarget) -> None:
+        old = self.records.pop(target, None)
+        if old and self.active_links.get(old.linked_subject) == target.id:
+            self.active_links.pop(old.linked_subject)
+        for subject_id in self.by_record.pop(target, {}):
+            self.by_subject[subject_id].pop(target, None)
+
+    def set_record(self, target: IdentityTarget, record: _Identity) -> None:
+        self.remove_record(target)
+        self.records[target] = record
+        if record.linked_subject and record.lifecycle == Person.LifecycleStatus.ACTIVE:
+            self.active_links[record.linked_subject] = target.id
+        self._index_record(target, record)
 
     def assess(self, subject_id: UUID, target: IdentityTarget) -> _Assessment:
         subject = self.subjects[subject_id]
@@ -228,12 +266,15 @@ class _Inventory:
             else None
         )
         conflict: Conflict | str = ""
+        historical = self.retired_emails.get(record.email) if record.eligible else None
+        retired_id = historical[1] if historical and historical[0] == subject_id else None
         if record.linked_subject and record.linked_subject != str(subject_id):
             conflict = Conflict.OTHER_SUBJECT
         elif occupying_person and occupying_person != target.id:
             conflict = Conflict.ACTIVE_PERSON
         elif (
             (basis == Basis.LINKED and not record.eligible)
+            or retired_id is not None
             or _contradicts(subject, record, basis)
             or (
                 (basis == Basis.LINKED and Basis.EMAIL in self.by_record[target].values())
@@ -278,6 +319,8 @@ class _Inventory:
                 str(occupying_person) if occupying_person and occupying_person != target.id else ""
             ),
         }
+        if retired_id is not None:
+            evidence["retired_address_subject_id"] = str(retired_id)
         fingerprint = _digest(evidence)
         unlinked_fingerprint = fingerprint
         if record.linked_subject or evidence["other_active_person_id"]:
@@ -428,18 +471,29 @@ def reconcile_identities(
         _require_subject(department, subject_id)
     if target is not None:
         _require_target(department, target)
-    return _refresh_identity_cases(
+    cases = _refresh_identity_cases(
         actor=actor,
         department=department,
         subject_id=subject_id,
         target=target,
         allow_automatic=True,
     )
+    from apps.privacy.operations import remove_invalid_commander_eligibility
+
+    if target is None or target.model is Person:
+        remove_invalid_commander_eligibility(
+            department,
+            subject_id=subject_id,
+            person_id=target.id if target else None,
+        )
+    return cases
 
 
 def review_confirmed_identity(subject: PrivacySubject) -> None:
-    """Refresh administrative cases without automatically linking member-supplied data."""
-    _refresh_identity_cases(actor=None, department=subject.department, subject_id=subject.id)
+    """Reconcile a member-confirmed identity under the decision transaction lock."""
+    _refresh_identity_cases(
+        actor=None, department=subject.department, subject_id=subject.id, allow_automatic=True
+    )
 
 
 def _refresh_identity_cases(
@@ -450,6 +504,8 @@ def _refresh_identity_cases(
     target: IdentityTarget | None = None,
     allow_automatic: bool = False,
     changed_targets: frozenset[IdentityTarget] = frozenset(),
+    only_changed_targets: bool = False,
+    affected_subject_ids: set[UUID] | None = None,
 ) -> tuple[IdentityReconciliation, ...]:
     inventory = _Inventory(department)
     active_cases = IdentityReconciliation.objects.filter(
@@ -462,7 +518,7 @@ def _refresh_identity_cases(
     )
     if changed_targets:
         cases = _case_queryset(department, None, None).filter(
-            Q(subject_id=subject_id)
+            (Q(subject_id=subject_id) if subject_id is not None else Q(pk__in=[]))
             | Q(person_id__in=[record.id for record in changed_targets if record.model is Person])
             | Q(
                 phonebook_entry_id__in=[
@@ -473,13 +529,17 @@ def _refresh_identity_cases(
     else:
         cases = _case_queryset(department, subject_id, target)
     cases = cases.filter(subject__merged_into__isnull=True)
+    if affected_subject_ids is not None:
+        cases = cases.filter(subject_id__in=affected_subject_ids)
     existing = {(case.subject_id, _target(case)): case for case in cases}
     pairs = {
         (candidate_id, record)
         for candidate_id, candidates in inventory.by_subject.items()
         for record in candidates
+        if affected_subject_ids is None or candidate_id in affected_subject_ids
         if subject_id is None or subject_id == candidate_id or record in changed_targets
         if target is None or target == record
+        if not only_changed_targets or record in changed_targets
     }
     # Keep unresolved cases visible when the evidence that produced them goes away.
     pairs.update(
@@ -497,7 +557,6 @@ def _refresh_identity_cases(
             continue
         if (
             allow_automatic
-            and actor is not None
             and assessment.basis == Basis.EMAIL
             and not assessment.conflict
             and record not in conflicts_by_record
@@ -566,7 +625,7 @@ def _resolution_context(
 
 def _resolve(
     *,
-    actor: User,
+    actor: User | None,
     department: Department,
     inventory: _Inventory,
     case: IdentityReconciliation,
@@ -599,10 +658,20 @@ def _resolve(
             privacy_subject_id=subject_id
         )
         inventory.mark_linked(subject_id, target)
+        from apps.privacy.models import NoOperationalNeed
+
+        NoOperationalNeed.objects.filter(
+            subject_id=subject_id,
+            scope=DataScope.PERSONNEL if target.model is Person else DataScope.PHONEBOOK,
+        ).delete()
         assessment = inventory.assess(subject_id, target)
 
     _set_case(case, assessment, status)
     case.save()
+    if linked and not automatic and target.model is Person:
+        from apps.privacy.operations import remove_invalid_commander_eligibility
+
+        remove_invalid_commander_eligibility(department, person_id=target.id)
     if status != Status.CONFLICT:
         record_event(
             action="privacy.identity_match_auto_linked"
@@ -815,4 +884,11 @@ def correct_identity_link(
             else None,
         },
     )
-    return _refresh_identity_cases(actor=actor, department=department, target=target)
+    cases = _refresh_identity_cases(
+        actor=actor, department=department, target=target, allow_automatic=True
+    )
+    if target.model is Person:
+        from apps.privacy.operations import remove_invalid_commander_eligibility
+
+        remove_invalid_commander_eligibility(department, person_id=target.id)
+    return cases

@@ -29,7 +29,11 @@ from apps.organizations.models import Department, Station
 from apps.publications.builders import build_source_payload
 from apps.publications.diffs import source_diff
 from apps.publications.models import DatasetPublication, DatasetScopeState, PublicationJob
-from apps.publications.registry import get_dataset_definition
+from apps.publications.registry import (
+    get_dataset_definition,
+    obsolete_personnel_schema_q,
+    personnel_schema_is_obsolete,
+)
 from apps.publications.restore import (
     RESTORE_PRESENTATION_FIELDS,
     publication_restore_blocked_reason,
@@ -122,12 +126,16 @@ def _decorate_scope_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     busy_scopes = set(
         PublicationJob.objects.filter(
             scope_state_id__in=scope_ids, status__in=("PENDING", "RUNNING")
-        ).values_list("scope_state_id", flat=True)
+        )
+        .exclude(obsolete_personnel_schema_q("build_publication__"))
+        .values_list("scope_state_id", flat=True)
     )
     busy_scopes.update(
         DatasetPublication.objects.filter(
             scope_state_id__in=scope_ids, status__in=("STAGED", "BUILDING", "READY_FOR_REVIEW")
-        ).values_list("scope_state_id", flat=True)
+        )
+        .exclude(obsolete_personnel_schema_q())
+        .values_list("scope_state_id", flat=True)
     )
     for row in rows:
         row["is_file_publication"] = row["dataset_type_code"] in {
@@ -184,10 +192,14 @@ def _filtered_scope_queryset(
         scope_state_id=OuterRef("pk"),
         status__in=(PublicationJob.Status.PENDING, PublicationJob.Status.RUNNING),
     )
+    active_jobs = active_jobs.exclude(obsolete_personnel_schema_q("build_publication__"))
     running_jobs = active_jobs.filter(status=PublicationJob.Status.RUNNING)
     pending_jobs = active_jobs.filter(status=PublicationJob.Status.PENDING)
     latest = DatasetPublication.objects.filter(scope_state_id=OuterRef("pk")).order_by(
         "-version_number"
+    )
+    latest = latest.exclude(
+        obsolete_personnel_schema_q() & Q(status__in=("STAGED", "BUILDING", "FAILED"))
     )
     queryset = queryset.annotate(
         has_running_job=Exists(running_jobs),
@@ -196,6 +208,7 @@ def _filtered_scope_queryset(
     )
     dirty = (
         Q(current_published_publication__isnull=True)
+        | obsolete_personnel_schema_q("current_published_publication__")
         | Q(current_source_fingerprint="")
         | Q(current_published_publication__source_fingerprint="")
         | ~Q(current_source_fingerprint=F("current_published_publication__source_fingerprint"))
@@ -238,7 +251,11 @@ def _filtered_scope_queryset(
                     DatasetPublication.Status.BUILDING,
                 )
             )
-            .exclude(latest_built_publication__status=DatasetPublication.Status.READY_FOR_REVIEW)
+            .exclude(dirty)
+            .exclude(
+                Q(latest_built_publication__status=DatasetPublication.Status.READY_FOR_REVIEW)
+                & ~obsolete_personnel_schema_q("latest_built_publication__")
+            )
         )
     if selected_filter == "not_published":
         return queryset.filter(
@@ -399,10 +416,14 @@ def _scope_history_context(
     )
     page = Paginator(publications, HISTORY_PAGE_SIZE).get_page(page_number)
     current_id = scope.current_published_publication_id
-    has_live_attempt = DatasetPublication.objects.filter(
-        scope_state=scope,
-        status__in=(DatasetPublication.Status.STAGED, DatasetPublication.Status.BUILDING),
-    ).exists()
+    has_live_attempt = (
+        DatasetPublication.objects.filter(
+            scope_state=scope,
+            status__in=(DatasetPublication.Status.STAGED, DatasetPublication.Status.BUILDING),
+        )
+        .exclude(obsolete_personnel_schema_q())
+        .exists()
+    )
     if has_eligible_predecessor is None:
         has_eligible_predecessor = scope.id in scopes_with_eligible_predecessor([scope.id])
     document = (
@@ -433,7 +454,7 @@ def _scope_history_context(
     operational = scope.station is None or scope.station.active
     for publication in page.object_list:
         reason = publication_restore_metadata_blocked_reason(
-            publication, scope=scope, historical=False
+            publication, scope=scope, historical=False, activation=False
         )
         if document and not reason:
             reason = (
@@ -443,16 +464,24 @@ def _scope_history_context(
                 if publication.id in details
                 else "Incomplete document generation"
             )
+        publication.obsolete_personnel_attempt = personnel_schema_is_obsolete(
+            publication.dataset_type_code, publication.schema_version
+        ) and publication.status in ("STAGED", "BUILDING", "READY_FOR_REVIEW")
         publication.delivery_available = (
-            operational and not reason and publication.status != "OBSOLETE"
+            operational
+            and not reason
+            and publication.status != "OBSOLETE"
+            and not publication.obsolete_personnel_attempt
         )
         publication.rollback_blocked_reason = (
-            reason if publication.status == DatasetPublication.Status.SUPERSEDED else ""
+            reason or publication_restore_metadata_blocked_reason(publication, scope=scope)
+            if publication.status == DatasetPublication.Status.SUPERSEDED
+            else ""
         )
         publication.can_rollback = (
             operational
             and publication.status == DatasetPublication.Status.SUPERSEDED
-            and not reason
+            and not publication.rollback_blocked_reason
             and not has_live_attempt
         )
         publication.can_delete = publication.status == DatasetPublication.Status.SUPERSEDED or (

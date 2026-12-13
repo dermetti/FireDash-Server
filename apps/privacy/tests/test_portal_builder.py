@@ -182,16 +182,7 @@ def test_read_only_builder_navigation_and_sections(client, scope):
             "aria-describedby": "id_privacy_information_content_helptext",
         },
     )
-    privacy_nav = next(
-        item for item in response.context["nav_sections"] if item["label"] == "Datenschutz"
-    )
-    assert privacy_nav["children"] == [
-        {
-            "label": "Datenschutzübersicht",
-            "url": reverse("privacy-overview", args=(department.id,)),
-        },
-        {"label": "Portal-Konfiguration", "url": _url(department), "active": True},
-    ]
+    assert all(item["label"] != "Datenschutz" for item in response.context["nav_sections"])
     assert client.get(_url(department, "preview")).status_code == 404
     assert not get_builder_draft(actor=actor, department=department).saved
 

@@ -24,6 +24,12 @@ from apps.authorization.scopes import (
 from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department, Station
 from apps.personnel.models import Person, PersonnelRetentionPolicy
+from apps.privacy.operations import (
+    OperationalConsentError,
+    operational_consent,
+    reconcile_after_removal,
+)
+from apps.privacy.types import DataScope
 from apps.publications.services import mark_dirty
 
 
@@ -154,6 +160,7 @@ def create_person(
     last_name: str,
     incident_commander_eligible: bool = False,
     email: str = "",
+    portal_subject_id: UUID | None = None,
 ) -> Person:
     lock_department_sources(department.pk)
     home_station = Station.objects.get(pk=home_station.pk)
@@ -164,7 +171,7 @@ def create_person(
     display_name = f"{first_name.strip()} {last_name.strip()}".strip()
     if not display_name:
         raise PersonnelError("Personnel display name is required.")
-    person = Person.objects.create(
+    person = Person(
         department=department,
         personnel_number=_personnel_number(personnel_number, department_id=department.id),
         first_name=first_name.strip(),
@@ -173,6 +180,24 @@ def create_person(
         incident_commander_eligible=incident_commander_eligible,
         email=normalize_personnel_email(email),
     )
+    if portal_subject_id is not None:
+        from apps.privacy.transfers import lock_transfer_subject
+
+        person.privacy_subject = lock_transfer_subject(
+            actor=actor,
+            department=department,
+            subject_id=portal_subject_id,
+            scope=DataScope.PERSONNEL,
+        )
+    gate = operational_consent(department)
+    _check_processing(
+        gate,
+        person,
+        station_id=home_station.pk,
+        commander=incident_commander_eligible,
+        portal_subject_id=portal_subject_id,
+    )
+    person.save()
     PersonnelStationAssignment.objects.create(
         person=person,
         station=home_station,
@@ -181,6 +206,7 @@ def create_person(
         created_by=actor,
     )
     ensure_current_home(person)
+    gate.changed(person, actor=actor, station_id=home_station.pk)
     record_event(
         action="personnel.created",
         actor_user=actor,
@@ -233,7 +259,25 @@ def update_person(
         raise PersonnelError(
             "Ändern oder entfernen Sie diese verknüpfte E-Mail-Adresse in der Datenschutzübersicht."
         )
-    return _save_person_update(actor=actor, person=person, changes=changes)
+    gate = operational_consent(person.department)
+    from copy import copy
+
+    proposed = copy(person)
+    for field, value in changes.items():
+        setattr(proposed, field, value)
+    _check_processing(gate, proposed)
+    if person.incident_commander_eligible and not gate.commander_allowed(proposed):
+        _remove_commander_eligibility_for_privacy(person)
+    person = _save_person_update(actor=actor, person=person, changes=changes)
+    gate.changed(person, actor=actor)
+    return person
+
+
+def _check_processing(gate, person: Person, **kwargs) -> None:
+    try:
+        gate.check(person, **kwargs)
+    except OperationalConsentError as error:
+        raise PersonnelError(error.messages[0]) from error
 
 
 @transaction.atomic
@@ -285,6 +329,7 @@ def delete_person(*, actor, person: Person) -> None:
     person = Person.objects.select_for_update().select_related("department").get(pk=person.pk)
     _require_department_person_admin(actor, person)
     affected_station_ids = _visible_station_ids(person)
+    candidates = operational_consent(person.department).candidates(person, proposed=False)
     person_id = person.id
     department = person.department
     metadata: dict[str, str | int | bool | None] = {
@@ -297,6 +342,7 @@ def delete_person(*, actor, person: Person) -> None:
         raise PersonnelError(
             "Personnel cannot be deleted while protected assignment or history records exist."
         ) from error
+    reconcile_after_removal(actor=actor, record=person, candidates=candidates)
     record_event(
         action="personnel.deleted",
         actor_user=actor,
@@ -330,6 +376,8 @@ def set_commander_eligibility(
         raise PermissionDenied("Personnel is outside the administrator's scope.")
     if not person.active or person.lifecycle_status != Person.LifecycleStatus.ACTIVE:
         raise PersonnelError("Only active personnel can be commander eligible.")
+    if eligible:
+        _check_processing(operational_consent(person.department), person, commander=True)
     if person.incident_commander_eligible == eligible:
         return person
     person.incident_commander_eligible = eligible
@@ -343,6 +391,19 @@ def set_commander_eligibility(
     )
     _mark_visible_station_scopes(person=person, actor=actor)
     return person
+
+
+def _remove_commander_eligibility_for_privacy(person: Person) -> None:
+    """Called with the source and person row already locked."""
+    person.incident_commander_eligible = False
+    person.save(update_fields=("incident_commander_eligible", "updated_at"))
+    record_event(
+        action="personnel.commander_eligibility_removed_for_privacy",
+        department=person.department,
+        target_type="person",
+        target_uuid=person.id,
+    )
+    _mark_visible_station_scopes(person=person, actor=None)
 
 
 @transaction.atomic
@@ -392,6 +453,7 @@ def offboard_person(*, actor, person: Person) -> Person:
         raise PersonnelError("A department retention policy is required before offboarding.")
     now = timezone.now()
     affected_station_ids = _visible_station_ids(person)
+    candidates = operational_consent(person.department).candidates(person, proposed=False)
     outstanding = PersonnelStationAssignment.objects.filter(
         person=person, ended_at__isnull=True
     ).filter(Q(valid_until__isnull=True) | Q(valid_until__gt=now))
@@ -404,6 +466,7 @@ def offboard_person(*, actor, person: Person) -> Person:
     person.incident_commander_eligible = False
     person.email = None
     person.save()
+    reconcile_after_removal(actor=actor, record=person, candidates=candidates)
     record_event(
         action="personnel.offboarded",
         actor_user=actor,

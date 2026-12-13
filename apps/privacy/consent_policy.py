@@ -51,3 +51,17 @@ def evaluate_consent(
     else:
         eligibility = ConsentEligibility.ELIGIBLE
     return ConsentEvaluation(eligibility, expected and state == ConsentState.UNDECIDED)
+
+
+def commander_consent_allowed(
+    personnel: ConsentState,
+    report: ConsentState,
+    *,
+    requires_fresh_report_grant: bool,
+) -> bool:
+    """D-40 applies to the report function without changing either underlying state."""
+    return (
+        personnel != ConsentState.DECLINED
+        and report != ConsentState.DECLINED
+        and not requires_fresh_report_grant
+    )

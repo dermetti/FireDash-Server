@@ -57,6 +57,7 @@ def overview(request: HttpRequest, department_id: UUID) -> HttpResponse:
         "rows": [inventory.row(row) for row in page],
         "page_query": query.urlencode(),
         "filter_form": form,
+        "privacy_enabled": inventory.policy.portal_enabled,
     }
     if is_fragment(request):
         return render(request, "privacy/_overview_results.html", context)
@@ -65,7 +66,9 @@ def overview(request: HttpRequest, department_id: UUID) -> HttpResponse:
         "privacy/overview.html",
         {
             **context,
-            "privacy_attention": inventory.attention,
+            "privacy_attention": inventory.attention
+            if inventory.policy.portal_enabled
+            else [item for item in inventory.attention if "Prüffälle" == item.description],
             "publication": inventory.publication,
         },
     )
@@ -168,6 +171,14 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
             "subject": subject,
             "lists": lists,
             "purposes": purposes,
+            "privacy_enabled": inventory.policy.portal_enabled,
+            "transfer_dispositions": [
+                (scope, data.get(f"no_need_{scope.lower()}", False))
+                for scope, present in (("PERSONNEL", "in_personnel"), ("PHONEBOOK", "in_phonebook"))
+                if not data[present] and data[f"state_{scope}"] == "GRANTED"
+            ]
+            if subject
+            else [],
         },
     )
 
@@ -221,3 +232,31 @@ def evidence(
             "json_query": urlencode({"download": "json"}),
         },
     )
+
+
+@login_required
+@never_cache
+@require_POST
+def operational_need(request: HttpRequest, department_id: UUID, subject_id: UUID) -> HttpResponse:
+    from apps.privacy.operational_need import set_no_operational_need
+    from apps.privacy.types import DataScope
+
+    department = _department_or_403(request, department_id)
+    action = request.POST.get("action")
+    if action not in ("dismiss", "restore"):
+        raise Http404
+    try:
+        scope = DataScope(request.POST.get("scope", ""))
+    except ValueError as error:
+        raise Http404 from error
+    try:
+        set_no_operational_need(
+            actor=request.user,
+            department=department,
+            subject_id=subject_id,
+            scope=scope,
+            dismiss=action == "dismiss",
+        )
+    except ValidationError as error:
+        messages.error(request, " ".join(error.messages))
+    return redirect("privacy-detail", department.id, "subject", subject_id)
