@@ -18,6 +18,8 @@ from django.utils import timezone
 
 from apps.assignments.services import create_temporary_assignment
 from apps.organizations.models import Station
+from apps.outbound_mail.recipients import ReportRecipientError, resolve_report_recipient
+from apps.outbound_mail.services import set_department_recipient_policy
 from apps.personnel.models import Person
 from apps.personnel.services import update_person
 from apps.privacy.models import IdentityReconciliation, OperationalCleanup, PrivacySubject
@@ -46,8 +48,9 @@ from apps.publications.retention import run_publication_retention
 from apps.publications.tests.test_grants import pub_fixture  # noqa: F401
 from apps.publications.tests.test_history_queries import _publication
 from apps.publications.worker_grants import (
+    build_claimed_signed_manifest,
+    claim_next_signed_manifest,
     process_next_dataset_key_grant,
-    process_next_signed_manifest,
 )
 from apps.reference_data.models import PhonebookEntry
 from apps.tablets.services import _secret_digest, generate_credential
@@ -87,6 +90,14 @@ def test_publication_consent_matrix_and_functional_contact(tenant, consent):
     assert PhonebookEntry.objects.filter(pk=department_entry.pk).exists()
     personnel = _source(tenant, "station_personnel")["people"]
     assert [row["id"] for row in personnel] == ([] if consent == DECLINED else [str(person.id)])
+    if personnel:
+        assert personnel[0]["incident_commander_eligible"] is True
+        assert (
+            resolve_report_recipient(
+                department=department, recipient_personnel_id=person.id
+            ).personnel_id
+            == person.id
+        )
     assert [row["id"] for row in _source(tenant, "station_phonebook")["entries"]] == (
         [] if consent == DECLINED else [str(station_entry.id)]
     )
@@ -117,8 +128,8 @@ def test_persisted_phonebook_conflict_and_pending_cleanup_survive_regrant(tenant
     assert PhonebookEntry.objects.filter(department=department, pk=entry.pk).exists()
 
 
-def test_report_refusal_and_d40_affect_only_commander_field(tenant):
-    _, _, subject = tenant
+def test_report_refusal_affects_only_commander_field(tenant):
+    _, department, _ = tenant
     person = _person(tenant, incident_commander_eligible=True)
     personnel = _version(tenant, PERSONNEL)
     report = _version(tenant, REPORT)
@@ -133,10 +144,27 @@ def test_report_refusal_and_d40_affect_only_commander_field(tenant):
         }
     ]
     assert declaration is not None
+    with pytest.raises(ReportRecipientError, match="recipient_not_authorized"):
+        resolve_report_recipient(department=department, recipient_personnel_id=person.id)
+
+
+def test_pending_report_cleanup_blocks_published_and_actual_eligibility(tenant):
+    _, department, subject = tenant
+    person = _person(tenant, incident_commander_eligible=True)
+    OperationalCleanup.objects.create(
+        subject=subject,
+        scope=REPORT,
+        target_id=person.pk,
+        target_created_at=person.created_at,
+        retry_at=timezone.now(),
+    )
+    assert _source(tenant, "station_personnel")["people"][0]["incident_commander_eligible"] is False
+    with pytest.raises(ReportRecipientError, match="recipient_not_authorized"):
+        resolve_report_recipient(department=department, recipient_personnel_id=person.id)
 
 
 def test_personnel_refusal_history_requires_fresh_report_grant(tenant):
-    _, _, subject = tenant
+    _, department, subject = tenant
     person = _person(tenant, incident_commander_eligible=True)
     personnel = _version(tenant, PERSONNEL)
     report = _version(tenant, REPORT)
@@ -151,6 +179,49 @@ def test_personnel_refusal_history_requires_fresh_report_grant(tenant):
     OperationalCleanup.objects.filter(subject=subject).delete()
     Person.objects.filter(pk=person.pk).update(incident_commander_eligible=True)
     assert _source(tenant, "station_personnel")["people"][0]["incident_commander_eligible"] is False
+    with pytest.raises(ReportRecipientError, match="recipient_not_authorized"):
+        resolve_report_recipient(department=department, recipient_personnel_id=person.id)
+
+
+@pytest.mark.parametrize(
+    ("email", "eligible", "failure"),
+    [
+        (None, True, "recipient_email_unavailable"),
+        ("bad-address", True, "recipient_email_unavailable"),
+        ("person@other.test", True, "recipient_domain_not_allowed"),
+        ("person@example.test", False, "recipient_not_authorized"),
+        ("person@example.test", True, None),
+    ],
+)
+def test_published_recipient_parity_without_changing_administrative_flag(
+    tenant, email, eligible, failure
+):
+    actor, department, _ = tenant
+    person = _person(tenant, incident_commander_eligible=eligible)
+    Person.objects.filter(pk=person.pk).update(email=email)
+    set_department_recipient_policy(
+        actor=actor,
+        department=department,
+        restriction_enabled=True,
+        approved_domains=["example.test"],
+    )
+    assert _source(tenant, "station_personnel")["people"] == [
+        {
+            "id": str(person.pk),
+            "display_name": person.display_name,
+            "incident_commander_eligible": failure is None,
+        }
+    ]
+    person.refresh_from_db()
+    assert person.incident_commander_eligible is eligible
+    if failure:
+        with pytest.raises(ReportRecipientError, match=failure):
+            resolve_report_recipient(department=department, recipient_personnel_id=person.pk)
+    else:
+        assert (
+            resolve_report_recipient(department=department, recipient_personnel_id=person.pk).email
+            == email
+        )
 
 
 @pytest.fixture
@@ -286,7 +357,21 @@ def test_known_good_downloads_grants_and_empty_successors(pub_fixture, artifact_
         request_manifest(installation=installation)
         while process_next_dataset_key_grant() is not None:
             pass
-        process_next_signed_manifest()
+        claimed = claim_next_signed_manifest()
+        assert claimed is not None
+        with CaptureQueriesContext(connection) as worker_queries:
+            build_claimed_signed_manifest(manifest_id=claimed.pk)
+        installation_reads = sum(
+            'FROM "tablets_appinstallation"' in query["sql"] for query in worker_queries
+        )
+        inventory_reads = sum(
+            'FROM "publications_datasetpublication"' in query["sql"] for query in worker_queries
+        )
+        assert installation_reads == inventory_reads == 1
+        print(
+            f"Manifest worker: {len(worker_queries)} SQL queries, "
+            f"{installation_reads} installation and {inventory_reads} inventory reads."
+        )
         result = request_manifest(installation=installation)
         assert not result.unavailable and result.payload
         datasets = result.payload["datasets"]
@@ -485,7 +570,9 @@ def test_assignment_expiry_invalidates_frozen_source_without_revision_change(
 
 def test_email_only_change_without_content_impact_does_not_build(tenant, artifact_settings):
     actor, department, subject = tenant
-    person = _person(tenant, first_name="Other", email="unrelated@example.test")
+    person = _person(
+        tenant, first_name="Other", email="unrelated@example.test", incident_commander_eligible=True
+    )
     scope = DatasetScopeState.objects.get(
         department=department, station=subject.station, dataset_type_code="station_personnel"
     )
@@ -504,6 +591,88 @@ def test_email_only_change_without_content_impact_does_not_build(tenant, artifac
     assert scope.current_source_fingerprint == current.source_fingerprint
     assert scope.dirty_since is None
     assert not PublicationJob.objects.filter(scope_state=scope, status="PENDING").exists()
+
+
+def test_email_removal_restriction_and_restoration_invalidate_only_when_eligibility_changes(tenant):
+    actor, department, subject = tenant
+    person = _person(
+        tenant, first_name="Other", email="other@example.test", incident_commander_eligible=True
+    )
+    set_department_recipient_policy(
+        actor=actor,
+        department=department,
+        restriction_enabled=True,
+        approved_domains=["example.test"],
+    )
+    scope = DatasetScopeState.objects.get(department=department, station=subject.station)
+    revision = scope.source_revision
+    for email, expected, changed in (
+        ("", False, True),
+        ("other@excluded.test", False, False),
+        ("restored@example.test", True, True),
+    ):
+        person = update_person(
+            actor=actor,
+            person=person,
+            first_name=person.first_name,
+            last_name=person.last_name,
+            personnel_number=person.personnel_number,
+            email=email,
+        )
+        scope.refresh_from_db()
+        revision += changed
+        assert scope.source_revision == revision
+        job = PublicationJob.objects.get(scope_state=scope, status="PENDING")
+        assert _frozen_source(job)["people"][0]["incident_commander_eligible"] is expected
+        assert person.incident_commander_eligible
+
+
+def test_domain_policy_only_invalidates_affected_current_personnel_scopes(tenant):
+    actor, department, subject = tenant
+    person = _person(tenant, incident_commander_eligible=True)
+    temporary = Station.objects.create(department=department, name="Temporary", short_code="TMP")
+    other = Station.objects.create(department=department, name="Other", short_code="OTH")
+    create_temporary_assignment(
+        person=person,
+        station=temporary,
+        actor=actor,
+        valid_until=timezone.now() + timedelta(days=1),
+    )
+    _person(
+        tenant,
+        home_station=other,
+        first_name="Other",
+        email="other@other.test",
+        incident_commander_eligible=True,
+    )
+    _entry(tenant)
+    scopes = DatasetScopeState.objects.filter(department=department)
+    before = dict(scopes.values_list("id", "source_revision"))
+    affected = set(
+        scopes.filter(
+            dataset_type_code="station_personnel", station__in=(subject.station, temporary)
+        ).values_list("id", flat=True)
+    )
+    assert len(affected) == 2
+    for restricted, domains, expected, increment in (
+        (True, ["example.test", "other.test"], True, 0),
+        (True, ["other.test"], False, 1),
+        (True, ["other.test", "unused.test"], False, 1),
+        (False, ["other.test"], True, 2),
+    ):
+        set_department_recipient_policy(
+            actor=actor,
+            department=department,
+            restriction_enabled=restricted,
+            approved_domains=domains,
+        )
+        assert dict(scopes.values_list("id", "source_revision")) == {
+            key: rev + (increment if key in affected else 0) for key, rev in before.items()
+        }
+        for job in PublicationJob.objects.filter(scope_state_id__in=affected, status="PENDING"):
+            assert _frozen_source(job)["people"][0]["incident_commander_eligible"] is expected
+    person.refresh_from_db()
+    assert person.incident_commander_eligible
 
 
 def test_targeted_snapshot_inventory_query_counts_and_timings(tenant):

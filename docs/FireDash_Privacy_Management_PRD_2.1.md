@@ -1926,4 +1926,21 @@ Abschnitt 19 durch. Die Architekturentscheidungen D-51 bis D-53 und das kürzere
 Sperrfenster für administrative Nachweise (R-42) sind in der
 [Domänendokumentation](privacy-consent-domain.md#pm-10-consent-compliant-publications-and-fail-forward)
 beschrieben. Die praktische Prüfung der Tablet-Ablösung und Offline-Nutzung
-folgt in PM-11.
+setzt die kompatible Swift-Version voraus.
+
+
+### PM-11 — Digitale Berichtsempfangsberechtigung und Tablet-Kompatibilität
+
+Nach D-55 bezeichnet `incident_commander_eligible` im Personal-Dataset die
+digitale Berichtsempfangsberechtigung zum Zeitpunkt des Snapshots. Die
+dienstliche E-Mail-Adresse muss gültig und nach der Empfängerdomänenregel
+zulässig sein. E-Mail- und Domänenbeschränkungen ändern das administrative
+Merkmal nicht. Zulässig verarbeitbare Personaldaten bleiben im Dataset.
+Die Berichtsverarbeitung prüft die aktuelle Berechtigung weiterhin serverseitig.
+
+R-43 nutzt bei der Manifest-Erstellung die bereits autorisierte Auswahl für
+die Schlüsselfreigaben. D-54 sieht gezielte lokale Regressions- und
+Integrationstests sowie die vollständige Prüfung im gehosteten CI vor.
+Die kompatible App muss vor dem Server-Release auf den betroffenen Tablets
+installiert sein. Siehe [Domänenregeln](privacy-consent-domain.md#pm-11-digital-report-recipient-eligibility-and-tablet-compatibility)
+und [Tablet-Vertrag](tablet-api.md#station_personnel-artifact_format-json).

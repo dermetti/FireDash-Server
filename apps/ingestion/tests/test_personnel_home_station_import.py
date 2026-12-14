@@ -19,7 +19,9 @@ from apps.ingestion.models import ImportBatch
 from apps.ingestion.services import ImportError, apply_preview, create_preview, set_review_decision
 from apps.organizations.models import Department, Station
 from apps.personnel.models import Person
+from apps.publications.builders import build_source_payload
 from apps.publications.models import DatasetScopeState
+from apps.publications.registry import get_dataset_definition
 
 HEADER = "personnel_number,first_name,last_name,home_station,incident_commander_eligible\n"
 
@@ -333,6 +335,41 @@ def test_import_contact_email_preview_apply_and_noops(personnel_import_context):
         apply_preview(actor=actor, batch_id=invalid.id)
     person.refresh_from_db()
     assert person.incident_commander_eligible and person.email == "ada@example.test"
+
+
+def test_import_filling_missing_email_changes_published_recipient_eligibility(
+    personnel_import_context,
+):
+    actor, department, _ = personnel_import_context
+    station = Station.objects.create(department=department, short_code="F25", name="Station 25")
+    initial = preview(actor, department, personnel_csv("P-1,Ada,Lovelace,F25,true"))
+    apply_preview(actor=actor, batch_id=initial.pk)
+    person = Person.objects.get(department=department)
+    assert person.incident_commander_eligible and person.email is None
+    scope = DatasetScopeState.objects.get(department=department, station=station)
+    revision = scope.source_revision
+
+    update = preview(
+        actor, department, personnel_csv_with_email("P-1,Ada,Lovelace,,true,ada@example.test")
+    )
+    set_review_decision(
+        actor=actor,
+        batch_id=update.id,
+        key="personnel-identity:0",
+        decision="approved",
+        personnel_identity=str(person.pk),
+    )
+    apply_preview(actor=actor, batch_id=update.pk)
+    person.refresh_from_db()
+    scope.refresh_from_db()
+    assert person.email == "ada@example.test" and person.incident_commander_eligible
+    assert scope.source_revision == revision + 1
+    source = build_source_payload(
+        definition=get_dataset_definition("station_personnel"),
+        department=department,
+        station=station,
+    )
+    assert source["people"][0]["incident_commander_eligible"] is True
 
 
 def test_failed_personnel_apply_rolls_back_updates_and_scope_changes(

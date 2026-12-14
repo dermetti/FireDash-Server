@@ -89,8 +89,10 @@ reporter explicitly when checking that code.
 The type gate includes tests and tools. API changes also need OpenAPI schema
 validation with `manage.py spectacular --validate`. Publication changes
 normally need publication, tablet manifest/API, and portal coverage. Review
-links and commands for documentation-only changes. Follow the local
-`AGENTS.md` for Git authorization. The full suite includes
+links and commands for documentation-only changes. D-54 calls for focused
+local regression and integration coverage. Run the complete local suite
+when the actual changes justify it. Hosted CI remains the full-suite release
+gate. Follow the local `AGENTS.md` for Git authorization. The full suite includes
 existing release-packaging tests that invoke read-only Git commands, so confirm
 authorization for those subprocesses if Git operations are restricted.
 

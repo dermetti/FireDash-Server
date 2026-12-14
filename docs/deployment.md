@@ -549,6 +549,25 @@ ownership and access checks.
 Verify the target's recorded migration state before upgrade. These constraints
 apply when crossing the corresponding legacy transitions.
 
+### Personnel schema 2 tablet rollout
+
+The current Swift app requires a compatibility release. Install and verify it
+on affected tablets before deploying the corresponding server release. Verify
+both personnel schemas in the transition, removal of legacy commander email
+data, UUID-based report recipient selection, and full replacement or removal of
+personnel and phonebook contents as defined in the
+[tablet contract](tablet-api.md#station_personnel-artifact_format-json).
+Rollout order is an operator requirement. There is no new minimum app version
+or forced update.
+
+Use the existing rebuild workflow to reconcile active personnel publications
+with digital recipient eligibility as part of the coordinated rollout. Current
+Known-Good generations remain available until their successors activate.
+Unfinished schema 1 work must be re-staged on the new server. Historical
+generations are never reactivated.
+
+### Existing publication and document transitions
+
 `0029_publicationjob_allow_clean_rebuild` persists clean-rebuild intent.
 `0030_correct_legacy_bulk_rebuild_intent` corrects 0029's legacy bulk-job
 classification, including running jobs, without changing worker state, snapshot

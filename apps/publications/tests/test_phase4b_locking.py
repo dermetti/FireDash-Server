@@ -252,10 +252,10 @@ def test_person_noop_does_not_recompute_or_change_persisted_scope_fingerprint(
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("personnel_publication_context", ["person@example.test"], indirect=True)
-def test_domain_policy_does_not_dirty_email_free_snapshot_or_rewrite_artifact(
+def test_domain_policy_stages_changed_eligibility_without_rewriting_published_artifact(
     personnel_publication_context,
 ):
-    actor, department, station, person, scope, current = personnel_publication_context
+    actor, department, _, person, scope, current = personnel_publication_context
     revision = scope.source_revision
     original = DatasetPublication.objects.values().get(pk=current.pk)
     assert current.source_snapshot is not None
@@ -273,10 +273,15 @@ def test_domain_policy_does_not_dirty_email_free_snapshot_or_rewrite_artifact(
         approved_domains=["other.test"],
     )
     scope.refresh_from_db()
-    assert scope.source_revision == revision
-    assert not DatasetPublication.objects.filter(
+    assert scope.source_revision == revision + 1
+    staged = DatasetPublication.objects.get(
         scope_state=scope, status=DatasetPublication.Status.STAGED
-    ).exists()
+    )
+    assert staged.source_snapshot is not None
+    assert staged.source_snapshot["people"][0]["incident_commander_eligible"] is False
+    assert scope.current_published_publication_id == current.pk
+    person.refresh_from_db()
+    assert person.incident_commander_eligible
     assert DatasetPublication.objects.values().get(pk=current.pk) == original
 
     set_department_recipient_policy(
@@ -286,7 +291,7 @@ def test_domain_policy_does_not_dirty_email_free_snapshot_or_rewrite_artifact(
         approved_domains=["example.test", "other.test"],
     )
     scope.refresh_from_db()
-    assert scope.source_revision == revision
+    assert scope.source_revision == revision + 2
     assert scope.current_source_fingerprint == current.source_fingerprint
     assert not PublicationJob.objects.filter(
         scope_state=scope, status=PublicationJob.Status.PENDING
@@ -297,7 +302,7 @@ def test_domain_policy_does_not_dirty_email_free_snapshot_or_rewrite_artifact(
     staged = DatasetPublication.objects.get(
         scope_state=scope, status=DatasetPublication.Status.STAGED
     )
-    assert scope.source_revision == revision + 1
+    assert scope.source_revision == revision + 3
     assert staged.source_snapshot is not None
     assert set(staged.source_snapshot["people"][0]) == {
         "id",

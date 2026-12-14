@@ -389,21 +389,32 @@ def _hydrant_source_payload(*, department, station) -> dict[str, Any]:
 
 
 def _personnel_source_payload(*, department, station) -> dict[str, Any]:
+    from apps.outbound_mail.recipients import ReportRecipientError, report_recipient_email
+    from apps.outbound_mail.services import get_department_recipient_policy
     from apps.privacy.operations import OperationalConsent
 
     people = list(_station_personnel(department=department, station=station).order_by("id"))
+    if not people:
+        return {"station_id": str(station.id), "people": []}
     gate = OperationalConsent(department, report_people=people)
+    policy = get_department_recipient_policy(department=department)
     rows = []
     for person in people:
         allowed, commander = gate.publication_permissions(person)
-        if allowed:
-            rows.append(
-                {
-                    "id": str(person.id),
-                    "display_name": person.display_name,
-                    "incident_commander_eligible": commander,
-                }
-            )
+        if not allowed:
+            continue
+        if commander:
+            try:
+                report_recipient_email(person=person, policy=policy)
+            except ReportRecipientError:
+                commander = False
+        rows.append(
+            {
+                "id": str(person.id),
+                "display_name": person.display_name,
+                "incident_commander_eligible": commander,
+            }
+        )
     return {"station_id": str(station.id), "people": rows}
 
 

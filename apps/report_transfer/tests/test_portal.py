@@ -1472,15 +1472,33 @@ def test_authoritative_loss_does_not_revive_generation_on_restore(submitted, mai
     assert browser.get("/reports/").status_code == 200
 
     if loss == "mailbox":
+        from apps.assignments.models import PersonnelStationAssignment
+        from apps.organizations.models import Station
+        from apps.publications.services import mark_dirty
+
+        station = Station.objects.create(department=department, name="Home", short_code="HM")
+        PersonnelStationAssignment.objects.create(
+            person=person,
+            station=station,
+            assignment_type=PersonnelStationAssignment.AssignmentType.HOME,
+            valid_from=timezone.now(),
+            created_by=actor,
+        )
+        scope = mark_dirty(
+            department=department, station=station, dataset_type_code="station_personnel"
+        )
+        revision = scope.source_revision
         for address in ("changed@example.test", person.email):
             update_person(
                 actor=actor,
                 person=person,
-                first_name="Incident",
-                last_name="Commander",
+                first_name=person.display_name,
+                last_name="",
                 personnel_number=None,
                 email=address,
             )
+            scope.refresh_from_db()
+            assert scope.source_revision == revision
     elif loss == "commander":
         set_commander_eligibility(actor=actor, person=person, eligible=False)
         set_commander_eligibility(actor=actor, person=person, eligible=True)

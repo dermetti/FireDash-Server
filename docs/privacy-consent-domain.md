@@ -1167,9 +1167,38 @@ generations must be replaced before deletion. Regular maintenance removes
 superseded ciphertext and unused terminal snapshots without a waiting period
 or retained rollback predecessor. Technical version identities, signed
 metadata and audit events remain. Physical deletion failures remain visible
-and retryable. Native tablet replacement and offline behavior remain PM-11.
+and retryable. Native tablet replacement and offline behavior require acceptance
+with the compatible Swift release.
 
 R-42 snapshots the authorized administrative evidence family, core and
 supplementary identity in a short transaction. Immutable evidence verification
 and TXT, JSON or HTML generation run after the source lock is released. An
 authorized read already in flight can finish with the captured evidence.
+## PM-11 digital report recipient eligibility and tablet compatibility
+
+**D-54.** Use focused local regression and integration tests. Run the full
+local server suite when the actual changes give a concrete technical reason.
+Hosted CI remains the full-suite release gate.
+
+**D-55.** The schema 2 commander flag describes digital report recipient
+eligibility at snapshot time. The personnel builder evaluates the shared
+operational consent inventory and the authoritative report recipient policy,
+loading the department policy once per non-empty snapshot. A missing, invalid
+or disallowed email suppresses the published flag while retaining the
+administrative flag and personnel row wherever PERSONNEL processing permits
+it. Consent-related eligibility removal and D-40 still apply. The report
+pipeline enforces fresh server-side authorization.
+
+Email updates and recipient-domain policy changes recheck fingerprints for
+affected current Home and temporary scopes inside the mutation transaction.
+Eligible address replacements may leave the publication unchanged while
+permanently revoking existing report access. Policy changes that leave the
+artifact content identical create no successor. The manifest worker reuses
+its authorized publication selection to prepare dataset grants. Independent
+grant requests still authorize against current state.
+
+Install the compatible tablet application before the server release. The
+[tablet contract](tablet-api.md#station_personnel-artifact_format-json)
+specifies schema 1 and 2 compatibility, legacy address removal and complete
+dataset replacement, including empty successors. Native replacement and offline
+acceptance are pending the separate Swift implementation.

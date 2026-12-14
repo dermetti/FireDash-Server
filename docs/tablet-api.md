@@ -1209,22 +1209,29 @@ Rows contain exactly the three illustrated keys. Match the plaintext
 `station_id` to the manifest/configuration station scope. The manifest,
 encrypted artifact signature and HPKE grant bind schema 2 through the
 existing version field. The protocol, artifact format and report API are
-unchanged. Report submissions use personnel UUIDs, and the server authorizes
-the recipient and resolves the official email at transfer time.
+unchanged. `incident_commander_eligible` reflects digital report recipient
+eligibility at snapshot time, including the official address and department
+recipient-domain policy. Report recipient selection and requests use
+personnel UUIDs. The server remains the final authority and checks current
+eligibility for report acceptance, transfer issuance, mail delivery and portal
+access.
 
 Historical schema 1 included a required nullable `commander_email` key.
 Its signed artifacts, digests and persisted statistics remain intact. New
 snapshots, artifacts and summaries omit addresses and email-specific metrics.
-Name, assignment, lifecycle and commander eligibility changes still affect
-the dataset. Official address or recipient domain-policy changes are server-side.
+A current signed schema 1 generation remains deliverable until superseded.
+The server builds only schema 2 and never reactivates a historical generation.
 
-Before releasing a schema 2 publication, install an app build verified to
-accept both schema versions and to discard legacy addresses. Verify that
-activating schema 2 replaces the active local personnel dataset, including
-any old email values. Existing schema-1-only tablets cannot activate schema
-2. Coordinate that client rollout before publishing successors or allowing
-ordinary changes to generate them. Re-stage unfinished schema 1 work with the
-new server. Historical publication cleanup follows PM-10/PM-12.
+The current Swift implementation requires a compatibility update. During the
+transition the client must read schemas 1 and 2, ignoring legacy commander
+email fields without retaining or using them. Installing a verified successor
+must completely replace the corresponding personnel or phonebook contents,
+including empty collections and any legacy email values. Remove datasets no
+longer authorized by the current configuration and manifest. Continue to apply
+the existing verification, Known-Good and offline authorization rules.
+
+Install the compatible app on affected tablets before deploying the
+corresponding server release. See the [deployment sequence](deployment.md#personnel-schema-2-tablet-rollout).
 
 ## Swift compatibility / acceptance checklist
 

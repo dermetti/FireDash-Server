@@ -151,6 +151,12 @@ remains deliverable until a current successor activates. A successor with an
 empty collection uses the normal signed and encrypted delivery contract.
 See [privacy publication rules](privacy-consent-domain.md#pm-10-consent-compliant-publications-and-fail-forward).
 
+Under D-55 the personnel snapshot shares the live report recipient policy.
+The published commander flag reflects digital report eligibility at snapshot
+time. The manifest worker resolves the authorized publication set once and
+uses it to prepare its key grants. Standalone grant requests still authorize
+independently. See [PM-11](privacy-consent-domain.md#pm-11-digital-report-recipient-eligibility-and-tablet-compatibility).
+
 
 All four PDF datasets (`department_fire_plans`, `department_klgv_plans`,
 `department_files`, `station_files`) use the generic Document Generation v2

@@ -370,7 +370,7 @@ def test_multiple_changes_during_running_failure_coalesce_into_one_follow_up(deb
 
 
 @pytest.mark.django_db(transaction=True)
-def test_domain_policy_tightening_leaves_running_email_free_personnel_artifact_current(
+def test_domain_policy_tightening_obsoletes_running_personnel_artifact(
     debounce_context,
 ):
     actor, department, station, _ = debounce_context
@@ -392,6 +392,7 @@ def test_domain_policy_tightening_leaves_running_email_free_personnel_artifact_c
     snapshot = job.build_publication.source_snapshot
     assert snapshot is not None
     assert set(snapshot["people"][0]) == {"id", "display_name", "incident_commander_eligible"}
+    assert snapshot["people"][0]["incident_commander_eligible"] is True
     summary = summarize_personnel_snapshot(snapshot=snapshot, source_revision=job.source_revision)
     assert set(summary) == {
         "person_count",
@@ -411,10 +412,12 @@ def test_domain_policy_tightening_leaves_running_email_free_personnel_artifact_c
         summary=summary,
         artifact=_artifact_metadata(department.id, job.build_publication_id),
     )
-    assert finalized.status == PublicationJob.Status.SUCCEEDED
+    assert finalized.status == PublicationJob.Status.OBSOLETE
     scope = DatasetScopeState.objects.get(department=department, station=station)
-    assert scope.current_published_publication_id == job.build_publication_id
-    assert scope.source_revision == job.source_revision
-    assert not PublicationJob.objects.filter(
-        scope_state=scope, status=PublicationJob.Status.PENDING
-    ).exists()
+    assert scope.current_published_publication_id is None and scope.dirty_since
+    assert scope.source_revision == job.source_revision + 1
+    successor = PublicationJob.objects.get(scope_state=scope, status=PublicationJob.Status.PENDING)
+    assert successor.build_publication is not None
+    successor_snapshot = successor.build_publication.source_snapshot
+    assert successor_snapshot is not None
+    assert successor_snapshot["people"][0]["incident_commander_eligible"] is False

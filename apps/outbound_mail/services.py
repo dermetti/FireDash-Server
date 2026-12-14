@@ -879,6 +879,8 @@ def set_department_recipient_policy(
     )
     if policy.restriction_enabled == restriction_enabled and existing_domains == normalized_domains:
         return policy
+    previous = DepartmentRecipientPolicyState(policy.restriction_enabled, existing_domains)
+    state = DepartmentRecipientPolicyState(restriction_enabled, normalized_domains)
     policy.restriction_enabled = restriction_enabled
     policy.updated_by = actor
     policy.save(update_fields=("restriction_enabled", "updated_by", "updated_at"))
@@ -890,7 +892,6 @@ def set_department_recipient_policy(
         from apps.report_transfer.models import ReportTransfer
         from apps.report_transfer.transfers import revoke_transfers
 
-        state = DepartmentRecipientPolicyState(True, normalized_domains)
         recipients = (
             ReportTransfer.objects.filter(
                 installation__tablet__department=department, revoked_at__isnull=True
@@ -905,6 +906,23 @@ def set_department_recipient_policy(
         ]
         if excluded:
             revoke_transfers(installation__tablet__department=department, recipient_id__in=excluded)
+    from apps.outbound_mail.recipients import report_recipient_policy_changed_people
+    from apps.personnel.models import Person
+    from apps.privacy.operations import invalidate_publication_targets
+    from apps.privacy.reconciliation import IdentityTarget
+    from apps.privacy.types import DataScope
+
+    invalidate_publication_targets(
+        department,
+        (
+            IdentityTarget(person_id, Person)
+            for person_id in report_recipient_policy_changed_people(
+                department=department, previous=previous, current=state
+            )
+        ),
+        scopes=(DataScope.REPORT_RECIPIENT,),
+        actor=actor,
+    )
     record_event(
         action="outbound_mail.department_recipient_policy_changed",
         actor_user=actor,

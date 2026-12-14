@@ -20,12 +20,12 @@ from apps.publications.manifests import (
     _is_document_manifest_delivery,
     _publication_manifest_entry,
     _publication_scope_payload,
+    _request_authorized_dataset_key_grant,
     authorized_publications,
     canonical_manifest_payload,
     manifest_capabilities,
     manifest_publications,
     manifest_state_hash,
-    request_dataset_key_grant,
 )
 from apps.publications.models import DatasetKeyGrant, SignedManifest
 from apps.publications.registry import get_dataset_definition
@@ -261,7 +261,9 @@ def build_claimed_signed_manifest(*, manifest_id) -> SignedManifest:
             installation=manifest.app_installation, now=now
         )
         grants = [
-            request_dataset_key_grant(publication=publication, installation=installation)
+            _request_authorized_dataset_key_grant(
+                publication=publication, installation=installation, retry_failed=False
+            )
             for publication in publications
             if not _is_document_manifest_delivery(publication)
         ]

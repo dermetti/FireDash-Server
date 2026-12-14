@@ -54,6 +54,7 @@ from apps.privacy.types import ConsentState
 from apps.publications.builders import build_source_payload
 from apps.publications.models import DatasetScopeState, PublicationJob
 from apps.publications.registry import get_dataset_definition
+from apps.publications.services import mark_dirty
 from apps.reference_data.models import PhonebookEntry
 from apps.report_transfer.security import TokenLogFilter
 from apps.report_transfer.transfers import digest
@@ -689,7 +690,7 @@ def _operational_identity(scope, subject):
     return person, stations, contacts
 
 
-def test_email_correction_and_release_leave_tablet_sources_unchanged(client, scope):
+def test_email_correction_preserves_sources_and_release_changes_digital_eligibility(client, scope):
     actor, department = scope
     subject = _admit(scope)
     person, stations, contacts = _operational_identity(scope, subject)
@@ -702,6 +703,11 @@ def test_email_correction_and_release_leave_tablet_sources_unchanged(client, sco
         build_source_payload(definition=definition, department=department, station=station)
         for definition, station in phonebook_scopes
     ]
+    personnel_scopes = [
+        mark_dirty(department=department, station=station, dataset_type_code="station_personnel")
+        for station in stations[:2]
+    ]
+    initial_revisions = [item.source_revision for item in personnel_scopes]
     client.force_login(actor)
     _reauth(client)
     for operation, address in (
@@ -719,18 +725,21 @@ def test_email_correction_and_release_leave_tablet_sources_unchanged(client, sco
         assert person.display_name == "Originaler Anzeigename"
         assert [entry.personal_email for entry in contacts] == [address, address, None]
         assert contacts[-1].updated_at == untouched_at
-        assert not DatasetScopeState.objects.filter(department=department).exists()
-        for station in stations[:2]:
+        assert DatasetScopeState.objects.filter(department=department).count() == 2
+        assert person.incident_commander_eligible
+        for item, initial_revision in zip(personnel_scopes, initial_revisions, strict=True):
+            item.refresh_from_db()
+            assert item.source_revision == initial_revision + (operation == "release")
             payload = build_source_payload(
                 definition=get_dataset_definition("station_personnel"),
                 department=department,
-                station=station,
+                station=item.station,
             )
             assert payload["people"] == [
                 {
                     "id": str(person.pk),
                     "display_name": person.display_name,
-                    "incident_commander_eligible": person.incident_commander_eligible,
+                    "incident_commander_eligible": operation == "correct",
                 }
             ]
         assert [

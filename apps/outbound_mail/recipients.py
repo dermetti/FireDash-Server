@@ -4,6 +4,7 @@
 
 """Provider-independent, fresh report-recipient authorization."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from uuid import UUID
 
@@ -107,6 +108,31 @@ def _normalized_valid_email(value: str | None) -> str | None:
     return normalized
 
 
+def _commander_records(department: Department) -> QuerySet[Person]:
+    return Person.objects.filter(department=department, **_RECIPIENT_ELIGIBILITY)
+
+
+def report_recipient_policy_changed_people(
+    *,
+    department: Department,
+    previous: DepartmentRecipientPolicyState,
+    current: DepartmentRecipientPolicyState,
+) -> Iterator[UUID]:
+    """Find potential publication changes before checking station fingerprints."""
+    if not (previous.restriction_enabled or current.restriction_enabled):
+        return
+    addresses = (
+        _commander_records(department)
+        .exclude(email__isnull=True)
+        .exclude(email="")
+        .values_list("pk", "email")
+    )
+    for person_id, address in addresses.iterator():
+        email = _normalized_valid_email(address)
+        if email is not None and previous.allows(email) != current.allows(email):
+            yield person_id
+
+
 def authorized_report_recipient_records(department: Department) -> QuerySet[Person]:
     return report_recipient_inventory(department)[0]
 
@@ -117,7 +143,7 @@ def report_recipient_inventory(
     """Evaluate the same policy in one batch, then filter and paginate in SQL."""
     from apps.privacy.operations import OperationalConsent
 
-    records = Person.objects.filter(department=department, **_RECIPIENT_ELIGIBILITY)
+    records = _commander_records(department)
     candidates = list(
         records.exclude(email__isnull=True)
         .exclude(email="")
