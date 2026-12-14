@@ -97,3 +97,58 @@ def test_personnel_create_modal_and_detail_update_preview(
         "Taylor Updated",
         True,
     )
+
+
+@pytest.mark.django_db
+def test_retention_reclaims_removed_person_when_reference_is_released(client, department_admin):
+    from uuid import uuid4
+
+    from django.utils import timezone
+
+    from apps.personnel.services import cleanup_removed_personnel
+    from apps.report_transfer.models import ReportSubmission
+    from apps.tablets.models import AppInstallation, Tablet
+
+    actor, department, station = department_admin
+    person = create_person(
+        actor=actor,
+        department=department,
+        home_station=station,
+        personnel_number="42",
+        first_name="Alex",
+        last_name="Member",
+    )
+    now = timezone.now()
+    tablet = Tablet.objects.create(department=department, display_name="Report tablet")
+    installation = AppInstallation.objects.create(
+        tablet=tablet,
+        installation_uuid=uuid4(),
+        credential_hash="a" * 64,
+        app_version="1.0.0",
+        adopted_app_version="1.0.0",
+        app_version_seen_at=now,
+        hpke_public_key=b"synthetic-key",
+        hpke_ciphersuite="synthetic",
+        hpke_key_fingerprint="b" * 64,
+        hpke_key_verified_at=now,
+        adopted_at=now,
+        authorization_valid_until=now,
+    )
+    report = ReportSubmission.objects.create(
+        installation=installation,
+        submission_id=uuid4(),
+        report_id=uuid4(),
+        recipient=person,
+        department=department,
+        station=station,
+        expires_at=timezone.now(),
+    )
+    url = reverse("personnel-offboard", args=(department.id, person.id))
+    assert confirmed_offboard(client, actor, url).status_code == 302
+    assert cleanup_removed_personnel() == 0
+    report.state = "EXPIRED"
+    report.recipient = report.department = report.station = None
+    report.save(update_fields=("state", "recipient", "department", "station"))
+    assert cleanup_removed_personnel() == 1
+    assert cleanup_removed_personnel() == 0
+    assert ReportSubmission.objects.filter(pk=report.pk, recipient__isnull=True).exists()

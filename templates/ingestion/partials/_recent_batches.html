@@ -10,7 +10,7 @@
         <tr>
           <td>{{ batch.created_at|department_datetime:department }}</td>
           <td>
-            <a href="{% url 'ingestion-preview' department.id batch.id %}">{{ batch.original_filename }}</a>
+            <a href="{% url 'ingestion-preview' department.id batch.id %}">{{ batch.original_filename|default:"Import details" }}</a>
             {% with rejected=batch.validation_summary.rejected_document_count %}
               {% if rejected %}<div class="text-body-secondary small">{{ rejected }} rejected document{{ rejected|pluralize }}</div>{% endif %}
             {% endwith %}

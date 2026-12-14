@@ -6,6 +6,7 @@
 
 import hashlib
 import os
+from pathlib import Path
 
 from django.conf import settings
 
@@ -43,7 +44,5 @@ def read_staged(*, key: str) -> bytes:
 
 def remove_staged(*, key: str) -> None:
     """Remove a single validated private staging object, if it still exists."""
-    root = settings.INGESTION_STAGING_ROOT.resolve()
-    path = (root / key).resolve()
-    if path.parent == root:
-        path.unlink(missing_ok=True)
+    if key and Path(key).name == key and key not in {".", ".."}:
+        (settings.INGESTION_STAGING_ROOT / key).unlink(missing_ok=True)

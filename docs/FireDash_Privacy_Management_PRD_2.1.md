@@ -1442,17 +1442,32 @@ ohne wirksame Zustimmung oder Ablehnung.
 
 ### 22.3 Löschkonzept
 
-PM-12 legt die Aufbewahrungsfristen für Nachweise und die endgültige Löschung fest. Die frühere operative Personalaufbewahrung entfällt. Sie bestimmt keine Nachweisfrist.
+D-56 sieht für geschlossene Identitätsfamilien standardmäßig drei
+Kalenderjahre ab dem endgültigen Ausscheiden vor. Die Frist gilt pro
+Department und wird in UTC berechnet. Änderungen gelten auch für noch
+vorhandene geschlossene Familien. Eine Verkürzung erfordert eine ausdrückliche
+Bestätigung und eine aktuelle Reauthentifizierung. Der bestehende Wartungsdienst
+löscht fällige Familien vollständig einschließlich individueller Nachweise.
+Nachweise aktiver Zustimmungen, Ablehnungen und Einschränkungen bleiben
+für die laufende Verarbeitung und Durchsetzung erhalten.
 
-Soweit technisch und fachlich möglich, erfolgt die fristgerechte Bereinigung über die vorhandene Maintenance-Infrastruktur.
+D-57 sieht 24 Stunden für nicht mehr nutzbare Privacy-Zugänge und Sitzungen
+sowie sieben Tage ab Abschluss für Privacy-Versandversuche vor. Technische
+Abhängigkeiten bleiben bis zum Wegfall ihres Zwecks erhalten. Personal- und
+Telefonbuchimporte geben personenbezogene Staging-Daten nach erfolgreichem
+Abschluss frei. Nicht abgeschlossene Vorschauen behalten ihre bisherige
+Sieben-Tage-Frist.
 
-Die Löschung eines PrivacySubject darf nicht dazu führen, dass eine weiterhin zu berücksichtigende Ablehnung automatisch verloren geht.
+D-58 entfernt nach 90 Tagen nicht mehr erforderliche personenbezogene
+Auditdaten. Ereignisart und Zeitpunkt bleiben für die technische
+Nachvollziehbarkeit erhalten. Abhängige Sicherheitsnachweise bleiben für
+ihren Zweck verfügbar. Die bestehenden Fristen für Berichte und
+Replay-Tombstones sowie Fail Forward bleiben gültig.
 
-Solange eine Ablehnung durchgesetzt werden muss, ist eine dafür geeignete minimale Identitätszuordnung vorzuhalten.
-
-Entfällt auch dieser Zweck, sind die nicht mehr erforderlichen personenbezogenen Identitätsdaten und Nachweise zu löschen.
-
-Unveränderbarkeit von Nachweisen bedeutet Schutz vor nachträglicher Manipulation innerhalb der zulässigen Aufbewahrungsfrist, nicht unbegrenzte Speicherung.
+D-59 bis D-61 sehen stündliche verschlüsselte Backups, sieben Tage
+Backup-Aufbewahrung und eine kontrollierte Wiederherstellung mit
+Zugangsdatenentzug vor. Die Umsetzung erfolgt in PM-12.2. Die Fristen sind
+Produktvorgaben. Der Betreiber prüft die Anforderungen für seinen Einsatz.
 
 ---
 
@@ -1864,7 +1879,7 @@ CSV-Abgleich und den Personal-Tablet-Datensatz ohne E-Mail-Adressen.
 |---|---|
 | Publication Retention | Konkrete numerische Löschfrist für historische personenbezogene Publikationen und terminale Build-Reste; tatsächlich eingesetzte Maintenance-Intervalle, Wiederholungen und technische Restmetadaten. Keine Frist aus dem bisherigen 30-Tage-Default ableiten. |
 | Dauer der Übergangsauslieferung | Keine zusätzliche technische Sperrfrist beschlossen. Organisatorische Zuständigkeit, zeitnahe Bearbeitung und Freigabe sowie Risikobewertung festlegen. |
-| Aufbewahrung von Privacy-Daten | Konkrete Fristen und Rechtsgrundlagen für Einladungen, Identitäten, Nachweise, Ablehnungsnachweise und technische Zugangsreste festlegen. |
+| Aufbewahrung von Privacy-Daten | Produktfristen gemäß D-56 bis D-58 sind umgesetzt. Betreiber prüfen Rechtsgrundlagen und externe Aufbewahrung. D-59 bis D-61 folgen in PM-12.2. |
 | Consent- und Identity-Modell | Konkrete Tabellen, Zweck-/Versionsprojektion, Konsolidierungsregeln, Konfliktzustände und transaktionale Lock-Reihenfolge ausarbeiten. |
 | Rollen und UI | Vorhandene administrative Autorisierung, Station-Scope, Styleguide und Nachweiszugriffe vollständig analysieren und Berechtigungsmatrix festlegen. |
 | Portal und Outbound Mail | Wiederverwendbare EULA-, Magic-Link-, Mail- und Maintenance-Komponenten im Detail prüfen. |

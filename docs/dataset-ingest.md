@@ -14,7 +14,7 @@ An applied import does **not** directly create a DatasetPublication, ciphertext,
 
 Each preview is bound to the exact staged upload SHA-256 and the canonical state observed during validation.  Confirmation rechecks both.  A changed/missing upload or stale preview must be recreated; confirmation is atomic and applies at most once.  Preview can be cancelled without changing canonical data.
 
-Department Administrators can work only in their department; they may import personnel for any active station in that department.  Audit records retain safe batch metadata and counts, not raw personnel/PDF content.  Staged uploads are private and removed by maintenance after the configured preview/applied retention periods.
+Department Administrators can work only in their department; they may import personnel for any active station in that department.  Audit records retain safe batch metadata and counts, not raw personnel/PDF content.  Staged uploads are private. Personnel and phonebook imports release personal staging data on terminal completion or when the preview expires. Other imports keep their configured staging periods.
 
 Fire Plans and KLGV support a single PDF with form metadata or a ZIP with
 its required manifest and declared PDFs at the root. A Fire Plan uses its

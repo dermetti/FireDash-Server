@@ -38,6 +38,9 @@ CONSENT_EXPECTATION_FIELDS = {
 }
 
 
+DEFAULT_CLOSED_EVIDENCE_RETENTION_YEARS = 3
+
+
 class PrivacyPolicy(models.Model):
     department = models.OneToOneField(
         Department, on_delete=models.CASCADE, related_name="privacy_policy"
@@ -45,6 +48,9 @@ class PrivacyPolicy(models.Model):
     portal_enabled = models.BooleanField(default=False)
     portal_email_domains = ArrayField(models.CharField(max_length=253), default=list, blank=True)
     portal_url = models.URLField(max_length=2048, blank=True)
+    closed_evidence_retention_years = models.PositiveSmallIntegerField(
+        default=DEFAULT_CLOSED_EVIDENCE_RETENTION_YEARS
+    )
     expect_personnel_consent = models.BooleanField(default=False)
     expect_phonebook_consent = models.BooleanField(default=False)
     expect_report_recipient_consent = models.BooleanField(default=False)
@@ -60,7 +66,11 @@ class PrivacyPolicy(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(portal_enabled=False), name="privacy_policy_portal_disabled"
-            )
+            ),
+            models.CheckConstraint(
+                condition=models.Q(closed_evidence_retention_years__gte=1),
+                name="privacy_closed_retention_positive",
+            ),
         ]
 
     @property

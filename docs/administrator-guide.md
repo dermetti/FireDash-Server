@@ -168,6 +168,14 @@ be deleted. A closed identity's reduced evidence retains the original official
 email and remains personal data. Required report references can retain an
 inactive technical UUID.
 
+Under **Datenschutz-Aufbewahrung**, review the evidence retention period even
+while the member portal is disabled. The default is three calendar years
+from permanent offboarding. Confirm a shorter period explicitly and
+reauthenticate before saving. The current period also applies to identities
+already closed. Expired evidence disappears from the archive and scheduled
+maintenance permanently deletes the family. Treat prior downloads as
+separate personal records and apply the Department's handling policy.
+
 ## Reference data
 
 Manage hydrants in the appropriate department and import them through the

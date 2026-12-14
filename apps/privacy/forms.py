@@ -41,3 +41,24 @@ class PrivacyConsentExpectationsForm(forms.Form):
                 label=privacy_label(scope),
                 widget=forms.CheckboxInput(attrs={"class": "form-check-input"}),
             )
+
+
+class PrivacyRetentionForm(forms.Form):
+    closed_evidence_retention_years = forms.IntegerField(
+        min_value=1,
+        max_value=32767,
+        label="Aufbewahrungsfrist in Jahren",
+        help_text=(
+            "Die Frist beginnt mit dem endgültigen Ausscheiden und gilt auch für "
+            "bereits geschlossene Identitäten."
+        ),
+        widget=forms.NumberInput(attrs={"class": "form-control"}),
+    )
+    confirm_shorter_retention = forms.BooleanField(
+        required=False,
+        label=("Ich bestätige die kürzere Frist und die endgültige Löschung fälliger Nachweise."),
+        widget=forms.CheckboxInput(attrs={"class": "form-check-input"}),
+    )
+
+    def clean_confirm_shorter_retention(self) -> bool:
+        return self.data.get("confirm_shorter_retention") == "on"

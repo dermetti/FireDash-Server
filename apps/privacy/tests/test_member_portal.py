@@ -1004,3 +1004,42 @@ def test_confirmation_provider_does_not_hold_department_lock(scope, provider, mo
     )
     delivery.deliver_confirmation(attempt.pk, department.pk)
     assert len(provider.messages) == 1
+
+
+def test_retention_preserves_grant_dependencies_and_declaration_replay(member, provider):
+    (_, department, subject), versions, _, browser, _ = member
+    _, url, data = _form(browser, department, versions)
+    assert _post(browser, url, data).status_code == 200
+    delivery.run_delivery_batch()
+    assert len(provider.messages) == 1
+
+    session = PrivacyPortalSession.objects.get(subject=subject)
+    grant = session.grant
+    now = timezone.now()
+    aged = now - timedelta(days=8)
+    attempt = PrivacyConfirmation.objects.get(subject=subject)
+    PrivacyConfirmation.objects.filter(pk=attempt.pk).update(
+        queued_at=aged, claimed_at=aged, finished_at=aged
+    )
+    type(grant).objects.filter(pk=grant.pk).update(
+        issued_at=aged, consumed_at=aged, expires_at=aged + timedelta(hours=1)
+    )
+    delivery.cleanup_transient()
+    assert not PrivacyConfirmation.objects.filter(pk=attempt.pk).exists()
+    assert type(grant).objects.filter(pk=grant.pk).exists()
+    assert _post(browser, url, data).status_code == 200
+    assert PrivacyDeclaration.objects.filter(subject=subject).count() == 1
+    assert not PrivacyConfirmation.objects.filter(subject=subject).exists()
+
+    PrivacyPortalSession.objects.filter(pk=session.pk).update(
+        last_seen_at=now - timedelta(hours=24, minutes=29)
+    )
+    delivery.cleanup_transient()
+    assert PrivacyPortalSession.objects.filter(pk=session.pk).exists()
+    PrivacyPortalSession.objects.filter(pk=session.pk).update(
+        last_seen_at=now - timedelta(hours=24, minutes=31)
+    )
+    delivery.cleanup_transient()
+    assert not PrivacyPortalSession.objects.filter(pk=session.pk).exists()
+    assert not type(grant).objects.filter(pk=grant.pk).exists()
+    assert PrivacyDeclaration.objects.filter(subject=subject).exists()

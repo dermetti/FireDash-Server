@@ -16,7 +16,7 @@ from uuid import UUID
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
@@ -35,6 +35,7 @@ from apps.outbound_mail.runtime import (
 )
 from apps.privacy.access import (
     GRANT_LIFETIME,
+    IDLE,
     canonical_origin,
     canonical_portal_url,
     eligible,
@@ -544,26 +545,52 @@ def deliver_confirmation(attempt_id: int, department_id: UUID) -> None:
     _finish_confirmation_delivery(attempt_id, department_id, state)
 
 
-@transaction.atomic
-def cleanup_transient() -> None:
-    now = timezone.now()
-    for model, query in (
-        (PrivacyRateBucket, PrivacyRateBucket.objects.filter(expires_at__lte=now)),
-        (PrivacyAccessRequest, PrivacyAccessRequest.objects.filter(expires_at__lte=now)),
-    ):
+def _delete_transient(query) -> int:
+    with transaction.atomic():
         ids = list(
-            query.select_for_update(skip_locked=True)
+            query.select_for_update(skip_locked=True, of=("self",))
             .order_by("pk")
-            .values_list("pk", flat=True)[:1000]
+            .values_list("pk", flat=True)[:500]
         )
-        model.objects.filter(pk__in=ids).delete()
+        return int(query.model.objects.filter(pk__in=ids).delete()[0])
+
+
+def cleanup_transient() -> int:
+    now = timezone.now()
+    credentials_cutoff = now - timedelta(hours=24)
+    delivery_cutoff = now - timedelta(days=7)
+    sessions = PrivacyPortalSession.objects.filter(
+        Q(last_seen_at__lte=credentials_cutoff - IDLE)
+        | Q(revoked_at__lte=credentials_cutoff)
+        | Q(grant__revoked_at__lte=credentials_cutoff)
+        | Q(subject__closed_at__lte=credentials_cutoff)
+    )
+    grants = PrivacyAccessGrant.objects.filter(
+        Q(expires_at__lte=credentials_cutoff)
+        | Q(revoked_at__lte=credentials_cutoff)
+        | Q(consumed_at__lte=credentials_cutoff)
+        | Q(subject__closed_at__lte=credentials_cutoff)
+    ).filter(
+        ~Exists(PrivacyPortalSession.objects.filter(grant_id=OuterRef("pk"))),
+        ~Exists(PrivacyConfirmation.objects.filter(grant_id=OuterRef("pk"))),
+    )
+    return sum(
+        _delete_transient(query)
+        for query in (
+            PrivacyRateBucket.objects.filter(expires_at__lte=now),
+            PrivacyAccessRequest.objects.filter(expires_at__lte=now),
+            PrivacyConfirmation.objects.filter(finished_at__lte=delivery_cutoff),
+            PrivacyInvitation.objects.filter(finished_at__lte=delivery_cutoff),
+            sessions,
+            grants,
+        )
+    )
 
 
 def run_delivery_batch(limit: int = 50) -> None:
     from apps.privacy.cleanup import retry_cleanup_batch
 
     retry_cleanup_batch(limit, deadline=monotonic() + 15)
-    cleanup_transient()
     deadline = monotonic() + 75
     now = timezone.now()
     for attempt_id, department_id in list(

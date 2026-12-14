@@ -645,3 +645,16 @@ updated and preserved counts for each field, never changes source usage/revision
 publication jobs or audit rows, and does not backfill customized values. Its data
 conversion is not reversed automatically: doing so could undo later administrator
 intent. Schema rollback restores the old callable defaults only.
+
+### PM-12.1 privacy retention upgrade
+
+The forward migration `privacy.0013_closed_evidence_retention` assigns the
+three-year default to existing Department privacy policies and installs the
+narrow retention functions. The migration leaves closed families and audit
+rows in place. The existing worker applies the configured policy when
+maintenance next runs, including to evidence whose existing closure timestamp
+already makes it eligible. Review any Department-specific requirement before
+resuming maintenance. Follow the established owner-run schema migration
+and role verification steps. The runtime can invoke the fixed-purpose
+functions and retains its existing append-only evidence and audit privileges.
+Backup and restore changes are deferred to PM-12.2.

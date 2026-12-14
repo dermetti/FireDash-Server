@@ -73,6 +73,8 @@ def update_privacy_policy(
     expect_personnel_consent: bool | None = None,
     expect_phonebook_consent: bool | None = None,
     expect_report_recipient_consent: bool | None = None,
+    closed_evidence_retention_years: int | None = None,
+    confirm_shorter_retention: bool = False,
 ) -> PrivacyPolicy:
     """Update draft settings only. Omitted values retain the persisted configuration."""
     lock_department_sources(department.id)
@@ -80,7 +82,7 @@ def update_privacy_policy(
 
     if portal_enabled is not False:
         raise ValidationError("The privacy portal cannot be enabled yet.")
-    changes: dict[str, bool | str | list[str]] = {}
+    changes: dict[str, bool | int | str | list[str]] = {}
     if portal_email_domains is not None:
         changes["portal_email_domains"] = normalize_portal_email_domains(portal_email_domains)
     if portal_url is not None:
@@ -96,6 +98,26 @@ def update_privacy_policy(
             changes[field] = expected
 
     policy = _read_policy(locked_department)
+    if closed_evidence_retention_years is not None:
+        if (
+            type(closed_evidence_retention_years) is not int
+            or not 1 <= closed_evidence_retention_years <= 32767
+        ):
+            raise ValidationError(
+                {"closed_evidence_retention_years": "Geben Sie eine gültige Anzahl Jahre ein."}
+            )
+        if (
+            closed_evidence_retention_years < policy.closed_evidence_retention_years
+            and confirm_shorter_retention is not True
+        ):
+            raise ValidationError(
+                {
+                    "confirm_shorter_retention": (
+                        "Bestätigen Sie ausdrücklich die kürzere Aufbewahrungsfrist."
+                    )
+                }
+            )
+        changes["closed_evidence_retention_years"] = closed_evidence_retention_years
     changed_fields = []
     for field, value in changes.items():
         if getattr(policy, field) != value:

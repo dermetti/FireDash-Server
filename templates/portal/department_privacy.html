@@ -48,6 +48,14 @@
 
 <section class="card mb-4"><div class="card-body">
   <h2 class="h5">Datenschutz-Aufbewahrung</h2>
-  <p class="mb-0">Aufbewahrungsfristen für Einladungen, Datenschutzidentitäten und Erklärungsnachweise sind noch nicht verfügbar.</p>
+  <p>Legt fest, wie lange Nachweise nach dem endgültigen Ausscheiden aufbewahrt werden. Nachweise aktiver Identitäten bleiben erhalten.</p>
+  <form method="post" action="{{ privacy_url }}">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="retention">
+    {% for field in retention_form %}
+      {% include "components/_form_field.html" with field=field %}
+    {% endfor %}
+    <button class="btn btn-primary" type="submit">Aufbewahrungsfrist speichern</button>
+  </form>
 </div></section>
 {% endblock %}

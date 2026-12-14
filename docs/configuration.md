@@ -432,3 +432,14 @@ regardless of backup configuration. It attempts to enable the backup timer only
 when its configuration exists. Deployment backup checks warn rather than fail;
 standalone backup monitoring retains strict failure reporting. See
 [optional TLS backups and recovery](tls-management.md#backup-ownership-and-repository).
+
+### Closed privacy evidence retention
+
+Department Administrators set **Aufbewahrungsfrist in Jahren** in
+**Datenschutzeinstellungen**. The default is three calendar years and the
+minimum is one year. The setting is stored in the Department privacy policy.
+It applies from the recorded offboarding time to all retained closed
+identities in that Department, including ones closed before a policy change
+or upgrade. Active identities and refusals stay under the ongoing enforcement
+rules. Changes require recent reauthentication. A shorter period also
+requires explicit confirmation. See the [retention matrix](privacy-consent-domain.md#pm-121-retention-and-permanent-deletion).

@@ -115,7 +115,11 @@ from apps.portal.forms import (
 )
 from apps.portal.operational_safety import request_safety_scope
 from apps.portal.overview import attention_for_request, attention_total, operational_summary
-from apps.privacy.forms import PrivacyConsentExpectationsForm, PrivacyPortalSettingsForm
+from apps.privacy.forms import (
+    PrivacyConsentExpectationsForm,
+    PrivacyPortalSettingsForm,
+    PrivacyRetentionForm,
+)
 from apps.privacy.models import CONSENT_EXPECTATION_FIELDS, PrivacySubject
 from apps.privacy.portal_versions import get_latest_privacy_portal_version
 from apps.privacy.services import get_privacy_policy, portal_is_enabled, update_privacy_policy
@@ -1677,7 +1681,7 @@ def department_privacy(request: HttpRequest, department_id) -> HttpResponse:
                 "Das Datenschutzportal kann derzeit nicht aktiviert werden."
             )
         action = request.POST.get("action", "")
-        if action not in {"portal-settings", "consent-expectations"}:
+        if action not in {"portal-settings", "consent-expectations", "retention"}:
             raise PermissionDenied(
                 "Wählen Sie eine gültige Aktion in den Datenschutzeinstellungen."
             )
@@ -1694,16 +1698,29 @@ def department_privacy(request: HttpRequest, department_id) -> HttpResponse:
         request.POST if action == "consent-expectations" else None,
         initial={field: getattr(policy, field) for field in CONSENT_EXPECTATION_FIELDS.values()},
     )
+    retention_form = PrivacyRetentionForm(
+        request.POST if action == "retention" else None,
+        initial={"closed_evidence_retention_years": policy.closed_evidence_retention_years},
+    )
     forms = {
+        "retention": retention_form,
         "portal-settings": portal_form,
         "consent-expectations": consent_form,
     }
     form = forms.get(action)
     if form is not None and form.is_valid():
         require_recent_reauthentication(request, return_url=return_url)
-        update_privacy_policy(actor=request.user, department=department, **form.cleaned_data)
-        messages.success(request, "Datenschutzeinstellungen gespeichert.")
-        return redirect(return_url)
+        try:
+            update_privacy_policy(actor=request.user, department=department, **form.cleaned_data)
+        except ValidationError as error:
+            if hasattr(error, "error_dict"):
+                for field, errors in error.error_dict.items():
+                    form.add_error(field if field in form.fields else None, ValidationError(errors))
+            else:
+                form.add_error(None, error)
+        else:
+            messages.success(request, "Datenschutzeinstellungen gespeichert.")
+            return redirect(return_url)
 
     return render(
         request,
@@ -1712,6 +1729,7 @@ def department_privacy(request: HttpRequest, department_id) -> HttpResponse:
             "department": department,
             "portal_form": portal_form,
             "consent_form": consent_form,
+            "retention_form": retention_form,
             "privacy_has_identities": PrivacySubject.objects.filter(
                 department=department, closed_at__isnull=True
             ).exists(),

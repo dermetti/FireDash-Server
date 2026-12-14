@@ -111,3 +111,8 @@ REVOKE UPDATE, DELETE, TRUNCATE ON TABLE privacy_declarationidentity FROM applic
 GRANT SELECT, INSERT ON TABLE privacy_declarationidentity TO application_runtime;
 REVOKE ALL ON FUNCTION public.privacy_reduce_closed_family(uuid, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.privacy_reduce_closed_family(uuid, uuid) TO application_runtime;
+
+REVOKE ALL ON FUNCTION public.privacy_delete_expired_family(uuid, uuid), public.retain_audit_events()
+    FROM PUBLIC, backup_role;
+GRANT EXECUTE ON FUNCTION public.privacy_delete_expired_family(uuid, uuid), public.retain_audit_events()
+    TO application_runtime;

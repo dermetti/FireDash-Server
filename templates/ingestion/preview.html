@@ -3,7 +3,7 @@
 {% block feedback %}{% endblock %}
 {% block content %}
 <h1>Import review</h1>
-<p class="text-body-secondary">{{ batch.original_filename }} &middot; {{ batch.get_status_display }}</p>
+<p class="text-body-secondary">{% if batch.original_filename %}{{ batch.original_filename }} &middot; {% endif %}{{ batch.get_status_display }}</p>
 {% include "components/_alerts.html" %}
 {% include "ingestion/partials/_validation_errors.html" %}
 {% if batch.validation_summary.total_document_count %}

@@ -21,6 +21,7 @@ from django.views.decorators.vary import vary_on_headers
 
 from apps.accounts.models import User
 from apps.file_library.locking import lock_department_sources
+from apps.organizations.models import Department
 from apps.portal.views import _department_or_403
 from apps.privacy.evidence import (
     applicable_information,
@@ -39,6 +40,7 @@ from apps.privacy.models import (
 from apps.privacy.overview import OVERVIEW, PAGE_SIZE, RowKind, overview_for_request
 from apps.privacy.overview_forms import OverviewFilters
 from apps.privacy.reconciliation import reconcile_identities
+from apps.privacy.retention import expired_closed_roots
 
 
 def is_fragment(request: HttpRequest) -> bool:
@@ -206,6 +208,13 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
     )
 
 
+def _retained_subjects(department: Department) -> QuerySet[PrivacySubject]:
+    expired = expired_closed_roots().filter(department=department)
+    return PrivacySubject.objects.filter(department=department, merged_into__isnull=True).exclude(
+        pk__in=expired.values("pk")
+    )
+
+
 @login_required
 @never_cache
 @require_safe
@@ -216,7 +225,8 @@ def evidence(
     with transaction.atomic():
         lock_department_sources(department.id, shared=True)
         subject = get_object_or_404(
-            PrivacySubject, pk=subject_id, department=department, merged_into__isnull=True
+            _retained_subjects(department),
+            pk=subject_id,
         )
         family_ids = tuple(
             PrivacySubject.objects.filter(department=department)
@@ -318,10 +328,8 @@ def compliance(request: HttpRequest, department_id: UUID) -> HttpResponse:
             except ValueError as exc:
                 raise Http404 from exc
             subject = get_object_or_404(
-                PrivacySubject,
-                department=department,
+                _retained_subjects(department),
                 pk=identifier,
-                merged_into__isnull=True,
                 closed_at__isnull=False,
             )
             rows = (
@@ -331,11 +339,11 @@ def compliance(request: HttpRequest, department_id: UUID) -> HttpResponse:
                 .order_by("-recorded_at", "pk")
             )
         else:
-            rows = PrivacySubject.objects.filter(
-                department=department,
-                merged_into__isnull=True,
-                closed_at__isnull=False,
-            ).order_by("-closed_at", "pk")
+            rows = (
+                _retained_subjects(department)
+                .filter(closed_at__isnull=False)
+                .order_by("-closed_at", "pk")
+            )
     else:
         raise Http404
     page = Paginator(rows, PAGE_SIZE).get_page(request.GET.get("page"))

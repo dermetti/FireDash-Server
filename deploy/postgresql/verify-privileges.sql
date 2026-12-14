@@ -91,6 +91,25 @@ BEGIN
     THEN
         RAISE EXCEPTION 'Unsafe supplementary evidence privileges';
     END IF;
+    IF EXISTS (
+        SELECT FROM (VALUES
+            ('public.privacy_delete_expired_family(uuid, uuid)'::regprocedure,
+             ARRAY['search_path=pg_catalog, pg_temp']),
+            ('public.retain_audit_events()'::regprocedure,
+             ARRAY['search_path=pg_catalog, pg_temp'])
+        ) AS required(identity, settings)
+        JOIN pg_proc ON oid = identity
+        WHERE proowner <> 'database_owner'::regrole OR NOT prosecdef OR proconfig IS DISTINCT FROM settings
+            OR NOT has_function_privilege('application_runtime', oid, 'EXECUTE')
+            OR has_function_privilege('backup_role', oid, 'EXECUTE')
+            OR EXISTS (SELECT FROM aclexplode(proacl) WHERE grantee = 0 AND privilege_type = 'EXECUTE')
+    ) OR NOT EXISTS (
+        SELECT FROM pg_trigger WHERE tgrelid = 'public.privacy_privacysubject'::regclass
+            AND tgname = 'privacy_closed_identity_retained' AND tgenabled = 'O' AND tgtype = 11
+            AND tgfoid = 'public.privacy_keep_closed_subject()'::regprocedure
+    ) THEN
+        RAISE EXCEPTION 'Unsafe retention function privileges or closure guard';
+    END IF;
     FOREACH role_name IN ARRAY ARRAY['application_runtime', 'backup_role'] LOOP
         IF NOT EXISTS (
             SELECT FROM pg_roles WHERE rolname = role_name AND rolcanlogin

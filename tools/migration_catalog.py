@@ -159,6 +159,7 @@ def catalog(connection):
                 OR p.proname LIKE 'file_library_%' OR p.proname LIKE 'privacy_%'
                 OR p.proname='personnel_prevent_reactivation'
                 OR p.proname='reject_audit_event_mutation'
+                OR p.proname='retain_audit_events'
                 OR p.proname='reject_department_acceptance_mutation')
             ORDER BY 1,2
         """,

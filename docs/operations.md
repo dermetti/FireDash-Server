@@ -393,8 +393,8 @@ storage with a seven-day grace period as the accepted-root owner, prunes
 tablet API activity (90 days and 200 records per installation),
 clears expired Django sessions and cleans authentication counters whose seven-day
 inactivity, failure window and lockout thresholds have all elapsed. Monitor failed
-unit invocations. Report tombstones, transfer generations, audit and personnel
-records are outside these housekeeping commands. Inspect a reconciliation dry
+unit invocations. Report tombstones use report maintenance. Privacy audit
+minimization and residual personnel cleanup use the privacy worker. Inspect a reconciliation dry
 run before the first cleanup. If `REFERENCE_DATA_ACCEPTED_ROOT` differs from
 the default, limit the unit's write exception to that root and preserve the
 publication worker's read-only access.
@@ -510,7 +510,8 @@ Use safe UUIDs/timestamps/fixed audit outcome codes for diagnosis. Relevant audi
 actions use `report_transfer.`: acceptance, grant creation/link outcome, bounded
 login failures, login success, revocation, JPEG download handoff and content
 purge. New purge audit events carry `retention_expiry` or `recipient_completed`.
-Historical PDF and other audit events remain under existing audit retention.
+Audit retention removes unnecessary personal fields at 90 days while preserving
+report receipt evidence that still has a submission dependency.
 The expiry service also removes completed technical records after the 96-hour
 window and retires logged-out or idle portal bindings.
 
@@ -568,10 +569,27 @@ attachment for the applicable versions. Address correction, access revocation
 and closure invalidate pending delivery. A provider handoff already authorized
 may still finish after revocation. PM-09 permanently revokes affected report
 generations, including access through bound sessions, in the authorization
-mutation transaction. PM-10/11 will replace and synchronize affected tablet
-publications. PM-12 owns final deletion, audit
-cleanup, encrypted short-retention backup policy and credential invalidation
-after restore.
+mutation transaction. Fail Forward and tablet synchronization replace the
+active Known-Good personal dataset through its established publication flow.
+
+The same privacy worker applies the Department evidence policy and removes
+expired technical privacy records, unnecessary old audit data and unreferenced
+removed personnel UUIDs. The worker reports aggregate counts when it has
+changes or failures. A family deletion failure rolls back only that family
+and is retried by subsequent invocations. Monitor
+`journalctl -u fire-privacy-delivery.service` and the existing import staging
+maintenance unit. Pending import file removal remains retryable after the
+database payload is cleared. Review unexplained failures through restricted
+administrative access and database diagnostics without writing evidence or
+credential values to logs.
+
+The Nginx privacy location disables access logging. The general safe format
+uses request identifiers and timing. Gunicorn filters token-bearing
+diagnostics and omits request URLs from its access format. Operators control
+journal, proxy and any external ingress log access and rotation. Restrict
+mail-provider retention and exported evidence separately. Encrypted hourly
+backups, seven-day backup retention and controlled restore credential
+invalidation belong to PM-12.2.
 
 ## Publication retention policy and audit
 

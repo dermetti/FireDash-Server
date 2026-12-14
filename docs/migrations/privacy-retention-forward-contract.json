@@ -1,0 +1,104 @@
+{
+  "additions": {
+    "columns": [
+      [
+        "privacy_privacypolicy",
+        "closed_evidence_retention_years",
+        "smallint",
+        true,
+        "",
+        null
+      ]
+    ],
+    "constraints": [
+      [
+        "privacy_privacypolicy",
+        "privacy_closed_retention_positive",
+        "c",
+        "CHECK ((closed_evidence_retention_years >= 1))",
+        false,
+        false,
+        true
+      ],
+      [
+        "privacy_privacypolicy",
+        "privacy_privacypolicy_closed_evidence_retention_years_check",
+        "c",
+        "CHECK ((closed_evidence_retention_years >= 0))",
+        false,
+        false,
+        true
+      ]
+    ],
+    "indexes": [
+      [
+        "audit_event",
+        "audit_personal_retention_idx",
+        "CREATE INDEX audit_personal_retention_idx ON public.audit_event USING btree (\"timestamp\", id) WHERE ((source_ip IS NOT NULL) OR ((user_agent)::text <> ''::text) OR (request_id <> id) OR (((action)::text <> ALL ((ARRAY['safety.notice_acknowledged'::character varying, 'legal.department_licensing_acknowledged'::character varying, 'tablet.domain_transition_acknowledged'::character varying])::text[])) AND ((actor_user_id IS NOT NULL) OR (actor_installation_uuid IS NOT NULL) OR (target_uuid IS NOT NULL) OR (metadata <> '{}'::jsonb))))"
+      ],
+      [
+        "privacy_privacysubject",
+        "privacy_closed_root_retention_idx",
+        "CREATE INDEX privacy_closed_root_retention_idx ON public.privacy_privacysubject USING btree (closed_at, id) WHERE ((closed_at IS NOT NULL) AND (merged_into_id IS NULL))"
+      ]
+    ],
+    "functions": [
+      [
+        "privacy_delete_expired_family",
+        "tenant uuid, root uuid",
+        "CREATE OR REPLACE FUNCTION public.privacy_delete_expired_family(tenant uuid, root uuid)\n RETURNS boolean\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n            DECLARE\n                family uuid[];\n                retention_years integer;\n                cutoff timestamptz := statement_timestamp();\n                previous_guard text := current_setting('fd_retention.closed_family', true);\n            BEGIN\n                -- The Department row also serializes policy creation and edits.\n                PERFORM 1 FROM public.organizations_department WHERE id = tenant FOR NO KEY UPDATE;\n                IF NOT FOUND THEN\n                    RETURN false;\n                END IF;\n                SELECT COALESCE((\n                    SELECT closed_evidence_retention_years FROM public.privacy_privacypolicy\n                    WHERE department_id = tenant FOR SHARE\n                ), 3) INTO retention_years;\n                PERFORM 1 FROM public.privacy_privacysubject\n                WHERE id = root AND department_id = tenant AND merged_into_id IS NULL\n                    AND public.privacy_evidence_expires_at(closed_at, retention_years) <= cutoff\n                FOR UPDATE;\n                IF NOT FOUND THEN\n                    RETURN false;\n                END IF;\n\n                SELECT array_agg(id) INTO family FROM (\n                    SELECT id FROM public.privacy_privacysubject\n                    WHERE department_id = tenant AND (id = root OR merged_into_id = root)\n                    ORDER BY id FOR UPDATE\n                ) AS members;\n\n                IF EXISTS (\n                    SELECT 1 FROM public.privacy_privacysubject\n                    WHERE id = ANY(family) AND (\n                        closed_at IS NULL\n                        OR public.privacy_evidence_expires_at(closed_at, retention_years) > cutoff\n                    )\n                ) OR EXISTS (\n                    SELECT 1 FROM public.personnel_person WHERE privacy_subject_id = ANY(family)\n                ) OR EXISTS (\n                    SELECT 1 FROM public.reference_data_phonebookentry WHERE privacy_subject_id = ANY(family)\n                ) OR EXISTS (\n                    SELECT 1 FROM public.privacy_operationalcleanup WHERE subject_id = ANY(family)\n                ) OR EXISTS (\n                    SELECT 1 FROM public.privacy_identityreconciliation\n                    WHERE subject_id = ANY(family) AND status IN ('PROPOSED', 'CONFLICT')\n                ) OR EXISTS (\n                    SELECT 1 FROM public.privacy_subjectduplicatereview\n                    WHERE (first_id = ANY(family) OR second_id = ANY(family)) AND status = 'PROPOSED'\n                ) OR EXISTS (\n                    SELECT 1 FROM public.privacy_privacyconfirmation\n                    WHERE subject_id = ANY(family) AND delivery IN ('PENDING', 'SENDING')\n                ) OR EXISTS (\n                    SELECT 1 FROM public.privacy_privacyinvitation\n                    WHERE subject_id = ANY(family) AND delivery IN ('PENDING', 'SENDING')\n                ) THEN\n                    RAISE EXCEPTION 'Closed family has unresolved retention dependencies'\n                        USING ERRCODE = 'check_violation';\n                END IF;\n                DELETE FROM public.privacy_privacyconfirmation WHERE subject_id = ANY(family);\n                DELETE FROM public.privacy_privacyinvitation WHERE subject_id = ANY(family);\n                DELETE FROM public.privacy_privacyportalsession WHERE subject_id = ANY(family);\n                DELETE FROM public.privacy_privacyaccessgrant WHERE subject_id = ANY(family);\n                DELETE FROM public.privacy_identityreconciliation WHERE subject_id = ANY(family);\n                DELETE FROM public.privacy_subjectduplicatereview\n                    WHERE first_id = ANY(family) OR second_id = ANY(family);\n                DELETE FROM public.privacy_nooperationalneed WHERE subject_id = ANY(family);\n                DELETE FROM public.privacy_effectiveconsent WHERE subject_id = ANY(family);\n                DELETE FROM public.privacy_effectivescopeconsent WHERE subject_id = ANY(family);\n                PERFORM public.privacy_reduce_closed_family(tenant, root);\n                DELETE FROM public.privacy_consentevent WHERE subject_id = ANY(family);\n                DELETE FROM public.privacy_privacydeclaration WHERE subject_id = ANY(family);\n                PERFORM set_config('fd_retention.closed_family', 'on', true);\n                DELETE FROM public.privacy_privacysubject WHERE id = ANY(family);\n                PERFORM set_config('fd_retention.closed_family', COALESCE(previous_guard, ''), true);\n                RETURN true;\n            END;\n            $function$\n",
+        "$OWNER",
+        "{$OWNER=X/$OWNER,application_runtime=X/$OWNER}"
+      ],
+      [
+        "privacy_evidence_expires_at",
+        "closed timestamp with time zone, years integer",
+        "CREATE OR REPLACE FUNCTION public.privacy_evidence_expires_at(closed timestamp with time zone, years integer)\n RETURNS timestamp with time zone\n LANGUAGE sql\n IMMUTABLE STRICT\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n                SELECT ((closed AT TIME ZONE 'UTC') + make_interval(years => years))\n                       AT TIME ZONE 'UTC';\n            $function$\n",
+        "$OWNER",
+        null
+      ],
+      [
+        "privacy_keep_closed_subject",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_keep_closed_subject()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n            BEGIN\n                IF current_user = pg_get_userbyid((\n                    SELECT relowner FROM pg_class WHERE oid = TG_RELID\n                )) AND current_setting('fd_retention.closed_family', true) = 'on' THEN\n                    RETURN OLD;\n                END IF;\n                RAISE EXCEPTION 'Closed privacy identities require the evidence retention deletion path'\n                    USING ERRCODE = 'check_violation';\n            END;\n            $function$\n",
+        "$OWNER",
+        null
+      ],
+      [
+        "reject_audit_event_mutation",
+        "",
+        "CREATE OR REPLACE FUNCTION public.reject_audit_event_mutation()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n            BEGIN\n                IF TG_OP = 'UPDATE' AND current_user = pg_get_userbyid((\n                    SELECT relowner FROM pg_class WHERE oid = TG_RELID\n                )) AND current_setting('fd_retention.audit', true) = 'on' THEN\n                    RETURN NULL;\n                END IF;\n                RAISE EXCEPTION 'audit_event is append-only';\n            END;\n            $function$\n",
+        "$OWNER",
+        null
+      ],
+      [
+        "retain_audit_events",
+        "",
+        "CREATE OR REPLACE FUNCTION public.retain_audit_events()\n RETURNS integer\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n            DECLARE\n                affected integer;\n                previous_guard text := current_setting('fd_retention.audit', true);\n            BEGIN\n                PERFORM set_config('fd_retention.audit', 'on', true);\n                WITH expired AS (\n                    SELECT event.id, policy.protected_action OR policy.protected_report AS keep_binding\n                    FROM public.audit_event AS event\n                    CROSS JOIN LATERAL (\n                        SELECT event.action IN (\n                            'safety.notice_acknowledged',\n                            'legal.department_licensing_acknowledged',\n                            'tablet.domain_transition_acknowledged'\n                        ) AS protected_action, (\n                            event.target_type = 'report_submission' AND EXISTS (\n                                SELECT 1 FROM public.report_transfer_reportsubmission\n                                WHERE submission_id = event.target_uuid\n                            )\n                        ) AS protected_report\n                    ) AS policy\n                    WHERE event.timestamp <= statement_timestamp() - interval '2160 hours'\n                        AND (\n                            event.source_ip IS NOT NULL OR event.user_agent <> '' OR event.request_id <> event.id\n                            OR (\n                                NOT policy.protected_action AND NOT policy.protected_report AND (\n                                    event.actor_user_id IS NOT NULL OR event.actor_installation_uuid IS NOT NULL\n                                    OR event.target_uuid IS NOT NULL OR event.metadata <> '{}'::jsonb\n                                )\n                            )\n                        )\n                    ORDER BY event.timestamp, event.id LIMIT 500 FOR UPDATE OF event SKIP LOCKED\n                )\n                UPDATE public.audit_event AS event\n                SET actor_user_id = CASE WHEN expired.keep_binding THEN event.actor_user_id END,\n                    actor_installation_uuid = CASE WHEN expired.keep_binding THEN event.actor_installation_uuid END,\n                    target_uuid = CASE WHEN expired.keep_binding THEN event.target_uuid END,\n                    metadata = CASE WHEN expired.keep_binding THEN event.metadata ELSE '{}'::jsonb END,\n                    source_ip = NULL, user_agent = '', request_id = event.id\n                FROM expired WHERE event.id = expired.id;\n                GET DIAGNOSTICS affected = ROW_COUNT;\n                PERFORM set_config('fd_retention.audit', COALESCE(previous_guard, ''), true);\n                RETURN affected;\n            END;\n            $function$\n",
+        "$OWNER",
+        "{$OWNER=X/$OWNER,application_runtime=X/$OWNER}"
+      ]
+    ]
+  },
+  "removals": {
+    "columns": [],
+    "constraints": [],
+    "indexes": [],
+    "functions": [
+      [
+        "privacy_keep_closed_subject",
+        "",
+        "CREATE OR REPLACE FUNCTION public.privacy_keep_closed_subject()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n            BEGIN\n                RAISE EXCEPTION 'Closed privacy identities require the evidence retention deletion path'\n                    USING ERRCODE = 'check_violation';\n            END;\n            $function$\n",
+        "$OWNER",
+        null
+      ],
+      [
+        "reject_audit_event_mutation",
+        "",
+        "CREATE OR REPLACE FUNCTION public.reject_audit_event_mutation()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\n                BEGIN\n                    RAISE EXCEPTION 'audit_event is append-only';\n                END;\n                $function$\n",
+        "$OWNER",
+        null
+      ]
+    ]
+  }
+}

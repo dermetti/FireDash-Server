@@ -7,7 +7,7 @@ from uuid import UUID
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 
@@ -429,3 +429,24 @@ def _remove_operational_person(person: Person, *, actor=None) -> None:
             dataset_type_code="station_personnel",
             actor=actor,
         )
+
+
+@transaction.atomic
+def cleanup_removed_personnel(limit: int = 100) -> int:
+    """Remove technical UUIDs once the existing protected references are gone."""
+    from apps.assignments.models import PersonnelStationAssignment
+    from apps.report_transfer.models import ReportSubmission, ReportTransfer
+
+    ids = list(
+        Person.objects.select_for_update(skip_locked=True)
+        .filter(lifecycle_status=Person.LifecycleStatus.REMOVED)
+        .filter(
+            ~Exists(ReportSubmission.objects.filter(recipient_id=OuterRef("pk"))),
+            ~Exists(ReportTransfer.objects.filter(recipient_id=OuterRef("pk"))),
+            ~Exists(PersonnelStationAssignment.objects.filter(person_id=OuterRef("pk"))),
+        )
+        .order_by("pk")
+        .values_list("pk", flat=True)[:limit]
+    )
+    _, counts = Person.objects.filter(pk__in=ids).delete()
+    return counts.get(Person._meta.label, 0)

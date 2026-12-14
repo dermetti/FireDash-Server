@@ -10,6 +10,7 @@ import io
 import json
 import re
 from collections.abc import Set
+from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -270,10 +271,12 @@ PRIVACY_OFFBOARDING_MIGRATIONS = {
     ("privacy", "0012_operational_cleanup"),
     ("personnel", "0006_remove_legacy_retention"),
 }
+PRIVACY_RETENTION_MIGRATION = ("privacy", "0013_closed_evidence_retention")
 PERSONNEL_REMOVED_COLUMNS = {"anonymized_at", "anonymized_by_id", "departed_at", "retention_until"}
 PERSONNEL_RETENTION_TABLE = "personnel_personnelretentionpolicy"
 
 APPROVED_FORWARD_MIGRATIONS = {
+    PRIVACY_RETENTION_MIGRATION,
     *PRIVACY_OFFBOARDING_MIGRATIONS,
     PRIVACY_OPERATIONAL_NEED_MIGRATION,
     OFFICIAL_EMAIL_MIGRATION,
@@ -545,6 +548,13 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
         additions[category] = added - rows
     for category, rows in offboarding["additions"].items():
         additions[category] = additions.get(category, set()) | rows
+    retention = privacy_retention_forward_contract(department_owner)
+    for category, rows in retention["removals"].items():
+        added = additions.get(category, set())
+        legacy_removed[category] = legacy_removed.get(category, set()) | (rows - added)
+        additions[category] = added - rows
+    for category, rows in retention["additions"].items():
+        additions[category] = additions.get(category, set()) | rows
     assert after.keys() == before.keys()
     for category, previous in before.items():
         expected = additions.get(category, set())
@@ -574,6 +584,13 @@ def contract_rows(contract, owner):
         }
         for category, rows in contract.items()
     }
+
+
+def privacy_retention_forward_contract(owner):
+    document = json.loads(
+        (HISTORY_DIR / "privacy-retention-forward-contract.json").read_text(encoding="utf-8")
+    )
+    return {key: contract_rows(rows, owner) for key, rows in document.items()}
 
 
 def privacy_offboarding_forward_contract(owner, *, pg_version=170000):
@@ -1082,6 +1099,7 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
             if key
             not in {
                 *PRIVACY_OFFBOARDING_MIGRATIONS,
+                PRIVACY_RETENTION_MIGRATION,
                 OFFICIAL_EMAIL_MIGRATION,
                 PERSONNEL_SCHEMA_MIGRATION,
                 PRIVACY_OPERATIONAL_NEED_MIGRATION,
@@ -1450,6 +1468,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
                 | privacy_member_forward_contract("")["additions"]["indexes"]
                 | privacy_operational_need_forward_additions("")["indexes"]
                 | offboarding["additions"]["indexes"]
+                | privacy_retention_forward_contract("")["additions"]["indexes"]
             )
             - offboarding["removals"]["indexes"]
         }
@@ -1485,6 +1504,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
             | privacy_member_forward_contract("")["additions"]["indexes"]
             | privacy_operational_need_forward_additions("")["indexes"]
             | offboarding["additions"]["indexes"]
+            | privacy_retention_forward_contract("")["additions"]["indexes"]
         ):
             owner = next(owner for name, _, owner, _ in upgraded["ownership"] if name == table)
             assert current_owners[index] == (owner, None)
@@ -1653,3 +1673,50 @@ def test_initializers_are_idempotent_and_preserve_operator_values():
                 function(state, editor)
                 function(state, editor)
         assert business_fingerprints(db) == before
+
+
+@pytest.mark.django_db(transaction=True)
+def test_privacy_retention_forward_upgrade_keeps_policy_and_existing_closed_family():
+    with disposable_database() as db:
+        executor = MigrationExecutor(db)
+        leaves = executor.loader.graph.leaf_nodes()
+        baseline = [key for key in leaves if key != PRIVACY_RETENTION_MIGRATION]
+        baseline += [("privacy", "0012_operational_cleanup")]
+        executor.migrate(baseline)
+        old = executor.loader.project_state(baseline).apps
+        user = old.get_model("accounts", "User").objects.create(
+            email="retention-migration@example.test", display_name="Migration Administrator"
+        )
+        department = old.get_model("organizations", "Department").objects.create(
+            name="Retention", short_code="RET", created_by=user
+        )
+        policy = old.get_model("privacy", "PrivacyPolicy").objects.create(
+            department=department, updated_by=user, expect_personnel_consent=True
+        )
+        subjects = old.get_model("privacy", "PrivacySubject").objects
+        subject = subjects.create(department=department)
+        subjects.filter(pk=subject.pk).update(closed_at=timezone.now() - timedelta(days=1600))
+
+        before = catalog(db)
+        new = migrate_all(db)
+        after = catalog(db)
+        with db.cursor() as cursor:
+            cursor.execute("SELECT current_user")
+            contract = privacy_retention_forward_contract(cursor.fetchone()[0])
+        for category in before:
+            assert set(after[category]) - set(before[category]) == contract["additions"].get(
+                category, set()
+            ), category
+            assert set(before[category]) - set(after[category]) == contract["removals"].get(
+                category, set()
+            ), category
+        upgraded = new.get_model("privacy", "PrivacyPolicy").objects.get(pk=policy.pk)
+        assert upgraded.expect_personnel_consent and not upgraded.portal_enabled
+        assert upgraded.closed_evidence_retention_years == 3
+        assert new.get_model("privacy", "PrivacySubject").objects.filter(pk=subject.pk).exists()
+        with db.cursor() as cursor:
+            cursor.execute(
+                "SELECT public.privacy_delete_expired_family(%s, %s)", [department.pk, subject.pk]
+            )
+            assert cursor.fetchone() == (True,)
+        assert not new.get_model("privacy", "PrivacySubject").objects.filter(pk=subject.pk).exists()

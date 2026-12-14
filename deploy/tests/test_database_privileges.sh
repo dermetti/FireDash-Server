@@ -54,6 +54,33 @@ expect_sqlstate application_runtime "$RUNTIME_PW" 42501 'DELETE FROM public.priv
 expect_sqlstate application_runtime "$RUNTIME_PW" 42501 'TRUNCATE public.privacy_declarationidentity'
 expect_sqlstate application_runtime "$RUNTIME_PW" 23514 'SELECT public.privacy_reduce_closed_family(NULL, NULL)'
 expect_sqlstate backup_role "$BACKUP_PW" 42501 'SELECT public.privacy_reduce_closed_family(NULL, NULL)'
+expect_sqlstate backup_role "$BACKUP_PW" 42501 'SELECT public.privacy_delete_expired_family(NULL, NULL)'
+expect_sqlstate backup_role "$BACKUP_PW" 42501 'SELECT public.retain_audit_events()'
+[[ $(PGPASSWORD="$RUNTIME_PW" psql -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -U application_runtime -d fire_backend \
+    -c 'SELECT public.privacy_delete_expired_family(NULL, NULL)') == f ]]
+PGPASSWORD="$RUNTIME_PW" psql -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -U application_runtime -d fire_backend <<'SQL'
+BEGIN;
+INSERT INTO public.audit_event (id, timestamp, action, target_type, request_id, source_ip, user_agent, metadata)
+VALUES
+    ('00000000-0000-0000-0000-000000000091', statement_timestamp() - interval '91 days',
+     'retention.probe', 'probe', gen_random_uuid(), '192.0.2.1', 'test', '{}'),
+    ('00000000-0000-0000-0000-000000000089', statement_timestamp() - interval '89 days',
+     'retention.probe', 'probe', gen_random_uuid(), '192.0.2.1', 'test', '{}');
+SELECT public.retain_audit_events();
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT FROM public.audit_event WHERE id = '00000000-0000-0000-0000-000000000091'
+            AND action = 'retention.probe' AND source_ip IS NULL AND request_id = id
+    ) OR NOT EXISTS (
+        SELECT FROM public.audit_event WHERE id = '00000000-0000-0000-0000-000000000089'
+            AND source_ip = '192.0.2.1' AND request_id <> id
+    ) THEN
+        RAISE EXCEPTION 'Audit retention did not respect its scoped age rule';
+    END IF;
+END $$;
+ROLLBACK;
+SQL
 expect_sqlstate application_runtime "$RUNTIME_PW" 55000 'UPDATE public.privacy_consentdefinition SET id = id'
 expect_sqlstate application_runtime "$RUNTIME_PW" 42501 'UPDATE public.privacy_consentdefinition SET department_id = department_id'
 expect_sqlstate application_runtime "$RUNTIME_PW" 42501 'DELETE FROM public.privacy_consentdefinition'

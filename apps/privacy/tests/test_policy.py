@@ -285,6 +285,7 @@ def test_persisted_department_scope_is_required_for_get_post_and_service(
     [
         PORTAL_VALUES,
         {"action": "consent-expectations", "expect_personnel_consent": "on"},
+        {"action": "retention", "closed_evidence_retention_years": "4"},
     ],
 )
 def test_saves_require_csrf_and_recent_reauthentication(scope, values):
@@ -396,3 +397,35 @@ def test_personnel_retention_settings_are_removed(client, scope):
         == 403
     )
     assert b"retention_days" not in client.get(_url(department)).content
+
+
+def test_closed_evidence_settings_validate_and_require_confirmation(client, scope):
+    actor, department = scope
+    client.force_login(actor)
+    assert (
+        client.get(_url(department))
+        .context["retention_form"]
+        .initial["closed_evidence_retention_years"]
+        == 3
+    )
+    _reauth(client)
+    data = {"action": "retention", "closed_evidence_retention_years": "0"}
+    response = client.post(_url(department), data)
+    assert "closed_evidence_retention_years" in response.context["retention_form"].errors
+    data["closed_evidence_retention_years"] = "2"
+    response = client.post(_url(department), data)
+    assert "confirm_shorter_retention" in response.context["retention_form"].errors
+    data["confirm_shorter_retention"] = "off"
+    response = client.post(_url(department), data)
+    assert "confirm_shorter_retention" in response.context["retention_form"].errors
+    assert not PrivacyPolicy.objects.exists()
+    data["confirm_shorter_retention"] = "on"
+    assert client.post(_url(department), data).status_code == 302
+    policy = PrivacyPolicy.objects.get(department=department)
+    assert policy.closed_evidence_retention_years == 2 and not policy.portal_enabled
+    assert AuditEvent.objects.get(action=AUDIT_ACTION).metadata == {
+        "closed_evidence_retention_years_changed": True
+    }
+    outsider = User.objects.create_user("outsider-retention@example.test", "Outsider")
+    client.force_login(outsider)
+    assert client.post(_url(department), data).status_code in (403, 404)

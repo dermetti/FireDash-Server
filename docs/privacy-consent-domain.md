@@ -1202,3 +1202,53 @@ Install the compatible tablet application before the server release. The
 specifies schema 1 and 2 compatibility, legacy address removal and complete
 dataset replacement, including empty successors. Native replacement and offline
 acceptance are pending the separate Swift implementation.
+
+### PM-12.1 retention and permanent deletion
+
+| Decision | Category | Expiry and enforcement |
+| --- | --- | --- |
+| D-56 | Closed canonical privacy families | Three calendar years by default from the original offboarding timestamp, calculated in UTC. The Department can change the number of years. The current policy applies to every still-retained closed family. The existing privacy worker deletes eligible families atomically. |
+| D-56 | Active consent, refusals and restrictions | Retained for ongoing processing and enforcement. Evidence age alone never expires an active identity or an active refusal. |
+| D-57 | Privacy grants and sessions | Eligible 24 hours after consumption, expiry, revocation, closure or the session idle deadline, as applicable. A grant remains while a session or confirmation still refers to it. An unsuccessful grant without a terminal timestamp uses its expiry time. |
+| D-57 | Completed privacy invitations and confirmations | Seven days from the terminal delivery timestamp. The signed invitation confirmation expires in 15 minutes. Current invitation state lives on the subject and declaration replay uses the declaration idempotency key. The rolling confirmation quota remains 24 hours. |
+| D-57 | Personnel and phonebook imports | Applied, cancelled and unrecoverably failed imports release their source data. Pending previews remain available for the existing seven-day period. Database payloads are cleared in the terminal transaction. Files are unlinked after commit and remaining opaque staging keys allow retry. |
+| D-58 | Unnecessary personal audit data | At 90 days from the event timestamp, remove actor and target identifiers, installation UUID, request correlation, source IP, user agent and metadata. Preserve the event action, time and Department or station context. |
+| Existing | Reports and publications | The 48-hour report content deadline and 96-hour submission replay retention remain. Historical personal bundles follow Fail Forward. |
+
+Restricted, owner-executed PostgreSQL functions implement evidence deletion and
+audit minimization. Family deletion rechecks Department ownership, the current
+retention period, closure of every family member and outstanding dependencies.
+It deletes the family together with its declarations, consent events and
+technical privacy bindings. Shared definitions and published forms remain.
+One transaction covers each family. Database ownership and scoped trigger
+guards protect evidence and audit tables from direct runtime mutation. The
+database clock determines eligibility. Function callers cannot supply a
+cutoff. The administrative archive hides expired evidence even if maintenance
+still has work to do.
+
+Maintenance removes technical personnel UUIDs after the last protected
+reference disappears. Existing report transfer generations retain their
+replay bindings and may keep a minimal personnel UUID, even after report
+content is gone. A transfer generation expiry policy requires a separate
+decision. Assignment history for active records remains under the existing
+assignment lifecycle. Policies for the personal portions of durable safety
+acknowledgments, domain-transition evidence and other required security
+records depend on their continuing purpose. Audit minimization preserves
+the bindings used for these decisions and report receipt evidence while its
+related submission exists. Network and request-correlation fields are removed
+from old events in both cases. Technical identifiers and hashes can remain pseudonymous.
+
+Staged portal admissions use the existing short-lived signed workflow and
+clear confirmed rows from the Django session. An abandoned admission preview
+may remain in that session until the existing session cleanup. The import
+history retains administrative attribution and aggregate results. The active
+Known-Good bundle may remain deliverable until a current successor activates.
+Signed manifests and key grants continue to follow publication maintenance and
+authorization. External mail providers, administrator exports, tablet-local
+history and backups have separate retention boundaries.
+
+**D-59 through D-61.** PM-12.2 is responsible for hourly encrypted backups,
+seven-day backup retention, and controlled restore with credential
+invalidation. The accepted restore window can include recent consent changes
+or offboarding. PM-12.1 adds no personal deletion register. The implemented
+periods are product policy and do not establish legal compliance.

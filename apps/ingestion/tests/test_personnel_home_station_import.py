@@ -560,3 +560,36 @@ def test_distinct_same_name_requires_explicit_review_and_stale_links_require_pre
         "ada@example.test",
         "second@example.test",
     }
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("operation", ("apply", "cancel", "failed"))
+def test_personal_import_scrubs_on_terminal_transition(
+    personnel_import_context, settings, operation
+):
+    from apps.ingestion.services import cancel_preview
+
+    actor, department, _ = personnel_import_context
+    Station.objects.create(department=department, short_code="F25", name="Station 25")
+    batch = preview(actor, department, personnel_csv("P-5,Ada,Lovelace,F25,false"))
+    source = settings.INGESTION_STAGING_ROOT / batch.staging_key
+    if operation == "apply":
+        apply_preview(actor=actor, batch_id=batch.id)
+        assert Person.objects.filter(department=department, first_name="Ada").exists()
+        assert batch.Status.APPLIED == ImportBatch.objects.get(pk=batch.pk).status
+    elif operation == "cancel":
+        cancel_preview(actor=actor, batch_id=batch.id)
+        assert batch.Status.CANCELLED == ImportBatch.objects.get(pk=batch.pk).status
+    else:
+        source.write_bytes(b"changed")
+        with pytest.raises(ImportError, match="unavailable or changed"):
+            apply_preview(actor=actor, batch_id=batch.id)
+        assert batch.Status.FAILED == ImportBatch.objects.get(pk=batch.pk).status
+
+    batch.refresh_from_db()
+    assert not batch.original_filename and not batch.upload_sha256
+    assert not batch.baseline and not batch.normalized_intent and not batch.validation_errors
+    assert not source.exists()
+    assert not AuditEvent.objects.filter(
+        target_uuid=batch.id, metadata__has_key="source_sha256"
+    ).exists()

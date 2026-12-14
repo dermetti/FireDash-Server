@@ -37,6 +37,7 @@ from apps.audit.services import record_event
 from apps.authorization.services import require_department_admin, require_system_admin
 from apps.file_library.locking import lock_department_sources
 from apps.ingestion.dangerous_goods import DangerousGoodsValidationError, validate_dangerous_goods
+from apps.ingestion.maintenance import PERSONAL_DOMAINS, minimize_personal_import
 from apps.ingestion.models import ImportBatch
 from apps.ingestion.parsers import (
     ImportValidationError,
@@ -1282,7 +1283,9 @@ def create_preview(
             metadata={
                 "domain": domain,
                 "format": import_format,
-                "source_sha256": batch.upload_sha256,
+                **(
+                    {"source_sha256": batch.upload_sha256} if domain not in PERSONAL_DOMAINS else {}
+                ),
             },
         )
         return batch
@@ -1343,7 +1346,7 @@ def create_preview(
             "domain": domain,
             "format": import_format,
             "mode": import_mode,
-            "source_sha256": digest,
+            **({"source_sha256": digest} if domain not in PERSONAL_DOMAINS else {}),
             "add": counts[0],
             "update": counts[1],
             "deactivate": counts[2],
@@ -1464,9 +1467,16 @@ def _preview_personnel(*, intent, department):
     return (add, update, 0, unchanged), details, update > len(details)
 
 
+def apply_preview(*, actor, batch_id) -> ImportBatch:
+    batch = _apply_preview(actor=actor, batch_id=batch_id)
+    if batch.status == ImportBatch.Status.FAILED:
+        raise ImportError("Preview source is unavailable or changed; create a new preview.")
+    return batch
+
+
 @promotion_batch()
 @transaction.atomic
-def apply_preview(*, actor, batch_id) -> ImportBatch:
+def _apply_preview(*, actor, batch_id) -> ImportBatch:
     """Apply exactly the staged, still-current preview once."""
     department_id = ImportBatch.objects.values_list("department_id", flat=True).get(pk=batch_id)
     if department_id is not None:
@@ -1490,9 +1500,15 @@ def apply_preview(*, actor, batch_id) -> ImportBatch:
         payload = read_staged(key=batch.staging_key)
     except ImportStorageError as error:
         _fail_batch(batch, "staging_unavailable")
+        if batch.domain in PERSONAL_DOMAINS:
+            minimize_personal_import(batch)
+            return batch
         raise ImportError("Preview source is unavailable; create a new preview.") from error
     if hashlib.sha256(payload).hexdigest() != batch.upload_sha256:
         _fail_batch(batch, "staging_hash_mismatch")
+        if batch.domain in PERSONAL_DOMAINS:
+            minimize_personal_import(batch)
+            return batch
         raise ImportError("Preview source changed; create a new preview.")
     try:
         if batch.domain == ImportBatch.Domain.HYDRANTS:
@@ -1580,7 +1596,11 @@ def apply_preview(*, actor, batch_id) -> ImportBatch:
         target_uuid=batch.id,
         metadata={
             "domain": batch.domain,
-            "source_sha256": batch.upload_sha256,
+            **(
+                {"source_sha256": batch.upload_sha256}
+                if batch.domain not in PERSONAL_DOMAINS
+                else {}
+            ),
             "add": counts[0],
             "update": counts[1],
             "deactivate": counts[2],
@@ -1593,6 +1613,8 @@ def apply_preview(*, actor, batch_id) -> ImportBatch:
             ),
         },
     )
+    if batch.domain in PERSONAL_DOMAINS:
+        minimize_personal_import(batch)
     return batch
 
 
@@ -1702,8 +1724,18 @@ def cancel_preview(*, actor, batch_id) -> ImportBatch:
         department=batch.department,
         target_type="import_batch",
         target_uuid=batch.id,
-        metadata={"domain": batch.domain, "source_sha256": batch.upload_sha256},
+        metadata={
+            "domain": batch.domain,
+            **(
+                {"source_sha256": batch.upload_sha256}
+                if batch.domain not in PERSONAL_DOMAINS
+                else {}
+            ),
+        },
     )
+    if batch.domain in PERSONAL_DOMAINS:
+        minimize_personal_import(batch)
+        return batch
     keys = [
         batch.staging_key,
         *[
