@@ -135,7 +135,13 @@ def _contradicts(subject: _Identity, record: _Identity, basis: Basis) -> bool:
 
 
 class _Inventory:
-    def __init__(self, department: Department, *, people: list[Person] | None = None) -> None:
+    def __init__(
+        self,
+        department: Department,
+        *,
+        people: list[Person] | None = None,
+        contacts: list[PhonebookEntry] | None = None,
+    ) -> None:
         self.department = department
         self.subjects = {
             subject.id: _subject_identity(subject)
@@ -147,7 +153,8 @@ class _Inventory:
         self.by_record: dict[IdentityTarget, dict[UUID, Basis]] = defaultdict(dict)
         self.by_subject: dict[UUID, dict[IdentityTarget, Basis]] = defaultdict(dict)
         self.active_links: dict[str, UUID] = {}
-        if people is not None and not self.subjects:
+        targeted = people is not None or contacts is not None
+        if targeted and not self.subjects:
             return
 
         now = timezone.now()
@@ -158,8 +165,8 @@ class _Inventory:
             person__department=department,
             station__department=department,
         )
-        if people is not None:
-            assignments = assignments.filter(person_id__in=[person.pk for person in people])
+        if targeted:
+            assignments = assignments.filter(person_id__in=[person.pk for person in people or ()])
         for person_id, station_id in assignments.values_list("person_id", "station_id"):
             homes[person_id].append(str(station_id))
 
@@ -168,8 +175,8 @@ class _Inventory:
                 ~Q(lifecycle_status=Person.LifecycleStatus.REMOVED)
                 | Q(privacy_subject__isnull=False)
             )
-            if people is None
-            else people
+            if not targeted
+            else people or ()
         )
         for person in personnel:
             eligible = person.lifecycle_status != Person.LifecycleStatus.REMOVED
@@ -185,12 +192,12 @@ class _Inventory:
             if person.privacy_subject_id and person.active:
                 self.active_links[str(person.privacy_subject_id)] = person.id
 
-        contacts = (
+        entries = (
             PhonebookEntry.objects.filter(department=department).select_related("station")
-            if people is None
-            else ()
+            if not targeted
+            else contacts or ()
         )
-        for entry in contacts:
+        for entry in entries:
             first_name, last_name = (
                 normalize_identity_name(entry.first_name),
                 normalize_identity_name(entry.last_name),
@@ -631,6 +638,26 @@ def _refresh_identity_cases(
     IdentityReconciliation.objects.bulk_update(
         updated, ("status", "basis", "conflict", "identity_fingerprint", "updated_at")
     )
+    if created or updated:
+        from apps.privacy.models import EffectiveScopeConsent, OperationalCleanup
+        from apps.privacy.operations import invalidate_publication_targets
+
+        touched_subjects = {case.subject_id for case in (*created, *updated)}
+        relevant = set(
+            EffectiveScopeConsent.objects.filter(subject_id__in=touched_subjects).values_list(
+                "subject_id", flat=True
+            )
+        )
+        relevant.update(
+            OperationalCleanup.objects.filter(subject_id__in=touched_subjects).values_list(
+                "subject_id", flat=True
+            )
+        )
+        invalidate_publication_targets(
+            department,
+            (_target(case) for case in (*created, *updated) if case.subject_id in relevant),
+            actor=actor,
+        )
     return _ordered_cases(cases.filter(status__in=(Status.PROPOSED, Status.CONFLICT)))
 
 
@@ -695,8 +722,11 @@ def _resolve(
     case.save()
     if linked or reject:
         from apps.privacy.cleanup import queue_refusal_cleanup
+        from apps.privacy.operations import invalidate_publication_targets
 
         queue_refusal_cleanup(department, subject_id)
+        if reject:
+            invalidate_publication_targets(department, (target,), actor=actor, existing_only=True)
     if status != Status.CONFLICT:
         record_event(
             action="privacy.identity_match_auto_linked"
@@ -913,11 +943,14 @@ def correct_identity_link(
         actor=actor, department=department, target=target, allow_automatic=True
     )
     from apps.privacy.cleanup import queue_refusal_cleanup
+    from apps.privacy.operations import (
+        invalidate_publication_targets,
+        remove_invalid_commander_eligibility,
+    )
 
     for candidate_id in sorted(subjects):
         queue_refusal_cleanup(department, candidate_id)
+    invalidate_publication_targets(department, (target,), actor=actor, existing_only=True)
     if target.model is Person:
-        from apps.privacy.operations import remove_invalid_commander_eligibility
-
         remove_invalid_commander_eligibility(department, person_id=target.id)
     return cases

@@ -204,7 +204,7 @@ def test_station_json_history_from_before_reactivation_cannot_be_restored(lifecy
     for candidate in (older, withdrawn):
         with pytest.raises(PublicationError, match="withdrawn"):
             rollback_publication(actor=admin, publication=candidate)
-    with pytest.raises(PublicationError, match="no safe predecessor"):
+    with pytest.raises(PublicationError, match="new successor"):
         delete_publication(actor=admin, publication=current)
     scope.refresh_from_db()
     assert scope.current_published_publication_id == current.id

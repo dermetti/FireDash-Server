@@ -582,6 +582,20 @@ restorable predecessors; invalid generations do not consume slots. Both policies
 protect the current publication and serialize against live lifecycle work. The
 repository does not establish the deployed flag value.
 
+For `station_personnel`, `department_phonebook` and `station_phonebook`, both
+modes use Fail Forward with zero protected rollback predecessors. The regular
+maintenance timer removes superseded ciphertext and terminal personal
+snapshots without the ordinary terminal snapshot age cutoff. Terminal builds
+that promoted ciphertext before losing their artifact metadata can be
+cleaned by their exact canonical attempt path. Active content and ongoing
+builds remain protected. To correct an active dataset, change the current
+source and let the nightly build process the successor when jobs become
+eligible at 00:05 UTC, or use the authorized immediate build action. The
+existing systemd unit uses the host timezone for its 00:05 calendar entry.
+The prior active publication remains
+available to eligible tablets until successful successor activation.
+
+
 Owner-controlled read-only inventory in the normal deployed environment:
 
 ```console

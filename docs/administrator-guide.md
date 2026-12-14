@@ -203,7 +203,7 @@ Administrator authority is a separate, station-specific assignment.
 The Publications page is organised as:
 
 1. **Scheduled updates** — coalesced source changes waiting for the nightly
-   00:05 build. Use **Build & publish now** to expedite valid work.
+   00:05 UTC build. Use **Build & publish now** to expedite valid work.
 2. **Building / publishing** — active work. Do not submit another build while
    a scope is already building.
 3. **Attention / failures** — safe build error information and the previous
@@ -218,17 +218,26 @@ Normal successful, current builds publish automatically. Build versions are
 immutable attempt identifiers, so gaps are expected after failed or obsolete
 attempts. **Build & publish now** promotes existing work instead of creating a
 second source change or duplicate job. The department bulk action does the
-same for affected eligible scopes. Use **Rollback** only as an explicit
-recovery action to a known-good historical publication. Only a usable
+same for affected eligible scopes. On datasets that support rollback, use
+**Rollback** to recover a known-good historical publication. Only a usable
 superseded publication can be restored, and rollback is unavailable while a
 newer attempt is staged or building.
 
 The current publication is the scope's one authoritative distributed version.
-Deleting it first atomically activates a usable predecessor; FireDash rejects
+For datasets that support rollback, deleting it first activates a usable predecessor; FireDash rejects
 the deletion when there is no safe predecessor or newer work would make the
 operation ambiguous. Deleting a successful historical version makes it
 **Obsolete** rather than removing its permanent attempt identity. Artifact
 cleanup is scheduled only after the transaction commits.
+
+Station personnel and both phonebooks use Fail Forward. To correct an active
+publication, update the source records and publish a new version. These
+datasets offer historical deletion once a successor activates. A previous
+version stays deliverable while a successor is queued or a build fails. A
+successor with no remaining people or entries is still a normal publication.
+Regular maintenance clears superseded content and terminal build snapshots
+for these datasets without reserving rollback versions.
+
 
 After Station reactivation, publish a new generation for operational delivery.
 Publications from before reactivation are ineligible for rollback or as

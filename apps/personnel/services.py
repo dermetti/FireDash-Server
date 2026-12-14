@@ -84,13 +84,17 @@ def _visible_station_ids(person: Person) -> list[UUID]:
     )
 
 
-def _mark_visible_station_scopes(*, person: Person, actor) -> None:
-    for station_id in _visible_station_ids(person):
+def _mark_visible_station_scopes(*, person: Person, actor, metadata_only=False) -> None:
+    stations = Station.objects.filter(pk__in=_visible_station_ids(person))
+    if metadata_only:
+        stations = stations.filter(dataset_scopes__dataset_type_code="station_personnel")
+    for station in stations:
         mark_dirty(
             department=person.department,
-            station=Station.objects.get(pk=station_id),
+            station=station,
             dataset_type_code="station_personnel",
             actor=actor,
+            only_if_changed=metadata_only,
         )
 
 
@@ -330,8 +334,10 @@ def _save_person_update(*, actor, person: Person, changes: dict[str, str | None]
         target_type="person",
         target_uuid=person.id,
     )
-    if "display_name" in changed_fields:
-        _mark_visible_station_scopes(person=person, actor=actor)
+    if {"display_name", "first_name", "last_name", "email"}.intersection(changed_fields):
+        _mark_visible_station_scopes(
+            person=person, actor=actor, metadata_only="display_name" not in changed_fields
+        )
     return person
 
 

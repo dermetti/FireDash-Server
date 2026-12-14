@@ -678,3 +678,51 @@ def test_builder_general_initially_expanded_and_version_help_is_permanent(client
     ).encode() in page.content
     page = client.get(url, {"section": "blocks"})
     assert [section["id"] for section in page.context["sections"] if section["open"]] == ["blocks"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_admin_evidence_verification_releases_source_lock_before_offboarding(tenant, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from django.db import close_old_connections
+
+    from apps.personnel.tests.test_lifecycle import confirmed_offboard
+    from apps.privacy import overview_views
+
+    actor, department, subject = tenant
+    block = _version(tenant, DataScope.PERSONNEL)
+    portal = _publish(tenant, block)
+    declaration = _submit(tenant, portal, {block.definition_id: ConsentState.GRANTED})
+    evidence_url = _url(department, "evidence", subject.id, declaration.id)
+    offboard_url = reverse("privacy-subject-offboard", args=(department.id, subject.id))
+    reader = Client()
+    reader.force_login(actor)
+    verifying, release = Event(), Event()
+    verify = overview_views.verified_evidence
+
+    def pause_verification(record):
+        verifying.set()
+        assert release.wait(10)
+        return verify(record)
+
+    def download():
+        try:
+            return reader.get(evidence_url, {"download": "json"})
+        finally:
+            close_old_connections()
+
+    monkeypatch.setattr(overview_views, "verified_evidence", pause_verification)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(download)
+        try:
+            assert verifying.wait(10)
+            assert confirmed_offboard(Client(), actor, offboard_url).status_code == 302
+            assert not future.done()
+        finally:
+            release.set()
+        response = future.result(timeout=10)
+    assert response.status_code == 200
+    assert response.json()["identity_status"] == "retained"
+    reduced = reader.get(evidence_url, {"download": "json"})
+    assert reduced.status_code == 200 and reduced.json()["identity_status"] == "removed"

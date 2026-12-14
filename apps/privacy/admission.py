@@ -493,6 +493,13 @@ def change_access(
         if subject.email and subject.admitted_at and not subject.access_revoked_at
         else None
     )
+    previous_targets = set()
+    if operation in {"correct", "release"}:
+        from apps.privacy.operations import OperationalConsent, invalidate_publication_targets
+
+        previous_targets = OperationalConsent(department, prepare_reviews=True).related_targets(
+            subject.merged_into_id or subject.id
+        )
     subject.save(
         update_fields=(
             "email",
@@ -524,6 +531,12 @@ def change_access(
         if subject.merged_into_id is None:
             review_confirmed_identity(subject)
             remove_invalid_commander_eligibility(department, subject_id=subject.id)
+        current_targets = OperationalConsent(department, prepare_reviews=True).related_targets(
+            subject.merged_into_id or subject.id
+        )
+        invalidate_publication_targets(
+            department, previous_targets | current_targets, actor=actor, existing_only=True
+        )
     record_event(
         action="privacy.identity_access_changed",
         actor_user=actor,

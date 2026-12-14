@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from django.conf import settings
-from django.db.models import BooleanField, Case, Count, Exists, F, OuterRef, Sum, Value, When
+from django.db.models import Count, Sum
 from django.utils import timezone
 
 from apps.assignments.models import (
@@ -17,8 +17,6 @@ from apps.assignments.models import (
     effective_personnel_assignment_at,
 )
 from apps.personnel.models import Person
-from apps.privacy.models import OperationalCleanup
-from apps.privacy.types import DataScope
 from apps.publications.models import DatasetSourceRevision
 from apps.publications.registry import DatasetTypeDefinition
 from apps.reference_data.models import FirePlan, Hydrant, KlgvPlan, PhonebookEntry
@@ -201,21 +199,7 @@ def _station_personnel(*, department, station):
         station=station,
         station__active=True,
     ).values("person_id")
-    pending = OperationalCleanup.objects.filter(
-        subject__department=department, target_id=OuterRef("pk")
-    )
-    return Person.objects.filter(
-        ~Exists(pending.filter(scope=DataScope.PERSONNEL)),
-        department=department,
-        active=True,
-        pk__in=assignments,
-    ).annotate(
-        publication_eligible=Case(
-            When(Exists(pending.filter(scope=DataScope.REPORT_RECIPIENT)), then=Value(False)),
-            default=F("incident_commander_eligible"),
-            output_field=BooleanField(),
-        ),
-    )
+    return Person.objects.filter(department=department, active=True, pk__in=assignments)
 
 
 def _build_personnel(*, department, station, source_revision: int) -> dict[str, Any]:
@@ -254,8 +238,16 @@ def _build_klgv_plans(*, department, station, source_revision: int) -> dict[str,
 
 
 def _build_phonebook(*, department, station, source_revision: int) -> dict[str, Any]:
-    entries = _phonebook_source_payload(department=department, station=station)["entries"]
-    return {"entry_count": len(entries), "source_revision": source_revision}
+    return summarize_phonebook_snapshot(
+        snapshot=_phonebook_source_payload(department=department, station=station),
+        source_revision=source_revision,
+    )
+
+
+def summarize_phonebook_snapshot(
+    *, snapshot: dict[str, Any], source_revision: int
+) -> dict[str, Any]:
+    return {"entry_count": len(snapshot["entries"]), "source_revision": source_revision}
 
 
 def build_artifact(
@@ -397,20 +389,22 @@ def _hydrant_source_payload(*, department, station) -> dict[str, Any]:
 
 
 def _personnel_source_payload(*, department, station) -> dict[str, Any]:
-    people = _station_personnel(department=department, station=station).order_by("id")
-    return {
-        "station_id": str(station.id),
-        "people": [
-            {
-                "id": str(person_id),
-                "display_name": display_name,
-                "incident_commander_eligible": eligible,
-            }
-            for person_id, display_name, eligible in people.values_list(
-                "id", "display_name", "publication_eligible"
+    from apps.privacy.operations import OperationalConsent
+
+    people = list(_station_personnel(department=department, station=station).order_by("id"))
+    gate = OperationalConsent(department, report_people=people)
+    rows = []
+    for person in people:
+        allowed, commander = gate.publication_permissions(person)
+        if allowed:
+            rows.append(
+                {
+                    "id": str(person.id),
+                    "display_name": person.display_name,
+                    "incident_commander_eligible": commander,
+                }
             )
-        ],
-    }
+    return {"station_id": str(station.id), "people": rows}
 
 
 def _fire_plan_source_manifest(*, department, station) -> list[dict[str, Any]]:
@@ -467,19 +461,13 @@ def _klgv_source_payload(*, department, station) -> dict[str, Any]:
 def _phonebook_source_payload(*, department, station) -> dict[str, Any]:
     if station is not None and station.department_id != department.id:
         raise PublicationBuildError("Phonebook source requires a station in the department.")
-    entries = PhonebookEntry.objects.filter(
-        ~Exists(
-            OperationalCleanup.objects.filter(
-                subject__department=department, scope=DataScope.PHONEBOOK, target_id=OuterRef("pk")
-            )
-        ),
-        department=department,
-    )
-    entries = (
-        entries.filter(station=station, station__active=True)
-        if station is not None
-        else entries.filter(station__isnull=True)
-    )
+    from apps.privacy.operations import OperationalConsent
+
+    records = PhonebookEntry.objects.filter(department=department, station=station)
+    if station is not None:
+        records = records.filter(station__active=True)
+    entries = list(records.select_related("station").order_by("id"))
+    gate = OperationalConsent(department, phonebook_entries=entries)
     return {
         "entries": [
             {
@@ -490,7 +478,8 @@ def _phonebook_source_payload(*, department, station) -> dict[str, Any]:
                 "function": entry.function or None,
                 "phone_number": entry.phone_number,
             }
-            for entry in entries.order_by("id")
+            for entry in entries
+            if gate.publication_permissions(entry)[0]
         ]
     }
 

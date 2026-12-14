@@ -225,10 +225,28 @@ def publish_privacy_portal_version(
     )
     portal.content_snapshot = {**_portal_identity(portal), "content": fields, "blocks": blocks}
     portal.content_digest = _digest(portal.content_snapshot)
-    portal.save()
-    from apps.privacy.operations import remove_invalid_commander_eligibility
+    # Ordinary positive applicability changes still permit processing. Only
+    # D-40 can make the applicable portal version change publication content.
+    from apps.privacy.decisions import _report_reauthorization_required
+    from apps.privacy.operations import (
+        OperationalConsent,
+        invalidate_publication_targets,
+        remove_invalid_commander_eligibility,
+    )
 
-    remove_invalid_commander_eligibility(department)
+    before = _report_reauthorization_required(department.id, tuple(previous_blocks.values()))
+    portal.save()
+    gate = OperationalConsent(department, prepare_reviews=True)
+    invalidate_publication_targets(
+        department,
+        (
+            target
+            for subject_id in before ^ gate.report_reapproval
+            for target in gate.related_targets(subject_id)
+        ),
+        scopes=(DataScope.REPORT_RECIPIENT,),
+    )
+    remove_invalid_commander_eligibility(department, gate=gate)
     record_event(
         action="privacy.portal_version_published",
         actor_user=actor,

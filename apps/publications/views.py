@@ -30,6 +30,7 @@ from apps.publications.builders import build_source_payload
 from apps.publications.diffs import source_diff
 from apps.publications.models import DatasetPublication, DatasetScopeState, PublicationJob
 from apps.publications.registry import (
+    FAIL_FORWARD_DATASETS,
     get_dataset_definition,
     obsolete_personnel_schema_q,
     personnel_schema_is_obsolete,
@@ -135,6 +136,19 @@ def _decorate_scope_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             scope_state_id__in=scope_ids, status__in=("STAGED", "BUILDING", "READY_FOR_REVIEW")
         )
         .exclude(obsolete_personnel_schema_q())
+        .exclude(
+            Q(dataset_type_code__in=FAIL_FORWARD_DATASETS, status="READY_FOR_REVIEW")
+            & (
+                ~Q(source_fingerprint=F("scope_state__current_source_fingerprint"))
+                | Q(source_snapshot__isnull=True)
+                | Q(published_at__isnull=False)
+                | Q(
+                    version_number__lte=F(
+                        "scope_state__current_published_publication__version_number"
+                    )
+                )
+            )
+        )
         .values_list("scope_state_id", flat=True)
     )
     for row in rows:

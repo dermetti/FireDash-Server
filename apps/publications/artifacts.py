@@ -361,20 +361,37 @@ def cleanup_stale_artifacts():
             result.cleanup_failed += 1
             result.cleanup_deferred += 1
             logger.warning("Temporary artifact cleanup deferred for %s: %s", path, error)
+    from django.db.models import Q
+
     from apps.publications.document_artifacts import cleanup_unreferenced_document_artifacts
     from apps.publications.models import (
         DatasetPublication,
     )
+    from apps.publications.registry import FAIL_FORWARD_DATASETS
 
     for publication in (
         DatasetPublication.objects.filter(
-            status__in=("FAILED", "OBSOLETE", "REJECTED", "CANCELLED"), artifact_path__gt=""
+            Q(artifact_path__gt="") | Q(dataset_type_code__in=FAIL_FORWARD_DATASETS),
+            status__in=("FAILED", "OBSOLETE", "REJECTED", "CANCELLED"),
         )
-        .only("id", "artifact_path", "artifact_status")
+        .only("id", "artifact_path", "artifact_status", "department_id", "scope_type")
         .iterator(chunk_size=100)
     ):
         try:
-            result.record_file(remove_artifact(publication))
+            if publication.artifact_path:
+                result.record_file(remove_artifact(publication))
+            else:
+                # A personal worker may have promoted a file before cancellation
+                # or a crash left its terminal attempt without artifact metadata.
+                relative_path = publication_artifact_relative_path(
+                    department_id=publication.department_id,
+                    publication_id=publication.pk,
+                    scope_type=publication.scope_type,
+                )
+                candidate = settings.PUBLICATION_ARTIFACT_ROOT / relative_path
+                if not candidate.exists() and not candidate.is_symlink():
+                    continue
+                result.record_file(remove_artifact_path(relative_path))
         except (ArtifactError, OSError) as error:
             result.cleanup_failed += 1
             result.cleanup_deferred += 1

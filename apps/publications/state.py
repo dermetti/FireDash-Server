@@ -19,6 +19,7 @@ from django.utils import timezone
 
 from apps.publications.models import DatasetPublication, DatasetScopeState, PublicationJob
 from apps.publications.registry import (
+    FAIL_FORWARD_DATASETS,
     get_dataset_definition,
     obsolete_personnel_schema_q,
     personnel_schema_is_obsolete,
@@ -218,14 +219,13 @@ def _state_publications_and_jobs(
     linked_queryset = DatasetPublication.objects.filter(pk__in=linked_publication_ids).only(
         *publication_fields
     )
-    if include_snapshot_retention:
-        linked_queryset = linked_queryset.annotate(
-            source_snapshot_retained=Case(
-                When(source_snapshot__isnull=False, then=Value(True)),
-                default=Value(False),
-                output_field=BooleanField(),
-            )
+    linked_queryset = linked_queryset.annotate(
+        source_snapshot_retained=Case(
+            When(source_snapshot__isnull=False, then=Value(True)),
+            default=Value(False),
+            output_field=BooleanField(),
         )
+    )
     linked_publications = {publication.id: publication for publication in linked_queryset}
     return latest_by_scope, active_jobs, linked_publications
 
@@ -251,8 +251,20 @@ def _scope_state_inputs(
 
     if job and is_obsolete(linked_publications.get(job.build_publication_id)):
         job = None
-    if latest_built and is_obsolete(latest_built) and latest_built.status == "READY_FOR_REVIEW":
-        latest_built = None
+    if latest_built and latest_built.status == "READY_FOR_REVIEW":
+        if is_obsolete(latest_built) or (
+            scope.dataset_type_code in FAIL_FORWARD_DATASETS
+            and (
+                not getattr(latest_built, "source_snapshot_retained", False)
+                or latest_built.source_fingerprint != current_fingerprint
+                or latest_built.published_at is not None
+                or (
+                    current_published
+                    and latest_built.version_number <= current_published.version_number
+                )
+            )
+        ):
+            latest_built = None
     if current_published is None or is_obsolete(current_published):
         dirty = True
     elif current_fingerprint and current_published.source_fingerprint:

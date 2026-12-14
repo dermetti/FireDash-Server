@@ -4,7 +4,7 @@
 
 """Operational identity and consent checks under the department source lock."""
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, replace
@@ -12,6 +12,7 @@ from uuid import UUID
 
 from django.core.exceptions import ValidationError
 from django.db.models import Q
+from django.utils import timezone
 
 from apps.organizations.models import Department
 from apps.personnel.models import Person
@@ -50,12 +51,14 @@ class OperationalConsent:
         *,
         prepare_reviews: bool = False,
         report_people: list[Person] | None = None,
+        phonebook_entries: list[PhonebookEntry] | None = None,
     ) -> None:
         from apps.privacy.decisions import _applicable_scope_state, _report_reauthorization_required
         from apps.privacy.portal_versions import _latest_portal_versions
 
         self.department = department
-        self.prepare_reviews = prepare_reviews or report_people is not None
+        targeted = report_people is not None or phonebook_entries is not None
+        self.prepare_reviews = prepare_reviews or targeted
         self.targets: set[IdentityTarget] = set()
         self.inventory: _Inventory | None = None
         self.cases: dict[IdentityTarget, dict[UUID, IdentityReconciliation]] = {}
@@ -64,26 +67,36 @@ class OperationalConsent:
         self.report_reapproval: set[UUID] = set()
         self.pending_scopes: set[tuple[UUID, DataScope]] = set()
         self.pending_targets: set[tuple[UUID, DataScope]] = set()
+        if targeted and not (report_people or phonebook_entries):
+            return
         if (
-            report_people is None
+            not targeted
             and not PrivacySubject.objects.filter(
                 department=department, merged_into__isnull=True, closed_at__isnull=True
             ).exists()
         ):
             return
-        inventory = _Inventory(department, people=report_people)
-        if report_people is not None and not inventory.subjects:
+        inventory = _Inventory(department, people=report_people, contacts=phonebook_entries)
+        if targeted and not inventory.subjects:
             return
         self.inventory = inventory
         subject_ids = None
+        target_ids = [record.pk for record in report_people or phonebook_entries or ()]
+        scopes: tuple[DataScope, ...] = (DataScope.PERSONNEL, DataScope.REPORT_RECIPIENT)
+        if phonebook_entries is not None:
+            scopes = (DataScope.PHONEBOOK,)
         if self.prepare_reviews:
             cases = IdentityReconciliation.objects.filter(
                 department=department,
                 subject__merged_into__isnull=True,
                 subject__closed_at__isnull=True,
             ).exclude(status=IdentityReconciliation.Status.CONFIRMED)
-            if report_people is not None:
-                cases = cases.filter(person_id__in=[person.pk for person in report_people])
+            if targeted:
+                cases = (
+                    cases.filter(phonebook_entry_id__in=target_ids)
+                    if phonebook_entries is not None
+                    else cases.filter(person_id__in=target_ids)
+                )
                 subject_ids = set(self.inventory.by_subject)
             for case in cases:
                 self.cases.setdefault(_target(case), {})[case.subject_id] = case
@@ -92,9 +105,8 @@ class OperationalConsent:
         pending = OperationalCleanup.objects.filter(subject__department=department)
         if subject_ids is not None:
             pending = pending.filter(
-                Q(subject_id__in=subject_ids)
-                | Q(target_id__in=[person.pk for person in report_people or ()]),
-                scope__in=(DataScope.PERSONNEL, DataScope.REPORT_RECIPIENT),
+                Q(subject_id__in=subject_ids) | Q(target_id__in=target_ids),
+                scope__in=scopes,
             )
         for subject_id, pending_scope, target_id in pending.values_list(
             "subject_id", "scope", "target_id"
@@ -117,7 +129,7 @@ class OperationalConsent:
         if subject_ids is not None:
             projections = projections.filter(
                 subject_id__in=subject_ids,
-                scope__in=(DataScope.PERSONNEL, DataScope.REPORT_RECIPIENT),
+                scope__in=scopes,
             )
         for projection in projections:
             scope = DataScope(projection.scope)
@@ -125,9 +137,10 @@ class OperationalConsent:
             self.states[projection.subject_id, scope] = _applicable_scope_state(
                 projection.event, scope, blocks
             )
-        self.report_reapproval = _report_reauthorization_required(
-            department.pk, blocks, subject_ids=subject_ids
-        )
+        if phonebook_entries is None:
+            self.report_reapproval = _report_reauthorization_required(
+                department.pk, blocks, subject_ids=subject_ids
+            )
 
     def _identity(self, record: Record, station_id: UUID | None) -> _Identity:
         name = (
@@ -314,6 +327,22 @@ class OperationalConsent:
             self.candidates(person, station_id=station_id), DataScope.PERSONNEL, commander=True
         )
 
+    def publication_permissions(self, record: Record) -> tuple[bool, bool]:
+        """Evaluate the persisted record once for its data and commander fields."""
+        scope = DataScope.PERSONNEL if isinstance(record, Person) else DataScope.PHONEBOOK
+        candidates = self.candidates(record, proposed=False)
+        allowed = not self.target_pending(record, scope, commander=False) and not self._blocked(
+            candidates, scope, commander=False
+        )
+        commander = (
+            allowed
+            and isinstance(record, Person)
+            and record.incident_commander_eligible
+            and not self.target_pending(record, scope, commander=True)
+            and not self._blocked(candidates, scope, commander=True)
+        )
+        return allowed, commander
+
     def check(
         self,
         record: Record,
@@ -420,16 +449,90 @@ def operational_import(department: Department, *, actor) -> Iterator[Operational
         _batch.reset(token)
 
 
+def invalidate_publication_targets(
+    department: Department,
+    targets: Iterable[IdentityTarget],
+    *,
+    scopes: Iterable[DataScope] = DataScope,
+    actor=None,
+    existing_only: bool = False,
+) -> None:
+    """Map consent-affected records to the existing publication scopes once."""
+    from apps.assignments.models import (
+        PersonnelStationAssignment,
+        effective_personnel_assignment_at,
+    )
+    from apps.organizations.models import Station
+    from apps.publications.services import mark_dirty
+
+    scopes = set(scopes)
+    targets = set(targets)
+    people = [target.id for target in targets if target.model is Person]
+    contacts = [target.id for target in targets if target.model is PhonebookEntry]
+    if people and scopes & {DataScope.PERSONNEL, DataScope.REPORT_RECIPIENT}:
+        stations = Station.objects.filter(
+            active=True,
+            department=department,
+            pk__in=PersonnelStationAssignment.objects.filter(
+                effective_personnel_assignment_at(timezone.now()),
+                person_id__in=people,
+                person__department=department,
+                person__active=True,
+            ).values("station_id"),
+        ).order_by("pk")
+        if existing_only:
+            stations = stations.filter(dataset_scopes__dataset_type_code="station_personnel")
+        for station in stations:
+            mark_dirty(
+                department=department,
+                station=station,
+                dataset_type_code="station_personnel",
+                actor=actor,
+                only_if_changed=True,
+            )
+    if contacts and DataScope.PHONEBOOK in scopes:
+        station_ids = set(
+            PhonebookEntry.objects.filter(
+                department=department,
+                pk__in=contacts,
+            ).values_list("station_id", flat=True)
+        )
+        if None in station_ids and (
+            not existing_only
+            or department.dataset_scopes.filter(dataset_type_code="department_phonebook").exists()
+        ):
+            mark_dirty(
+                department=department,
+                dataset_type_code="department_phonebook",
+                actor=actor,
+                only_if_changed=True,
+            )
+        stations = Station.objects.filter(
+            active=True, department=department, pk__in=station_ids
+        ).order_by("pk")
+        if existing_only:
+            stations = stations.filter(dataset_scopes__dataset_type_code="station_phonebook")
+        for station in stations:
+            mark_dirty(
+                department=department,
+                station=station,
+                dataset_type_code="station_phonebook",
+                actor=actor,
+                only_if_changed=True,
+            )
+
+
 def remove_invalid_commander_eligibility(
     department: Department,
     *,
     subject_id: UUID | None = None,
     person_id: UUID | None = None,
+    gate: OperationalConsent | None = None,
 ) -> None:
     """Remove invalid eligibility while the source lock is held, with audit and dirtying."""
     from apps.personnel.services import _remove_commander_eligibility_for_privacy
 
-    gate = OperationalConsent(department, prepare_reviews=True)
+    gate = gate or OperationalConsent(department, prepare_reviews=True)
     if gate.inventory is None:
         return
     people = Person.objects.filter(

@@ -1092,9 +1092,9 @@ server.
 
 | Decision | Implemented behavior |
 | --- | --- |
-| D-51 | A provider handoff, download or page response already authorized can finish after an authorization change. Downloads still enforce the known content deadline. New requests use current authorization. |
-| D-52 | Tablet acceptance and replay, access issuance and redemption, and report portal operations reuse the existing resolver, transfer, session and immutable payload services. Short final transactions own consistency and destructive state changes. |
-| D-53 | Recipient authorization and Privacy Overview evaluate the same policy and operational consent gate. Targeted single-recipient checks avoid scanning unrelated personnel and phonebook records. The Overview checks candidate personnel in a batch and applies presence, other filters and pagination in SQL. |
+| D-51 | Use proportionate concurrency and short transactions for consistency and destructive state changes. An already authorized mail handoff, download or page response can finish after authorization changes. Downloads still enforce the known deadline. New requests enforce current authorization, and information already delivered to a browser cannot be recalled. |
+| D-52 | Reuse existing domain services and data models. Centralize business rules and use shared, efficient pipelines across endpoints and inventory. |
+| D-53 | Architectural and product decisions remain with the project owner and architect. The implementation agent resolves minor technical details independently and brings significant deviations back for approval. |
 
 R-18 and R-24 use the same normalized identity matching and consent decisions for
 delivery and inventory. The targeted inventory retains relevant home
@@ -1122,3 +1122,54 @@ cancellation and uncertain outcomes after credential revocation. Synchronous
 and asynchronous JPEG streaming use the authorized request and known deadline,
 with receipt publication and spool reconciliation on normal exhaustion.
 See [Report Transfer](report-transfer.md).
+
+
+## PM-10 consent-compliant publications and Fail Forward
+
+The Dataset Registry defines the Fail-Forward types as `station_personnel`,
+`department_phonebook` and `station_phonebook`. Each source uses a targeted
+batch of the shared operational consent and identity inventory. It includes
+direct links, plausible matching, persisted unresolved relationships, still
+applicable distinct-person decisions, canonical identity families and pending
+cleanup. Personnel schema 2 exposes the operational UUID, display name and
+commander eligibility. Personnel refusal excludes the record. A report-only
+refusal or D-40 reauthorization restriction masks commander eligibility while
+retaining permitted personnel data. Phonebook refusal excludes affected
+personal contacts. Functional contacts remain in the phonebook.
+
+Effective decisions and cleanup intents invalidate affected sources in the
+authoritative mutation transaction. Cleanup retries and identity resolution
+also reconcile affected scopes. A failed physical cleanup leaves the source
+restriction effective. Current Home and temporary assignments determine the
+affected personnel scopes. Actual artifact content determines the fingerprint.
+An official email change with identical publishable content leaves the
+publication unchanged.
+
+Source changes coalesce through the existing 00:05 UTC build schedule. An
+administrator can still request an immediate build. The worker freezes the
+current permitted source under the Department source lock followed by the
+scope and job/attempt locks. Department phonebook follows the same order as
+station datasets. The frozen source generates both the summary and artifact.
+Encryption, signing and artifact writing run outside those locks. The final
+activation transaction compares against the current source, including assignment
+validity at that time. A stale build is retired and the current source remains
+queued when it differs from the active publication. Legacy review candidates
+must satisfy the same check. Personnel schema 1 remains ineligible for new
+builds or activation.
+
+The active Known-Good generation remains deliverable while a successor is
+queued or fails, including when it still contains data covered by a subsequent
+refusal. A successful current successor supersedes it and ends its server-side
+manifest, download and key-grant eligibility. An empty collection is a normal,
+signed and encrypted successor with its own publication ID and version.
+Historical personal generations cannot be restored, and active personal
+generations must be replaced before deletion. Regular maintenance removes
+superseded ciphertext and unused terminal snapshots without a waiting period
+or retained rollback predecessor. Technical version identities, signed
+metadata and audit events remain. Physical deletion failures remain visible
+and retryable. Native tablet replacement and offline behavior remain PM-11.
+
+R-42 snapshots the authorized administrative evidence family, core and
+supplementary identity in a short transaction. Immutable evidence verification
+and TXT, JSON or HTML generation run after the source lock is released. An
+authorized read already in flight can finish with the captured evidence.

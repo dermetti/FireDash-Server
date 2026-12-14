@@ -352,3 +352,50 @@ def test_offboard_does_not_discard_unresolved_live_cleanup_target(client, tenant
     assert client.get(url).status_code == 409
     assert PhonebookEntry.objects.filter(pk=contact.id).exists()
     assert PrivacySubject.objects.get(pk=subject.id).closed_at is None
+
+
+def test_offboarding_refreshes_other_scope_when_distinct_pending_target_is_removed(tenant, client):
+    from apps.privacy.models import OperationalCleanup
+    from apps.privacy.types import DataScope
+    from apps.publications.models import PublicationJob
+    from apps.publications.services import mark_dirty
+
+    actor, department, departing = tenant
+    other = PrivacySubject.objects.create(
+        department=department,
+        station=departing.station,
+        email="other@example.test",
+        first_name="Other",
+        last_name="Member",
+    )
+    obsolete_target = _entry(tenant, station=None)
+    other_entry = _entry((actor, department, other))
+    # A previous cleanup attempt for the other family still holds a restriction
+    # after these people were distinguished. Only the exact departing record is removed.
+    OperationalCleanup.objects.create(
+        subject=other,
+        scope=DataScope.PHONEBOOK,
+        target_id=obsolete_target.pk,
+        target_created_at=obsolete_target.created_at,
+        retry_at=timezone.now(),
+        status="FAILED",
+    )
+    scope = mark_dirty(
+        department=department,
+        station=other.station,
+        dataset_type_code="station_phonebook",
+    )
+    staged = PublicationJob.objects.get(scope_state=scope, status="PENDING")
+    assert staged.build_publication is not None
+    assert staged.build_publication.source_snapshot == {"entries": []}
+
+    url = reverse("reference-data-phonebook-offboard", args=(department.id, obsolete_target.id))
+    assert confirmed_offboard(client, actor, url).status_code == 302
+
+    assert not OperationalCleanup.objects.filter(subject=other).exists()
+    assert PhonebookEntry.objects.filter(pk=other_entry.id).exists()
+    staged.refresh_from_db()
+    assert staged.build_publication is not None and staged.build_publication.source_snapshot
+    assert [row["id"] for row in staged.build_publication.source_snapshot["entries"]] == [
+        str(other_entry.id)
+    ]

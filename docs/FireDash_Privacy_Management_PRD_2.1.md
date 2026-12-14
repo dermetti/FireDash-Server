@@ -1312,11 +1312,11 @@ Die bestehende Publication-Infrastruktur bleibt erhalten. Bei einer wirksamen Ä
 
 ### 19.2 Prüfzeitpunkte und Neuaktivierung
 
-Consent-Prüfungen erfolgen bei Erstellung eines Source Snapshots, beim Build und unmittelbar vor der Aktivierung einer neuen Publikation. Eine neue Publikation darf keine zum Aktivierungszeitpunkt ausdrücklich abgelehnte Verarbeitung enthalten.
+Die gemeinsame operative Consent-Prüfung begrenzt den Source Snapshot beim Start des Builds und die unmittelbar vor der Aktivierung verglichene aktuelle Quelle. Der Build erstellt Zusammenfassung und Artefakt aus demselben eingefrorenen Snapshot. Eine neue Publikation darf keine zum Aktivierungszeitpunkt gesperrte Verarbeitung enthalten.
 
-Zwischen Prüfung und Aktivierung muss eine geeignete transaktionale oder revisionsbasierte Absicherung bestehen. Vorhandene Department-Source-Locks, Source Revisions und Source Fingerprints sind bevorzugt wiederzuverwenden; die exakte Lock-Reihenfolge und Prüfbedingungen bleiben Gegenstand der Detailarchitektur. Ein vor dem Widerruf erstellter STAGED-, BUILDING- oder READY_FOR_REVIEW-Stand darf nicht nachträglich als bereinigter Stand aktiviert werden, wenn er betroffene Daten noch enthält. In diesem Fall ist ein aktueller, bereinigter Build zu erzeugen.
+Zwischen Prüfung und Aktivierung muss eine geeignete transaktionale oder revisionsbasierte Absicherung bestehen. Die bestehende Reihenfolge gilt auch für das Department-Telefonbuch. Auf den Department-Source-Lock folgen Scope, Job und Build-Kandidat. Der finale Vergleich berücksichtigt auch zeitabhängige Änderungen wie abgelaufene Zuweisungen. Verschlüsselung, Signatur und Artefakterstellung erfolgen außerhalb dieser Sperren. Ein vor dem Widerruf erstellter STAGED-, BUILDING- oder READY_FOR_REVIEW-Stand darf nicht nachträglich als bereinigter Stand aktiviert werden, wenn er betroffene Daten noch enthält. In diesem Fall ist ein aktueller, bereinigter Build zu erzeugen.
 
-Eine fehlende digitale Einwilligung allein bleibt kein Blocker. Die bestehende administrative Prüfung und Veröffentlichung bleiben erhalten. Auch vollständig leere bereinigte Personal- oder Telefonbuchpublikationen müssen möglich sein.
+Eine fehlende digitale Einwilligung allein bleibt kein Blocker. Die bestehende administrative Prüfung und Veröffentlichung bleiben erhalten. Auch leere Personal- oder Telefonbuchpublikationen werden regulär verschlüsselt, signiert und ausgeliefert. Änderungen werden für den bestehenden Build um 00:05 UTC gebündelt. Der sofortige manuelle Build bleibt verfügbar.
 
 ### 19.3 Bereits aktive Publikationen – akzeptierte Übergangslimitation
 
@@ -1347,7 +1347,7 @@ Die bestehende Publication Retention wird für die drei personenbezogenen Datase
 
 Der vorhandene Mechanismus für terminale Zustände, Grant-Widerruf, Entfernung von Source Snapshots und physische Artefaktbereinigung ist bevorzugt wiederzuverwenden. Bei der Detailkonzeption sind auch fehlgeschlagene, abgebrochene und abgelehnte Build-Kandidaten, noch vorhandene Kopien sowie Wiederholbarkeit bei Bereinigungsfehlern zu berücksichtigen.
 
-Eine konkrete numerische Löschfrist sowie die zulässigen technischen Restmetadaten sind noch festzulegen (Abschnitt 31). Die Löschung darf die gerade aktive Publikation nicht versehentlich entfernen oder einen historischen Vorgänger reaktivieren. Die bestehenden Retention-Regeln anderer Dataset-Typen bleiben unverändert.
+Die reguläre Publication Maintenance entfernt abgelöste personenbezogene Artefakte und nicht mehr benötigte Snapshots terminaler Builds ohne zusätzliche Wartezeit und ohne geschützte Rollback-Vorgänger. Versionsidentität, signierte Metadaten und Audit-Nachweise bleiben erhalten. Die Maintenance schützt die aktive Publikation. Für die übrigen Dataset-Typen gelten die bisherigen Retention-Regeln.
 
 ---
 
@@ -1911,3 +1911,19 @@ dauerhaft. Eine spätere Wiederfreigabe erfordert einen neuen Zugang. Bereits
 autorisierte Antworten und Versandvorgänge können noch enden. Bei Downloads
 gilt die bekannte Inhaltsfrist weiter. Berichtsaufbewahrung und technischer
 Wiederholungsvertrag bleiben bestehen.
+
+
+### PM-10 — Durchsetzung und Fail Forward
+
+Die Veröffentlichung berücksichtigt wirksamen Consent, ungeklärte
+Identitätsbeziehungen und ausstehende Bereinigung bereits vor der physischen
+Datenlöschung. Eine alleinige Ablehnung von `REPORT_RECIPIENT` unterdrückt die
+Führungskräfteeignung im Personal-Dataset. Die zulässigen übrigen Personaldaten
+bleiben enthalten. Eine verzögerte Bereinigung kann die Sperre nicht aufheben.
+
+Die bestehenden Build-, Manifest-, Download- und Schlüsselfreigabedienste setzen
+Abschnitt 19 durch. Die Architekturentscheidungen D-51 bis D-53 und das kürzere
+Sperrfenster für administrative Nachweise (R-42) sind in der
+[Domänendokumentation](privacy-consent-domain.md#pm-10-consent-compliant-publications-and-fail-forward)
+beschrieben. Die praktische Prüfung der Tablet-Ablösung und Offline-Nutzung
+folgt in PM-11.

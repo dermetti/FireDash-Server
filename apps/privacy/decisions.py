@@ -248,17 +248,34 @@ def _record_decisions(
 
         NoOperationalNeed.objects.filter(subject=subject).delete()
         review_confirmed_identity(subject)
-    refused = {
-        DataScope(scope)
-        for event in events
-        if event.state == ConsentState.DECLINED
-        for scope in event.scopes
-    }
-    if refused or identity_changed:
+    scopes = {DataScope(scope) for event in events for scope in event.scopes}
+    refusal = any(event.state == ConsentState.DECLINED and event.scopes for event in events)
+    # A first grant and an undecided state publish the same ordinary data.
+    # Previous personnel refusal may also affect a later report-only grant.
+    prior_refusal_scopes = scopes | (
+        {DataScope.PERSONNEL} if DataScope.REPORT_RECIPIENT in scopes else set()
+    )
+    if (
+        identity_changed
+        or refusal
+        or (
+            scopes
+            and ConsentEvent.objects.filter(
+                Q(subject=subject) | Q(subject__merged_into=subject),
+                department_id=subject.department_id,
+                scopes__overlap=list(prior_refusal_scopes),
+            )
+            .exclude(kind=ConsentEventKind.CONSENT_GRANTED)
+            .exists()
+        )
+    ):
         from apps.privacy.cleanup import queue_refusal_cleanup
 
         queue_refusal_cleanup(
-            subject.department, subject.id, DataScope if identity_changed else refused
+            subject.department,
+            subject.id,
+            DataScope if identity_changed else scopes,
+            retry_pending=identity_changed or refusal,
         )
     return declaration
 
@@ -469,6 +486,7 @@ def _submit_consent(
     if validate_presentation is not None:
         validate_presentation()
     identity_changed = False
+    previous_targets = set()
     if presentation_digest is not None and (
         subject.first_name,
         subject.last_name,
@@ -481,6 +499,11 @@ def _submit_consent(
             ).exists()
         ):
             raise ConsentConflict("Station selection changed.")
+        from apps.privacy.operations import OperationalConsent, invalidate_publication_targets
+
+        previous_targets = OperationalConsent(
+            subject.department, prepare_reviews=True
+        ).related_targets(subject.id)
         subject.first_name, subject.last_name, subject.station_id = (
             first_name,
             last_name,
@@ -504,7 +527,7 @@ def _submit_consent(
             )
         else:
             decisions.append(_Decision(block, ConsentEventKind.CONSENT_DECLINED))
-    return _record_decisions(
+    declaration = _record_decisions(
         subject=subject,
         previous=previous,
         portal=portal,
@@ -517,6 +540,9 @@ def _submit_consent(
         last_name=last_name,
         identity_changed=identity_changed,
     )
+    if identity_changed:
+        invalidate_publication_targets(subject.department, previous_targets, existing_only=True)
+    return declaration
 
 
 @transaction.atomic

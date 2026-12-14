@@ -11,6 +11,7 @@ from django.core.management.base import BaseCommand
 from django.db.models import Exists, OuterRef
 
 from apps.publications.models import DatasetPublication, DatasetScopeState, PublicationJob
+from apps.publications.registry import FAIL_FORWARD_DATASETS
 from apps.publications.restore import iter_predecessor_assessments
 
 
@@ -43,7 +44,8 @@ def retention_audit():
         restorable: list[int] = []
         for publication, reason in iter_predecessor_assessments(scope=scope):
             if (
-                publication.artifact_status == "READY"
+                scope.dataset_type_code not in FAIL_FORWARD_DATASETS
+                and publication.artifact_status == "READY"
                 and publication.artifact_ready
                 and len(ready) < limit
             ):
@@ -79,7 +81,9 @@ def retention_audit():
             "proposed_potential_retirements": proposed_retire,
             "protected_count": len(restorable),
             "potential_retirement_count": len(proposed_retire),
-            "cleanup_blocked_by_active_job": scope.active_job,
+            "cleanup_blocked_by_active_job": (
+                scope.active_job and scope.dataset_type_code not in FAIL_FORWARD_DATASETS
+            ),
             "active_attempt_protected": scope.active_attempt,
             "current_publication_protected": current is not None,
             "policies_disagree": ready != restorable,

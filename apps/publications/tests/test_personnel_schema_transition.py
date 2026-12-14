@@ -6,7 +6,9 @@ import pytest
 
 # ruff: noqa: F811
 from apps.portal.overview import _publication_attention
+from apps.publications.builders import build_source_payload, source_fingerprint_for_payload
 from apps.publications.models import DatasetScopeState, PublicationJob
+from apps.publications.registry import get_dataset_definition
 from apps.publications.restore import scopes_with_eligible_predecessor
 from apps.publications.services import (
     PublicationError,
@@ -118,12 +120,18 @@ def test_historical_schema_cannot_be_activated_or_used_for_deletion(publication_
     scope.current_published_publication = old
     scope.current_source_fingerprint = fingerprint
     scope.save()
+    snapshot = build_source_payload(
+        definition=get_dataset_definition("station_personnel"),
+        department=department,
+        station=station,
+    )
     current = _publication(
         department=department,
         scope=scope,
         version_number=2,
         status="READY_FOR_REVIEW",
-        source_fingerprint=fingerprint,
+        source_fingerprint=source_fingerprint_for_payload(snapshot),
+        source_snapshot=snapshot,
     )
     publish_publication(actor=actor, publication=current)
     scope.refresh_from_db()
@@ -141,7 +149,7 @@ def test_historical_schema_cannot_be_activated_or_used_for_deletion(publication_
     old.refresh_from_db()
     with pytest.raises(PublicationError, match="legacy personnel format"):
         rollback_publication(actor=actor, publication=old)
-    with pytest.raises(PublicationError, match="no safe predecessor"):
+    with pytest.raises(PublicationError, match="new successor"):
         delete_publication(actor=actor, publication=current)
     scope.refresh_from_db()
     history = _scope_history_context(scope, 1)

@@ -252,6 +252,10 @@ def authorized_publications(*, installation: AppInstallation, now=None):
     installation, vehicle = _authorization_context(
         installation=installation, now=now or timezone.now()
     )
+    return installation, vehicle, _scoped_publications(installation, vehicle)
+
+
+def _scoped_publications(installation, vehicle):
     publications = (
         DatasetPublication.objects.filter(
             Q(
@@ -270,21 +274,17 @@ def authorized_publications(*, installation: AppInstallation, now=None):
         )
         .order_by("dataset_type_code")
     )
-    return (
-        installation,
-        vehicle,
-        [
-            publication
-            for publication in publications
-            if _publication_is_exposed_to_installation(
-                publication=publication, installation=installation
-            )
-            and is_feature_enabled(
-                department=installation.tablet.department,
-                feature_code=get_dataset_definition(publication.dataset_type_code).feature_code,
-            )
-        ],
-    )
+    return [
+        publication
+        for publication in publications
+        if _publication_is_exposed_to_installation(
+            publication=publication, installation=installation
+        )
+        and is_feature_enabled(
+            department=installation.tablet.department,
+            feature_code=get_dataset_definition(publication.dataset_type_code).feature_code,
+        )
+    ]
 
 
 def manifest_publications(*, installation: AppInstallation, now=None):
@@ -304,39 +304,7 @@ def manifest_publications(*, installation: AppInstallation, now=None):
         raise ManifestError("Installation is not authorized for a manifest.")
     if vehicle is None:
         return installation, None, []
-    publications = (
-        DatasetPublication.objects.filter(
-            Q(
-                department_id=installation.tablet.department_id,
-                scope_type__in=("DEPARTMENT", "STATION"),
-            )
-            | Q(scope_type="SYSTEM"),
-            status=DatasetPublication.Status.PUBLISHED,
-            artifact_status=DatasetPublication.ArtifactStatus.READY,
-        )
-        .filter(Q(station__isnull=True) | Q(station=vehicle.station))
-        .annotate(
-            _has_document_generation=Exists(
-                DocumentGenerationManifest.objects.filter(publication_id=OuterRef("pk"))
-            )
-        )
-        .order_by("dataset_type_code")
-    )
-    return (
-        installation,
-        vehicle,
-        [
-            publication
-            for publication in publications
-            if _publication_is_exposed_to_installation(
-                publication=publication, installation=installation
-            )
-            and is_feature_enabled(
-                department=installation.tablet.department,
-                feature_code=get_dataset_definition(publication.dataset_type_code).feature_code,
-            )
-        ],
-    )
+    return installation, vehicle, _scoped_publications(installation, vehicle)
 
 
 def _publication_is_exposed_to_installation(*, publication, installation) -> bool:
@@ -380,6 +348,14 @@ def request_dataset_key_grant(
     _, _, publications = authorized_publications(installation=installation)
     if publication.pk not in {candidate.pk for candidate in publications}:
         raise ManifestError("Installation is not authorized for this publication.")
+    return _request_authorized_dataset_key_grant(
+        publication=publication, installation=installation, retry_failed=retry_failed
+    )
+
+
+def _request_authorized_dataset_key_grant(
+    *, publication: DatasetPublication, installation: AppInstallation, retry_failed: bool
+) -> DatasetKeyGrant:
     grant = DatasetKeyGrant.objects.filter(
         publication=publication, app_installation=installation
     ).first()
@@ -493,7 +469,7 @@ def request_manifest(
         )
         for publication in publications:
             if not _is_document_manifest_delivery(publication):
-                request_dataset_key_grant(
+                _request_authorized_dataset_key_grant(
                     publication=publication, installation=installation, retry_failed=True
                 )
         capabilities = manifest_capabilities()

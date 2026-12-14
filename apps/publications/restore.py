@@ -17,7 +17,11 @@ from apps.publications.models import (
     DatasetScopeState,
     PublicationDocumentArtifactReference,
 )
-from apps.publications.registry import get_dataset_definition, personnel_schema_is_obsolete
+from apps.publications.registry import (
+    FAIL_FORWARD_DATASETS,
+    get_dataset_definition,
+    personnel_schema_is_obsolete,
+)
 
 # Shared narrow projection: no source, summaries, errors or publication ciphertext.
 RESTORE_PRESENTATION_FIELDS = (
@@ -116,7 +120,9 @@ def scopes_with_eligible_predecessor(scope_ids):
         DatasetScopeState.objects.filter(
             pk__in=scope_ids,
             current_published_publication__isnull=False,
-        ).only("id", "dataset_type_code", "scope_type", "department_id", "station_id")
+        )
+        .exclude(dataset_type_code__in=FAIL_FORWARD_DATASETS)
+        .only("id", "dataset_type_code", "scope_type", "department_id", "station_id")
     )
     if not scopes:
         return set()
@@ -253,6 +259,12 @@ def publication_restore_metadata_blocked_reason(
         publication.dataset_type_code, publication.schema_version
     ):
         return "Rollback unavailable: legacy personnel format."
+    if (
+        activation
+        and publication.status == DatasetPublication.Status.SUPERSEDED
+        and publication.dataset_type_code in FAIL_FORWARD_DATASETS
+    ):
+        return "Personal publications require a new successor."
     if not publication.artifact_ready or publication.artifact_status != "READY":
         return "Publication artifact is not ready."
     if not document:
@@ -430,7 +442,7 @@ def select_restorable_predecessors(*, scope, limit):
     if limit < 0:
         raise ValueError("Predecessor limit must not be negative.")
     selected: list[DatasetPublication] = []
-    if limit == 0:
+    if limit == 0 or scope.dataset_type_code in FAIL_FORWARD_DATASETS:
         return selected
     for publication, reason in iter_predecessor_assessments(scope=scope):
         if not reason:

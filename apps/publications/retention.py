@@ -18,7 +18,7 @@ from uuid import UUID
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import F, Window
+from django.db.models import F, Q, Window
 from django.db.models.functions import RowNumber
 from django.utils import timezone
 
@@ -26,6 +26,7 @@ from apps.audit.services import record_event
 from apps.publications.document_artifacts import release_terminal_document_artifact_references
 from apps.publications.manifests import revoke_publication_dataset_key_grants
 from apps.publications.models import DatasetPublication, DatasetScopeState, PublicationJob
+from apps.publications.registry import FAIL_FORWARD_DATASETS
 from apps.publications.restore import select_restorable_predecessors
 from apps.publications.services import _schedule_artifact_removal
 
@@ -50,6 +51,7 @@ def _retained_predecessor_ids() -> Iterable[object]:
             artifact_status=DatasetPublication.ArtifactStatus.READY,
             artifact_ready=True,
         )
+        .exclude(dataset_type_code__in=FAIL_FORWARD_DATASETS)
         .annotate(
             predecessor_rank=Window(
                 expression=RowNumber(),
@@ -104,12 +106,20 @@ def _candidate_ids(*, limit: int, now: datetime) -> list[UUID]:
     cutoff = now - timedelta(days=settings.PUBLICATION_TERMINAL_SNAPSHOT_RETENTION_DAYS)
     terminal_ids = list(
         DatasetPublication.objects.filter(
-            status__in=(DatasetPublication.Status.FAILED, DatasetPublication.Status.CANCELLED),
+            Q(
+                dataset_type_code__in=FAIL_FORWARD_DATASETS,
+                status__in=(
+                    DatasetPublication.Status.FAILED,
+                    DatasetPublication.Status.CANCELLED,
+                    DatasetPublication.Status.OBSOLETE,
+                    DatasetPublication.Status.REJECTED,
+                ),
+            )
+            | Q(
+                status__in=(DatasetPublication.Status.FAILED, DatasetPublication.Status.CANCELLED),
+                created_at__lte=cutoff,
+            ),
             source_snapshot__isnull=False,
-            # This is deliberately an over-inclusive indexed discovery bound.
-            # The authoritative job-completed timestamp is rechecked under the
-            # scope lock below.
-            created_at__lte=cutoff,
         )
         .order_by("created_at", "pk")
         .values_list("pk", flat=True)[:remaining]
@@ -131,6 +141,8 @@ def _terminal_timestamp(*, publication: DatasetPublication, job: PublicationJob 
 
 
 def _is_retained_predecessor(*, scope: DatasetScopeState, publication: DatasetPublication) -> bool:
+    if scope.dataset_type_code in FAIL_FORWARD_DATASETS:
+        return False
     if settings.PUBLICATION_RETENTION_RESTORE_AWARE_ENABLED:
         return publication.pk in {
             p.pk
@@ -179,7 +191,8 @@ def _process_candidate(
 
     # Scope -> job -> publication.  Skip a scope with an active lifecycle
     # operation; the next bounded maintenance pass will reconsider it.
-    if _live_job(scope=scope) is not None:
+    fail_forward = scope.dataset_type_code in FAIL_FORWARD_DATASETS
+    if not fail_forward and _live_job(scope=scope) is not None:
         return "skipped"
     related_job = (
         PublicationJob.objects.select_for_update()
@@ -192,12 +205,10 @@ def _process_candidate(
         .filter(pk=publication_id, scope_state=scope)
         .first()
     )
-    if publication is None:
+    if publication is None or scope.current_published_publication_id == publication.id:
         return "skipped"
 
     if publication.status == DatasetPublication.Status.SUPERSEDED:
-        if scope.current_published_publication_id == publication.id:
-            return "skipped"
         if _is_retained_predecessor(scope=scope, publication=publication):
             return "skipped"
         if dry_run:
@@ -227,15 +238,15 @@ def _process_candidate(
         )
         return "obsoleted"
 
-    if publication.status not in (
-        DatasetPublication.Status.FAILED,
-        DatasetPublication.Status.CANCELLED,
-    ):
+    terminal = {DatasetPublication.Status.FAILED, DatasetPublication.Status.CANCELLED}
+    if fail_forward:
+        terminal.update({DatasetPublication.Status.OBSOLETE, DatasetPublication.Status.REJECTED})
+    if publication.status not in terminal:
         return "skipped"
     if publication.source_snapshot is None:
         return "skipped"
     cutoff = now - timedelta(days=settings.PUBLICATION_TERMINAL_SNAPSHOT_RETENTION_DAYS)
-    if _terminal_timestamp(publication=publication, job=related_job) > cutoff:
+    if not fail_forward and _terminal_timestamp(publication=publication, job=related_job) > cutoff:
         return "skipped"
     if dry_run:
         return "snapshot_purged"

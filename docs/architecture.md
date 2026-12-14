@@ -112,16 +112,16 @@ Publication work is split into three operational lanes:
 1. **Delivery** is a persistent worker that polls at roughly two seconds and
    generates `DatasetKeyGrant` and `SignedManifest` records only.
 2. **Build** processes dataset builds only. Source changes coalesce into one
-   queued intent per scope for the nightly 00:05 build timer. An authorised
-   Build & publish action can promote that same intent and wake the build
+   queued intent per scope for the nightly build window at 00:05 UTC. An
+   authorised Build & publish action can promote that same intent and wake the build
    service through a narrow Unix socket.
 3. **Maintenance** performs credential-free retention and artifact cleanup.
 
 `source_revision` tracks internal source changes. A queued intent always means
 “build the latest source for this scope”; changes while a build is running
-coalesce into one follow-up intent. A successful build is auto-published only
-when its source snapshot is still current. Failed or obsolete work leaves the
-known-good publication active.
+coalesce into one follow-up intent. Fail-Forward and file library builds check
+current source at activation. Failed or obsolete work leaves the Known-Good
+publication active.
 
 Each build attempt receives one immutable, monotonically increasing version
 within its dataset scope. The version is cryptographically bound to that
@@ -138,6 +138,19 @@ strict selection uses `PUBLICATION_RETENTION_RESTORE_AWARE_ENABLED=True`; see
 [approval/audit runbook](operations.md#publication-retention-policy-and-audit).
 Retirement marks older successful versions `OBSOLETE`, while failed/cancelled
 attempts only lose aged snapshots. Historical database identities remain intact.
+
+The registry marks `station_personnel`, `department_phonebook` and
+`station_phonebook` as Fail Forward. These types project the applicable
+operational data and commander eligibility through the shared consent gate.
+The worker uses the same frozen source for both artifact and summary and
+compares against the current consent-compliant source before activation.
+Administrators can rebuild a new generation or remove a superseded one.
+Maintenance removes superseded ciphertext and terminal source snapshots
+without rollback protection or an extra waiting period. The current generation
+remains deliverable until a current successor activates. A successor with an
+empty collection uses the normal signed and encrypted delivery contract.
+See [privacy publication rules](privacy-consent-domain.md#pm-10-consent-compliant-publications-and-fail-forward).
+
 
 All four PDF datasets (`department_fire_plans`, `department_klgv_plans`,
 `department_files`, `station_files`) use the generic Document Generation v2

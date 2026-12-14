@@ -28,6 +28,7 @@ from apps.publications.builders import (
     publication_source_fingerprint,
     source_fingerprint_for_payload,
     summarize_personnel_snapshot,
+    summarize_phonebook_snapshot,
     validate_built_summary,
 )
 from apps.publications.document_artifacts import release_terminal_document_artifact_references
@@ -39,6 +40,7 @@ from apps.publications.models import (
     PublicationJob,
 )
 from apps.publications.registry import (
+    FAIL_FORWARD_DATASETS,
     DatasetRegistryError,
     get_dataset_definition,
     obsolete_personnel_schema_q,
@@ -119,7 +121,7 @@ def _validate_scope(*, department, station, dataset_type_code: str, scope_type=N
 def _lock_publication_source(*, department, station, dataset_type_code):
     from apps.file_library.locking import lock_department_sources, lock_file_scope
 
-    if station is not None:
+    if station is not None or dataset_type_code in FAIL_FORWARD_DATASETS:
         lock_department_sources(department.pk)
     else:
         lock_file_scope(department=department, dataset_type_code=dataset_type_code)
@@ -362,9 +364,46 @@ def _retire_obsolete_personnel_attempts(scope: DatasetScopeState) -> None:
     ).update(status=DatasetPublication.Status.REJECTED)
 
 
+def _retire_stale_personal_reviews(scope: DatasetScopeState, fingerprint: str) -> None:
+    if scope.dataset_type_code not in FAIL_FORWARD_DATASETS:
+        return
+    reviews = DatasetPublication.objects.filter(
+        scope_state=scope, status=DatasetPublication.Status.READY_FOR_REVIEW
+    )
+    stale = (
+        ~Q(source_fingerprint=fingerprint)
+        | Q(source_snapshot__isnull=True)
+        | Q(published_at__isnull=False)
+    )
+    if current := scope.current_published_publication:
+        stale |= Q(version_number__lte=current.version_number)
+    reviews.filter(stale).update(
+        status=DatasetPublication.Status.REJECTED,
+        source_snapshot=None,
+        build_error="Publication source changed; build the current source.",
+    )
+
+
+def _refresh_personal_source(scope: DatasetScopeState) -> tuple[dict[str, Any], str]:
+    snapshot, fingerprint = _current_source_state(scope=scope)
+    dirty_since = (
+        (scope.dirty_since or timezone.now())
+        if _scope_is_dirty(scope=scope, fingerprint=fingerprint)
+        else None
+    )
+    if scope.current_source_fingerprint != fingerprint or scope.dirty_since != dirty_since:
+        scope.current_source_fingerprint = fingerprint
+        scope.dirty_since = dirty_since
+        scope.save(update_fields=("current_source_fingerprint", "dirty_since", "updated_at"))
+    _retire_stale_personal_reviews(scope, fingerprint)
+    return snapshot, fingerprint
+
+
 def _eligible_predecessor(
     *, scope: DatasetScopeState, before_version: int
 ) -> DatasetPublication | None:
+    if scope.dataset_type_code in FAIL_FORWARD_DATASETS:
+        return None
     candidates = (
         DatasetPublication.objects.select_for_update()
         .filter(
@@ -386,7 +425,12 @@ def _eligible_predecessor(
 
 @transaction.atomic
 def mark_dirty(
-    *, department=None, station=None, dataset_type_code: str, actor=None
+    *,
+    department=None,
+    station=None,
+    dataset_type_code: str,
+    actor=None,
+    only_if_changed: bool = False,
 ) -> DatasetScopeState:
     """Advance a scope revision and queue exactly one build after commit."""
     _validate_scope(department=department, station=station, dataset_type_code=dataset_type_code)
@@ -418,13 +462,16 @@ def mark_dirty(
             scope = _locked_scope(
                 department=department, station=station, dataset_type_code=dataset_type_code
             )
-    scope.source_revision += 1
     snapshot, fingerprint = _current_source_state(scope=scope)
+    if only_if_changed and scope.current_source_fingerprint == fingerprint:
+        return scope
+    scope.source_revision += 1
     if dataset_type_code in {"department_files", "station_files"}:
         scope.source_revision = snapshot["source_revision"]
     scope.current_source_fingerprint = _stored_source_fingerprint(
         scope=scope, fingerprint=fingerprint
     )
+    _retire_stale_personal_reviews(scope, fingerprint)
     dirty = _scope_is_dirty(scope=scope, fingerprint=fingerprint)
     if dirty and scope.dirty_since is None:
         scope.dirty_since = now
@@ -686,14 +733,18 @@ def _claim_job(candidate) -> PublicationJob | None:
     now = timezone.now()
     # The scope lock makes one current source read sufficient for both a
     # legacy staged-attempt allocation and the STAGED -> BUILDING freeze.
-    snapshot, fingerprint = _current_source_state(scope=scope)
+    snapshot, fingerprint = (
+        _refresh_personal_source(scope)
+        if scope.dataset_type_code in FAIL_FORWARD_DATASETS
+        else _current_source_state(scope=scope)
+    )
     job.source_revision = scope.source_revision
     stored_fingerprint = _stored_source_fingerprint(scope=scope, fingerprint=fingerprint)
     if scope.current_source_fingerprint != stored_fingerprint:
         scope.current_source_fingerprint = stored_fingerprint
         scope.save(update_fields=("current_source_fingerprint", "updated_at"))
     if (
-        scope.dataset_type_code in {"department_files", "station_files"}
+        scope.dataset_type_code in ({"department_files", "station_files"} | FAIL_FORWARD_DATASETS)
         and not job.allow_clean_rebuild
         and _reconcile_clean_source(
             scope=scope, snapshot=snapshot, fingerprint=fingerprint, actor=job.requested_by
@@ -814,6 +865,10 @@ def build_claimed_job(*, job_id) -> PublicationJob:
             if publication.schema_version != definition.current_schema_version:
                 raise PublicationBuildError("Personnel schema changed; stage a new build.")
             summary = summarize_personnel_snapshot(
+                snapshot=publication.source_snapshot, source_revision=publication.source_revision
+            )
+        elif publication.dataset_type_code in FAIL_FORWARD_DATASETS:
+            summary = summarize_phonebook_snapshot(
                 snapshot=publication.source_snapshot, source_revision=publication.source_revision
             )
         else:
@@ -1057,6 +1112,7 @@ def finalize_publication_job(
     definition = get_dataset_definition(job.dataset_type_code)
     validate_built_summary(definition=definition, summary=summary)
     publication.build_summary = summary
+    frozen_fingerprint = publication.source_fingerprint
     publication.source_fingerprint = source_fingerprint_value
     previous_publication = scope.latest_built_publication
     previous_summary = previous_publication.build_summary if previous_publication else {}
@@ -1074,6 +1130,17 @@ def finalize_publication_job(
         and scope.source_revision != publication.source_revision
     ):
         obsolete_reason = "source_revision_changed"
+    current_snapshot = None
+    current_fingerprint = None
+    if publication.dataset_type_code in FAIL_FORWARD_DATASETS:
+        current_snapshot, current_fingerprint = _refresh_personal_source(scope)
+        if (
+            current_fingerprint != source_fingerprint_value
+            or source_fingerprint_value != frozen_fingerprint
+            or publication.source_snapshot != current_snapshot
+            or (previous_current and publication.version_number <= previous_current.version_number)
+        ):
+            obsolete_reason = "personal_source_changed"
     if obsolete_reason:
         _schedule_artifact_removal(str(artifact.get("artifact_path", "")))
         publication.status = DatasetPublication.Status.OBSOLETE
@@ -1101,6 +1168,8 @@ def finalize_publication_job(
             requested_by=job.requested_by,
             trigger_type=job.trigger_type,
             allow_clean_rebuild=job.allow_clean_rebuild,
+            source_snapshot=current_snapshot,
+            source_fingerprint_value=current_fingerprint,
         )
         return job
     # Explicit Rebuild may publish identical content as a new delivery generation.
@@ -1336,8 +1405,17 @@ def recover_stale_jobs(*, timeout: timedelta, max_attempts: int = 3) -> int:
     return recovered
 
 
-@transaction.atomic
 def publish_publication(*, actor, publication: DatasetPublication) -> DatasetPublication:
+    published = _publish_review_candidate(actor=actor, publication=publication)
+    if published is None:
+        raise PublicationError("Publication source changed; build the current source.")
+    return published
+
+
+@transaction.atomic
+def _publish_review_candidate(
+    *, actor, publication: DatasetPublication
+) -> DatasetPublication | None:
     publication = DatasetPublication.objects.select_related("department", "station").get(
         pk=publication.pk
     )
@@ -1383,6 +1461,26 @@ def publish_publication(*, actor, publication: DatasetPublication) -> DatasetPub
     if personnel_schema_is_obsolete(publication.dataset_type_code, publication.schema_version):
         raise PublicationError("Personnel schema changed; build the current source.")
     previous = scope.current_published_publication
+    if publication.dataset_type_code in FAIL_FORWARD_DATASETS:
+        snapshot, fingerprint = _refresh_personal_source(scope)
+        if (
+            publication.published_at is not None
+            or publication.source_snapshot != snapshot
+            or publication.source_fingerprint != fingerprint
+            or (previous and publication.version_number <= previous.version_number)
+        ):
+            publication.status = DatasetPublication.Status.REJECTED
+            publication.source_snapshot = None
+            publication.build_error = "Publication source changed; build the current source."
+            publication.save(update_fields=("status", "source_snapshot", "build_error"))
+            enqueue_publication_job(
+                department=publication.department,
+                station=publication.station,
+                dataset_type_code=publication.dataset_type_code,
+                source_snapshot=snapshot,
+                source_fingerprint_value=fingerprint,
+            )
+            return None
     if previous is not None:
         revoke_publication_dataset_key_grants(publication=previous)
         previous.status = DatasetPublication.Status.SUPERSEDED
@@ -1395,6 +1493,10 @@ def publish_publication(*, actor, publication: DatasetPublication) -> DatasetPub
     publication.save(update_fields=("status", "published_at", "published_by", "supersedes"))
     scope.current_published_publication = publication
     scope.save(update_fields=("current_published_publication", "updated_at"))
+    if publication.dataset_type_code in FAIL_FORWARD_DATASETS:
+        _reconcile_clean_source(
+            scope=scope, snapshot=snapshot, fingerprint=fingerprint, actor=actor
+        )
     PublicationActivation.objects.create(
         publication=publication,
         scope_state=scope,
@@ -1478,6 +1580,9 @@ def request_rebuild(
             scope.full_clean()
             scope.save()
         _retire_obsolete_personnel_attempts(scope)
+        snapshot = fingerprint = None
+        if dataset_type_code in FAIL_FORWARD_DATASETS:
+            snapshot, fingerprint = _refresh_personal_source(scope)
         if (
             PublicationJob.objects.filter(
                 scope_state=scope, status__in=("PENDING", "RUNNING")
@@ -1498,6 +1603,8 @@ def request_rebuild(
                 requested_by=actor,
                 trigger_type=PublicationJob.TriggerType.USER_REQUEST,
                 allow_clean_rebuild=True,
+                source_snapshot=snapshot,
+                source_fingerprint_value=fingerprint,
             )
         except PublicationBuildError as error:
             raise PublicationError(f"Rebuild source is unavailable: {error}") from error
@@ -1534,13 +1641,16 @@ def stage_publication_update(
         department=department, station=station, dataset_type_code=dataset_type_code
     )
     _require_operational_scope(scope)
-    if dataset_type_code in {"department_files", "station_files"}:
+    snapshot = fingerprint = None
+    if dataset_type_code in FAIL_FORWARD_DATASETS:
+        snapshot, fingerprint = _refresh_personal_source(scope)
+    elif dataset_type_code in {"department_files", "station_files"}:
         snapshot, fingerprint = _current_source_state(scope=scope)
-        if _reconcile_clean_source(
-            scope=scope, snapshot=snapshot, fingerprint=fingerprint, actor=actor
-        ):
-            return scope
-    if not _scope_is_dirty(scope=scope):
+    if snapshot is not None and _reconcile_clean_source(
+        scope=scope, snapshot=snapshot, fingerprint=fingerprint, actor=actor
+    ):
+        return scope
+    if not _scope_is_dirty(scope=scope, fingerprint=fingerprint):
         raise PublicationError("This dataset scope has no unpublished changes.")
     _retire_obsolete_personnel_attempts(scope)
     live = PublicationJob.objects.select_for_update().filter(
@@ -1555,6 +1665,8 @@ def stage_publication_update(
         dataset_type_code=dataset_type_code,
         requested_by=actor,
         trigger_type=PublicationJob.TriggerType.DATA_CHANGE,
+        source_snapshot=snapshot,
+        source_fingerprint_value=fingerprint,
     )
     if queued is None:
         raise PublicationError("This dataset scope has no unpublished changes.")
@@ -1763,6 +1875,8 @@ def _activate_publication(
     *, scope: DatasetScopeState, target: DatasetPublication, actor, action: str
 ) -> DatasetPublication:
     _require_operational_scope(scope)
+    if target.dataset_type_code in FAIL_FORWARD_DATASETS:
+        raise PublicationError("Personal publications require a new successor.")
     if personnel_schema_is_obsolete(target.dataset_type_code, target.schema_version):
         raise PublicationError("The legacy personnel schema cannot be reactivated.")
     previous = scope.current_published_publication
@@ -1859,6 +1973,8 @@ def delete_publication(*, actor, publication: DatasetPublication) -> DatasetPubl
     if candidate.scope_state_id != scope.id:
         raise PublicationError("Publication is outside this dataset scope.")
     if candidate.status == DatasetPublication.Status.PUBLISHED:
+        if candidate.dataset_type_code in FAIL_FORWARD_DATASETS:
+            raise PublicationError("Publish a new successor before deleting personal content.")
         if scope.current_published_publication_id != candidate.id:
             raise PublicationError("Publication is not the authoritative active publication.")
         if _newer_live_attempt_exists(scope=scope, version_number=candidate.version_number):

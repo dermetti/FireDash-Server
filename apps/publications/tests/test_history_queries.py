@@ -113,8 +113,8 @@ def test_browser_query_scaling(publication_ui_context, scope_count, client):
         scopes.append(scope)
     with measured_publications() as (stats, queries):
         rows = _decorate_scope_rows(scope_operational_states_for_scopes(scopes))
-    assert all(row["has_eligible_predecessor"] for row in rows)
-    assert stats["queries"] == 7
+    assert not any(row["has_eligible_predecessor"] for row in rows)
+    assert stats["queries"] == 6
     assert stats["snapshots"] == 0
     assert stats["objects"] == 2 * scope_count
     assert not any("documentartifact" in q["sql"] for q in queries)
@@ -132,7 +132,7 @@ def test_browser_query_scaling(publication_ui_context, scope_count, client):
     # Safety and navigation share the role lookup. Resolving membership and its
     # department together pays for one actor/scope/notice evidence lookup.
     assert sum('FROM "audit_event"' in q["sql"] and ACKNOWLEDGED in q["sql"] for q in queries) == 1
-    assert stats["queries"] == 26 + 2
+    assert stats["queries"] == 25 + 2
     print(f"browser request scopes={scope_count}: {stats}")
 
 
@@ -307,6 +307,8 @@ def test_mixed_ownership_predecessor_checks_are_batched(publication_ui_context):
         scope.save(update_fields=("current_published_publication",))
         scopes.append(scope)
     with measured_publications() as (stats, queries):
-        assert scopes_with_eligible_predecessor([s.id for s in scopes]) == {s.id for s in scopes}
+        assert scopes_with_eligible_predecessor([s.id for s in scopes]) == {
+            s.id for s in scopes[:2]
+        }
     assert stats["objects"] == stats["snapshots"] == 0
     assert stats["queries"] == 2

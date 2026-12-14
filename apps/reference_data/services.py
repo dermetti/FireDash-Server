@@ -29,12 +29,19 @@ from apps.reference_data.phonebook import (
 from apps.reference_data.storage import retire_plan_content
 
 
-def _mark_phonebook_scope_dirty(*, department, station, actor) -> None:
+def _mark_phonebook_scope_dirty(*, department, station, actor, metadata_only=False) -> None:
+    code = "station_phonebook" if station is not None else "department_phonebook"
+    if (
+        metadata_only
+        and not department.dataset_scopes.filter(dataset_type_code=code, station=station).exists()
+    ):
+        return
     mark_dirty(
         department=department,
         station=station,
-        dataset_type_code="station_phonebook" if station is not None else "department_phonebook",
+        dataset_type_code=code,
         actor=actor,
+        only_if_changed=metadata_only,
     )
 
 
@@ -129,14 +136,16 @@ def update_phonebook_entry(*, actor, entry: PhonebookEntry, **values) -> Phonebo
         entry.save(update_fields=(*changes, "updated_at"))
         gate.changed(entry, actor=actor, station_id=entry.station_id)
         _audit_phonebook_update(actor=actor, entry=entry, old_station=old_station)
-        if set(changes).intersection(published_fields):
+        _mark_phonebook_scope_dirty(
+            department=entry.department,
+            station=old_station,
+            actor=actor,
+            metadata_only=not set(changes).intersection(published_fields),
+        )
+        if old_station != entry.station:
             _mark_phonebook_scope_dirty(
-                department=entry.department, station=old_station, actor=actor
+                department=entry.department, station=entry.station, actor=actor
             )
-            if old_station != entry.station:
-                _mark_phonebook_scope_dirty(
-                    department=entry.department, station=entry.station, actor=actor
-                )
     return entry
 
 
@@ -154,6 +163,9 @@ def update_phonebook_official_email(*, actor, entry: PhonebookEntry, email: str 
         operational_consent(entry.department).check(entry)
         entry.save(update_fields=("personal_email", "updated_at"))
         _audit_phonebook_update(actor=actor, entry=entry, old_station=entry.station)
+        _mark_phonebook_scope_dirty(
+            department=entry.department, station=entry.station, actor=actor, metadata_only=True
+        )
 
 
 def _lock_phonebook_entry_for_edit(*, actor, entry: PhonebookEntry) -> PhonebookEntry:

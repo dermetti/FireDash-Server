@@ -31,7 +31,7 @@ from apps.privacy.models import (
     PrivacySubject,
     SubjectDuplicateReview,
 )
-from apps.privacy.operations import OperationalConsent, Record
+from apps.privacy.operations import OperationalConsent, Record, invalidate_publication_targets
 from apps.privacy.portal_versions import _digest
 from apps.privacy.reconciliation import IdentityTarget, _Inventory
 from apps.privacy.services import _lock_department_admin
@@ -310,19 +310,22 @@ def offboard(
     plan = _load_plan(department, kind, record_id)
     if submitted != [str(actor.pk), plan.digest]:
         raise ValidationError(CHANGED)
+    family_ids = [member.pk for member in plan.family]
+    target_jobs = OperationalCleanup.objects.filter(subject__department=department).filter(
+        Q(scope=DataScope.PHONEBOOK, target_id__in=[entry.pk for entry in plan.contacts])
+        | Q(
+            scope__in=(DataScope.PERSONNEL, DataScope.REPORT_RECIPIENT),
+            target_id__in=[person.pk for person in plan.people],
+        )
+    )
+    other_restrictions = list(
+        target_jobs.exclude(subject_id__in=family_ids).values_list("subject_id", "scope").distinct()
+    )
+    target_jobs.delete()
     records: list[Record] = [*plan.people, *plan.contacts]
     for record in records:
-        record_scope = "PERSONNEL" if isinstance(record, Person) else "PHONEBOOK"
-        OperationalCleanup.objects.filter(
-            subject__department=department, target_id=record.pk, scope=record_scope
-        ).delete()
-        if isinstance(record, Person):
-            OperationalCleanup.objects.filter(
-                subject__department=department, target_id=record.pk, scope="REPORT_RECIPIENT"
-            ).delete()
         remove_operational_record(record, actor=actor)
     if plan.family:
-        family_ids = [subject.pk for subject in plan.family]
         now = timezone.now()
         PrivacySubject.objects.filter(department=department, pk__in=family_ids).update(
             closed_at=now,
@@ -356,6 +359,23 @@ def offboard(
         with connection.cursor() as cursor:
             cursor.execute(
                 "SELECT public.privacy_reduce_closed_family(%s, %s)", [department.pk, root_id]
+            )
+    if other_restrictions:
+        # Removing the last pending job can restore a distinct active family's
+        # permitted data. Those records may belong to a different dataset scope.
+        gate = OperationalConsent(department, prepare_reviews=True)
+        for scope in DataScope:
+            invalidate_publication_targets(
+                department,
+                (
+                    target
+                    for subject_id, restricted_scope in other_restrictions
+                    if restricted_scope == scope
+                    for target in gate.related_targets(subject_id)
+                ),
+                scopes=(scope,),
+                existing_only=True,
+                actor=actor,
             )
     record_event(
         action="privacy.offboarded",

@@ -209,26 +209,31 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
 @login_required
 @never_cache
 @require_safe
-@transaction.atomic
 def evidence(
     request: HttpRequest, department_id: UUID, subject_id: UUID, declaration_id: UUID
 ) -> HttpResponse:
     department = _department_or_403(request, department_id)
-    lock_department_sources(department.id, shared=True)
-    subject = get_object_or_404(
-        PrivacySubject, pk=subject_id, department=department, merged_into__isnull=True
-    )
-    declaration = get_object_or_404(
-        PrivacyDeclaration.objects.select_related("subject", "portal_version")
-        .filter(department=department)
-        .filter(Q(subject_id=subject.id) | Q(subject__merged_into_id=subject.id)),
-        pk=declaration_id,
-    )
+    with transaction.atomic():
+        lock_department_sources(department.id, shared=True)
+        subject = get_object_or_404(
+            PrivacySubject, pk=subject_id, department=department, merged_into__isnull=True
+        )
+        family_ids = tuple(
+            PrivacySubject.objects.filter(department=department)
+            .filter(Q(pk=subject.id) | Q(merged_into=subject))
+            .values_list("pk", flat=True)
+        )
+        declaration = get_object_or_404(
+            PrivacyDeclaration.objects.select_related("subject", "portal_version", "supplement"),
+            department=department,
+            subject_id__in=family_ids,
+            pk=declaration_id,
+        )
     try:
         snapshot = verified_evidence(declaration)
         identity = display_identity(declaration)
         decisions = evidence_decisions(snapshot)
-        applicable_information(declaration, snapshot, decisions)
+        applicable_information(declaration, snapshot, decisions, family_subject_ids=family_ids)
     except ValidationError:
         return HttpResponse(
             "Der gespeicherte Erklärungsnachweis konnte nicht geprüft werden.", status=409

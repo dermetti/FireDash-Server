@@ -168,6 +168,12 @@ Retirement preserves historical database identities, versions, timestamps and
 signed metadata while releasing operational references/payloads after commit.
 Do not lower the predecessor limit without separate lifecycle-policy approval.
 
+For `station_personnel`, `department_phonebook` and `station_phonebook`,
+Fail Forward overrides predecessor protection and the terminal snapshot age.
+Regular maintenance removes their superseded artifacts and terminal source
+snapshots. The batch-size setting still bounds a maintenance pass.
+
+
 The independent `audit_publication_retention` command compares both policies
 read-only. Enabling restore-aware selection requires separate owner approval,
 review of affected candidates, shared references and backups. The next scheduled

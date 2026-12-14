@@ -16,7 +16,6 @@ from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department
 from apps.personnel.models import Person
 from apps.personnel.services import (
-    _mark_visible_station_scopes,
     _remove_commander_eligibility_for_privacy,
     _remove_operational_person,
 )
@@ -26,7 +25,7 @@ from apps.privacy.models import (
     OperationalCleanup,
     PrivacySubject,
 )
-from apps.privacy.operations import OperationalConsent, Record
+from apps.privacy.operations import OperationalConsent, Record, invalidate_publication_targets
 from apps.privacy.reconciliation import IdentityTarget, _unchanged_rejection
 from apps.privacy.types import ConsentEventKind, ConsentState, DataScope
 from apps.reference_data.models import PhonebookEntry
@@ -78,12 +77,16 @@ def queue_refusal_cleanup(
     department: Department,
     subject_id: UUID,
     scopes: Iterable[DataScope] = DataScope,
+    *,
+    retry_pending: bool = True,
 ) -> None:
     """Persist exact UUIDs in the declaration or identity-resolution transaction."""
     from apps.report_transfer.models import ReportTransfer
     from apps.report_transfer.transfers import revoke_transfers
 
     scopes = set(scopes)
+    if not scopes:
+        return
     report_scopes = {DataScope.PERSONNEL, DataScope.REPORT_RECIPIENT}
     refused = set(
         EffectiveScopeConsent.objects.filter(subject_id=subject_id, scope__in=scopes)
@@ -96,9 +99,9 @@ def queue_refusal_cleanup(
             installation__tablet__department=department, revoked_at__isnull=True
         ).exists()
     )
+    gate = OperationalConsent(department, prepare_reviews=True)
+    targets = gate.related_targets(subject_id)
     if refused or report_check:
-        gate = OperationalConsent(department, prepare_reviews=True)
-        targets = gate.related_targets(subject_id)
         work: list[OperationalCleanup] = []
         report_targets: list[UUID] = []
         for model in (Person, PhonebookEntry):
@@ -141,6 +144,9 @@ def queue_refusal_cleanup(
                 recipient_id__in=report_targets, installation__tablet__department=department
             )
         OperationalCleanup.objects.bulk_create(work, ignore_conflicts=True)
+    invalidate_publication_targets(department, targets, scopes=scopes, existing_only=not refused)
+    if not retry_pending:
+        return
     # Reconciliation may unblock an existing obligation even after a later grant.
     pending = tuple(
         OperationalCleanup.objects.filter(subject_id=subject_id)
@@ -172,6 +178,17 @@ def _process_cleanup(department_id: UUID, job_id: int) -> None:
     subject = PrivacySubject.objects.select_for_update().get(pk=job.subject_id)
     canonical_id = subject.merged_into_id or subject.pk
     model = PhonebookEntry if job.scope == DataScope.PHONEBOOK else Person
+    gate = OperationalConsent(subject.department, prepare_reviews=True)
+    target = IdentityTarget(job.target_id, model)
+
+    def complete():
+        job.delete()
+        invalidate_publication_targets(
+            subject.department,
+            gate.related_targets(canonical_id) | {target},
+            scopes=(DataScope(job.scope),),
+        )
+
     record = (
         model.objects.select_for_update()
         .filter(pk=job.target_id, department_id=department_id)
@@ -182,9 +199,8 @@ def _process_cleanup(department_id: UUID, job_id: int) -> None:
         or record.created_at != job.target_created_at
         or (isinstance(record, Person) and not record.active)
     ):
-        job.delete()
+        complete()
         return
-    gate = OperationalConsent(subject.department, prepare_reviews=True)
     candidates = gate.candidates(record, proposed=False)
     owner_confirmed = job.scope != DataScope.REPORT_RECIPIENT and confirmed_owner(
         gate, record, canonical_id
@@ -197,12 +213,11 @@ def _process_cleanup(department_id: UUID, job_id: int) -> None:
     ):
         _remove_commander_eligibility_for_privacy(record)
     if job.scope == DataScope.REPORT_RECIPIENT:
-        job.delete()
+        complete()
         return
     if not owner_confirmed:
         # Only a current, explicit distinct-person resolution discharges an
         # extant target that was previously plausibly owned by this family.
-        target = IdentityTarget(record.pk, type(record))
         if (
             canonical_id not in candidates
             and (case := gate.cases.get(target, {}).get(canonical_id))
@@ -210,13 +225,7 @@ def _process_cleanup(department_id: UUID, job_id: int) -> None:
             and gate.inventory is not None
         ):
             if _unchanged_rejection(case, gate.inventory.assess(canonical_id, target)):
-                job.delete()
-                if isinstance(record, Person):
-                    _mark_visible_station_scopes(person=record, actor=None)
-                else:
-                    _mark_phonebook_scope_dirty(
-                        department=record.department, station=record.station, actor=None
-                    )
+                complete()
                 return
         job.status = "CONFLICT"
         job.retry_at = timezone.now() + RETRY_DELAY
@@ -229,8 +238,14 @@ def _process_cleanup(department_id: UUID, job_id: int) -> None:
         target_uuid=canonical_id,
         metadata={"scope": job.scope},
     )
-    remove_operational_record(record)
+    job_scope = DataScope(job.scope)
     job.delete()
+    remove_operational_record(record)
+    invalidate_publication_targets(
+        subject.department,
+        gate.related_targets(canonical_id) - {target},
+        scopes=(job_scope,),
+    )
 
 
 @sensitive_variables()

@@ -3,6 +3,7 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 from typing import Any
+from uuid import UUID
 
 from django.core.exceptions import ValidationError
 from django.db.models import Q, QuerySet
@@ -84,7 +85,7 @@ def verified_identity(declaration: PrivacyDeclaration) -> DeclarationIdentity:
 
 def display_identity(declaration: PrivacyDeclaration) -> DeclarationIdentity | None:
     if declaration.subject.closed_at is not None:
-        if DeclarationIdentity.objects.filter(declaration=declaration).exists():
+        if hasattr(declaration, "supplement"):
             raise ValidationError(INVALID_EVIDENCE)
         return None
     return verified_identity(declaration)
@@ -109,10 +110,13 @@ def evidence_decisions(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def applicable_information(
-    declaration: PrivacyDeclaration, snapshot: dict[str, Any], decisions: list[dict[str, Any]]
+    declaration: PrivacyDeclaration,
+    snapshot: dict[str, Any],
+    decisions: list[dict[str, Any]],
+    *,
+    family_subject_ids: tuple[UUID, ...] | None = None,
 ) -> list[tuple[str, str]]:
     """Resolve the immutable information applicable to each recorded decision."""
-    subject = declaration.subject.merged_into or declaration.subject
     try:
         references = [
             decision["original_grant"] for decision in decisions if decision.get("original_grant")
@@ -122,9 +126,16 @@ def applicable_information(
             raise ValueError
     except (TypeError, KeyError, ValueError):
         raise ValidationError(INVALID_EVIDENCE) from None
+    family = (
+        family_declarations(declaration.subject.merged_into or declaration.subject)
+        if family_subject_ids is None
+        else PrivacyDeclaration.objects.filter(
+            department_id=declaration.department_id, subject_id__in=family_subject_ids
+        )
+    )
     originals = (
         ConsentEvent.objects.filter(
-            declaration__in=family_declarations(subject),
+            declaration__in=family,
             kind=ConsentEventKind.CONSENT_GRANTED,
         )
         .select_related("declaration__portal_version")

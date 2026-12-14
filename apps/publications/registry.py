@@ -8,6 +8,10 @@ from types import MappingProxyType
 
 from django.db.models import Q
 
+FAIL_FORWARD_DATASETS = frozenset(
+    {"station_personnel", "department_phonebook", "station_phonebook"}
+)
+
 
 class DatasetRegistryError(ValueError):
     pass

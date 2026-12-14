@@ -238,7 +238,7 @@ def test_cleanup_removes_stale_temp_directories(tmp_path, monkeypatch):
         DatasetPublication,
         "objects",
         SimpleNamespace(
-            filter=lambda **_: SimpleNamespace(
+            filter=lambda *conditions, **lookups: SimpleNamespace(
                 only=lambda *args: SimpleNamespace(iterator=lambda **kwargs: [])
             )
         ),

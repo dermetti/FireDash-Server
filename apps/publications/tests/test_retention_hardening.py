@@ -386,7 +386,11 @@ def test_audit_mixed_scopes_empty_histories_and_configured_limit(retention_scope
     report = json.loads(output.getvalue())
     assert len(report["scopes"]) == 4
     for row in report["scopes"]:
-        expected = [3, 2][:limit] if row["candidates"] else []
+        expected = (
+            [3, 2][:limit]
+            if row["candidates"] and row["dataset_type"] != "station_personnel"
+            else []
+        )
         assert row["current_policy_protected"] == row["proposed_policy_protected"] == expected
         assert not row["policies_disagree"]
 

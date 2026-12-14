@@ -304,7 +304,10 @@ def consolidate_privacy_subjects(
     )
     from apps.privacy.cleanup import queue_refusal_cleanup
     from apps.privacy.models import NoOperationalNeed, OperationalCleanup
-    from apps.privacy.operations import remove_invalid_commander_eligibility
+    from apps.privacy.operations import (
+        invalidate_publication_targets,
+        remove_invalid_commander_eligibility,
+    )
 
     for job in OperationalCleanup.objects.filter(subject_id__in=source_ids):
         OperationalCleanup.objects.get_or_create(
@@ -320,6 +323,7 @@ def consolidate_privacy_subjects(
         job.delete()
     NoOperationalNeed.objects.filter(subject_id__in=source_ids | {survivor.id}).delete()
     queue_refusal_cleanup(department, survivor.id)
+    invalidate_publication_targets(department, before.by_subject[source.id], actor=actor)
     remove_invalid_commander_eligibility(department, subject_id=survivor.id)
     _duplicate_reviews(department).filter(
         Q(first_id__in=source_ids) | Q(second_id__in=source_ids), status=ReviewStatus.PROPOSED
