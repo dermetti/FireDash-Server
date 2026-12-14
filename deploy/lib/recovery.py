@@ -715,7 +715,7 @@ def target_config(backup):
         raise BackupError(
             "Mount durable storage at its parent so recovery can replace the dataset directories."
         )
-    replaced = [RESTORE_ROOT / "assistant", *roots.values()]
+    replaced = [ISOLATED_ROOT, RESTORE_ROOT / "assistant", *roots.values()]
     replaced.extend(replacement_workspace(path) for path in roots.values())
     for name in ("REPORT_TRANSFER_ROOT", "INGESTION_STAGING_ROOT"):
         path = Path(runtime.get(name, EXCLUDED_ROOTS[name]))
