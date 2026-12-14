@@ -1,0 +1,147 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+import hashlib
+
+from cryptography.hazmat.primitives import keywrap
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+
+from apps.application_secrets.crypto import configured_application_secret_cipher
+from apps.file_library.models import Content
+from apps.health.services import check_postgis
+from apps.outbound_mail.secret_rotation import _live_secret_references, _secret_value
+from apps.privacy.models import PrivacyPolicy
+from apps.publications.artifacts import _credential
+from apps.publications.document_v2 import (
+    validate_document_artifact_storage,
+    validate_ready_document_generation,
+)
+from apps.publications.manifests import canonical_manifest_payload
+from apps.publications.models import DatasetPublication, DocumentArtifact, DocumentGenerationKey
+from apps.publications.registry import get_dataset_definition
+from apps.publications.signing_keys import (
+    active_publication_signing_key,
+    publication_signing_public_key_ring,
+)
+from apps.reference_data.models import FirePlan, KlgvPlan
+from apps.report_transfer.contract import active_public_key_pem, private_keys, public_key_pem
+
+
+def verify_file(root, key, size, digest):
+    path = root / key
+    if not path.is_relative_to(root) or path.resolve(strict=True) != path:
+        raise ValueError("Invalid storage path.")
+    with path.open("rb") as source:
+        if (
+            path.stat().st_size != size
+            or hashlib.file_digest(source, "sha256").hexdigest() != digest
+        ):
+            raise ValueError("Stored artifact integrity mismatch.")
+
+
+def verify_schema():
+    executor = MigrationExecutor(connection)
+    loader = executor.loader
+    loader.check_consistent_history(connection)
+    supported = set(loader.disk_migrations)
+    for replacement in loader.replacements.values():
+        supported.update(replacement.replaces)
+    if set(loader.applied_migrations) - supported or executor.migration_plan(
+        loader.graph.leaf_nodes()
+    ):
+        raise ValueError("Database migrations do not match this release.")
+    check_postgis(connection)
+    if PrivacyPolicy.objects.filter(portal_enabled=True).exists():
+        raise ValueError("Member portal must be disabled.")
+
+
+def verify_keys():
+    signer = Ed25519PrivateKey.from_private_bytes(
+        _credential(settings.PUBLICATION_SIGNING_KEY_CREDENTIAL_PATH, "signing")
+    )
+    if signer.public_key().public_bytes_raw() != active_publication_signing_key():
+        raise ValueError("Publication signing keys differ.")
+    if active_public_key_pem() != public_key_pem(
+        private_keys()[settings.REPORT_TRANSFER_ACTIVE_KEY].public_key()
+    ):
+        raise ValueError("Report keys differ.")
+    cipher = configured_application_secret_cipher()
+    for reference in _live_secret_references():
+        if value := _secret_value(reference):
+            cipher.decrypt(value, context=reference.context)
+
+
+def verify_assets():
+    for rows in (
+        Content.objects.values_list("storage_key", "size_bytes", "sha256"),
+        FirePlan.objects.filter(active=True).values_list("document_key", "file_size", "sha256"),
+        KlgvPlan.objects.filter(active=True).values_list("path", "file_size", "sha256"),
+    ):
+        for key, length, digest in rows.iterator():
+            verify_file(settings.REFERENCE_DATA_ACCEPTED_ROOT, key, length, digest)
+
+    kek = _credential(settings.PUBLICATION_KEK_CREDENTIAL_PATH, "KEK")
+    if len(kek) != 32:
+        raise ValueError("Invalid publication KEK.")
+    ring = publication_signing_public_key_ring()
+    for artifact in (
+        DocumentArtifact.objects.filter(publication_references__isnull=False).distinct().iterator()
+    ):
+        validate_document_artifact_storage(artifact)
+        if (
+            artifact.kek_version != settings.PUBLICATION_KEK_VERSION
+            or artifact.signing_key_version not in ring
+        ):
+            raise ValueError("Missing key version for restored document ciphertext.")
+        keywrap.aes_key_unwrap(kek, bytes(artifact.wrapped_cek))
+    publications = DatasetPublication.objects.filter(
+        status__in=("PUBLISHED", "READY_FOR_REVIEW", "SUPERSEDED"), artifact_status="READY"
+    )
+    for publication in publications.select_related("document_generation_manifest").iterator():
+        definition = get_dataset_definition(publication.dataset_type_code)
+        if publication.schema_version == 2 and definition.artifact_format == "document-manifest-v2":
+            validate_ready_document_generation(
+                publication, historical=publication.status != "READY_FOR_REVIEW"
+            )
+            manifest = publication.document_generation_manifest
+            Ed25519PublicKey.from_public_bytes(ring[manifest.signing_key_version]).verify(
+                bytes(manifest.signature), canonical_manifest_payload(manifest.payload)
+            )
+            continue
+        verify_file(
+            settings.PUBLICATION_ARTIFACT_ROOT,
+            publication.artifact_path,
+            publication.artifact_size,
+            publication.artifact_sha256,
+        )
+        if (
+            publication.artifact_signing_key_version not in ring
+            or publication.artifact_kek_version != settings.PUBLICATION_KEK_VERSION
+        ):
+            raise ValueError("Missing key version for a restored publication.")
+        keywrap.aes_key_unwrap(kek, bytes(publication.artifact_wrapped_cek or b""))
+    for generation in DocumentGenerationKey.objects.filter(publication__in=publications).iterator():
+        if generation.kek_version != settings.PUBLICATION_KEK_VERSION:
+            raise ValueError("Missing key version for a restored document generation.")
+        keywrap.aes_key_unwrap(kek, bytes(generation.wrapped_key))
+
+
+class Command(BaseCommand):
+    help = "Check a restored database and its durable files without starting FireDash services."
+
+    def handle(self, *args, **options):
+        for label, check in (
+            ("schema, PostGIS and member portal state", verify_schema),
+            ("required credentials and key versions", verify_keys),
+            ("accepted sources and publication references", verify_assets),
+        ):
+            try:
+                check()
+            except Exception:
+                raise CommandError(f"Recovery validation failed for {label}.") from None
+        self.stdout.write("Recovery validation passed.")

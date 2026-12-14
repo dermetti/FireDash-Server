@@ -657,4 +657,12 @@ already makes it eligible. Review any Department-specific requirement before
 resuming maintenance. Follow the established owner-run schema migration
 and role verification steps. The runtime can invoke the fixed-purpose
 functions and retains its existing append-only evidence and audit privileges.
-Backup and restore changes are deferred to PM-12.2.
+PM-12.2 schedules application backups hourly at minute 15 UTC and repository
+pruning at 04:45 UTC when operators provision the application backup
+configuration and credentials. The independent TLS and EULA recovery paths
+remain separate. Prepare and validate the repository before relying on the
+backup timer. A replacement host requires the exact release and PostgreSQL
+major of the selected snapshot, its own database role credentials, matching
+public origin and functioning local deployment configuration. Mount custom storage at the parent of the configured durable
+roots so the assistant can replace those directories while services are
+quiesced. Use the [guided recovery procedure](operations.md#guided-application-recovery).

@@ -397,6 +397,19 @@ tablet lifetime is 48–72 hours from creation start and awaits the owner's fina
 decision. The app must delete local report content immediately after validating
 HTTP 201 or exact HTTP 200 acceptance. After technical record pruning, status
 can return 404 and the server can no longer recognize reuse of those identities.
+Transfer generations have a separate 96-hour retention window measured from
+`issued_at`. Report-Expiry deletes aged generations with their sessions and
+obsolete snapshot bindings. This does not delete submissions. Login, session
+activity and replay do not extend either deadline. A repeated transfer request
+after the window can succeed only as a new request with current authorization
+and available reports. Token validity remains 60 minutes.
+
+Recovery revokes every restored generation and invalidates every restored
+report session. Interrupted delivery remains unknown and is never resent
+automatically. The excluded spool cannot recover report content or receipts.
+Restored submissions without payloads are terminal `EXPIRED` replay records
+until the original 96-hour deadline.
+
 An exact authorized replay during the window returns EXPIRED without writing
 content. Conflicting replay stays rejected. The deletion audit follows existing
 audit retention policy independently.

@@ -110,6 +110,16 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'Unsafe retention function privileges or closure guard';
     END IF;
+    IF NOT EXISTS (
+        SELECT FROM pg_proc WHERE oid = 'public.retained_audit_metadata(text, jsonb)'::regprocedure
+            AND proowner = 'database_owner'::regrole AND NOT prosecdef AND proisstrict
+            AND provolatile = 'i' AND proconfig = ARRAY['search_path=pg_catalog, pg_temp']
+            AND has_function_privilege('application_runtime', oid, 'EXECUTE')
+            AND NOT has_function_privilege('backup_role', oid, 'EXECUTE')
+            AND NOT EXISTS (SELECT FROM aclexplode(proacl) WHERE grantee = 0 AND privilege_type = 'EXECUTE')
+    ) THEN
+        RAISE EXCEPTION 'Unsafe technical audit metadata helper';
+    END IF;
     FOREACH role_name IN ARRAY ARRAY['application_runtime', 'backup_role'] LOOP
         IF NOT EXISTS (
             SELECT FROM pg_roles WHERE rolname = role_name AND rolcanlogin

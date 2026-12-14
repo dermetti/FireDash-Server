@@ -233,3 +233,108 @@ def test_restricted_retention_sql_preserves_append_only_runtime_access():
             ) AS protected(name)
         """)
         assert cursor.fetchall() == [(False,)] * 4
+
+
+@pytest.mark.parametrize(
+    ("action", "metadata", "expected"),
+    [
+        (
+            "report_transfer.content_purged",
+            {"reason": "retention_expiry", "digest": "example", "status": "FAILED"},
+            {"reason": "retention_expiry"},
+        ),
+        ("report_transfer.content_purged", {"reason": ["retention_expiry"]}, {}),
+        ("report_transfer.content_purged", {"reason": "custom detail"}, {}),
+        (
+            "report_transfer.link_issued",
+            {"result": "UNKNOWN", "code": "arbitrary"},
+            {"result": "UNKNOWN"},
+        ),
+        ("privacy.offboarded", {"personnel": 1, "phonebook": "2"}, {"personnel": 1}),
+        ("privacy.offboarded", {"personnel": True, "phonebook": -1}, {}),
+        ("privacy.offboarded", {"personnel": 1.5, "phonebook": 0}, {"phonebook": 0}),
+    ],
+)
+def test_audit_minimizes_to_action_specific_technical_values(action, metadata, expected):
+    with patch("django.utils.timezone.now", return_value=timezone.now() - timedelta(days=91)):
+        event = AuditEvent.objects.create(action=action, request_id=uuid4(), metadata=metadata)
+    assert retain_audit_events() == 1
+    event.refresh_from_db()
+    assert event.metadata == expected
+    assert retain_audit_events() == 0
+
+
+def test_recovery_keeps_refusals_and_retires_restored_privacy_work(tenant):
+    from apps.ingestion.models import ImportBatch
+    from apps.privacy.management.commands.prepare_firedash_recovery import (
+        invalidate_restored_credentials,
+    )
+    from apps.privacy.models import (
+        PrivacyAccessGrant,
+        PrivacyAccessRequest,
+        PrivacyConfirmation,
+        PrivacyInvitation,
+        PrivacyPortalSession,
+    )
+
+    actor, department, subject = tenant
+    definition = _version(tenant, PERSONNEL)
+    portal = _publish(tenant, definition)
+    refusal = _submit(tenant, portal, {definition.definition_id: DECLINED})
+    now = timezone.now()
+    existing = {"department": department, "subject": subject}
+    request = PrivacyAccessRequest.objects.create(
+        department=department,
+        email_digest="a" * 64,
+        requested_at=now,
+        expires_at=now + timedelta(minutes=5),
+    )
+    grant = PrivacyAccessGrant.objects.create(
+        **existing,
+        request_sequence=request.pk,
+        email_digest="a" * 64,
+        token_digest="b" * 64,
+        issued_at=now,
+        expires_at=now + timedelta(hours=1),
+        delivery="SENT",
+        consumed_at=now,
+    )
+    session = PrivacyPortalSession.objects.create(
+        **existing, grant=grant, last_seen_at=now, session_digest="c" * 64
+    )
+    invitation = PrivacyInvitation.objects.create(
+        **existing,
+        actor=actor,
+        requested_version=portal,
+        queued_at=now,
+        batch_id=uuid4(),
+        delivery="SENDING",
+    )
+    confirmation = PrivacyConfirmation.objects.create(
+        **existing, template_version=portal, declaration=refusal, grant=grant, queued_at=now
+    )
+    preview = ImportBatch.objects.create(
+        department=department,
+        actor=actor,
+        domain="personnel",
+        import_format="csv",
+        import_mode="merge",
+        staging_key="unavailable",
+        original_filename="personal.csv",
+        normalized_intent={"rows": [{"name": "Preview"}]},
+        status="PREVIEW_READY",
+    )
+    for _ in range(2):
+        invalidate_restored_credentials()
+        grant.refresh_from_db()
+        session.refresh_from_db()
+        invitation.refresh_from_db()
+        confirmation.refresh_from_db()
+        preview.refresh_from_db()
+        assert grant.revoked_at is not None and session.revoked_at is not None
+        assert invitation.delivery == "UNKNOWN" and confirmation.delivery == "FAILED"
+        assert not PrivacyAccessRequest.objects.exists()
+        assert preview.status == "EXPIRED" and preview.normalized_intent == {}
+        assert preview.staging_key == str(preview.pk) and preview.original_filename == ""
+        assert _state(tenant, PERSONNEL) == DECLINED
+        assert DeclarationIdentity.objects.filter(declaration=refusal).exists()

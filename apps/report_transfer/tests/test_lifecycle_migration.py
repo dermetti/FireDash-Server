@@ -139,7 +139,13 @@ def test_cutover_clamps_legacy_deadlines_and_reconciles_spool_and_history(tmp_pa
         )
         assert receipt.exists() and earlier_receipt.exists()
 
-        assert deletion.cleanup(now=now) == {"expired": 3, "orphans": 0, "failed": 0}
+        assert deletion.cleanup(now=now) == {
+            "expired": 3,
+            "orphans": 0,
+            "failed": 0,
+            "transfers": 0,
+            "removed_personnel": 0,
+        }
         assert not storage.payload_path(overdue.payload_key).exists()
         assert storage.payload_path(earlier.payload_key).exists()
         assert not receipt.exists() and not earlier_receipt.exists()

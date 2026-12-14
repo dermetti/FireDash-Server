@@ -17,7 +17,12 @@ from apps.audit.services import record_event
 from apps.report_transfer import storage
 from apps.report_transfer.contract import TransferError
 from apps.report_transfer.models import ReportPortalSession, ReportSubmission, ReportTransfer
-from apps.report_transfer.retention import CONTENT_RETENTION, TECHNICAL_RETENTION, effective_expiry
+from apps.report_transfer.retention import (
+    CONTENT_RETENTION,
+    TECHNICAL_RETENTION,
+    TRANSFER_RETENTION,
+    effective_expiry,
+)
 from apps.report_transfer.transfers import PORTAL_IDLE_TIMEOUT
 
 RETENTION_EXPIRY = "retention_expiry"
@@ -162,6 +167,18 @@ def purge(pk, *, now):
         return True
 
 
+def cleanup_transfer_generations(now, *, limit=500):
+    with transaction.atomic():
+        ids = list(
+            ReportTransfer.objects.filter(issued_at__lte=now - TRANSFER_RETENTION)
+            .order_by("issued_at", "pk")
+            .select_for_update(skip_locked=True)
+            .values_list("pk", flat=True)[:limit]
+        )
+        _, counts = ReportTransfer.objects.filter(pk__in=ids).delete()
+    return counts.get(ReportTransfer._meta.label, 0)
+
+
 def cleanup(*, now=None):
     now = now or timezone.now()
     expired = failed = orphans = 0
@@ -220,12 +237,19 @@ def cleanup(*, now=None):
         deletion_reason="",
         created_at__lte=now - TECHNICAL_RETENTION,
     ).delete()
-    # These bindings can no longer authorize any request. Preserve the transfer
-    # row separately for token use/revocation, throttling and request replay.
+    # Independent idle-session cleanup also applies within the replay window.
     ReportPortalSession.objects.filter(
         Q(logged_out_at__isnull=False) | Q(last_seen_at__lte=now - PORTAL_IDLE_TIMEOUT)
     ).delete()
-    return {"expired": expired, "orphans": orphans, "failed": failed}
+    from apps.personnel.services import cleanup_removed_personnel
+
+    return {
+        "expired": expired,
+        "orphans": orphans,
+        "failed": failed,
+        "transfers": cleanup_transfer_generations(now),
+        "removed_personnel": cleanup_removed_personnel(),
+    }
 
 
 def sweep_temporary_receipt(path, *, now):

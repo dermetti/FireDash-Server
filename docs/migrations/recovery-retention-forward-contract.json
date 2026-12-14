@@ -1,0 +1,50 @@
+{
+  "additions": {
+    "functions": [
+      [
+        "retain_audit_events",
+        "",
+        "CREATE OR REPLACE FUNCTION public.retain_audit_events()\n RETURNS integer\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n            DECLARE\n                affected integer;\n                previous_guard text := current_setting('fd_retention.audit', true);\n            BEGIN\n                PERFORM set_config('fd_retention.audit', 'on', true);\n                WITH expired AS (\n                    SELECT event.id, policy.protected_action OR policy.protected_report AS keep_binding\n                    FROM public.audit_event AS event\n                    CROSS JOIN LATERAL (\n                        SELECT event.action IN (\n                            'safety.notice_acknowledged',\n                            'legal.department_licensing_acknowledged',\n                            'tablet.domain_transition_acknowledged'\n                        ) AS protected_action, (\n                            event.target_type = 'report_submission' AND EXISTS (\n                                SELECT 1 FROM public.report_transfer_reportsubmission\n                                WHERE submission_id = event.target_uuid\n                            )\n                        ) AS protected_report\n                    ) AS policy\n                    WHERE event.timestamp <= statement_timestamp() - interval '2160 hours'\n                        AND (\n                            event.source_ip IS NOT NULL OR event.user_agent <> '' OR event.request_id <> event.id\n                            OR (\n                                NOT policy.protected_action AND NOT policy.protected_report AND (\n                                    event.actor_user_id IS NOT NULL OR event.actor_installation_uuid IS NOT NULL\n                                    OR event.target_uuid IS NOT NULL OR event.metadata <> public.retained_audit_metadata(event.action, event.metadata)\n                                )\n                            )\n                        )\n                    ORDER BY event.timestamp, event.id LIMIT 500 FOR UPDATE OF event SKIP LOCKED\n                )\n                UPDATE public.audit_event AS event\n                SET actor_user_id = CASE WHEN expired.keep_binding THEN event.actor_user_id END,\n                    actor_installation_uuid = CASE WHEN expired.keep_binding THEN event.actor_installation_uuid END,\n                    target_uuid = CASE WHEN expired.keep_binding THEN event.target_uuid END,\n                    metadata = CASE WHEN expired.keep_binding THEN event.metadata ELSE public.retained_audit_metadata(event.action, event.metadata) END,\n                    source_ip = NULL, user_agent = '', request_id = event.id\n                FROM expired WHERE event.id = expired.id;\n                GET DIAGNOSTICS affected = ROW_COUNT;\n                PERFORM set_config('fd_retention.audit', COALESCE(previous_guard, ''), true);\n                RETURN affected;\n            END;\n            $function$\n",
+        "$OWNER",
+        "{$OWNER=X/$OWNER,application_runtime=X/$OWNER}"
+      ],
+      [
+        "retained_audit_metadata",
+        "action text, metadata jsonb",
+        "CREATE OR REPLACE FUNCTION public.retained_audit_metadata(action text, metadata jsonb)\n RETURNS jsonb\n LANGUAGE sql\n IMMUTABLE STRICT\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n                SELECT jsonb_strip_nulls(CASE action\n                    WHEN 'report_transfer.content_purged' THEN jsonb_build_object(\n                        'reason', CASE WHEN metadata->>'reason' IN (\n                            'retention_expiry', 'recipient_completed', 'legacy_expired'\n                        ) THEN metadata->'reason' END\n                    )\n                    WHEN 'report_transfer.link_issued' THEN jsonb_build_object(\n                        'result', CASE WHEN metadata->>'result' IN (\n                            'SENT', 'FAILED', 'UNKNOWN'\n                        ) THEN metadata->'result' END\n                    )\n                    WHEN 'privacy.offboarded' THEN jsonb_build_object(\n                        'personnel', CASE WHEN jsonb_typeof(metadata->'personnel') = 'number'\n                            AND metadata->>'personnel' ~ '^[0-9]{1,10}$'\n                            THEN metadata->'personnel' END,\n                        'phonebook', CASE WHEN jsonb_typeof(metadata->'phonebook') = 'number'\n                            AND metadata->>'phonebook' ~ '^[0-9]{1,10}$'\n                            THEN metadata->'phonebook' END\n                    )\n                    ELSE '{}'::jsonb END)\n            $function$\n",
+        "$OWNER",
+        "{$OWNER=X/$OWNER,application_runtime=X/$OWNER}"
+      ]
+    ],
+    "indexes": [
+      [
+        "report_transfer_reporttransfer",
+        "report_transfer_issued_idx",
+        "CREATE INDEX report_transfer_issued_idx ON public.report_transfer_reporttransfer USING btree (issued_at, id)"
+      ],
+      [
+        "audit_event",
+        "audit_personal_retention_idx",
+        "CREATE INDEX audit_personal_retention_idx ON public.audit_event USING btree (\"timestamp\", id) WHERE ((source_ip IS NOT NULL) OR ((user_agent)::text <> ''::text) OR (request_id <> id) OR (((action)::text <> ALL ((ARRAY['safety.notice_acknowledged'::character varying, 'legal.department_licensing_acknowledged'::character varying, 'tablet.domain_transition_acknowledged'::character varying])::text[])) AND ((actor_user_id IS NOT NULL) OR (actor_installation_uuid IS NOT NULL) OR (target_uuid IS NOT NULL) OR (metadata <> retained_audit_metadata((action)::text, metadata)))))"
+      ]
+    ]
+  },
+  "removals": {
+    "functions": [
+      [
+        "retain_audit_events",
+        "",
+        "CREATE OR REPLACE FUNCTION public.retain_audit_events()\n RETURNS integer\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n            DECLARE\n                affected integer;\n                previous_guard text := current_setting('fd_retention.audit', true);\n            BEGIN\n                PERFORM set_config('fd_retention.audit', 'on', true);\n                WITH expired AS (\n                    SELECT event.id, policy.protected_action OR policy.protected_report AS keep_binding\n                    FROM public.audit_event AS event\n                    CROSS JOIN LATERAL (\n                        SELECT event.action IN (\n                            'safety.notice_acknowledged',\n                            'legal.department_licensing_acknowledged',\n                            'tablet.domain_transition_acknowledged'\n                        ) AS protected_action, (\n                            event.target_type = 'report_submission' AND EXISTS (\n                                SELECT 1 FROM public.report_transfer_reportsubmission\n                                WHERE submission_id = event.target_uuid\n                            )\n                        ) AS protected_report\n                    ) AS policy\n                    WHERE event.timestamp <= statement_timestamp() - interval '2160 hours'\n                        AND (\n                            event.source_ip IS NOT NULL OR event.user_agent <> '' OR event.request_id <> event.id\n                            OR (\n                                NOT policy.protected_action AND NOT policy.protected_report AND (\n                                    event.actor_user_id IS NOT NULL OR event.actor_installation_uuid IS NOT NULL\n                                    OR event.target_uuid IS NOT NULL OR event.metadata <> '{}'::jsonb\n                                )\n                            )\n                        )\n                    ORDER BY event.timestamp, event.id LIMIT 500 FOR UPDATE OF event SKIP LOCKED\n                )\n                UPDATE public.audit_event AS event\n                SET actor_user_id = CASE WHEN expired.keep_binding THEN event.actor_user_id END,\n                    actor_installation_uuid = CASE WHEN expired.keep_binding THEN event.actor_installation_uuid END,\n                    target_uuid = CASE WHEN expired.keep_binding THEN event.target_uuid END,\n                    metadata = CASE WHEN expired.keep_binding THEN event.metadata ELSE '{}'::jsonb END,\n                    source_ip = NULL, user_agent = '', request_id = event.id\n                FROM expired WHERE event.id = expired.id;\n                GET DIAGNOSTICS affected = ROW_COUNT;\n                PERFORM set_config('fd_retention.audit', COALESCE(previous_guard, ''), true);\n                RETURN affected;\n            END;\n            $function$\n",
+        "$OWNER",
+        "{$OWNER=X/$OWNER,application_runtime=X/$OWNER}"
+      ]
+    ],
+    "indexes": [
+      [
+        "audit_event",
+        "audit_personal_retention_idx",
+        "CREATE INDEX audit_personal_retention_idx ON public.audit_event USING btree (\"timestamp\", id) WHERE ((source_ip IS NOT NULL) OR ((user_agent)::text <> ''::text) OR (request_id <> id) OR (((action)::text <> ALL ((ARRAY['safety.notice_acknowledged'::character varying, 'legal.department_licensing_acknowledged'::character varying, 'tablet.domain_transition_acknowledged'::character varying])::text[])) AND ((actor_user_id IS NOT NULL) OR (actor_installation_uuid IS NOT NULL) OR (target_uuid IS NOT NULL) OR (metadata <> '{}'::jsonb))))"
+      ]
+    ]
+  }
+}

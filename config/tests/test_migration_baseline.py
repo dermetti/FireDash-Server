@@ -272,10 +272,15 @@ PRIVACY_OFFBOARDING_MIGRATIONS = {
     ("personnel", "0006_remove_legacy_retention"),
 }
 PRIVACY_RETENTION_MIGRATION = ("privacy", "0013_closed_evidence_retention")
+RECOVERY_RETENTION_MIGRATIONS = {
+    ("privacy", "0014_audit_technical_metadata"),
+    ("report_transfer", "0005_generation_retention_index"),
+}
 PERSONNEL_REMOVED_COLUMNS = {"anonymized_at", "anonymized_by_id", "departed_at", "retention_until"}
 PERSONNEL_RETENTION_TABLE = "personnel_personnelretentionpolicy"
 
 APPROVED_FORWARD_MIGRATIONS = {
+    *RECOVERY_RETENTION_MIGRATIONS,
     PRIVACY_RETENTION_MIGRATION,
     *PRIVACY_OFFBOARDING_MIGRATIONS,
     PRIVACY_OPERATIONAL_NEED_MIGRATION,
@@ -548,13 +553,16 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
         additions[category] = added - rows
     for category, rows in offboarding["additions"].items():
         additions[category] = additions.get(category, set()) | rows
-    retention = privacy_retention_forward_contract(department_owner)
-    for category, rows in retention["removals"].items():
-        added = additions.get(category, set())
-        legacy_removed[category] = legacy_removed.get(category, set()) | (rows - added)
-        additions[category] = added - rows
-    for category, rows in retention["additions"].items():
-        additions[category] = additions.get(category, set()) | rows
+    for contract in (
+        privacy_retention_forward_contract(department_owner),
+        recovery_retention_forward_contract(department_owner),
+    ):
+        for category, rows in contract["removals"].items():
+            added = additions.get(category, set())
+            legacy_removed[category] = legacy_removed.get(category, set()) | (rows - added)
+            additions[category] = added - rows
+        for category, rows in contract["additions"].items():
+            additions[category] = additions.get(category, set()) | rows
     assert after.keys() == before.keys()
     for category, previous in before.items():
         expected = additions.get(category, set())
@@ -589,6 +597,13 @@ def contract_rows(contract, owner):
 def privacy_retention_forward_contract(owner):
     document = json.loads(
         (HISTORY_DIR / "privacy-retention-forward-contract.json").read_text(encoding="utf-8")
+    )
+    return {key: contract_rows(rows, owner) for key, rows in document.items()}
+
+
+def recovery_retention_forward_contract(owner):
+    document = json.loads(
+        (HISTORY_DIR / "recovery-retention-forward-contract.json").read_text(encoding="utf-8")
     )
     return {key: contract_rows(rows, owner) for key, rows in document.items()}
 
@@ -1099,6 +1114,7 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
             if key
             not in {
                 *PRIVACY_OFFBOARDING_MIGRATIONS,
+                *RECOVERY_RETENTION_MIGRATIONS,
                 PRIVACY_RETENTION_MIGRATION,
                 OFFICIAL_EMAIL_MIGRATION,
                 PERSONNEL_SCHEMA_MIGRATION,
@@ -1469,6 +1485,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
                 | privacy_operational_need_forward_additions("")["indexes"]
                 | offboarding["additions"]["indexes"]
                 | privacy_retention_forward_contract("")["additions"]["indexes"]
+                | recovery_retention_forward_contract("")["additions"]["indexes"]
             )
             - offboarding["removals"]["indexes"]
         }
@@ -1505,6 +1522,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
             | privacy_operational_need_forward_additions("")["indexes"]
             | offboarding["additions"]["indexes"]
             | privacy_retention_forward_contract("")["additions"]["indexes"]
+            | recovery_retention_forward_contract("")["additions"]["indexes"]
         ):
             owner = next(owner for name, _, owner, _ in upgraded["ownership"] if name == table)
             assert current_owners[index] == (owner, None)
@@ -1680,8 +1698,8 @@ def test_privacy_retention_forward_upgrade_keeps_policy_and_existing_closed_fami
     with disposable_database() as db:
         executor = MigrationExecutor(db)
         leaves = executor.loader.graph.leaf_nodes()
-        baseline = [key for key in leaves if key != PRIVACY_RETENTION_MIGRATION]
-        baseline += [("privacy", "0012_operational_cleanup")]
+        baseline = [key for key in leaves if key not in RECOVERY_RETENTION_MIGRATIONS]
+        baseline += [("privacy", "0012_operational_cleanup"), REPORT_RETENTION_MIGRATION]
         executor.migrate(baseline)
         old = executor.loader.project_state(baseline).apps
         user = old.get_model("accounts", "User").objects.create(
@@ -1698,7 +1716,11 @@ def test_privacy_retention_forward_upgrade_keeps_policy_and_existing_closed_fami
         subjects.filter(pk=subject.pk).update(closed_at=timezone.now() - timedelta(days=1600))
 
         before = catalog(db)
-        new = migrate_all(db)
+        targets = [key for key in leaves if key not in RECOVERY_RETENTION_MIGRATIONS]
+        targets += [PRIVACY_RETENTION_MIGRATION, REPORT_RETENTION_MIGRATION]
+        executor = MigrationExecutor(db)
+        executor.migrate(targets)
+        new = executor.loader.project_state(targets).apps
         after = catalog(db)
         with db.cursor() as cursor:
             cursor.execute("SELECT current_user")
@@ -1720,3 +1742,24 @@ def test_privacy_retention_forward_upgrade_keeps_policy_and_existing_closed_fami
             )
             assert cursor.fetchone() == (True,)
         assert not new.get_model("privacy", "PrivacySubject").objects.filter(pk=subject.pk).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_recovery_retention_forward_upgrade():
+    with disposable_database() as db:
+        executor = MigrationExecutor(db)
+        targets = [
+            key
+            for key in executor.loader.graph.leaf_nodes()
+            if key not in RECOVERY_RETENTION_MIGRATIONS
+        ]
+        executor.migrate([*targets, PRIVACY_RETENTION_MIGRATION, REPORT_RETENTION_MIGRATION])
+        before = catalog(db)
+        migrate_all(db)
+        after = catalog(db)
+        with db.cursor() as cursor:
+            cursor.execute("SELECT current_user")
+            contract = recovery_retention_forward_contract(cursor.fetchone()[0])
+        for kind in before:
+            assert set(after[kind]) - set(before[kind]) == contract["additions"].get(kind, set())
+            assert set(before[kind]) - set(after[kind]) == contract["removals"].get(kind, set())

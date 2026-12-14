@@ -20,7 +20,7 @@ chmod +x "$TMP/bin/restic"
 export PATH="$TMP/bin:$PATH"
 expect_rejected() {
     export FIRE_RESTORE_TARGET=$1
-    if sh "$TMP/restore" > "$TMP/output" 2>&1; then
+    if sh "$TMP/restore" --files-only > "$TMP/output" 2>&1; then
         echo "FAIL: accepted restore escape: $1" >&2; exit 1
     fi
     grep -q "${2:-FIRE_RESTORE_TARGET must be below}" "$TMP/output"
@@ -42,6 +42,6 @@ case "$(uname -s)" in
     MINGW*|MSYS*) echo 'SKIP: positive restore fixture requires Unix install mode handling'; exit 0 ;;
 esac
 export FIRE_RESTORE_TARGET="$TMP/restore-tests/valid"
-sh "$TMP/restore"
+sh "$TMP/restore" --files-only
 grep -q -- "--target $TMP/restore-tests/valid" "$TRACE"
 echo 'ok: valid isolated restore target reaches restic'

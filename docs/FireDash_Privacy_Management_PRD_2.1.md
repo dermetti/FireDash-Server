@@ -1464,10 +1464,24 @@ Nachvollziehbarkeit erhalten. Abhängige Sicherheitsnachweise bleiben für
 ihren Zweck verfügbar. Die bestehenden Fristen für Berichte und
 Replay-Tombstones sowie Fail Forward bleiben gültig.
 
-D-59 bis D-61 sehen stündliche verschlüsselte Backups, sieben Tage
-Backup-Aufbewahrung und eine kontrollierte Wiederherstellung mit
-Zugangsdatenentzug vor. Die Umsetzung erfolgt in PM-12.2. Die Fristen sind
-Produktvorgaben. Der Betreiber prüft die Anforderungen für seinen Einsatz.
+D-59 bis D-64 sind in PM-12.2 umgesetzt. Stündliche kombinierte
+Restic-Sicherungen laufen zur Minute 15 UTC, mit sieben Tagen rollierender
+Aufbewahrung und täglicher physischer Bereinigung außerhalb des
+Publikationszeitfensters. Bei Sicherungsausfällen bleibt der jüngste
+Wiederherstellungspunkt erhalten. Altbestände erfordern nach der Validierung
+einer kombinierten Sicherung eine ausdrückliche Freigabe zur Löschung.
+
+`fire-restore` führt durch die isolierte Prüfung, geschützte Übernahme,
+Ungültigmachung kurzlebiger Zugänge, Prüfung durch die Administration und
+separat bestätigte Freigabe. Die Administration bewertet mögliche Verluste
+seit der Sicherung und prüft insbesondere Widerrufe, Offboarding und
+Berechtigungen. Das Mitgliederportal bleibt deaktiviert.
+
+D-62 und R-46 begrenzen die Aufbewahrung von Berichtstransfer-Generationen
+auf 96 Stunden ab Ausstellung. Die Fristen für Berichtsinhalte (48 Stunden)
+und technische Einreichungsnachweise (96 Stunden) bleiben unverändert.
+R-47 erhält bei der Audit-Minimierung nach 90 Tagen fest definierte technische
+Ergebnisse, Löschgründe und aggregierte Zähler.
 
 ---
 
@@ -1879,7 +1893,7 @@ CSV-Abgleich und den Personal-Tablet-Datensatz ohne E-Mail-Adressen.
 |---|---|
 | Publication Retention | Konkrete numerische Löschfrist für historische personenbezogene Publikationen und terminale Build-Reste; tatsächlich eingesetzte Maintenance-Intervalle, Wiederholungen und technische Restmetadaten. Keine Frist aus dem bisherigen 30-Tage-Default ableiten. |
 | Dauer der Übergangsauslieferung | Keine zusätzliche technische Sperrfrist beschlossen. Organisatorische Zuständigkeit, zeitnahe Bearbeitung und Freigabe sowie Risikobewertung festlegen. |
-| Aufbewahrung von Privacy-Daten | Produktfristen gemäß D-56 bis D-58 sind umgesetzt. Betreiber prüfen Rechtsgrundlagen und externe Aufbewahrung. D-59 bis D-61 folgen in PM-12.2. |
+| Aufbewahrung von Privacy-Daten | Produktfristen gemäß D-56 bis D-58 sind umgesetzt. Betreiber prüfen Rechtsgrundlagen und externe Aufbewahrung. D-59 bis D-64 sind in PM-12.2 umgesetzt. |
 | Consent- und Identity-Modell | Konkrete Tabellen, Zweck-/Versionsprojektion, Konsolidierungsregeln, Konfliktzustände und transaktionale Lock-Reihenfolge ausarbeiten. |
 | Rollen und UI | Vorhandene administrative Autorisierung, Station-Scope, Styleguide und Nachweiszugriffe vollständig analysieren und Berechtigungsmatrix festlegen. |
 | Portal und Outbound Mail | Wiederverwendbare EULA-, Magic-Link-, Mail- und Maintenance-Komponenten im Detail prüfen. |

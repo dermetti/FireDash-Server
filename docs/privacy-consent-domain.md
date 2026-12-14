@@ -1227,10 +1227,10 @@ cutoff. The administrative archive hides expired evidence even if maintenance
 still has work to do.
 
 Maintenance removes technical personnel UUIDs after the last protected
-reference disappears. Existing report transfer generations retain their
-replay bindings and may keep a minimal personnel UUID, even after report
-content is gone. A transfer generation expiry policy requires a separate
-decision. Assignment history for active records remains under the existing
+reference disappears. Report transfers can retain a minimal personnel UUID
+for up to 96 hours from generation issuance. Report-Expiry deletes aged
+generations and their sessions, then retries personnel cleanup. Assignment
+history for active records remains under the existing
 assignment lifecycle. Policies for the personal portions of durable safety
 acknowledgments, domain-transition evidence and other required security
 records depend on their continuing purpose. Audit minimization preserves
@@ -1247,8 +1247,24 @@ Signed manifests and key grants continue to follow publication maintenance and
 authorization. External mail providers, administrator exports, tablet-local
 history and backups have separate retention boundaries.
 
-**D-59 through D-61.** PM-12.2 is responsible for hourly encrypted backups,
-seven-day backup retention, and controlled restore with credential
-invalidation. The accepted restore window can include recent consent changes
-or offboarding. PM-12.1 adds no personal deletion register. The implemented
-periods are product policy and do not establish legal compliance.
+| Decision | Implemented policy |
+| --- | --- |
+| D-59 | One encrypted Restic point per hour at minute 15 UTC combines the PostgreSQL dump, durable files, publication artifacts, required configuration and application keys. |
+| D-60 | Seven days from snapshot time against the current UTC clock. Retain the newest point in an outage and report the exception. Prune daily at 04:45 UTC. Legacy deletion requires explicit approval after a validated combined restore. |
+| D-61 | Guided restore invalidates short-lived credentials and terminates uncertain delivery before release. Administrators review the accepted post-backup loss window. |
+| D-62 / R-46 | Report transfer generations expire 96 hours from issuance. The original 48-hour content and 96-hour submission replay retention anchors still apply. |
+| D-63 | Combine the database and immutable filesystem assets without application-wide backup locks. Use lowered CPU and best-effort I/O priority, one nonparallel dump and a shared backup/prune lock. Validation blocks recovery when referenced assets are missing. |
+| D-64 | Use the interactive root command `fire-restore` for isolated validation, protected takeover, privacy preparation, operator review and separately confirmed release. |
+
+R-47 preserves action-specific non-personal audit fields after 90 days. The
+database retains standard report purge reasons, fixed delivery outcomes and
+basic offboarding counters with validated types. Protected acknowledgment
+and live report evidence retain their existing bindings. Reduced audit metadata
+is not repeatedly selected for processing.
+
+The accepted recovery window can include recent consent changes, offboarding
+and authorizations. Recovery adds no personal deletion register. App backups
+exclude report payloads, download receipts and import staging. Separate
+retention boundaries cover external providers, tablet storage, exported
+evidence, TLS, supplementary EULA evidence and operator infrastructure.
+The implemented periods establish product policy.

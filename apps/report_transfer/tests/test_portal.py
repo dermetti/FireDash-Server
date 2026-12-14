@@ -1369,7 +1369,13 @@ def test_late_receipt_recovery_and_interrupted_receipt_file_cleanup(submitted):
     old = (now - timedelta(hours=2)).timestamp()
     os.utime(temporary, (old, old))
     result = deletion.cleanup()
-    assert result == {"expired": 1, "failed": 0, "orphans": 0}
+    assert result == {
+        "expired": 1,
+        "failed": 0,
+        "orphans": 0,
+        "transfers": 0,
+        "removed_personnel": 0,
+    }
     assert not ReportSubmission.objects.filter(pk=row.pk).exists()
     assert not temporary.exists() and not list(storage.root().glob("*.receipt"))
 

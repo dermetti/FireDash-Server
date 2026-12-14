@@ -3,10 +3,10 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 [Unit]
-Description=Run FireDash encrypted backup nightly
+Description=Run FireDash encrypted backup hourly
 
 [Timer]
-OnCalendar=*-*-* 02:15:00
+OnCalendar=*-*-* *:15:00 UTC
 Persistent=true
 Unit=fire-backup.service
 

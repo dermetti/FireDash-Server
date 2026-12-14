@@ -318,9 +318,25 @@ days, with an allowed range of 3–365 days. Automatic check-in
 renewal occurs only with 48 hours or less remaining; authenticated tablet
 refresh explicitly tops up an eligible active installation.
 
-Backup and restore location, scheduling, and role credentials are deployment
-concerns. See [deployment.md](deployment.md) and the operational procedures in
-[operations.md](operations.md).
+Configure the application backup in root-owned `/etc/fire-backend/backup.env`
+with mode `0640` or stricter and literal `KEY=VALUE` entries. Set
+`BACKUP_PG_HOST`, `BACKUP_PG_DATABASE`, `BACKUP_PG_USER` and optionally
+`BACKUP_PG_PORT` for the established read-only backup role. Set
+`RESTIC_REPOSITORY` or a protected `RESTIC_REPOSITORY_FILE`. Keep the Restic
+password and PostgreSQL passfile in the independently provisioned
+`credentials/restic-password` and `credentials/backup-pgpass` files.
+For a Restic REST backend, `RESTIC_REST_USERNAME` and a protected
+`RESTIC_REST_PASSWORD_FILE` may supply backend authentication. Preserve
+repository recovery credentials separately from the backed-up host.
+
+Use a unique, stable `BACKUP_INSTALLATION_ID` in a shared application
+repository. It defaults to the current hostname. Preserve this identity when
+moving an installation to a replacement host so logical retention continues
+for the existing snapshots. Set `BACKUP_LEGACY_HOST` only when the known legacy
+hostname differs. The application and TLS backup
+repositories are independent. Obsolete `RESTIC_KEEP_DAILY`,
+`RESTIC_KEEP_WEEKLY` and `RESTIC_KEEP_MONTHLY` settings have no effect.
+See the [operations procedures](operations.md#backup-and-restore).
 
 ## Report Transfer
 

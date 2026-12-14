@@ -252,3 +252,19 @@ commits the cutoff, purges the spool, then records audit and minimizes the
 submission identity for bounded 96-hour replay protection.
 Outbound mail delivers the one-use access link through the shared mail
 infrastructure. See the [security boundary](security.md#report-transfer-trust-boundary).
+
+
+### Encrypted application recovery
+
+FireDash schedules one combined Restic backup per hour and separates daily
+repository pruning from snapshot creation. The read-only PostgreSQL backup
+role produces a durable logical dump. Immutable file references enable the
+recovery assistant to detect cross-storage inconsistencies during an isolated
+restore. Backup does not quiesce application services.
+
+The recovery assistant shares the installer lock and quiescence pipeline.
+Persistent systemd recovery overrides keep ingress and workers stopped through
+a reboot after interrupted takeover. A separately confirmed release follows
+privacy preparation and operator review of the interval since the selected
+backup. Repository, TLS and supplemental legal evidence recovery remain
+separate. See [Operations](operations.md#backup-and-restore).

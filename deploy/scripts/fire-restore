@@ -5,6 +5,14 @@
 
 set -eu
 
+# The existing isolated files-only systemd drill remains explicitly available.
+if [ "${1:-}" != --files-only ]; then
+    cd -- "$(dirname -- "$0")/../.."
+    exec /usr/bin/python3 -Es -m deploy.lib.recovery "$@"
+fi
+shift
+[ "$#" -eq 0 ]
+
 : "${RESTIC_REPOSITORY:?RESTIC_REPOSITORY is required}"
 : "${RESTIC_PASSWORD_FILE:?RESTIC_PASSWORD_FILE is required}"
 : "${FIRE_RESTORE_SNAPSHOT:?FIRE_RESTORE_SNAPSHOT is required}"
@@ -24,5 +32,5 @@ if [ -e "$FIRE_RESTORE_TARGET" ] && [ "$(find "$FIRE_RESTORE_TARGET" -mindepth 1
 fi
 
 install -d -m 0700 "$FIRE_RESTORE_TARGET"
-restic restore "$FIRE_RESTORE_SNAPSHOT" --target "$FIRE_RESTORE_TARGET"
+restic restore --target "$FIRE_RESTORE_TARGET" -- "$FIRE_RESTORE_SNAPSHOT"
 echo "Restored snapshot into $FIRE_RESTORE_TARGET. No database was changed."

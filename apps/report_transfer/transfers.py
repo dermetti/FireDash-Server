@@ -23,7 +23,7 @@ from apps.outbound_mail.resolution import resolve_department_mail_provider
 from apps.outbound_mail.runtime import MailSendResult, MessageRejectedError, OutboundMessage
 from apps.report_transfer.contract import TransferError, canonical, require
 from apps.report_transfer.models import ReportPortalSession, ReportSubmission, ReportTransfer
-from apps.report_transfer.retention import CONTENT_RETENTION, effective_expiry
+from apps.report_transfer.retention import CONTENT_RETENTION, effective_expiry, generation_expired
 from apps.report_transfer.services import authorize, recipient_for
 from apps.tablets.models import AppInstallation
 
@@ -53,7 +53,7 @@ def revoke_transfers(**scope):
 
 
 def check_transfer(row):
-    if row.revoked_at or row.mail_state != "SENT":
+    if row.revoked_at or row.mail_state != "SENT" or generation_expired(row, timezone.now()):
         raise TransferError("access_unavailable", 403)
     # Callers load this relation with the current transfer.
     installation = row.installation
@@ -76,10 +76,14 @@ def transfer_result(row):
     return {"transfer_id": str(row.pk), "status": "REVOKED" if row.revoked_at else row.mail_state}
 
 
-def _transfer_replay(installation, request_id, fingerprint):
+def _transfer_replay(installation, request_id, fingerprint, *, locked=False):
     prior = ReportTransfer.objects.filter(
         installation=installation, transfer_request_id=request_id
     ).first()
+    if prior and generation_expired(prior, timezone.now()):
+        if locked:
+            prior.delete()
+        return None
     if prior and prior.request_digest != fingerprint:
         raise TransferError("idempotency_conflict", 409)
     return prior
@@ -168,7 +172,7 @@ def request_transfer(*, installation, data):
         lock_department_sources(installation.tablet.department_id, shared=True)
         lock_installation(installation.pk)
         installation, _ = authorize(installation)
-        prior = _transfer_replay(installation, request_id, fingerprint)
+        prior = _transfer_replay(installation, request_id, fingerprint, locked=True)
         if prior:
             return transfer_result(prior), False
         recipient = recipient_for(installation, person_id)
@@ -234,8 +238,10 @@ def request_transfer(*, installation, data):
             target_uuid=transfer.pk,
             metadata={"result": state, "code": code},
         )
-    transfer.refresh_from_db()
-    return transfer_result(transfer), True
+    persisted = ReportTransfer.objects.filter(pk=transfer.pk).first()
+    if persisted is None:
+        raise TransferError("access_unavailable", 403)
+    return transfer_result(persisted), True
 
 
 @sensitive_variables()
@@ -244,7 +250,11 @@ def send_link(transfer_id, token):
         row = ReportTransfer.objects.select_related("installation__tablet__department").get(
             pk=transfer_id
         )
-        if row.revoked_at or row.token_expires_at <= timezone.now():
+        if (
+            row.revoked_at
+            or row.token_expires_at <= timezone.now()
+            or generation_expired(row, timezone.now())
+        ):
             return "FAILED", "access_unavailable"
         installation, _ = authorize(row.installation)
         recipient = recipient_for(installation, row.recipient_id)
@@ -315,6 +325,7 @@ def token_transfer(token, *, authorize_recipient=True):
     if (
         row is None
         or row.token_expires_at <= timezone.now()
+        or generation_expired(row, timezone.now())
         or row.revoked_at
         or row.mail_state != "SENT"
     ):

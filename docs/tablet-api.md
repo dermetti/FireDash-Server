@@ -121,6 +121,13 @@ excess reports yield 409 `too_many_reports`, and throttling yields 429
 `transfer_rate_limited`. Replay the persisted request UUID after a lost response;
 `UNKNOWN` or `PROCESSING` must not trigger an automatic new send.
 
+Transfer generations are retained for 96 hours from issuance. The original
+request UUID supports replay within that window. Afterward the server may
+treat the same UUID as a new request and recheck current installation and
+recipient authorization and report availability. Tablets must avoid unattended
+replay after the window. Loss of access still revokes a generation permanently
+and the 60-minute single-use link remains unchanged.
+
 The emailed link expires after 60 minutes and permits one login. A scanner GET
 does not consume it. Portal access continually checks authorization, recipient
 policy, mailbox identity, report expiry and revocation. Recipients can view
@@ -782,7 +789,7 @@ infer a lease renewal.
 
 | Result or failure | Client action |
 | --- | --- |
-| Transport failure / 5xx | Retain verified state; use bounded exponential backoff with jitter. For Report Transfer, replay the same persisted submission envelope or transfer request UUID; never automatically issue a new transfer after an uncertain send. |
+| Transport failure / 5xx | Retain verified state; use bounded exponential backoff with jitter. For Report Transfer, replay the same persisted submission envelope or transfer request UUID within the applicable replay window. After an uncertain send, a new transfer requires a deliberate request. |
 | 202 manifest | Retain cache; wait at least the supplied `Retry-After` duration and never retry earlier before manifest retry. This remains correct when iOS resumes later from suspension/backgrounding. |
 | 304 | No body: retain the corresponding verified cache and ETag. |
 | 400 | Treat as client/protocol error; do not blind-retry malformed canonical crypto input. |

@@ -296,7 +296,13 @@ def test_expiry_restores_capacity_without_losing_submission_tombstone(
     assert post(client, first).status_code == 201
     assert post(client, second).status_code == 503
     ReportSubmission.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
-    assert cleanup() == {"expired": 1, "orphans": 0, "failed": 0}
+    assert cleanup() == {
+        "expired": 1,
+        "orphans": 0,
+        "failed": 0,
+        "transfers": 0,
+        "removed_personnel": 0,
+    }
     assert post(client, second).status_code == 201
     assert post(client, first).status_code == 200
     assert ReportSubmission.objects.count() == 2
@@ -561,7 +567,13 @@ def test_cleanup_retry_orphans_and_expired_replay(context, report_key, monkeypat
     assert not storage.payload_path(orphan).exists()
     row = ReportSubmission.objects.get()
     assert row.state == "EXPIRED" and not row.payload_key
-    assert cleanup() == {"expired": 0, "orphans": 0, "failed": 0}
+    assert cleanup() == {
+        "expired": 0,
+        "orphans": 0,
+        "failed": 0,
+        "transfers": 0,
+        "removed_personnel": 0,
+    }
     assert post(client, envelope).status_code == 200
     assert post(client, envelope).json()["state"] == "EXPIRED"
 
@@ -688,7 +700,13 @@ def test_partial_file_write_and_missing_file_cleanup(context, report_key, monkey
     row = ReportSubmission.objects.get()
     storage.remove_payload(row.payload_key)  # crash after unlink, before DB update
     ReportSubmission.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
-    assert cleanup() == {"expired": 1, "orphans": 0, "failed": 0}
+    assert cleanup() == {
+        "expired": 1,
+        "orphans": 0,
+        "failed": 0,
+        "transfers": 0,
+        "removed_personnel": 0,
+    }
 
 
 def test_public_storage_overlap_fails_closed(context, report_key, settings):

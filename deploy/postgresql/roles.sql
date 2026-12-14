@@ -116,3 +116,7 @@ REVOKE ALL ON FUNCTION public.privacy_delete_expired_family(uuid, uuid), public.
     FROM PUBLIC, backup_role;
 GRANT EXECUTE ON FUNCTION public.privacy_delete_expired_family(uuid, uuid), public.retain_audit_events()
     TO application_runtime;
+
+-- The allowlist helper is pure. Runtime INSERTs maintain the partial audit index.
+REVOKE ALL ON FUNCTION public.retained_audit_metadata(text, jsonb) FROM PUBLIC, backup_role;
+GRANT EXECUTE ON FUNCTION public.retained_audit_metadata(text, jsonb) TO application_runtime;

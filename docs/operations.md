@@ -373,18 +373,78 @@ the retained public-ring entry merely because it is no longer active.
 
 ## Backup and restore
 
-Monitor backups under the backup role, verify completion and retention, and
-periodically run a restore drill into an isolated environment. A successful
-backup command is not proof of recoverability. Never restore over production
-as part of an investigation. `fire-restore` restores files only to an empty
-resolved child of `/var/lib/fire-backend/restore-tests`. It rejects traversal,
-symlink escapes and the restore root itself. Restore the matching database
-separately under the approved recovery plan.
+Run `sudo /srv/firedash/current/deploy/scripts/fire-backup status` to see the
+newest complete recovery point and its age. Check both timer states and the
+last service outcomes with `systemctl status fire-backup.timer
+fire-backup.service fire-backup-prune.timer fire-backup-prune.service`.
+The backup journal records duration and identifies dump, snapshot, retention
+or prune failures without publishing repository credentials. A disabled timer,
+missing configuration or a stale snapshot requires operator attention.
 
-Routine application and TLS backups omit supplementary EULA evidence. Keep
-`/etc/fire-backend/eula/` out of routine diagnostics and support bundles.
-Whole-host snapshots can include it and require separately authorized handling
-and restricted access. See [evidence retention and recovery](../deploy/EULA-evidence.md#audit-and-privacy).
+The hourly job at minute 15 UTC uses the read-only backup identity and a
+durable custom-format PostgreSQL dump. A single encrypted Restic point
+contains the dump, durable source documents and library files, publication
+artifacts, application configuration and the credentials needed to decrypt
+and verify the restored data. It omits report spool files and receipts,
+import staging, quarantine, sanitizer output, temporary publication builds,
+logs, host caches, repository access credentials, TLS and supplementary EULA
+evidence. The latter follows its [separate recovery procedure](../deploy/EULA-evidence.md#audit-and-privacy).
+
+By comparing snapshot timestamps with the current UTC clock, the backup job
+forgets identified snapshots older than seven days after creating a complete
+point. This avoids Restic's relative-to-newest duration semantics. The separate
+04:45 UTC job prunes unreferenced repository data. Both jobs use lowered CPU and
+best-effort I/O priority and share a host lock. A stale repository keeps its
+newest complete point during an outage and the jobs report the overrun.
+Keep each installation's repository or stable installation identity separate.
+Legacy snapshots require isolated validation of a combined point followed by
+explicit approval in the assistant. Return to the legacy action when remaining
+legacy snapshots cross the seven-day cutoff.
+[Restic snapshot retention semantics](https://restic.readthedocs.io/en/stable/060_forget.html).
+
+### Guided application recovery
+
+Run `sudo /srv/firedash/current/deploy/scripts/fire-restore` in an interactive
+terminal on the existing installation or a replacement host prepared with
+the same FireDash release, public origin, PostgreSQL major and PostGIS. Set
+up local database roles and service identities and provide independent
+repository access before starting. The web application and production
+database may be unavailable for snapshot selection and isolated validation.
+
+Select a combined point and follow the prompts to restore into private file
+staging and a separate PostgreSQL process with a private Unix socket. The
+assistant verifies migrations, privileges, durable file checksums and key
+compatibility before allowing takeover. PostgreSQL and filesystem snapshots
+can differ across a concurrent change. Missing referenced files block
+takeover. Choose another point if a complete set cannot be recovered.
+
+Production replacement installs persistent systemd recovery overrides and
+quiesces the prepared host's Nginx ingress and application workers. Use a
+dedicated FireDash deployment host, since stopping Nginx also stops any other
+sites served by that instance. The assistant attempts a
+combined encrypted rollback point under the ordinary retention policy. The
+assistant asks separately before proceeding without a rollback backup.
+Recovery preserves target TLS, repository access and local database
+credentials. The old production report and import staging files are
+discarded. If takeover fails or is interrupted, rerun the assistant and
+select the same validated point or the encrypted rollback point. Keep the
+maintenance overrides in place until the assistant releases the system.
+An interruption before production confirmation leaves production untouched.
+Hourly backup and daily pruning resume according to target configuration.
+
+Before release, restored sessions and temporary authorization are invalidated,
+uncertain or pending delivery is retired, and report rows with no payload
+become expired replay records. Review the interval from the chosen backup to
+takeover. Review restored administrator roles, installations and tablets,
+then reapply missing consent, refusal, offboarding and security changes
+where required. The assistant requires a separate public release confirmation.
+Recovery keeps the member portal disabled. Test recovery on suitable disposable
+infrastructure before relying on it in production.
+
+The existing isolated file-only drill remains available from the systemd
+restore unit with a protected `restore.env`. It restores only into an empty
+resolved child of `/var/lib/fire-backend/restore-tests` and leaves databases
+untouched.
 
 ## Canonical import staging
 

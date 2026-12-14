@@ -99,6 +99,7 @@ class ReportTransfer(models.Model):
     mail_code = models.CharField(max_length=40, default="pending")
 
     class Meta:
+        indexes = [models.Index(fields=("issued_at", "id"), name="report_transfer_issued_idx")]
         constraints = [
             models.UniqueConstraint(
                 fields=("installation", "transfer_request_id"),

@@ -121,6 +121,10 @@ else
     fi
 fi
 
+# A failed or interrupted recovery may have replaced only part of production.
+[[ ! -e /etc/systemd/system/nginx.service.d/90-firedash-recovery.conf ]] \
+    || die "FireDash recovery holds production in maintenance; complete fire-restore first"
+
 FIREDASH_PHASE=legal-preflight
 FIREDASH_RESOLVED_SHA=${FIREDASH_RESOLVED_SHA:-}
 FIREDASH_REQUESTED_REF=${FIREDASH_REQUESTED_REF:-main}

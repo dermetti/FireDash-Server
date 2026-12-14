@@ -1,0 +1,440 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+"""One encrypted recovery point for the database and durable application files."""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import signal
+import socket
+import stat
+import subprocess  # nosec B404
+import time
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from deploy.lib.configuration import ConfigurationError, read, validate_credential_metadata
+
+ETC = Path("/etc/fire-backend")
+STAGING = Path("/var/lib/fire-backend/backup-staging")
+RELEASE = Path("/srv/firedash/current")
+COMPLETE = "firedash-combined-v1"
+PENDING = "firedash-combined-incomplete-v1"
+RELEASE_TAG = "firedash-release-"
+POSTGRES_TAG = "firedash-postgres-"
+SNAPSHOT_ID = re.compile(r"[a-f0-9]{64}")
+INSTALLATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,127}")
+RELEASE_ID = re.compile(r"[a-f0-9]{40}")
+CONFIGS = ("fire-backend.env", "install.conf")
+OPTIONAL_CONFIG = "overrides.env"
+CREDENTIALS = (
+    "application-secret-kek-ring.json",
+    "publication-kek",
+    "publication-signing-key",
+    "publication-signing-public-key",
+    "publication-signing-public-key-ring.json",
+    "report-transfer-keyring.json",
+    "report-transfer-public-key.json",
+)
+ROOTS = {
+    "REFERENCE_DATA_ACCEPTED_ROOT": "/var/lib/fire-backend/fire-plans",
+    "PUBLICATION_ARTIFACT_ROOT": "/var/lib/fire-backend/publications",
+}
+EXCLUDED_ROOTS = {
+    "REPORT_TRANSFER_ROOT": "/var/spool/firedash-reports",
+    "INGESTION_STAGING_ROOT": "/var/lib/fire-backend/import-staging",
+    "REFERENCE_DATA_QUARANTINE_ROOT": "/var/lib/fire-backend/quarantine",
+    "REFERENCE_DATA_SANITIZER_OUTPUT_ROOT": "/var/lib/fire-backend/sanitizer-output",
+    "PUBLICATION_ARTIFACT_TEMP_ROOT": "/var/lib/fire-backend/publications/.tmp",
+    "MEDIA_ROOT": "/var/lib/fire-backend/media",
+}
+
+
+class BackupError(Exception):
+    pass
+
+
+class BackupCommandError(BackupError):
+    def __init__(self, label, returncode):
+        super().__init__(f"{label} failed (exit {returncode}).")
+        self.returncode = returncode
+
+
+def run(label, *args, env=None, stdin=None):
+    """Keep diagnostics private. Commands can print repository URLs or personal paths."""
+    # Call only fixed deployment tools and pass arguments without shell expansion.
+    result = subprocess.run(  # nosec B603
+        args,
+        stdin=stdin if stdin is not None else subprocess.DEVNULL,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        check=False,
+    )
+    if result.returncode:
+        raise BackupCommandError(label, result.returncode)
+    return result.stdout
+
+
+def snapshot_time(snapshot):
+    return datetime.fromisoformat(snapshot["time"]).astimezone(UTC)
+
+
+def unique_tree(path):
+    if (
+        not path.is_absolute()
+        or path == Path("/")
+        or path.resolve() != path
+        or any(char in str(path) for char in "*?[]\\")
+    ):
+        raise BackupError("Storage paths must be canonical absolute paths without links or globs.")
+    return path
+
+
+def storage_roots(runtime):
+    paths = {key: unique_tree(Path(runtime.get(key, default))) for key, default in ROOTS.items()}
+    storage = list(paths.values())
+    if storage[0].is_relative_to(storage[1]) or storage[1].is_relative_to(storage[0]):
+        raise BackupError("Accepted source and publication storage must be disjoint.")
+    protected = (ETC, STAGING, RELEASE.parent, STAGING.parent / "restore-tests")
+    if any(a.is_relative_to(b) or b.is_relative_to(a) for a in storage for b in protected):
+        raise BackupError("Storage overlaps protected configuration or recovery paths.")
+    exclusions = dict(EXCLUDED_ROOTS)
+    exclusions["PUBLICATION_ARTIFACT_TEMP_ROOT"] = str(storage[1] / ".tmp")
+    excluded = [unique_tree(Path(runtime.get(k, v))) for k, v in exclusions.items()]
+    if any(a.is_relative_to(b) for a in storage for b in excluded):
+        raise BackupError("Durable storage is inside an excluded temporary or unrelated tree.")
+    return paths, [b for b in excluded if any(b.is_relative_to(a) for a in storage)]
+
+
+def regular_file(path, *, owner=0, allowed=0o640):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_mode & 0o777 & ~allowed:
+        raise BackupError("A required file has unsafe ownership, type or permissions.")
+
+
+def private_open(name, flags):
+    return os.open(name, flags | os.O_NOFOLLOW, 0o600)
+
+
+class Backup:
+    def __init__(self, *, etc=ETC, staging=STAGING, release=RELEASE):
+        self.etc = etc
+        self.staging = staging
+        self.release = release
+        config = etc / "backup.env"
+        if not config.exists():
+            raise BackupError("Create the protected application backup.env configuration first.")
+        regular_file(config)
+        self.config = read(config)
+        self.env = {
+            key: value for key, value in os.environ.items() if not key.startswith(("RESTIC_", "PG"))
+        }
+        self.env.update(self.config)
+        for key in ("PGPASSFILE", "RESTIC_PASSWORD_FILE"):
+            # systemd credentials take precedence. CLI defaults to protected on-host files.
+            filename = "backup-pgpass" if key == "PGPASSFILE" else "restic-password"
+            value = os.environ.get(key, str(etc / "credentials" / filename))
+            if key == "RESTIC_PASSWORD_FILE":
+                regular_file(Path(value), allowed=0o600)
+            self.env[key] = value
+        self.env.pop("RESTIC_PASSWORD_COMMAND", None)
+        self.env.pop("RESTIC_PASSWORD", None)
+        repository_file = self.env.get("RESTIC_REPOSITORY_FILE")
+        if repository_file:
+            regular_file(Path(repository_file), allowed=0o600)
+            self.repository = Path(repository_file).read_text().strip()
+        else:
+            self.repository = self.env.get("RESTIC_REPOSITORY", "")
+        if not self.repository:
+            raise BackupError("Configure the Restic repository in the protected backup.env file.")
+        tls_config = etc / "tls-backup.conf"
+        if tls_config.exists() and self.repository == read(tls_config).get("RESTIC_REPOSITORY"):
+            raise BackupError("The application and independent TLS repository must be separate.")
+        rest_password = self.env.pop("RESTIC_REST_PASSWORD_FILE", None)
+        if rest_password:
+            regular_file(Path(rest_password), allowed=0o600)
+            self.env["RESTIC_REST_PASSWORD"] = Path(rest_password).read_text().strip()
+        self.host = self.config.get("BACKUP_INSTALLATION_ID", socket.gethostname())
+        if not INSTALLATION.fullmatch(self.host):
+            raise BackupError("Configure a stable, safe BACKUP_INSTALLATION_ID in backup.env.")
+        # Do not let inherited PostgreSQL connection options change the backup target.
+        for key in tuple(self.env):
+            if key.startswith("PG") and key != "PGPASSFILE":
+                del self.env[key]
+
+    @contextmanager
+    def lock(self):
+        self.staging.mkdir(mode=0o700, exist_ok=True)
+        validate_credential_metadata(self.staging, directory=True)
+        descriptor = os.open(
+            self.staging / ".lock", os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600
+        )
+        with os.fdopen(descriptor, "wb"):
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise BackupError(
+                    "Another backup, pruning or recovery operation holds the lock."
+                ) from None
+            yield
+
+    def restic(self, label, *args):
+        return run(label, "restic", "--no-cache", *args, env=self.env)
+
+    def snapshots(self, *args):
+        rows = json.loads(self.restic("Repository inventory", "snapshots", "--json", *args))
+        if not isinstance(rows, list) or not all(SNAPSHOT_ID.fullmatch(row["id"]) for row in rows):
+            raise BackupError("Repository returned an invalid snapshot inventory.")
+        return sorted(rows, key=snapshot_time, reverse=True)
+
+    def completed(self, *, own=False):
+        args = ("--host", self.host) if own else ()
+        return self.snapshots("--tag", COMPLETE, *args)
+
+    def metadata(self, snapshot):
+        version = json.loads(
+            self.restic(
+                "Recovery metadata", "dump", snapshot["id"], str(self.staging / "recovery.json")
+            )
+        )
+        if (
+            version["format"] != COMPLETE
+            or version["installation"] != snapshot["hostname"]
+            or not INSTALLATION.fullmatch(version["installation"])
+            or not RELEASE_ID.fullmatch(version["release"])
+            or type(version["postgres_major"]) is not int
+            or type(version["database_bytes"]) is not int
+            or version["database_bytes"] <= 0
+            or abs(snapshot_time(snapshot) - datetime.fromisoformat(version["started_at"]))
+            > timedelta(hours=2)
+        ):
+            raise BackupError("Recovery metadata is invalid.")
+        return version
+
+    def forget(self, ids):
+        if ids:
+            self.restic("Logical retention", "forget", *ids)
+
+    def forget_expired(self):
+        cutoff = datetime.now(UTC) - timedelta(days=7)
+        points = self.completed(own=True)
+        if not points or snapshot_time(points[0]) <= cutoff:
+            raise BackupError(
+                "Retention overrun. Preserve the newest backup until a fresh one succeeds."
+            )
+        abandoned = self.snapshots("--host", self.host, "--tag", PENDING)
+        self.forget([s["id"] for s in [*points[1:], *abandoned] if snapshot_time(s) <= cutoff])
+
+    def create(self):
+        started = datetime.now(UTC)
+        tick = time.monotonic()
+        release = self.release.resolve(strict=True).name
+        if not RELEASE_ID.fullmatch(release):
+            raise BackupError("Activate a named FireDash release before taking a backup.")
+        for subject in ("BACKUP_PG_HOST", "BACKUP_PG_USER", "BACKUP_PG_DATABASE"):
+            if not self.config.get(subject):
+                raise BackupError(f"Configure {subject} in backup.env.")
+        regular_file(Path(self.env["PGPASSFILE"]), allowed=0o600)
+        connection = (
+            "--host",
+            self.config["BACKUP_PG_HOST"],
+            "--port",
+            self.config.get("BACKUP_PG_PORT", "5432"),
+            "--username",
+            self.config["BACKUP_PG_USER"],
+            "--dbname",
+            self.config["BACKUP_PG_DATABASE"],
+            "--no-password",
+        )
+        major = (
+            int(
+                run(
+                    "Database preflight",
+                    "psql",
+                    "-XAt",
+                    "--set=ON_ERROR_STOP=1",
+                    *connection,
+                    "-c",
+                    "SHOW server_version_num",
+                    env=self.env,
+                )
+            )
+            // 10000
+        )
+        database_bytes = int(
+            run(
+                "Database size preflight",
+                "psql",
+                "-XAt",
+                "--set=ON_ERROR_STOP=1",
+                *connection,
+                "-c",
+                "SELECT pg_database_size(current_database())",
+                env=self.env,
+            )
+        )
+        dump = self.staging / "database.dump"
+        metadata = self.staging / "recovery.json"
+        # Under the shared lock, unlink abandoned plaintext before creating fresh files.
+        for path in (dump, metadata):
+            path.unlink(missing_ok=True)
+        try:
+            configs = [self.etc / name for name in CONFIGS]
+            if (self.etc / OPTIONAL_CONFIG).exists() or (self.etc / OPTIONAL_CONFIG).is_symlink():
+                configs.append(self.etc / OPTIONAL_CONFIG)
+            for path in configs:
+                regular_file(path)
+            credential_dir = self.etc / "credentials"
+            validate_credential_metadata(credential_dir, directory=True)
+            credentials = [credential_dir / name for name in CREDENTIALS]
+            for path in credentials:
+                validate_credential_metadata(path)
+            roots, excluded = storage_roots(read(configs[0]))
+            repository_path = self.repository.removeprefix("local:")
+            if repository_path.startswith("/") and any(
+                Path(repository_path).resolve().is_relative_to(root) for root in roots.values()
+            ):
+                raise BackupError(
+                    "Keep the Restic repository outside backed-up source directories."
+                )
+            for path in roots.values():
+                if not path.is_dir():
+                    raise BackupError("A required durable storage root is missing.")
+            with open(dump, "xb", opener=private_open):
+                pass
+            run(
+                "PostgreSQL dump",
+                "pg_dump",
+                "--format=custom",
+                "--file",
+                dump,
+                *connection,
+                env=self.env,
+            )
+            if not dump.stat().st_size:
+                raise BackupError("PostgreSQL did not produce a usable dump.")
+            with open(metadata, "x", encoding="utf-8", opener=private_open) as manifest:
+                json.dump(
+                    {
+                        "format": COMPLETE,
+                        "installation": self.host,
+                        "release": release,
+                        "postgres_major": major,
+                        "database_bytes": database_bytes,
+                        "started_at": started.isoformat(),
+                        "roots": {name: str(path) for name, path in roots.items()},
+                    },
+                    manifest,
+                )
+            sources = [dump, metadata, *configs, *credentials, *roots.values()]
+            output = self.restic(
+                "Combined backup",
+                "backup",
+                "--json",
+                "--host",
+                self.host,
+                "--tag",
+                PENDING,
+                *(arg for path in excluded for arg in ("--exclude", str(path))),
+                "--exclude",
+                str(roots["PUBLICATION_ARTIFACT_ROOT"] / ".tmp"),
+                "--",
+                *sources,
+            )
+            summaries = [
+                row
+                for line in output.splitlines()
+                if (row := json.loads(line)).get("message_type") == "summary"
+            ]
+            if len(summaries) != 1:
+                raise BackupError("Restic did not confirm snapshot creation.")
+            identity = summaries[0]["snapshot_id"]
+            if not re.fullmatch(r"[a-f0-9]{8,64}", identity):
+                raise BackupError("Restic did not return a valid snapshot identifier.")
+            matches = [
+                s
+                for s in self.snapshots("--tag", PENDING, "--host", self.host)
+                if s["id"].startswith(identity)
+            ]
+            if len(matches) != 1:
+                raise BackupError("The new snapshot could not be identified unambiguously.")
+            point = matches[0]
+            if set(point["paths"]) != {str(source) for source in sources}:
+                raise BackupError("A required input is missing from the Restic snapshot.")
+            self.metadata(point)
+            self.restic(
+                "Mark recovery point complete",
+                "tag",
+                "--add",
+                COMPLETE,
+                "--add",
+                f"{RELEASE_TAG}{release}",
+                "--add",
+                f"{POSTGRES_TAG}{major}",
+                "--remove",
+                PENDING,
+                point["id"],
+            )
+            print(f"Combined backup complete in {time.monotonic() - tick:.2f} seconds.", flush=True)
+            self.forget_expired()
+        finally:
+            dump.unlink(missing_ok=True)
+            metadata.unlink(missing_ok=True)
+
+    def status(self):
+        points = self.completed(own=True)
+        if not points:
+            raise BackupError("No complete application backup exists for this installation.")
+        age = datetime.now(UTC) - snapshot_time(points[0])
+        print(f"Last complete backup {snapshot_time(points[0]).isoformat()}, age {age}.")
+        if age > timedelta(hours=2):
+            raise BackupError("Backup is stale. Investigate the hourly backup timer and service.")
+        if snapshot_time(points[-1]) <= datetime.now(UTC) - timedelta(days=7):
+            raise BackupError("Logical retention overrun. Investigate the backup service.")
+
+    def prune(self):
+        self.status()
+        self.restic("Repository pruning", "prune")
+        print("Daily encrypted repository pruning complete.")
+
+
+def stop_operation(signum, frame):
+    raise KeyboardInterrupt
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "command", choices=("backup", "prune", "status"), nargs="?", default="backup"
+    )
+    options = parser.parse_args()
+    try:
+        if os.geteuid() != 0:
+            raise BackupError("Run as the deployment administrator (root).")
+        os.umask(0o077)
+        signal.signal(signal.SIGTERM, stop_operation)
+        signal.signal(signal.SIGHUP, stop_operation)
+        backup = Backup()
+        with backup.lock():
+            {"backup": backup.create, "prune": backup.prune, "status": backup.status}[
+                options.command
+            ]()
+    except BackupError as error:
+        parser.exit(1, f"FireDash backup: {error}\n")
+    except KeyboardInterrupt:
+        parser.exit(1, "FireDash backup interrupted.\n")
+    except (OSError, ValueError, ConfigurationError, TypeError, KeyError):
+        parser.exit(
+            1, "FireDash backup: invalid configuration, credentials or repository response.\n"
+        )
+
+
+if __name__ == "__main__":
+    main()

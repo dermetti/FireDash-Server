@@ -409,3 +409,99 @@ def test_download_audit_recovery_is_exactly_once(submitted, mail, monkeypatch):
     receipt.write_bytes(original)  # committed completion, interrupted receipt removal
     assert cleanup()["failed"] == 0
     assert events("download_completed").count() == 1
+
+
+def test_generation_retention_is_measured_from_issue_time(submitted, mail):
+    from django.test import override_settings
+
+    from apps.report_transfer.deletion import cleanup_transfer_generations
+    from apps.report_transfer.models import ReportPortalSession, ReportSubmission
+
+    request_id = uuid4()
+    _, url = issue(submitted, mail, request_id=request_id)
+    browser, _, response = browser_login(url)
+    assert response.status_code == 302
+    generation = ReportTransfer.objects.get()
+    horizon = generation.issued_at + timedelta(hours=96)
+    assert cleanup_transfer_generations(horizon - timedelta(microseconds=1)) == 0
+    ReportTransfer.objects.update(
+        issued_at=timezone.now() - timedelta(hours=96),
+        token_expires_at=timezone.now() + timedelta(minutes=10),
+    )
+    assert browser.get("/reports/").status_code == 403
+    assert ReportPortalSession.objects.filter(transfer=generation).exists()
+    assert cleanup_transfer_generations(timezone.now()) == 1
+    assert not ReportPortalSession.objects.filter(transfer=generation).exists()
+    assert ReportSubmission.objects.filter(pk=submitted[3].pk, state="READY").exists()
+    with override_settings(REPORT_TRANSFER_MAILS_PER_MINUTE=1):
+        fresh, _ = issue(submitted, mail, request_id=request_id)
+    assert fresh.status_code == 201
+    assert fresh.json()["transfer_id"] != str(generation.pk)
+    assert mail.send.call_count == 2
+
+
+def test_recovery_revokes_access_and_keeps_report_replay_without_receipts(submitted, mail):
+    from django.contrib.sessions.models import Session
+
+    from apps.privacy.management.commands.prepare_firedash_recovery import (
+        invalidate_restored_credentials,
+    )
+    from apps.report_transfer.models import ReportPortalSession
+    from apps.report_transfer.services import _submission_replay, result
+
+    installation, person, _, row, _ = submitted
+    request_id = uuid4()
+    _, url = issue(submitted, mail, request_id=request_id)
+    browser, _, _ = browser_login(url)
+    mock_delivery = ReportTransfer.objects.get()
+    ReportTransfer.objects.filter(pk=mock_delivery.pk).update(mail_state="PROCESSING")
+    for _ in range(2):
+        invalidate_restored_credentials()
+        row.refresh_from_db()
+        mock_delivery.refresh_from_db()
+        assert row.state == "EXPIRED" and row.payload_key == "" and row.deletion_reason == ""
+        assert mock_delivery.revoked_at is not None
+        assert mock_delivery.mail_state == "UNKNOWN"
+        assert not ReportPortalSession.objects.exists() and not Session.objects.exists()
+    assert browser.get("/reports/").status_code == 403
+    replay = _submission_replay(
+        installation,
+        {"submission_id": str(row.submission_id), "report_id": str(row.report_id)},
+        row.payload_digest,
+    )
+    assert result(replay)["state"] == "EXPIRED"
+    same, _ = issue(submitted, mail, request_id=request_id, recipient_id=person.pk)
+    assert same.status_code == 200 and same.json()["status"] == "REVOKED"
+    assert mail.send.call_count == 1
+    assert not events("content_purged").exists()
+    assert not events("download_completed").exists()
+
+
+def test_report_expiry_releases_minimal_removed_personnel(context):
+    from apps.personnel.models import Person
+
+    installation, _, _, _ = context
+    person = Person.objects.create(
+        department=installation.tablet.department,
+        lifecycle_status=Person.LifecycleStatus.REMOVED,
+        active=False,
+    )
+    now = timezone.now()
+    ReportTransfer.objects.create(
+        installation=installation,
+        recipient=person,
+        transfer_request_id=uuid4(),
+        request_digest="a" * 64,
+        recipient_email_digest="b" * 64,
+        token_digest="c" * 64,
+        issued_at=now - timedelta(hours=96),
+        token_expires_at=now - timedelta(hours=95),
+    )
+    assert cleanup() == {
+        "expired": 0,
+        "orphans": 0,
+        "failed": 0,
+        "transfers": 1,
+        "removed_personnel": 1,
+    }
+    assert not Person.objects.filter(pk=person.pk).exists()
