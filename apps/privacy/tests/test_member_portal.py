@@ -163,6 +163,50 @@ def member(enabled, provider):
     return tenant, versions, portal, _browser(department, provider, subject.email), station
 
 
+def test_admitted_member_grant_transfer_and_withdrawal(
+    member, client, django_capture_on_commit_callbacks
+):
+    (actor, department, subject), versions, _, browser, station = member
+    transfer = reverse("privacy-transfer-subject", args=(department.id, "personnel", subject.id))
+    client.force_login(actor)
+    assert client.get(transfer).status_code == 404
+
+    _, declaration, data = _form(browser, department, versions, station=str(station.id))
+    assert _post(browser, declaration, data).status_code == 200
+    assert _scope_state(subject, PERSONNEL) == GRANTED
+
+    outside = User.objects.create_user("outside-transfer@example.test", "Foreign administrator")
+    other = Department.objects.create(name="Foreign transfer", short_code="FOR", created_by=outside)
+    DepartmentMembership.objects.create(user=outside, department=other, created_by=outside)
+    foreign = Client()
+    foreign.force_login(outside)
+    assert foreign.get(transfer).status_code == 404
+    assert (
+        client.get(
+            reverse("privacy-transfer-subject", args=(other.id, "personnel", subject.id))
+        ).status_code
+        == 404
+    )
+
+    form = client.get(transfer)
+    assert form.status_code == 200
+    values = {
+        "presentation": form.context["presentation"],
+        "first_name": data["first_name"],
+        "last_name": data["last_name"],
+        "home_station": station.id,
+    }
+    assert client.post(transfer, values).status_code == 302
+    person = Person.objects.get(privacy_subject=subject, department=department, active=True)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        _withdraw(browser, department, versions[0])
+    assert _scope_state(subject, PERSONNEL) == DECLINED
+    assert not Person.objects.filter(pk=person.pk).exists()
+    assert client.post(transfer, values).status_code == 404
+    assert browser.get(_url(department, "member-history"), secure=True).status_code == 200
+
+
 def test_public_and_disabled_boundaries(client, member):
     (_, department, subject), _, _, browser, _ = member
     response = client.get(_url(department, "public"), secure=True)

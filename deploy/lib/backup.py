@@ -52,6 +52,7 @@ EXCLUDED_ROOTS = {
     "REFERENCE_DATA_SANITIZER_OUTPUT_ROOT": "/var/lib/fire-backend/sanitizer-output",
     "PUBLICATION_ARTIFACT_TEMP_ROOT": "/var/lib/fire-backend/publications/.tmp",
     "MEDIA_ROOT": "/var/lib/fire-backend/media",
+    "TLS_RECOVERY_ROOT": "/var/lib/fire-backend-tls-restore",
 }
 
 
@@ -65,21 +66,21 @@ class BackupCommandError(BackupError):
         self.returncode = returncode
 
 
-def run(label, *args, env=None, stdin=None):
+def run(label, *args, env=None, stdin=None, interactive=False):
     """Keep diagnostics private. Commands can print repository URLs or personal paths."""
     # Call only fixed deployment tools and pass arguments without shell expansion.
     result = subprocess.run(  # nosec B603
         args,
-        stdin=stdin if stdin is not None else subprocess.DEVNULL,
+        stdin=stdin if stdin is not None or interactive else subprocess.DEVNULL,
         env=env,
-        stdout=subprocess.PIPE,
+        stdout=None if interactive else subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
         check=False,
     )
     if result.returncode:
         raise BackupCommandError(label, result.returncode)
-    return result.stdout
+    return result.stdout or ""
 
 
 def snapshot_time(snapshot):
@@ -155,8 +156,14 @@ class Backup:
         if not self.repository:
             raise BackupError("Configure the Restic repository in the protected backup.env file.")
         tls_config = etc / "tls-backup.conf"
-        if tls_config.exists() and self.repository == read(tls_config).get("RESTIC_REPOSITORY"):
+        tls_settings = read(tls_config) if tls_config.exists() else {}
+        if self.repository == tls_settings.get("RESTIC_REPOSITORY"):
             raise BackupError("The application and independent TLS repository must be separate.")
+        self.tls_credential_paths = [
+            tls_settings[key]
+            for key in ("RESTIC_PASSWORD_FILE", "RESTIC_REST_PASSWORD_FILE")
+            if tls_settings.get(key)
+        ]
         rest_password = self.env.pop("RESTIC_REST_PASSWORD_FILE", None)
         if rest_password:
             regular_file(Path(rest_password), allowed=0o600)
@@ -232,7 +239,7 @@ class Backup:
         abandoned = self.snapshots("--host", self.host, "--tag", PENDING)
         self.forget([s["id"] for s in [*points[1:], *abandoned] if snapshot_time(s) <= cutoff])
 
-    def create(self):
+    def create(self, *, recovery=False):
         started = datetime.now(UTC)
         tick = time.monotonic()
         release = self.release.resolve(strict=True).name
@@ -298,12 +305,29 @@ class Backup:
                 validate_credential_metadata(path)
             roots, excluded = storage_roots(read(configs[0]))
             repository_path = self.repository.removeprefix("local:")
-            if repository_path.startswith("/") and any(
+            local_repository = self.repository.startswith("local:") or ":" not in self.repository
+            if local_repository and any(
                 Path(repository_path).resolve().is_relative_to(root) for root in roots.values()
             ):
                 raise BackupError(
                     "Keep the Restic repository outside backed-up source directories."
                 )
+            credential_paths = [
+                self.env.get(name) or self.config.get(name)
+                for name in (
+                    "PGPASSFILE",
+                    "RESTIC_PASSWORD_FILE",
+                    "RESTIC_REPOSITORY_FILE",
+                    "RESTIC_REST_PASSWORD_FILE",
+                    "RESTIC_TLS_CLIENT_CERT",
+                )
+            ]
+            for value in [*credential_paths, *self.tls_credential_paths]:
+                if value:
+                    absolute = Path(os.path.abspath(value))
+                    for secret in {absolute, absolute.resolve()}:
+                        if any(secret.is_relative_to(root) for root in roots.values()):
+                            excluded.append(unique_tree(secret))
             for path in roots.values():
                 if not path.is_dir():
                     raise BackupError("A required durable storage root is missing.")
@@ -383,7 +407,19 @@ class Backup:
                 point["id"],
             )
             print(f"Combined backup complete in {time.monotonic() - tick:.2f} seconds.", flush=True)
-            self.forget_expired()
+            if not recovery:
+                self.forget_expired()
+                return None
+            # Retagging changes the snapshot ID. Restic records the original ID
+            # in the replacement snapshot. Keep both recovery points available.
+            matches = [
+                candidate
+                for candidate in self.completed(own=True)
+                if candidate.get("original") == point["id"]
+            ]
+            if len(matches) != 1:
+                raise BackupError("The newly sealed rollback snapshot could not be identified.")
+            return matches[0]
         finally:
             dump.unlink(missing_ok=True)
             metadata.unlink(missing_ok=True)
@@ -423,9 +459,12 @@ def main():
         signal.signal(signal.SIGHUP, stop_operation)
         backup = Backup()
         with backup.lock():
-            {"backup": backup.create, "prune": backup.prune, "status": backup.status}[
-                options.command
-            ]()
+            if options.command == "backup":
+                backup.create()
+            elif options.command == "prune":
+                backup.prune()
+            else:
+                backup.status()
     except BackupError as error:
         parser.exit(1, f"FireDash backup: {error}\n")
     except KeyboardInterrupt:

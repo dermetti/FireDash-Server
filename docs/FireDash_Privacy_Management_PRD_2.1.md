@@ -1891,13 +1891,11 @@ CSV-Abgleich und den Personal-Tablet-Datensatz ohne E-Mail-Adressen.
 
 | Thema | Offene Entscheidung bzw. Nachweis |
 |---|---|
-| Publication Retention | Konkrete numerische Löschfrist für historische personenbezogene Publikationen und terminale Build-Reste; tatsächlich eingesetzte Maintenance-Intervalle, Wiederholungen und technische Restmetadaten. Keine Frist aus dem bisherigen 30-Tage-Default ableiten. |
+| Publication Retention | Fail Forward entfernt abgelöste personenbezogene Inhalte und entbehrliche terminale Build-Reste in der regulären Maintenance. Wiederholungen, Intervalle und technische Restmetadaten in Alpha prüfen. |
 | Dauer der Übergangsauslieferung | Keine zusätzliche technische Sperrfrist beschlossen. Organisatorische Zuständigkeit, zeitnahe Bearbeitung und Freigabe sowie Risikobewertung festlegen. |
 | Aufbewahrung von Privacy-Daten | Produktfristen gemäß D-56 bis D-58 sind umgesetzt. Betreiber prüfen Rechtsgrundlagen und externe Aufbewahrung. D-59 bis D-64 sind in PM-12.2 umgesetzt. |
-| Consent- und Identity-Modell | Konkrete Tabellen, Zweck-/Versionsprojektion, Konsolidierungsregeln, Konfliktzustände und transaktionale Lock-Reihenfolge ausarbeiten. |
-| Rollen und UI | Vorhandene administrative Autorisierung, Station-Scope, Styleguide und Nachweiszugriffe vollständig analysieren und Berechtigungsmatrix festlegen. |
-| Portal und Outbound Mail | Wiederverwendbare EULA-, Magic-Link-, Mail- und Maintenance-Komponenten im Detail prüfen. |
-| Publication Enforcement | Vollständige Aktivierungs-, Auslieferungs-, Grant-, Lösch- und Retention-Pfade einschließlich impliziter Vorgängeraktivierung prüfen. |
+| Consent, Rollen und Veröffentlichung | Implementierte Projektionen, Identitätskonflikte, Autorisierungsgrenzen, Nachweiszugriffe und Fail Forward sind im [Domänenvertrag](privacy-consent-domain.md) beschrieben. Praktische Alpha-Abnahme bleibt offen. |
+| Portal und Outbound Mail | Browser- und tatsächliche Mailzustellung nur in einer isolierten Abnahmeumgebung prüfen. Die produktive Aktivierung bleibt separat freigabepflichtig. |
 | Tablet-Synchronisation | Installation leerer Nachfolgepublikationen und tatsächliche Bereinigung von Referenzdaten und Caches prüfen; keine zusätzliche Privacy-Revision einführen. |
 | Paralleler E-Mail-Vertrag | Sämtliche App-Verwendungen der Empfängeradresse, Anzeige der Empfängerverfügbarkeit, alte lokale Kopien und API-Kompatibilität im separaten Arbeitspaket klären. |
 
@@ -1973,3 +1971,24 @@ Integrationstests sowie die vollständige Prüfung im gehosteten CI vor.
 Die kompatible App muss vor dem Server-Release auf den betroffenen Tablets
 installiert sein. Siehe [Domänenregeln](privacy-consent-domain.md#pm-11-digital-report-recipient-eligibility-and-tablet-compatibility)
 und [Tablet-Vertrag](tablet-api.md#station_personnel-artifact_format-json).
+
+
+### PM-13 — Integration und Wiederanlaufprüfung
+
+R-48 verwendet für den exakt neu erstellten Rollback-Punkt dieselbe isolierte
+Datei-, Datenbank-, Berechtigungs- und Schlüsselprüfung wie für den ausgewählten
+Wiederherstellungspunkt. Ohne validierten Rollback ist eine gesonderte
+Bestätigung erforderlich. R-49 prüft die tatsächliche Anwendung am privaten
+Socket unter ihren regulären Dienstberechtigungen. Die gesonderte öffentliche
+Freigabe erfordert erfolgreiche HTTPS-Prüfungen und aktive erforderliche
+Dienste und Timer. Bei einem Fehler bleibt die Wiederherstellung in Wartung.
+R-50 führt durch die Prüfung wiederhergestellter Administratorrollen und
+Tablet-Zugänge. Bestätigte Entzüge nutzen die bestehenden,
+mandantengebundenen Berechtigungsdienste.
+
+Die Freigabe des Mitgliederportals erfordert eine abgenommene PM-13-Quellprüfung,
+vollständiges erfolgreiches gehostetes CI, Abnahme der kompatiblen Swift-App,
+integrierte praktische Alpha-Abnahme, organisatorische Bereitschaft und die
+ausdrückliche Freigabe durch den Product Owner. Datenbank, Dienst, POST-Handler
+und Verwaltungsoberfläche sperren die Aktivierung weiterhin. Siehe die
+[praktische Abnahmeliste](acceptance.md#integrated-privacy-management-alpha-acceptance).

@@ -1084,7 +1084,7 @@ PM-10 and PM-11 cover fail-forward successor publications,
 tablet synchronization and the M4 checkpoint. R-36 / PM-08.1-App remains the
 Swift compatibility and local legacy-email work. PM-12 covers final evidence
 deletion, residual logs and audits, obsolete publications and restore policy.
-PM-13 covers final integrated release acceptance, initially on the Proxmox test
+PM-13 prepares the integrated practical acceptance on the Proxmox test
 server.
 
 
@@ -1268,3 +1268,27 @@ exclude report payloads, download receipts and import staging. Separate
 retention boundaries cover external providers, tablet storage, exported
 evidence, TLS, supplementary EULA evidence and operator infrastructure.
 The implemented periods establish product policy.
+
+
+## PM-13 integration and release gates
+
+The Recovery Assistant validates the newly created encrypted rollback point
+with the same isolated restore as the selected point (R-48). Before public
+release it probes the backend over the private Gunicorn socket, including the
+runtime database identity and credentials. Release verifies HTTPS health and
+required systemd units while preserving a persistent maintenance fallback
+(R-49). The private operator review displays restored administrative and
+tablet authorization and any residual temporary access. Confirmed tenant
+corrections use the existing audited revocation services and require current
+Department administrator authentication and MFA (R-50). System role
+corrections require supported account recovery. If a necessary correction
+cannot be made safely, stop with maintenance active. The D-43/D-61
+post-backup loss limitation still applies.
+
+The database constraint, policy service, administrative POST handler and
+UI continue to forbid member portal activation. A separate, approved activation
+release must coordinate all four controls after accepted PM-13 review, complete
+hosted CI, compatible Swift acceptance, integrated Alpha testing and confirmation
+of organizational readiness. Test fixtures can exercise enabled member
+workflows in isolation. See the
+[Alpha acceptance checklist](acceptance.md#integrated-privacy-management-alpha-acceptance).

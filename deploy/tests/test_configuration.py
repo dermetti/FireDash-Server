@@ -537,7 +537,11 @@ timeout() {
         command timeout "$@"
     fi
 }
-curl() { :; }
+curl() {
+    case "${@: -1}" in
+        */health/live|*/health/ready) printf '%s\n' '{"status": "ok"}' ;;
+    esac
+}
 git() {
     [[ $1 == -C && $2 == "$FIREDASH_REPO_ROOT" ]] || return 1
     shift 2
@@ -565,7 +569,8 @@ export -f python3
         "nginx": "install_nginx() { :; }; validate_tls() { :; }",
         "postgresql": "postgres_bootstrap() { :; }",
         "systemd": (
-            'quiesce() { :; }; activate_socket() { touch "$FIREDASH_ETC/socket-started"; }; '
+            (ROOT / "deploy/lib/systemd.sh").read_text()
+            + 'quiesce() { :; }; activate_socket() { touch "$FIREDASH_ETC/socket-started"; }; '
             "activate_timers() { :; }"
         ),
         "admin": "display_admin_setup_url() { :; }",
@@ -1171,11 +1176,11 @@ ADOPT_NETCUP = (
 @pytest.mark.parametrize("failure", ["preflight", "initial", "backup", "backup:2", "verify"])
 def test_netcup_adoption_without_backup_gates_converges(installer_harness, failure):
     run, etc, deploy = installer_harness
-    (deploy / "lib/systemd.sh").write_text(
-        'quiesce() { touch "$FIREDASH_ETC/quiesced"; }; '
-        "activate_socket() { :; }; activate_timers() { :; }\n",
-        newline="\n",
-    )
+    with (deploy / "lib/systemd.sh").open("a") as unit_helpers:
+        unit_helpers.write(
+            'quiesce() { touch "$FIREDASH_ETC/quiesced"; }; '
+            "activate_socket() { :; }; activate_timers() { :; }\n"
+        )
     result = run(extra_args=ADOPT_NETCUP, backup_failure=failure)
     assert result.returncode == 0, result.stderr
     assert "successfully deployed SHA" in result.stdout
@@ -1301,11 +1306,11 @@ def test_fresh_managed_tls_without_backup_configuration(installer_harness, tls_m
         "classify_state() { if [[ -f $INSTALL_CONF ]]; then echo ESTABLISHED; "
         "else echo PRISTINE; fi; }\n"
     )
-    (deploy / "lib/systemd.sh").write_text(
-        'quiesce() { touch "$FIREDASH_ETC/quiesced"; }; '
-        "activate_socket() { :; }; activate_timers() { :; }\n",
-        newline="\n",
-    )
+    with (deploy / "lib/systemd.sh").open("a") as unit_helpers:
+        unit_helpers.write(
+            'quiesce() { touch "$FIREDASH_ETC/quiesced"; }; '
+            "activate_socket() { :; }; activate_timers() { :; }\n"
+        )
     # Host package provisioning is outside this isolated orchestrator fixture.
     orchestrator = deploy / "install-local.sh"
     body = orchestrator.read_text()

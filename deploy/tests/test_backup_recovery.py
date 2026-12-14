@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock
@@ -107,14 +108,30 @@ def test_combined_backup_restores_files_and_database(
     for path in (accepted, publications):
         path.mkdir()
         (path / "durable").write_text("expected contents")
-    for path in (accepted / "spool", accepted / "imports", publications / ".tmp"):
-        path.mkdir()
+    for path in (
+        accepted / "spool" / ".download-receipts",
+        accepted / "imports",
+        accepted / "quarantine",
+        accepted / "sanitizer",
+        publications / ".tmp",
+    ):
+        path.mkdir(parents=True)
         (path / "excluded").write_text("temporary files are never backed up")
+    for path in ("tls-backup.conf", "tls-private-key.pem", "restic-repository"):
+        (instance.etc / path).write_text("independent fixture data")
+    for name in ("restic-password", "backup-pgpass"):
+        configured_secret = accepted / name
+        configured_secret.write_bytes((instance.etc / "credentials" / name).read_bytes())
+        configured_secret.chmod(0o600)
+        key = "PGPASSFILE" if name == "backup-pgpass" else "RESTIC_PASSWORD_FILE"
+        instance.env[key] = str(configured_secret)
     env = instance.etc / "fire-backend.env"
     env.write_text(
         f"REFERENCE_DATA_ACCEPTED_ROOT={accepted}\nPUBLICATION_ARTIFACT_ROOT={publications}\n"
         f"REPORT_TRANSFER_ROOT={accepted / 'spool'}\n"
         f"INGESTION_STAGING_ROOT={accepted / 'imports'}\n"
+        f"REFERENCE_DATA_QUARANTINE_ROOT={accepted / 'quarantine'}\n"
+        f"REFERENCE_DATA_SANITIZER_OUTPUT_ROOT={accepted / 'sanitizer'}\n"
     )
     env.chmod(0o640)
     install = instance.etc / "install.conf"
@@ -140,7 +157,44 @@ def test_combined_backup_restores_files_and_database(
 
     restored = tmp_path / "restored"
     restored.mkdir(mode=0o700)
-    snapshot = instance.completed(own=True)[0]
+    with instance.lock():
+        snapshot = instance.create(recovery=True)
+    assert snapshot is not None and previous is not None
+    assert snapshot["id"] != previous["id"]
+    assert snapshot["parent"] == previous["id"]
+    inventory = json.loads(
+        instance.restic("Read combined inventory", "ls", "--json", snapshot["id"]).splitlines()[0]
+    )
+    assert set(inventory["paths"]) == {
+        str(instance.staging / "database.dump"),
+        str(instance.staging / "recovery.json"),
+        str(env),
+        str(install),
+        str(accepted),
+        str(publications),
+        *(str(instance.etc / "credentials" / name) for name in backup.CREDENTIALS),
+    }
+    nodes = {
+        row["path"]
+        for line in instance.restic(
+            "Read combined files", "ls", "--json", snapshot["id"]
+        ).splitlines()
+        if (row := json.loads(line)).get("struct_type") == "node"
+    }
+    assert nodes == {
+        str(instance.staging / "database.dump"),
+        str(instance.staging / "recovery.json"),
+        str(env),
+        str(install),
+        str(accepted),
+        str(accepted / "durable"),
+        str(publications),
+        str(publications / "durable"),
+        *(str(instance.etc / "credentials" / name) for name in backup.CREDENTIALS),
+        *map(
+            str, (instance.staging, instance.etc, instance.etc / "credentials", *env.parents[1:-1])
+        ),
+    }
     metadata = instance.metadata(snapshot)
     assert f"{backup.RELEASE_TAG}{metadata['release']}" in snapshot["tags"]
     dump, _, credentials, paths = recovery.restore_selected(instance, snapshot, metadata, restored)
@@ -178,15 +232,17 @@ def test_combined_backup_restores_files_and_database(
         if not os.access(unreadable, os.R_OK):
             with instance.lock(), pytest.raises(backup.BackupError, match="Combined backup failed"):
                 instance.create()
-            assert len(instance.completed(own=True)) == 2
+            assert len(instance.completed(own=True)) == 3
             assert len(instance.snapshots("--tag", backup.PENDING)) == 1
             assert not (instance.staging / "database.dump").exists()
     finally:
         unreadable.unlink()
+    instance.env["PGPASSFILE"] = str(instance.etc / "credentials" / "backup-pgpass")
+    instance.env["RESTIC_PASSWORD_FILE"] = str(instance.etc / "credentials" / "restic-password")
     accepted.rename(accepted.with_suffix(".missing"))
     with instance.lock(), pytest.raises(backup.BackupError, match="storage root is missing"):
         instance.create()
-    assert len(instance.completed(own=True)) == 2
+    assert len(instance.completed(own=True)) == 3
 
 
 def test_wall_clock_retention_and_repository_isolation(encrypted_repository, tmp_path):
@@ -242,6 +298,7 @@ def test_systemd_hold_survives_takeover_failure_until_explicit_release(tmp_path,
     guards = [tmp_path / f"{name}.d" / recovery.GUARD_NAME for name in recovery.UNITS]
     actions = Mock()
     monkeypatch.setattr(recovery, "guard_paths", lambda: guards)
+    monkeypatch.setattr(recovery, "RELEASE_PERMISSION", tmp_path / "release-permission")
     monkeypatch.setattr(recovery, "systemctl", actions)
     monkeypatch.setattr(
         recovery,
@@ -252,15 +309,21 @@ def test_systemd_hold_survives_takeover_failure_until_explicit_release(tmp_path,
     monkeypatch.setattr(recovery, "run", runner)
     with pytest.raises(backup.BackupError, match="quiesce failed"):
         recovery.enter_maintenance(tmp_path)
-    assert all(path.read_bytes() == recovery.GUARD for path in guards)
+    assert [path.read_bytes() for path in guards] == [
+        recovery.INGRESS_GUARD,
+        *([recovery.GUARD] * (len(guards) - 1)),
+    ]
     assert recovery.maintenance_pending()
     assert ("stop", "nginx.service") in [call.args for call in actions.call_args_list]
     assert ("start", "nginx.service") not in [call.args for call in actions.call_args_list]
     runner.side_effect = None
     recovery.enter_maintenance(tmp_path)
-    recovery.release_services(tmp_path)
+    recovery.release_services(
+        tmp_path, {"FIREDASH_PUBLIC_ORIGIN": "https://fixture.test"}, backup_configured=True
+    )
     assert not recovery.maintenance_pending()
-    actions.assert_called_with("start", "nginx.service")
+    actions.assert_any_call("start", "nginx.service")
+    actions.assert_called_with("daemon-reload")
 
 
 def test_missing_or_symlinked_restored_files_are_blocked(tmp_path):
@@ -273,9 +336,9 @@ def test_missing_or_symlinked_restored_files_are_blocked(tmp_path):
 
 @pytest.mark.skipif(shutil.which("pg_config") is None, reason="PostgreSQL client tools unavailable")
 def test_restored_application_schema_privileges_and_active_file(
-    local_postgres, encrypted_repository, tmp_path, monkeypatch
+    local_postgres, encrypted_repository, tmp_path, monkeypatch, capsys
 ):
-    """Recover a migrated FireDash database and verify a referenced accepted PDF."""
+    """Validate an exact rollback point and exercise the real restored application."""
     import base64
     import sys
 
@@ -290,6 +353,7 @@ def test_restored_application_schema_privileges_and_active_file(
     project = Path(__file__).resolve().parents[2]
     (source_release / "venv").symlink_to(Path(sys.executable).parent.parent)
     (source_release / "manage.py").symlink_to(project / "manage.py")
+    (source_release / "deploy").symlink_to(project / "deploy")
     with (instance.etc / "backup.env").open("a") as configuration:
         configuration.write(
             f"BACKUP_PG_HOST={local_postgres}\nBACKUP_PG_USER=backup_role\n"
@@ -330,6 +394,10 @@ def test_restored_application_schema_privileges_and_active_file(
         "PUBLICATION_ARTIFACT_TEMP_ROOT": str(publication_root / ".tmp"),
         **{key: str(path) for key, path in source_paths.items()},
     }
+    spool = source_paths["REFERENCE_DATA_ACCEPTED_ROOT"] / "excluded-spool"
+    spool.mkdir()
+    (spool / "excluded.jwe").write_bytes(b"fixture payload")
+    runtime["REPORT_TRANSFER_ROOT"] = str(spool)
     source_env = instance.etc / "fire-backend.env"
     source_env.write_text("".join(f"{key}={value}\n" for key, value in runtime.items()))
     source_env.chmod(0o640)
@@ -387,8 +455,16 @@ def test_restored_application_schema_privileges_and_active_file(
 from hashlib import sha256
 from django.conf import settings
 from apps.accounts.models import User
-from apps.organizations.models import Department
+from datetime import timedelta
+from uuid import uuid4
+from django.utils import timezone
+from apps.authorization.models import DepartmentMembership
+from apps.organizations.models import Department, Station
+from apps.privacy.models import PrivacyInvitation, PrivacySubject
+from apps.privacy.tests.test_consent_engine import DECLINED, PERSONNEL, _publish, _submit, _version
 from apps.reference_data.models import FirePlan
+from apps.report_transfer.models import ReportSubmission, ReportTransfer
+from apps.report_transfer.tests.fixtures import request_context
 
 actor = User.objects.create(email="fixture@fixture.test", display_name="Fixture")
 department = Department.objects.create(name="Fixture", short_code="FD", created_by=actor)
@@ -399,6 +475,36 @@ FirePlan.objects.create(
     file_size=len(content), page_count=1, sha256=sha256(content).hexdigest(),
     uploaded_by=actor,
 )
+DepartmentMembership.objects.create(user=actor, department=department, created_by=actor)
+station = Station.objects.create(department=department, name="Station", short_code="STA")
+subject = PrivacySubject.objects.create(
+    department=department, email="subject@fixture.test", first_name="Confirmed",
+    last_name="Name", station=station,
+)
+tenant = actor, department, subject
+purpose = _version(tenant, PERSONNEL)
+portal = _publish(tenant, purpose)
+_submit(tenant, portal, {purpose.definition_id: DECLINED})
+PrivacyInvitation.objects.create(
+    department=department, subject=subject, actor=actor, requested_version=portal,
+    queued_at=timezone.now(), batch_id=uuid4(), delivery="SENDING",
+)
+installation, person, _ = request_context.__wrapped__(None)
+station = Station.objects.create(
+    department=person.department, name="Report location", short_code="REP",
+)
+now = timezone.now()
+report = ReportSubmission.objects.create(
+    installation=installation, recipient=person, department=person.department,
+    station=station, submission_id=uuid4(), report_id=uuid4(),
+    expires_at=now + timedelta(hours=48), payload_digest="a" * 64, payload_key="excluded.jwe",
+)
+transfer = ReportTransfer.objects.create(
+    installation=installation, recipient=person, transfer_request_id=uuid4(),
+    request_digest="b" * 64, recipient_email_digest="c" * 64, token_digest="d" * 64,
+    issued_at=now, token_expires_at=now + timedelta(hours=1),
+)
+transfer.submissions.add(report)
 """,
     )
     with instance.lock():
@@ -442,22 +548,117 @@ FirePlan.objects.create(
     with pytest.raises(backup.BackupError, match="verify_firedash_recovery"):
         recovery.manage(source_release, restored_env, "verify_firedash_recovery")
 
+    # The source and restored fixture initially share a disposable cluster.
+    # Rollback validation itself must restore into a separate private cluster.
+    import pwd
+    import tempfile
+
+    tester = pwd.getpwuid(os.getuid())
+    monkeypatch.setattr(recovery.pwd, "getpwnam", lambda user: tester)
+    monkeypatch.setattr(recovery, "pg_postgres", backup.run)
+    monkeypatch.setattr(recovery, "check_capacity", Mock())
+    manage = recovery.manage
+
+    def exercise_running_app(release, env, command, *args):
+        result = manage(release, env, command, *args)
+        if command != "verify_firedash_recovery":
+            return result
+        with pytest.raises(backup.BackupError, match="verify_firedash_recovery"):
+            manage(
+                release,
+                {**env, "POSTGRES_USER": "database_owner"},
+                "verify_firedash_recovery",
+                "--runtime",
+            )
+        manage(release, env, "verify_firedash_recovery", "--runtime")
+        Path(env["INGESTION_STAGING_ROOT"]).mkdir(exist_ok=True)
+        for _ in range(2):
+            manage(release, env, "prepare_firedash_recovery", "--quiesced")
+        manage(
+            release,
+            env,
+            "shell",
+            "-c",
+            """
+from apps.privacy.models import PrivacyDeclaration, PrivacyInvitation, PrivacySubject
+from apps.privacy.tests.test_consent_engine import DECLINED, PERSONNEL, _state
+from apps.report_transfer.models import ReportSubmission, ReportTransfer
+subject = PrivacySubject.objects.get()
+invitation = PrivacyInvitation.objects.get()
+assert _state((invitation.actor, subject.department, subject), PERSONNEL) == DECLINED
+assert PrivacyDeclaration.objects.count() == 1
+assert invitation.delivery == "UNKNOWN"
+report = ReportSubmission.objects.get()
+assert (report.state, report.payload_key, report.deletion_reason) == ("EXPIRED", "", "")
+assert report.payload_digest == "a" * 64
+transfer = ReportTransfer.objects.get()
+assert transfer.revoked_at and transfer.mail_state == "UNKNOWN"
+assert not transfer.submissions.exists()
+""",
+        )
+        process = subprocess.Popen(
+            [
+                release / "venv/bin/gunicorn",
+                "--workers",
+                "1",
+                "--bind",
+                f"unix:{web_socket}",
+                "config.wsgi:application",
+            ],
+            env={**env, "DJANGO_SETTINGS_MODULE": "config.settings.production"},
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            recovery.systemd_helper(
+                release,
+                "Real local application health",
+                "health_probe",
+                "fixture.test",
+                str(web_socket),
+            )
+        finally:
+            process.terminate()
+            process.wait(timeout=15)
+
+        return result
+
+    with tempfile.TemporaryDirectory(prefix="fd-r48-", dir="/tmp") as name:
+        monkeypatch.setattr(recovery, "ISOLATED_ROOT", Path(name) / "database")
+        web_socket = Path(name) / "web.sock"
+        runtime["POSTGRES_USER"] = "application_runtime"
+        with instance.lock(), monkeypatch.context() as context:
+            context.setattr(recovery, "manage", exercise_running_app)
+            recovery.validate_rollback(instance, source_release, runtime, "5432", isolation)
+        rollback = instance.completed(own=True)[0]
+        assert rollback["id"] != snapshot["id"]
+        assert f"Validated rollback snapshot {rollback['id']}." in capsys.readouterr().out
+        assert snapshot["id"] in {point["id"] for point in instance.completed(own=True)}
+        (source_paths["REFERENCE_DATA_ACCEPTED_ROOT"] / "fixture.pdf").unlink()
+        with instance.lock(), pytest.raises(backup.BackupError, match="verify_firedash_recovery"):
+            recovery.validate_rollback(instance, source_release, runtime, "5432", isolation)
+        assert "Validated rollback snapshot" not in capsys.readouterr().out
+
 
 @pytest.mark.parametrize(
-    ("review", "release"),
+    ("takeover", "rollback_failure", "bypass", "review", "release"),
     [
-        ("", ""),
-        ("REVIEW COMPLETE", ""),
-        ("REVIEW COMPLETE", "RELEASE FIREDASH"),
+        ("", False, "", False, ""),
+        ("TAKEOVER", False, "", False, ""),
+        ("TAKEOVER", False, "", True, ""),
+        ("TAKEOVER", False, "", True, "RELEASE FIREDASH"),
+        ("TAKEOVER", True, "", False, ""),
+        ("TAKEOVER", True, "CONTINUE WITHOUT VALIDATED ROLLBACK", True, "RELEASE FIREDASH"),
     ],
 )
 def test_wizard_requires_separate_production_review_and_release(
-    tmp_path, monkeypatch, review, release
+    tmp_path, monkeypatch, capsys, takeover, rollback_failure, bypass, review, release
 ):
     from contextlib import nullcontext
 
     instance = Mock(spec=backup.Backup)
     instance.release = tmp_path
+    instance.etc = tmp_path
     instance.host = "target-fixture"
     instance.lock.side_effect = nullcontext
     point = {
@@ -494,17 +695,54 @@ def test_wizard_requires_separate_production_review_and_release(
         "switch_database": Mock(),
         "privilege_check": Mock(),
         "verify_runtime_storage": Mock(),
+        "validate_rollback": Mock(
+            side_effect=backup.BackupError("isolated rollback validation failed")
+            if rollback_failure
+            else None
+        ),
+        "verify_running_application": Mock(),
+        "review_authorizations": Mock(return_value=bool(review)),
         "run": Mock(),
         "release_services": Mock(),
     }
+
+    def review_after_health(*args):
+        handlers["verify_running_application"].assert_called_once()
+        return review
+
+    handlers["verify_target_database"].side_effect = lambda *args: handlers[
+        "enter_maintenance"
+    ].assert_called_once()
+    handlers["review_authorizations"].side_effect = review_after_health
     for name, handler in handlers.items():
         monkeypatch.setattr(recovery, name, handler)
-    answers = iter(("1", "VALIDATE", "TAKEOVER", "REPLACE PRODUCTION", review, release))
+    answers = iter(
+        ("1", "VALIDATE", takeover, "REPLACE PRODUCTION")
+        + ((bypass,) if rollback_failure else ())
+        + (release,)
+    )
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
-    if not Path("/usr/lib/postgresql/17/bin/initdb").exists():
-        pytest.skip("Debian PostgreSQL server tools are unavailable.")
+    original_is_file = Path.is_file
+    monkeypatch.setattr(
+        Path,
+        "is_file",
+        lambda path: path.name == "initdb" or original_is_file(path),
+    )
     recovery.wizard(instance)
+    if not takeover:
+        handlers["enter_maintenance"].assert_not_called()
+        handlers["restore_candidate"].assert_not_called()
+        handlers["release_services"].assert_not_called()
+        return
     handlers["enter_maintenance"].assert_called_once()
+    handlers["validate_rollback"].assert_called_once()
+    if rollback_failure:
+        assert "isolated rollback validation failed" in capsys.readouterr().out
+    if rollback_failure and not bypass:
+        handlers["restore_candidate"].assert_not_called()
+        handlers["install_recovered_files"].assert_not_called()
+        handlers["release_services"].assert_not_called()
+        return
     handlers["restore_candidate"].assert_called_once()
     handlers["manage"].assert_any_call(
         tmp_path, environment, "prepare_firedash_recovery", "--quiesced"
@@ -519,8 +757,10 @@ def test_isolated_postgres_and_atomic_database_switch(monkeypatch):
     import pwd
     import tempfile
 
-    if os.getuid() == 0 or not Path("/usr/lib/postgresql/17/bin/initdb").exists():
-        pytest.skip("Debian PostgreSQL 17 tools and an unprivileged test user are required.")
+    binary_dir = Path(backup.run("PostgreSQL tools", "pg_config", "--bindir").strip())
+    if os.getuid() == 0 or not (binary_dir / "initdb").exists():
+        pytest.skip("Debian PostgreSQL server tools and an unprivileged test user are required.")
+    major = int(binary_dir.parent.name)
     with tempfile.TemporaryDirectory(prefix="fd-switch-", dir="/tmp") as name:
         workspace = Path(name) / "isolated"
         tester = pwd.getpwuid(os.getuid())
@@ -532,7 +772,7 @@ def test_isolated_postgres_and_atomic_database_switch(monkeypatch):
             return backup.run(label, *args, env={**env, "PGHOST": str(workspace)}, **kwargs)
 
         monkeypatch.setattr(recovery, "pg_postgres", as_disposable_postgres)
-        with recovery.isolated_postgres(17):
+        with recovery.isolated_postgres(major):
             recovery.pg_sql("5432", "postgres", "CREATE DATABASE firedash_recovery_candidate")
             recovery.pg_sql(
                 "5432",
@@ -575,3 +815,90 @@ def test_recovery_inventory_uses_encrypted_snapshot_tags_without_reading_each_du
         == instance.completed.return_value
     )
     instance.metadata.assert_not_called()
+
+
+@pytest.fixture
+def recovery_unit_state(tmp_path, monkeypatch):
+    guards = [tmp_path / f"{name}.d" / recovery.GUARD_NAME for name in recovery.UNITS]
+    permission = tmp_path / "allow-ingress"
+    probe = tmp_path / "runtime" / "web-preflight.conf"
+    monkeypatch.setattr(recovery, "guard_paths", lambda: guards)
+    monkeypatch.setattr(recovery, "RELEASE_PERMISSION", permission)
+    monkeypatch.setattr(recovery, "RUNTIME_PROBE", probe)
+    monkeypatch.setattr(
+        recovery,
+        "regular_file",
+        lambda path, **kwargs: backup.regular_file(path, owner=os.getuid(), **kwargs),
+    )
+    runner = Mock()
+    services = Mock()
+    monkeypatch.setattr(recovery, "systemctl", services)
+    monkeypatch.setattr(recovery, "run", runner)
+    recovery.enter_maintenance(tmp_path)
+    services.reset_mock()
+    runner.reset_mock()
+    return guards, permission, probe, services, runner
+
+
+@pytest.mark.parametrize("failure", ("start", "readiness", "none"))
+def test_private_probe_runs_only_the_web_service(tmp_path, recovery_unit_state, failure):
+    guards, permission, probe, services, runner = recovery_unit_state
+
+    def control(*args):
+        if args == ("start", *recovery.BACKEND_UNITS):
+            assert guards[0].is_file() and not permission.exists()
+            assert all(path.is_file() for path in guards[3:])
+            assert probe.read_bytes() == recovery.RUNTIME_PROBE_CONTENT
+            if failure == "start":
+                raise backup.BackupError("web startup failed")
+
+    services.side_effect = control
+    if failure == "readiness":
+        runner.side_effect = backup.BackupError("readiness failed")
+    runtime = {"FIREDASH_PUBLIC_ORIGIN": "https://fixture.test"}
+    if failure == "none":
+        recovery.verify_running_application(tmp_path, runtime)
+    else:
+        with pytest.raises(backup.BackupError, match="failed"):
+            recovery.verify_running_application(tmp_path, runtime)
+    assert all(path.is_file() for path in guards)
+    assert not probe.exists() and not permission.exists()
+    assert [call.args for call in services.call_args_list if call.args[0] == "start"] == [
+        ("start", *recovery.BACKEND_UNITS)
+    ]
+    services.assert_called_with("stop", *recovery.BACKEND_UNITS)
+
+
+@pytest.mark.parametrize(
+    "failure", ("https", "timer", "interrupt", "interrupt-https", "unexpected")
+)
+def test_incomplete_release_reinstates_public_hold(tmp_path, recovery_unit_state, failure):
+    guards, permission, _, services, runner = recovery_unit_state
+
+    def command(label, *args):
+        if label == "HTTPS liveness/readiness":
+            assert permission.is_file() and guards[0].is_file()
+            if failure == "https":
+                raise backup.BackupError("HTTPS readiness failed")
+            if failure == "interrupt-https":
+                raise KeyboardInterrupt
+            if failure == "unexpected":
+                raise RuntimeError("unexpected health verification failure")
+        if label == "Installer timer activation" and failure == "interrupt":
+            raise KeyboardInterrupt
+
+    def control(*args):
+        if failure == "timer" and args == ("is-active", "--quiet", "fire-report-expiry.timer"):
+            raise backup.BackupError("required timer failed")
+
+    runner.side_effect = command
+    services.side_effect = control
+    with pytest.raises((backup.BackupError, KeyboardInterrupt, RuntimeError)):
+        recovery.release_services(
+            tmp_path, {"FIREDASH_PUBLIC_ORIGIN": "https://fixture.test"}, backup_configured=True
+        )
+    assert all(path.is_file() for path in guards) and not permission.exists()
+    services.assert_any_call("stop", "nginx.service")
+    if failure in ("timer", "interrupt"):
+        assert ("start", "nginx.service") not in [call.args for call in services.call_args_list]
+    assert runner.call_args.args[0] == "Installer service quiescence"

@@ -474,6 +474,53 @@ This gate applies when the operator opts in to TLS backups.
   with bidirectional Swift/Python evidence. Record exact protocol, dependencies,
   trust migration, downgrade, mixed-version and recovery decisions separately.
 
+## Integrated Privacy Management Alpha acceptance
+
+Record the tested server and Swift revisions, environment, outcomes and any
+remaining exceptions. Run the enabled member workflows in an isolated Alpha
+test configuration with disposable contacts and routed test mail. Keep
+production activation blocked until the separate product-owner approval.
+
+- [ ] Verify Department administration, station and cross-Department denial,
+  recent reauthentication, evidence downloads and closed-family archive access.
+- [ ] Exercise admission, actual magic-link and confirmation delivery, duplicate
+  prevention, and the applicable information attached to each confirmation.
+  In a native browser check CSRF rejection, cookie flags, session expiry and
+  revocation, referrer policy and evidence caching.
+- [ ] Publish a consent revision and verify historical applicability, stale
+  form rejection, exact replay, withdrawal and immutable original evidence.
+  Confirm expected-consent indicators leave authorization unchanged.
+- [ ] Review an unresolved identity conflict, block operational processing
+  without deleting the wrong record, then resolve it with explicit ownership.
+  Exercise manual and CSV processing and authorized portal transfers.
+- [ ] Withdraw and offboard. Verify immediate processing restrictions,
+  failed cleanup visibility and retry, evidence reduction, and fresh
+  re-admission without inherited credentials or consent.
+- [ ] Exercise current recipient eligibility, address A-to-B-to-A, commander
+  and policy changes, permanent report-access revocation and exact replay.
+  Verify the 48-hour content and both 96-hour retention limits.
+- [ ] Activate clean successors for personnel and both phonebooks, including
+  empty datasets. Verify Known-Good delivery before activation and exclusion
+  of historical generations after it. Use a compatible iPad build to verify
+  schema 1 and 2, full dataset replacement, scope removal, UUID recipient
+  selection, legacy local email removal and the existing offline contract.
+- [ ] Verify configured retention and actual maintenance for evidence,
+  credentials, attempts, import residues, audit metadata and protected
+  personnel references.
+- [ ] Configure a disposable encrypted Restic repository. Observe hourly
+  combined backup, logical retention, daily prune and stale or partial failure
+  alerts. Verify independent TLS and repository credentials remain outside
+  the application snapshot.
+- [ ] On a representative isolated deployment, restore with the Recovery
+  Assistant and verify actual service permissions, credential invalidation,
+  suppressed mail, report metadata with absent payloads, and active refusals.
+  Interrupt takeover and release, reboot under the maintenance hold, restore the
+  validated rollback point, review restored access and loss of post-backup
+  changes, and verify controlled public release and health.
+- [ ] Record accepted source review, all hosted CI checks, Swift and integrated
+  Alpha acceptance, organizational readiness and explicit owner approval before
+  preparing the separate member-portal activation release.
+
 ## Deferred milestone traceability
 
 The E.12.1 labels above identify deferred browser checks. Keep them open until

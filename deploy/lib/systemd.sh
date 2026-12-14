@@ -85,3 +85,29 @@ activate_timers() {
     fi
     return 0
 }
+
+
+# Probe the actual application either through the configured HTTPS server or
+# directly through its private Gunicorn socket during recovery.
+health_probe() {
+    local host=${1:?} socket=${2:-} scheme=https endpoint tries i response
+    local -a route=(--resolve "$host:443:127.0.0.1")
+    if [[ -n $socket ]]; then
+        scheme=http
+        route=(--unix-socket "$socket" -H 'X-Forwarded-Proto: https')
+    fi
+    for endpoint in live ready; do
+        tries=15
+        [[ $endpoint != live ]] || tries=30
+        for ((i=1; i<=tries; i++)); do
+            if response=$(curl -q --noproxy '*' -fsS --max-time 5 "${route[@]}" \
+                "$scheme://$host/health/$endpoint" 2>/dev/null) \
+                && [[ $response =~ ^\{\"status\":[[:space:]]*\"ok\"\}$ ]]; then
+                break
+            fi
+            sleep 2
+        done
+        ((i <= tries)) || die "application health check failed for /health/$endpoint"
+    done
+    log "application is live and ready"
+}

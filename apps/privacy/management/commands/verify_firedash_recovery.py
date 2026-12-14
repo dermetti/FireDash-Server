@@ -3,6 +3,7 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 import hashlib
+from collections.abc import Callable
 
 from cryptography.hazmat.primitives import keywrap
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -66,6 +67,20 @@ def verify_keys():
     )
     if signer.public_key().public_bytes_raw() != active_publication_signing_key():
         raise ValueError("Publication signing keys differ.")
+    verify_application_credentials()
+
+
+def verify_web_runtime():
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT session_user, current_user, current_database()")
+        if cursor.fetchone() != ("application_runtime", "application_runtime", "fire_backend"):
+            raise ValueError("Unexpected application database identity.")
+    check_postgis(connection)
+    active_publication_signing_key()
+    verify_application_credentials()
+
+
+def verify_application_credentials():
     if active_public_key_pem() != public_key_pem(
         private_keys()[settings.REPORT_TRANSFER_ACTIVE_KEY].public_key()
     ):
@@ -134,12 +149,18 @@ def verify_assets():
 class Command(BaseCommand):
     help = "Check a restored database and its durable files without starting FireDash services."
 
+    def add_arguments(self, parser):
+        parser.add_argument("--runtime", action="store_true")
+
     def handle(self, *args, **options):
-        for label, check in (
+        checks: tuple[tuple[str, Callable[[], None]], ...] = (
             ("schema, PostGIS and member portal state", verify_schema),
             ("required credentials and key versions", verify_keys),
             ("accepted sources and publication references", verify_assets),
-        ):
+        )
+        if options["runtime"]:
+            checks = (("web runtime identity and service credentials", verify_web_runtime),)
+        for label, check in checks:
             try:
                 check()
             except Exception:

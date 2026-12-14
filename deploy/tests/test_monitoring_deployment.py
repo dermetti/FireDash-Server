@@ -58,16 +58,27 @@ def test_installer_provisions_private_directory_and_preserves_existing_state(tmp
 
 
 def test_backup_selects_only_explicit_sources_and_no_static_alias_matches():
-    backup = (ROOT / "deploy/scripts/fire-backup").read_text()
-    sources = [
-        line.split()[-1] for line in backup.splitlines() if line.startswith("restic backup ")
-    ]
-    assert sources == [
-        '"$dump_path"',
-        "/var/lib/fire-backend/fire-plans",
-        "/var/lib/fire-backend/publications",
-        "/etc/fire-backend/credentials",
-    ]
+    from deploy.lib.backup import CONFIGS, CREDENTIALS, ROOTS, storage_roots
+
+    # Assert the explicit inventory here and the emitted archive contents in
+    # test_backup_recovery.py, both in deployment-security.
+    assert ROOTS == {
+        "REFERENCE_DATA_ACCEPTED_ROOT": "/var/lib/fire-backend/fire-plans",
+        "PUBLICATION_ARTIFACT_ROOT": "/var/lib/fire-backend/publications",
+    }
+    assert set(CONFIGS) == {"fire-backend.env", "install.conf"}
+    assert set(CREDENTIALS) == {
+        "application-secret-kek-ring.json",
+        "publication-kek",
+        "publication-signing-key",
+        "publication-signing-public-key",
+        "publication-signing-public-key-ring.json",
+        "report-transfer-keyring.json",
+        "report-transfer-public-key.json",
+    }
+    root = Path("/var/lib/fire-backend/fire-plans")
+    _, excluded = storage_roots({"REPORT_TRANSFER_ROOT": str(root / "spool")})
+    assert root / "spool" in excluded
     state = Path(STATE_DIRECTORY)
     for line in TEMPLATE.read_text().splitlines():
         directive = line.strip().removesuffix(";").split()

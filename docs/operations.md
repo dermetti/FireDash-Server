@@ -422,10 +422,16 @@ Production replacement installs persistent systemd recovery overrides and
 quiesces the prepared host's Nginx ingress and application workers. Use a
 dedicated FireDash deployment host, since stopping Nginx also stops any other
 sites served by that instance. The assistant attempts a
-combined encrypted rollback point under the ordinary retention policy. The
-assistant asks separately before proceeding without a rollback backup.
-Recovery preserves target TLS, repository access and local database
-credentials. The old production report and import staging files are
+combined encrypted rollback point. Before replacing production, it restores that
+exact new snapshot in a private PostgreSQL instance and runs the same schema,
+privilege, file integrity and key checks as for the selected point. It prints
+the validated rollback ID. Backup and prune are excluded from the recovery
+operation by the existing lock. The selected and rollback points remain
+available during recovery and ordinary seven-day retention resumes afterward.
+If rollback creation or validation fails, cancel to keep the current database
+and durable files intact in maintenance or explicitly accept continuing without
+a validated rollback. Recovery preserves target TLS, repository access and
+local database credentials. The old production report and import staging files are
 discarded. If takeover fails or is interrupted, rerun the assistant and
 select the same validated point or the encrypted rollback point. Keep the
 maintenance overrides in place until the assistant releases the system.
@@ -435,11 +441,28 @@ Hourly backup and daily pruning resume according to target configuration.
 Before release, restored sessions and temporary authorization are invalidated,
 uncertain or pending delivery is retired, and report rows with no payload
 become expired replay records. Review the interval from the chosen backup to
-takeover. Review restored administrator roles, installations and tablets,
-then reapply missing consent, refusal, offboarding and security changes
-where required. The assistant requires a separate public release confirmation.
-Recovery keeps the member portal disabled. Test recovery on suitable disposable
-infrastructure before relying on it in production.
+takeover. On the private recovery terminal, compare restored administrator
+roles, tablets, installation authorization and remaining temporary access to
+approved records. Numbered entries support confirmed revocation using a
+current Department administrator's password and MFA. The normal lifecycle
+services enforce tenant boundaries and protect the final usable Department
+administrator. System roles are reviewed without changing them. If a necessary
+correction cannot be made, stop and leave maintenance active. Arrange supported
+account recovery or select a suitable validated point and repeat the review.
+A repeated takeover restores the selected point again, so review any earlier
+corrections again. Use authorized workflows to reapply verified operational
+changes and arrange renewed member input where consent evidence was lost.
+
+Recovery runs the backend on its private Unix socket with Nginx stopped and
+all side-effecting workers quiesced. It checks liveness and readiness, and
+verifies the database identity and restored service keys under the backend's
+systemd user and credential configuration. A separate public release
+confirmation starts services, then verifies HTTPS health and required units
+and timers. Failure re-establishes the persistent hold and stops affected
+services. The ingress override survives an interrupted release and a reboot
+clears its temporary permission. Recovery keeps the member portal disabled.
+Use disposable infrastructure for practical interruption, reboot and release
+acceptance before relying on recovery in production.
 
 The existing isolated file-only drill remains available from the systemd
 restore unit with a protected `restore.env`. It restores only into an empty

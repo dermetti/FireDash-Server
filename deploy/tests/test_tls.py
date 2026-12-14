@@ -1721,7 +1721,9 @@ def test_native_nginx_generated_routing(
     (tmp_path / "logs").mkdir()
     conf.write_text(
         f"pid {tmp_path}/nginx.pid;\nerror_log stderr;\nevents {{}}\n"
-        f"http {{\naccess_log off;\ninclude {tls.ENABLED.parent}/*;\n}}\n"
+        "http { access_log off; client_body_temp_path client_body; proxy_temp_path proxy; "
+        "fastcgi_temp_path fastcgi; uwsgi_temp_path uwsgi; scgi_temp_path scgi;\n"
+        f"include {tls.ENABLED.parent}/*;\n}}\n"
     )
     # Disposable Debian-style enabled default: reconciliation must remove only
     # this link before the real routing configuration can validate.

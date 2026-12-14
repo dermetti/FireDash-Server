@@ -16,6 +16,7 @@ import stat
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from deploy.lib import tls
 from deploy.lib.backup import (
@@ -45,6 +46,23 @@ RESTORE_ROOT = Path("/var/lib/fire-backend/restore-tests")
 ISOLATED_ROOT = Path("/var/lib/postgresql/firedash-restore")
 GUARD_NAME = "90-firedash-recovery.conf"
 GUARD = b"[Unit]\nConditionPathExists=!/dev/null\n"
+RELEASE_PERMISSION = Path("/run/fire-backend-recovery-release")
+INGRESS_GUARD = f"[Unit]\nConditionPathExists={RELEASE_PERMISSION}\n".encode()
+RUNTIME_PROBE = Path("/run/systemd/system/fire-backend.service.d/91-firedash-recovery-probe.conf")
+RUNTIME_PROBE_CONTENT = (
+    b"[Service]\nExecStartPre=/srv/firedash/current/venv/bin/python "
+    b"manage.py verify_firedash_recovery --runtime\n"
+)
+BACKEND_UNITS = ("fire-backend.socket", "fire-backend.service")
+REQUIRED_TIMERS = (
+    "fire-publication-build.timer",
+    "fire-publication-maintenance.timer",
+    "fire-import-staging-maintenance.timer",
+    "fire-temporary-assignment-expiry.timer",
+    "fire-stale-installation.timer",
+    "fire-report-expiry.timer",
+    "fire-privacy-delivery.timer",
+)
 PRODUCTION_DB = "fire_backend"
 CANDIDATE_DB = "firedash_recovery_candidate"
 RETIRED_DB = "firedash_recovery_retired"
@@ -294,51 +312,133 @@ def systemctl(*args):
     return run("Systemd service control", "systemctl", *args)
 
 
-def enter_maintenance(release):
-    # This is systemd's existing persistent unit configuration. No recovery
-    # journal claims a half-applied database or file set is ready to serve.
-    for path in guard_paths():
-        path.parent.mkdir(mode=0o755, exist_ok=True)
-        unique_tree(path.parent)
-        if path.exists() or path.is_symlink():
-            regular_file(path, allowed=0o644)
-            if path.read_bytes() != GUARD:
-                raise BackupError("A conflicting recovery unit drop-in needs administrator review.")
-        else:
-            tls.atomic(path, GUARD, 0o644, exclusive=True)
-    tls.sync_directory(guard_paths()[0].parent.parent)
-    systemctl("daemon-reload")
-    systemctl("stop", "nginx.service")
-    run(
-        "Installer service quiescence",
+def write_guard(path):
+    path.parent.mkdir(mode=0o755, exist_ok=True)
+    unique_tree(path.parent)
+    expected = INGRESS_GUARD if path.parent.name == "nginx.service.d" else GUARD
+    if path.exists() or path.is_symlink():
+        regular_file(path, allowed=0o644)
+        previous = path.read_bytes()
+        if previous not in (GUARD, expected):
+            raise BackupError("A conflicting recovery unit drop-in needs administrator review.")
+        if previous != expected:
+            tls.atomic(path, expected, 0o644)
+    else:
+        tls.atomic(path, expected, 0o644, exclusive=True)
+
+
+def remove_guard(path):
+    regular_file(path, allowed=0o644)
+    expected = INGRESS_GUARD if path.parent.name == "nginx.service.d" else GUARD
+    if path.read_bytes() != expected:
+        raise BackupError("A recovery unit drop-in changed during maintenance.")
+    path.unlink()
+    tls.sync_directory(path.parent)
+
+
+def systemd_helper(release, label, action, *args):
+    return run(
+        label,
         "bash",
         "-c",
-        'set -Eeuo pipefail; source "$1"; quiesce',
+        'set -Eeuo pipefail; source "$1"; shift; "$@"',
         "recovery",
         release / "deploy/lib/systemd.sh",
+        action,
+        *args,
     )
 
 
-def release_services(release):
-    # If release itself fails, reinstall the hold and stop any units started.
+def enter_maintenance(release):
+    # Revoke any previous release attempt before writing the persistent hold.
+    RELEASE_PERMISSION.unlink(missing_ok=True)
+    paths = guard_paths()
+    for path in paths:
+        write_guard(path)
+    tls.sync_directory(paths[0].parent.parent)
+    systemctl("daemon-reload")
+    systemctl("stop", "nginx.service")
+    systemd_helper(release, "Installer service quiescence", "quiesce")
+
+
+def health_probe(release, runtime, *, isolated=False):
+    host = urlsplit(runtime["FIREDASH_PUBLIC_ORIGIN"]).hostname
+    if not host:
+        raise BackupError("The target public origin is invalid.")
+    systemd_helper(
+        release,
+        "Isolated application liveness/readiness" if isolated else "HTTPS liveness/readiness",
+        "health_probe",
+        host,
+        "/run/fire-backend/gunicorn.sock" if isolated else "",
+    )
+
+
+def verify_running_application(release, runtime):
+    backend = [
+        path
+        for path in guard_paths()
+        if path.parent.name in {f"{unit}.d" for unit in BACKEND_UNITS}
+    ]
+    RUNTIME_PROBE.parent.mkdir(mode=0o755, exist_ok=True)
+    unique_tree(RUNTIME_PROBE.parent)
+    if RUNTIME_PROBE.exists():
+        regular_file(RUNTIME_PROBE, allowed=0o644)
+        if RUNTIME_PROBE.read_bytes() != RUNTIME_PROBE_CONTENT:
+            raise BackupError("A conflicting recovery health check drop-in needs review.")
+    else:
+        tls.atomic(RUNTIME_PROBE, RUNTIME_PROBE_CONTENT, 0o644, exclusive=True)
     try:
-        for path in reversed(guard_paths()):
-            if path.exists():
-                if path.read_bytes() != GUARD:
-                    raise BackupError("A recovery unit drop-in changed during maintenance.")
-                path.unlink()
-                tls.sync_directory(path.parent)
+        for path in backend:
+            remove_guard(path)
         systemctl("daemon-reload")
-        run(
-            "Installer service activation",
-            "bash",
-            "-c",
-            'set -Eeuo pipefail; source "$1"; activate_socket; activate_timers recovery',
-            "recovery",
-            release / "deploy/lib/systemd.sh",
+        # ExecStartPre uses the web service's actual user, configuration,
+        # systemd credentials and sandbox. Nothing starts Nginx or workers.
+        systemctl("start", *BACKEND_UNITS)
+        health_probe(release, runtime, isolated=True)
+        for unit in BACKEND_UNITS:
+            systemctl("is-active", "--quiet", unit)
+    finally:
+        for path in backend:
+            write_guard(path)
+        RUNTIME_PROBE.unlink(missing_ok=True)
+        systemctl("daemon-reload")
+        systemctl("stop", *BACKEND_UNITS)
+
+
+def release_services(release, runtime, *, backup_configured):
+    paths = guard_paths()
+    ingress, *others = paths
+    try:
+        for path in reversed(others):
+            remove_guard(path)
+        systemctl("daemon-reload")
+        systemd_helper(release, "Installer socket activation", "activate_socket")
+        systemd_helper(release, "Installer timer activation", "activate_timers", "recovery")
+        required: tuple[str, ...] = (
+            "fire-backend.socket",
+            "fire-publication-build.socket",
+            "fire-pdf-sanitizer-broker.socket",
+            "fire-publication-delivery.service",
+            *REQUIRED_TIMERS,
         )
+        if backup_configured:
+            required += ("fire-backup.timer", "fire-backup-prune.timer")
+        for unit in required:
+            systemctl("is-active", "--quiet", unit)
+        # Keep ingress closed through partial activation. The persistent ingress
+        # override outlives this permission if the host reboots during release.
+        tls.atomic(RELEASE_PERMISSION, b"", 0o600, exclusive=True)
         systemctl("start", "nginx.service")
-    except (BackupError, OSError, KeyboardInterrupt):
+        health_probe(release, runtime)
+        for unit in ("nginx.service", "fire-backend.service"):
+            systemctl("is-active", "--quiet", unit)
+        remove_guard(ingress)
+        # Discard the loaded guard before removing its runtime permission, so
+        # subsequent Nginx restarts are governed by the released unit.
+        systemctl("daemon-reload")
+        RELEASE_PERMISSION.unlink()
+    except BaseException:
         enter_maintenance(release)
         raise
 
@@ -418,7 +518,7 @@ def list_recovery_points(backup, release):
         choice = str(len(points)) if compatible else "unavailable"
         compatibility = "ready for validation" if compatible else "requires matching release"
         print(
-            f"{choice}  {stamp.isoformat()}  age {age}  {host}  "
+            f"{choice}  {snapshot['id'][:12]}  {stamp.isoformat()}  age {age}  {host}  "
             f"release {release_ids[0]}  PostgreSQL {majors[0]}  "
             f"combined, backup complete, {compatibility}"
         )
@@ -755,11 +855,88 @@ def verify_target_database(port, major):
         raise BackupError("Install PostGIS for the production PostgreSQL version before takeover.")
 
 
+def validate_recovery_point(backup, release, snapshot, meta, runtime, workspace):
+    if (
+        meta["release"] != release.name
+        or f"{RELEASE_TAG}{meta['release']}" not in snapshot["tags"]
+        or f"{POSTGRES_TAG}{meta['postgres_major']}" not in snapshot["tags"]
+    ):
+        raise BackupError("Recovery metadata does not match the listed compatibility.")
+    restored = workspace / "files"
+    restored.mkdir(mode=0o700)
+    dump, source, credentials, paths = restore_selected(backup, snapshot, meta, restored)
+    if source.get("FIREDASH_PUBLIC_ORIGIN") != runtime.get("FIREDASH_PUBLIC_ORIGIN"):
+        raise BackupError("Prepare the target for the snapshot's original public origin.")
+    with isolated_postgres(meta["postgres_major"]) as socket_dir:
+        restore_db(dump, port="5432", database=PRODUCTION_DB, host=socket_dir)
+        print("Validate the restored schema, files, keys and database privileges.", flush=True)
+        pg_postgres(
+            "Isolated database privileges",
+            "psql",
+            "-Xw",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-h",
+            socket_dir,
+            "-d",
+            PRODUCTION_DB,
+            "-f",
+            release / "deploy/postgresql/verify-privileges.sql",
+        )
+        isolated_env = recovery_environment(
+            runtime, source, paths, credentials, socket=socket_dir, workspace=workspace
+        )
+        manage(release, isolated_env, "verify_firedash_recovery")
+    return dump, isolated_env, credentials, paths
+
+
+def validate_rollback(backup, release, runtime, port, workspace):
+    # Called only against a quiesced target before changing its data.
+    rollback = backup.create(recovery=True)
+    if rollback is None:
+        raise BackupError("No rollback snapshot was created.")
+    meta = backup.metadata(rollback)
+    check_capacity(backup, rollback, meta, runtime, port)
+    rollback_files = workspace / "rollback"
+    rollback_files.mkdir(mode=0o700)
+    try:
+        validate_recovery_point(backup, release, rollback, meta, runtime, rollback_files)
+    finally:
+        shutil.rmtree(rollback_files)
+    print(f"Validated rollback snapshot {rollback['id']}.")
+
+
+def confirm_without_rollback():
+    return confirm(
+        "There is no validated rollback point for the current target. Continuing may discard "
+        "the only usable copy. Cancel to leave the existing database and files intact in "
+        "maintenance, or choose to proceed with the selected recovery point.",
+        "CONTINUE WITHOUT VALIDATED ROLLBACK",
+    )
+
+
+def review_authorizations(release, env):
+    # Inherit the interactive terminal. Never capture the private access review
+    # or put credentials entered by the operator on a command line.
+    try:
+        run(
+            "Restored authorization review",
+            release / "venv/bin/python",
+            release / "manage.py",
+            "review_firedash_recovery",
+            "--quiesced",
+            env={**env, "DJANGO_SETTINGS_MODULE": "config.settings.production"},
+            interactive=True,
+        )
+    except BackupCommandError:
+        return False
+    return True
+
+
 def wizard(backup):
     release = backup.release.resolve(strict=True)
     print("Step 1 of 10. Select an encrypted recovery point, or press Enter to cancel.")
-    with backup.lock():
-        points = list_recovery_points(backup, release)
+    points = list_recovery_points(backup, release)
     if not points:
         raise BackupError(
             "No compatible combined point. Prepare the matching release and repository."
@@ -770,14 +947,7 @@ def wizard(backup):
     if not selected.isdecimal() or not 1 <= int(selected) <= len(points):
         raise BackupError("Select one of the displayed recovery point numbers.")
     snapshot = points[int(selected) - 1]
-    with backup.lock():
-        meta = backup.metadata(snapshot)
-    if (
-        meta["release"] != release.name
-        or f"{RELEASE_TAG}{meta['release']}" not in snapshot["tags"]
-        or f"{POSTGRES_TAG}{meta['postgres_major']}" not in snapshot["tags"]
-    ):
-        raise BackupError("Recovery metadata does not match the listed compatibility.")
+    meta = backup.metadata(snapshot)
 
     print("Step 2 of 10. Check the prepared host, repository, release and PostgreSQL.")
     runtime, port = target_config(backup)
@@ -792,43 +962,16 @@ def wizard(backup):
     ):
         return
     with isolated_files() as workspace:
-        restored = workspace / "files"
-        restored.mkdir(mode=0o700)
-        print("Step 3 of 10. Restore the selected files and database in isolation.")
-        with backup.lock():
-            dump, source, credentials, paths = restore_selected(backup, snapshot, meta, restored)
-        if source.get("FIREDASH_PUBLIC_ORIGIN") != runtime.get("FIREDASH_PUBLIC_ORIGIN"):
-            raise BackupError(
-                "Prepare the replacement host for the original public origin before recovery."
-            )
-        with isolated_postgres(major) as socket_dir:
-            restore_db(dump, port="5432", database=PRODUCTION_DB, host=socket_dir)
-            print("Step 4 of 10. Validate schema, file integrity, keys and database privileges.")
-            verify_sql = release / "deploy/postgresql/verify-privileges.sql"
-            pg_postgres(
-                "Isolated database privileges",
-                "psql",
-                "-Xw",
-                "-v",
-                "ON_ERROR_STOP=1",
-                "-h",
-                socket_dir,
-                "-d",
-                PRODUCTION_DB,
-                "-f",
-                verify_sql,
-            )
-            isolated_env = recovery_environment(
-                runtime, source, paths, credentials, socket=socket_dir, workspace=workspace
-            )
-            manage(release, isolated_env, "verify_firedash_recovery")
+        print("Steps 3 and 4 of 10. Restore and validate the selected point in isolation.")
+        dump, isolated_env, credentials, paths = validate_recovery_point(
+            backup, release, snapshot, meta, runtime, workspace
+        )
         print("Isolated validation complete.")
         action = input(
             "Enter TAKEOVER, LEGACY for approved legacy cleanup, or Enter to exit: "
         ).strip()
         if action == "LEGACY":
-            with backup.lock():
-                legacy_transition(backup, snapshot)
+            legacy_transition(backup, snapshot)
             return
         if action != "TAKEOVER":
             print("Production was unchanged.")
@@ -849,26 +992,27 @@ def wizard(backup):
             "REPLACE PRODUCTION",
         ):
             return
-        verify_target_database(port, major)
         pending = maintenance_pending()
         enter_maintenance(release)
+        verify_target_database(port, major)
         if pending:
-            print("Recovery maintenance is already active. Use an earlier backup for rollback.")
             if not confirm(
-                "Use a previously validated encrypted recovery point for rollback if needed.",
+                "Recovery maintenance is already active and the target may be partially restored. "
+                "The assistant will use the selected validated point and cannot validate a new "
+                "rollback point of the interrupted target.",
                 "CONTINUE IN MAINTENANCE",
             ):
                 return
         else:
             try:
-                with backup.lock():
-                    backup.create()
-            except (BackupError, OSError, ConfigurationError, KeyError, ValueError, TypeError):
-                if not confirm(
-                    "A fresh verified backup of the current target could not be made. "
-                    "Continuing may discard the only current production copy.",
-                    "CONTINUE WITHOUT BACKUP",
-                ):
+                validate_rollback(backup, release, runtime, port, workspace)
+            except BackupError as error:
+                print(f"Rollback creation or isolated validation failed. {error}")
+                if not confirm_without_rollback():
+                    return
+            except (OSError, ConfigurationError, KeyError, ValueError, TypeError):
+                print("Rollback validation failed. Check protected prerequisites and storage.")
+                if not confirm_without_rollback():
                     return
 
         print("Step 6 of 10. Activate the validated data while ingress and workers stay blocked.")
@@ -890,15 +1034,20 @@ def wizard(backup):
         privilege_check(port, PRODUCTION_DB)
         verify_runtime_storage(live_env)
         run("Nginx configuration check", "nginx", "-t")
+        verify_running_application(release, live_env)
 
         print("Step 9 of 10. Review the data-loss window and restored authorizations.")
-        if not confirm(
-            f"Review changes from {since} until takeover. Identify missing consents, "
-            "refusals, offboardings and security changes that need to be reapplied. "
-            "Review administrative roles, mail configuration and tablet authorizations. "
-            "The member portal stays disabled.",
-            "REVIEW COMPLETE",
-        ):
+        print(
+            f"Review the interval from {since} until takeover against authorized records. "
+            "Withdrawals, refusals, offboardings and access changes after the backup may be lost. "
+            "If a missing withdrawal or offboarding cannot be safely reapplied now, stop and "
+            "keep the system in maintenance while organizing the correction. Reapply verified "
+            "operational changes through the normal authorized workflows. Ask members to "
+            "confirm missing consent decisions through approved channels. The assistant does "
+            "not reconstruct evidence."
+        )
+        if not review_authorizations(release, live_env):
+            print("The access review is incomplete. Public ingress remains blocked.")
             return
 
         print("Step 10 of 10. Controlled public release.")
@@ -906,7 +1055,18 @@ def wizard(backup):
             "Start approved services and timers and reopen public FireDash access.",
             "RELEASE FIREDASH",
         ):
-            release_services(release)
+            release_services(
+                release,
+                live_env,
+                backup_configured=all(
+                    (backup.etc / path).is_file()
+                    for path in (
+                        "backup.env",
+                        "credentials/backup-pgpass",
+                        "credentials/restic-password",
+                    )
+                ),
+            )
             print(
                 "Recovery released. Verify authorized clients and monitor worker and backup status."
             )
@@ -918,8 +1078,8 @@ def main():
     try:
         if os.geteuid() != 0:
             raise BackupError("Run as the deployment administrator (root).")
-        if not os.isatty(0):
-            raise BackupError("Open an interactive terminal for recovery confirmations.")
+        if not os.isatty(0) or not os.isatty(1):
+            raise BackupError("Open a private interactive terminal for recovery and access review.")
         os.umask(0o077)
         signal.signal(signal.SIGTERM, stop_operation)
         signal.signal(signal.SIGHUP, stop_operation)
@@ -929,7 +1089,9 @@ def main():
                 print(
                     "Recovery maintenance is active. Select the same or a rollback recovery point."
                 )
-            wizard(Backup())
+            backup = Backup()
+            with backup.lock():
+                wizard(backup)
     except (BackupError, ConfigurationError, tls.TLSError) as error:
         print(f"FireDash recovery stopped. {error}")
         raise SystemExit(1) from None

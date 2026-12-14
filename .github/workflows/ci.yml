@@ -323,7 +323,7 @@ jobs:
         # Reuse the runner indexes just refreshed for GeoDjango.
         run: |
           sudo apt-get -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2 \
-            install -y nginx restic curl minisign
+            install -y nginx restic curl minisign postgresql postgresql-postgis
 
       - name: Install dependencies
         timeout-minutes: 5
@@ -493,6 +493,14 @@ jobs:
               --basetemp="$scratch/pytest" \
               deploy/tests/test_eula_evidence.py::test_native_production_root_ownership -q
           '
+
+      - name: Exercise encrypted backup and isolated PostgreSQL recovery
+        run: |
+          command -v restic
+          test -x "$(pg_config --bindir)/initdb"
+          test -r "$(pg_config --sharedir)/extension/postgis.control"
+          test "$(id -u)" -ne 0
+          python -m pytest --ds=config.settings.test -p no:cacheprovider deploy/tests/test_backup_recovery.py -q
 
       - name: Validate native Linux credential metadata as root
         # Standalone, disposable filesystem test; no Django or database setup.

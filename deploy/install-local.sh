@@ -441,28 +441,7 @@ run_step activate_socket
 
 FIREDASH_PHASE=health
 log "phase: health"
-health_probe() {
-    local host=$FIREDASH_HOST i
-    log "waiting for application liveness"
-    for i in $(seq 1 30); do
-        if curl -fsS --resolve "$host:443:127.0.0.1" "https://$host/health/live" >/dev/null 2>&1; then
-            break
-        fi
-        sleep 2
-    done
-    curl -fsS --resolve "$host:443:127.0.0.1" "https://$host/health/live" >/dev/null \
-        || die "application liveness check failed"
-    log "application is live; verifying readiness"
-    for i in $(seq 1 15); do
-        if curl -fsS --resolve "$host:443:127.0.0.1" "https://$host/health/ready" >/dev/null 2>&1; then
-            log "application is ready"
-            return 0
-        fi
-        sleep 2
-    done
-    die "application readiness check failed"
-}
-health_probe
+health_probe "$FIREDASH_HOST"
 
 FIREDASH_PHASE=timers
 log "phase: timers"

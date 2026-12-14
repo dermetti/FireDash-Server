@@ -646,6 +646,19 @@ publication jobs or audit rows, and does not backfill customized values. Its dat
 conversion is not reversed automatically: doing so could undo later administrator
 intent. Schema rollback restores the old callable defaults only.
 
+### PM-13 recovery release checks
+
+The [Recovery Assistant](operations.md#guided-application-recovery) requires
+a prepared target with the matching release, origin and PostgreSQL major,
+public TLS configuration and independent access to the application backup
+repository. Recovery uses the target's normal backend systemd unit and
+runtime database role to verify the application through its private socket
+before the operator approves public release. Keep recovery maintenance
+overrides in place if checks fail. The installer will not advance an
+installation held for unresolved recovery. Actual service startup, failure,
+reboot, rollback and release remain part of
+[practical Alpha acceptance](acceptance.md#integrated-privacy-management-alpha-acceptance).
+
 ### PM-12.1 privacy retention upgrade
 
 The forward migration `privacy.0013_closed_evidence_retention` assigns the
