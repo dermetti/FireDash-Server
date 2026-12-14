@@ -17,6 +17,7 @@ import time
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 from deploy.lib.configuration import ConfigurationError, read, validate_credential_metadata
 
@@ -32,6 +33,18 @@ INSTALLATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,127}")
 RELEASE_ID = re.compile(r"[a-f0-9]{40}")
 CONFIGS = ("fire-backend.env", "install.conf")
 OPTIONAL_CONFIG = "overrides.env"
+BACKUP_CREDENTIAL_FILES = {
+    "PGPASSFILE": "backup-pgpass",
+    "RESTIC_PASSWORD_FILE": "restic-password",
+}
+BACKUP_CREDENTIAL_SETTINGS = (
+    *BACKUP_CREDENTIAL_FILES,
+    "RESTIC_REPOSITORY_FILE",
+    "RESTIC_REST_PASSWORD_FILE",
+    "RESTIC_TLS_CLIENT_CERT",
+    "RESTIC_CACERT",
+)
+TLS_BACKUP_CREDENTIAL_SETTINGS = ("RESTIC_PASSWORD_FILE", "RESTIC_REST_PASSWORD_FILE")
 CREDENTIALS = (
     "application-secret-kek-ring.json",
     "publication-kek",
@@ -66,6 +79,32 @@ class BackupCommandError(BackupError):
         self.returncode = returncode
 
 
+def postgres_port(value):
+    if not re.fullmatch(r"0*[1-9][0-9]{0,4}", value) or int(value.lstrip("0")) > 65535:
+        raise BackupError("The PostgreSQL port is invalid.")
+    return value.lstrip("0")
+
+
+class DatabaseConnection(NamedTuple):
+    host: str
+    port: str
+    database: str
+    user: str
+
+    def arguments(self):
+        return (
+            "--host",
+            self.host,
+            "--port",
+            self.port,
+            "--dbname",
+            self.database,
+            "--username",
+            self.user,
+            "--no-password",
+        )
+
+
 def run(label, *args, env=None, stdin=None, interactive=False):
     """Keep diagnostics private. Commands can print repository URLs or personal paths."""
     # Call only fixed deployment tools and pass arguments without shell expansion.
@@ -96,6 +135,11 @@ def unique_tree(path):
     ):
         raise BackupError("Storage paths must be canonical absolute paths without links or globs.")
     return path
+
+
+def path_locations(path):
+    absolute = Path(os.path.abspath(path))
+    return {absolute, path.resolve()}
 
 
 def storage_roots(runtime):
@@ -138,9 +182,8 @@ class Backup:
             key: value for key, value in os.environ.items() if not key.startswith(("RESTIC_", "PG"))
         }
         self.env.update(self.config)
-        for key in ("PGPASSFILE", "RESTIC_PASSWORD_FILE"):
+        for key, filename in BACKUP_CREDENTIAL_FILES.items():
             # systemd credentials take precedence. CLI defaults to protected on-host files.
-            filename = "backup-pgpass" if key == "PGPASSFILE" else "restic-password"
             value = os.environ.get(key, str(etc / "credentials" / filename))
             if key == "RESTIC_PASSWORD_FILE":
                 regular_file(Path(value), allowed=0o600)
@@ -159,11 +202,7 @@ class Backup:
         tls_settings = read(tls_config) if tls_config.exists() else {}
         if self.repository == tls_settings.get("RESTIC_REPOSITORY"):
             raise BackupError("The application and independent TLS repository must be separate.")
-        self.tls_credential_paths = [
-            tls_settings[key]
-            for key in ("RESTIC_PASSWORD_FILE", "RESTIC_REST_PASSWORD_FILE")
-            if tls_settings.get(key)
-        ]
+        self.tls_settings = tls_settings
         rest_password = self.env.pop("RESTIC_REST_PASSWORD_FILE", None)
         if rest_password:
             regular_file(Path(rest_password), allowed=0o600)
@@ -175,6 +214,44 @@ class Backup:
         for key in tuple(self.env):
             if key.startswith("PG") and key != "PGPASSFILE":
                 del self.env[key]
+
+    def independent_paths(self):
+        """Include configured, effective and independently provisioned credential paths."""
+        for key in BACKUP_CREDENTIAL_SETTINGS:
+            for value in {self.config.get(key), self.env.get(key)}:
+                if value:
+                    yield Path(value)
+        for filename in BACKUP_CREDENTIAL_FILES.values():
+            yield self.etc / "credentials" / filename
+        for key in TLS_BACKUP_CREDENTIAL_SETTINGS:
+            if value := self.tls_settings.get(key):
+                yield Path(value)
+        if self.tls_settings:
+            yield self.etc / "tls-backup.conf"
+        install = read(self.etc / "install.conf")
+        for key in (
+            "FIREDASH_TLS_CERT_PATH",
+            "FIREDASH_TLS_KEY_PATH",
+            "FIREDASH_TLS_DNS_CREDENTIALS",
+        ):
+            if value := install.get(key):
+                yield Path(value)
+
+    def local_repository_path(self):
+        if self.repository.startswith("local:") or ":" not in self.repository:
+            return Path(self.repository.removeprefix("local:"))
+        return None
+
+    def database_connection(self):
+        for key in ("BACKUP_PG_HOST", "BACKUP_PG_DATABASE", "BACKUP_PG_USER"):
+            if not self.config.get(key):
+                raise BackupError(f"Configure {key} in backup.env.")
+        return DatabaseConnection(
+            self.config["BACKUP_PG_HOST"],
+            postgres_port(self.config.get("BACKUP_PG_PORT", "5432")),
+            self.config["BACKUP_PG_DATABASE"],
+            self.config["BACKUP_PG_USER"],
+        )
 
     @contextmanager
     def lock(self):
@@ -239,27 +316,14 @@ class Backup:
         abandoned = self.snapshots("--host", self.host, "--tag", PENDING)
         self.forget([s["id"] for s in [*points[1:], *abandoned] if snapshot_time(s) <= cutoff])
 
-    def create(self, *, recovery=False):
+    def create(self, *, recovery=False, connection: DatabaseConnection | None = None):
         started = datetime.now(UTC)
         tick = time.monotonic()
         release = self.release.resolve(strict=True).name
         if not RELEASE_ID.fullmatch(release):
             raise BackupError("Activate a named FireDash release before taking a backup.")
-        for subject in ("BACKUP_PG_HOST", "BACKUP_PG_USER", "BACKUP_PG_DATABASE"):
-            if not self.config.get(subject):
-                raise BackupError(f"Configure {subject} in backup.env.")
         regular_file(Path(self.env["PGPASSFILE"]), allowed=0o600)
-        connection = (
-            "--host",
-            self.config["BACKUP_PG_HOST"],
-            "--port",
-            self.config.get("BACKUP_PG_PORT", "5432"),
-            "--username",
-            self.config["BACKUP_PG_USER"],
-            "--dbname",
-            self.config["BACKUP_PG_DATABASE"],
-            "--no-password",
-        )
+        arguments = (connection or self.database_connection()).arguments()
         major = (
             int(
                 run(
@@ -267,7 +331,7 @@ class Backup:
                     "psql",
                     "-XAt",
                     "--set=ON_ERROR_STOP=1",
-                    *connection,
+                    *arguments,
                     "-c",
                     "SHOW server_version_num",
                     env=self.env,
@@ -281,7 +345,7 @@ class Backup:
                 "psql",
                 "-XAt",
                 "--set=ON_ERROR_STOP=1",
-                *connection,
+                *arguments,
                 "-c",
                 "SELECT pg_database_size(current_database())",
                 env=self.env,
@@ -304,30 +368,17 @@ class Backup:
             for path in credentials:
                 validate_credential_metadata(path)
             roots, excluded = storage_roots(read(configs[0]))
-            repository_path = self.repository.removeprefix("local:")
-            local_repository = self.repository.startswith("local:") or ":" not in self.repository
-            if local_repository and any(
-                Path(repository_path).resolve().is_relative_to(root) for root in roots.values()
+            repository_path = self.local_repository_path()
+            if repository_path is not None and any(
+                repository_path.resolve().is_relative_to(root) for root in roots.values()
             ):
                 raise BackupError(
                     "Keep the Restic repository outside backed-up source directories."
                 )
-            credential_paths = [
-                self.env.get(name) or self.config.get(name)
-                for name in (
-                    "PGPASSFILE",
-                    "RESTIC_PASSWORD_FILE",
-                    "RESTIC_REPOSITORY_FILE",
-                    "RESTIC_REST_PASSWORD_FILE",
-                    "RESTIC_TLS_CLIENT_CERT",
-                )
-            ]
-            for value in [*credential_paths, *self.tls_credential_paths]:
-                if value:
-                    absolute = Path(os.path.abspath(value))
-                    for secret in {absolute, absolute.resolve()}:
-                        if any(secret.is_relative_to(root) for root in roots.values()):
-                            excluded.append(unique_tree(secret))
+            for path in set(self.independent_paths()):
+                for secret in path_locations(path):
+                    if any(secret.is_relative_to(root) for root in roots.values()):
+                        excluded.append(unique_tree(secret))
             for path in roots.values():
                 if not path.is_dir():
                     raise BackupError("A required durable storage root is missing.")
@@ -339,7 +390,7 @@ class Backup:
                 "--format=custom",
                 "--file",
                 dump,
-                *connection,
+                *arguments,
                 env=self.env,
             )
             if not dump.stat().st_size:

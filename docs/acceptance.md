@@ -514,9 +514,14 @@ production activation blocked until the separate product-owner approval.
 - [ ] On a representative isolated deployment, restore with the Recovery
   Assistant and verify actual service permissions, credential invalidation,
   suppressed mail, report metadata with absent payloads, and active refusals.
-  Interrupt takeover and release, reboot under the maintenance hold, restore the
-  validated rollback point, review restored access and loss of post-backup
-  changes, and verify controlled public release and health.
+  Interrupt takeover and release on a disposable Alpha host. Verify that every
+  guarded unit stays held after reboot and that restarting the assistant
+  quiesces units left running after abrupt termination without reboot. Exercise
+  the interruption boundary during final cleanup and verify normal unit
+  activation and reboot after successful release. Confirm a rollback source
+  mismatch blocks rollback creation and a credential overlap blocks takeover.
+  Restore a validated rollback point, review restored access and loss of
+  post-backup changes, and verify controlled public release and HTTPS health.
 - [ ] Record accepted source review, all hosted CI checks, Swift and integrated
   Alpha acceptance, organizational readiness and explicit owner approval before
   preparing the separate member-portal activation release.

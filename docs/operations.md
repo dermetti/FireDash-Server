@@ -421,20 +421,24 @@ takeover. Choose another point if a complete set cannot be recovered.
 Production replacement installs persistent systemd recovery overrides and
 quiesces the prepared host's Nginx ingress and application workers. Use a
 dedicated FireDash deployment host, since stopping Nginx also stops any other
-sites served by that instance. The assistant attempts a
-combined encrypted rollback point. Before replacing production, it restores that
-exact new snapshot in a private PostgreSQL instance and runs the same schema,
+sites served by that instance. The assistant checks that the effective backup
+connection uses `backup_role` and matches the prepared production database
+name, loopback address and PostgreSQL port. It then attempts a combined
+encrypted rollback point. Before replacing production, it restores that exact
+new snapshot in a private PostgreSQL instance and runs the same schema,
 privilege, file integrity and key checks as for the selected point. It prints
 the validated rollback ID. Backup and prune are excluded from the recovery
 operation by the existing lock. The selected and rollback points remain
 available during recovery and ordinary seven-day retention resumes afterward.
 If rollback creation or validation fails, cancel to keep the current database
 and durable files intact in maintenance or explicitly accept continuing without
-a validated rollback. Recovery preserves target TLS, repository access and
-local database credentials. The old production report and import staging files are
-discarded. If takeover fails or is interrupted, rerun the assistant and
-select the same validated point or the encrypted rollback point. Keep the
-maintenance overrides in place until the assistant releases the system.
+a validated rollback. Keep application and independent TLS backup credentials,
+repository configuration and any local Restic repository outside the accepted
+source, publication, report spool and import staging trees and their recovery
+workspaces. Move or reprovision overlapping configuration before takeover.
+The old production report and import staging files are discarded. If takeover
+fails or is interrupted, rerun the assistant and select the same validated
+point or the encrypted rollback point.
 An interruption before production confirmation leaves production untouched.
 Hourly backup and daily pruning resume according to target configuration.
 
@@ -456,13 +460,23 @@ changes and arrange renewed member input where consent evidence was lost.
 Recovery runs the backend on its private Unix socket with Nginx stopped and
 all side-effecting workers quiesced. It checks liveness and readiness, and
 verifies the database identity and restored service keys under the backend's
-systemd user and credential configuration. A separate public release
-confirmation starts services, then verifies HTTPS health and required units
-and timers. Failure re-establishes the persistent hold and stops affected
-services. The ingress override survives an interrupted release and a reboot
-clears its temporary permission. Recovery keeps the member portal disabled.
-Use disposable infrastructure for practical interruption, reboot and release
-acceptance before relying on recovery in production.
+systemd user and credential configuration. Only the backend socket and service
+receive private verification permission. After separate public release
+confirmation, volatile permissions allow application activation and then
+Nginx for HTTPS verification. The systemd drop-ins remain in place through
+these checks. After required units, timers and HTTPS are verified, removing
+and syncing the Nginx recovery drop-in releases the shared hold. Remaining
+drop-ins allow normal starts immediately and can be cleaned up on retry.
+Recovery keeps the member portal disabled.
+
+A handled failure before that boundary revokes temporary permissions and
+quiesces affected units. Reboot clears all volatile permissions and leaves
+incomplete release held by the persistent drop-ins. Activation conditions
+cannot stop running units. If the assistant is killed abruptly without a
+reboot, units already started can keep running and any temporary permissions
+can remain until the assistant is rerun. Rerun it promptly to revoke those
+permissions and quiesce the host before resuming recovery. Keep the drop-ins
+in place while the shared hold remains active.
 
 The existing isolated file-only drill remains available from the systemd
 restore unit with a protected `restore.env`. It restores only into an empty

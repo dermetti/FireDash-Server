@@ -13,6 +13,7 @@ import re
 import shutil
 import signal
 import stat
+from collections import Counter, deque
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -27,12 +28,16 @@ from deploy.lib.backup import (
     INSTALLATION,
     OPTIONAL_CONFIG,
     POSTGRES_TAG,
+    RELEASE,
     RELEASE_ID,
     RELEASE_TAG,
     ROOTS,
     Backup,
     BackupCommandError,
     BackupError,
+    DatabaseConnection,
+    path_locations,
+    postgres_port,
     regular_file,
     run,
     snapshot_time,
@@ -45,9 +50,11 @@ from deploy.lib.configuration import ConfigurationError, read, validate_credenti
 RESTORE_ROOT = Path("/var/lib/fire-backend/restore-tests")
 ISOLATED_ROOT = Path("/var/lib/postgresql/firedash-restore")
 GUARD_NAME = "90-firedash-recovery.conf"
-GUARD = b"[Unit]\nConditionPathExists=!/dev/null\n"
+LEGACY_GUARD = b"[Unit]\nConditionPathExists=!/dev/null\n"
 RELEASE_PERMISSION = Path("/run/fire-backend-recovery-release")
-INGRESS_GUARD = f"[Unit]\nConditionPathExists={RELEASE_PERMISSION}\n".encode()
+LEGACY_INGRESS_GUARD = f"[Unit]\nConditionPathExists={RELEASE_PERMISSION}\n".encode()
+APPLICATION_PERMISSION = Path("/run/fire-backend-recovery-application")
+PRIVATE_PERMISSION = Path("/run/fire-backend-recovery-private")
 RUNTIME_PROBE = Path("/run/systemd/system/fire-backend.service.d/91-firedash-recovery-probe.conf")
 RUNTIME_PROBE_CONTENT = (
     b"[Service]\nExecStartPre=/srv/firedash/current/venv/bin/python "
@@ -304,33 +311,75 @@ def guard_paths():
     return [Path("/etc/systemd/system") / f"{unit}.d" / GUARD_NAME for unit in UNITS]
 
 
+def present(path):
+    return path.exists() or path.is_symlink()
+
+
+def guard_content(path, marker):
+    unit = path.parent.name.removesuffix(".d")
+    permissions: tuple[Path, ...]
+    if path == marker:
+        permissions = (RELEASE_PERMISSION,)
+    elif unit in BACKEND_UNITS:
+        permissions = (APPLICATION_PERMISSION, PRIVATE_PERMISSION)
+    elif unit.startswith("fire-publication-worker."):
+        permissions = ()  # Retired worker, deliberately disabled by activate_timers.
+    else:
+        permissions = (APPLICATION_PERMISSION,)
+    if not permissions:
+        return f"[Unit]\nConditionPathExists=!{marker}\n".encode()
+    return (
+        f"[Unit]\nConditionPathExists=|!{marker}\n"
+        + "".join(f"ConditionPathExists=|{permission}\n" for permission in permissions)
+    ).encode()
+
+
+def read_guard(path, marker):
+    unique_tree(path.parent)
+    if present(path):
+        regular_file(path, allowed=0o644)
+        content = path.read_bytes()
+        legacy = (LEGACY_GUARD, LEGACY_INGRESS_GUARD) if path == marker else (LEGACY_GUARD,)
+        if content != guard_content(path, marker) and content not in legacy:
+            raise BackupError("A conflicting recovery unit drop-in needs administrator review.")
+        return content
+    return None
+
+
 def maintenance_pending():
-    return any(path.exists() or path.is_symlink() for path in guard_paths())
+    marker, *others = guard_paths()
+    if present(marker):
+        return True
+    try:
+        return any(read_guard(path, marker) == LEGACY_GUARD for path in others)
+    except (BackupError, OSError):
+        return True
 
 
 def systemctl(*args):
     return run("Systemd service control", "systemctl", *args)
 
 
-def write_guard(path):
-    path.parent.mkdir(mode=0o755, exist_ok=True)
-    unique_tree(path.parent)
-    expected = INGRESS_GUARD if path.parent.name == "nginx.service.d" else GUARD
-    if path.exists() or path.is_symlink():
-        regular_file(path, allowed=0o644)
-        previous = path.read_bytes()
-        if previous not in (GUARD, expected):
-            raise BackupError("A conflicting recovery unit drop-in needs administrator review.")
-        if previous != expected:
-            tls.atomic(path, expected, 0o644)
-    else:
-        tls.atomic(path, expected, 0o644, exclusive=True)
+def condition_overrides(text):
+    lines = (line.strip() for line in text.splitlines())
+    settings = "\n".join(line for line in lines if line and not line.startswith(("#", ";")))
+    # systemd continues lines across comments. Additional triggers could satisfy
+    # the guard's OR group, and an empty condition can reset the whole list.
+    return Counter(
+        re.findall(r"^Condition\w+[ \t]*=[ \t]*(\|[^\n]*|$)", settings.replace("\\\n", " "), re.M)
+    )
 
 
-def remove_guard(path):
-    regular_file(path, allowed=0o644)
-    expected = INGRESS_GUARD if path.parent.name == "nginx.service.d" else GUARD
-    if path.read_bytes() != expected:
+def verify_guard_configuration(paths):
+    expected: Counter[str] = Counter()
+    for path in paths:
+        expected.update(condition_overrides(guard_content(path, paths[0]).decode()))
+    if condition_overrides(systemctl("cat", "--", *UNITS)) != expected:
+        raise BackupError("Conflicting systemd unit conditions need administrator review.")
+
+
+def remove_guard(path, marker):
+    if read_guard(path, marker) != guard_content(path, marker):
         raise BackupError("A recovery unit drop-in changed during maintenance.")
     path.unlink()
     tls.sync_directory(path.parent)
@@ -349,16 +398,57 @@ def systemd_helper(release, label, action, *args):
     )
 
 
+def revoke_permissions():
+    for path in (RELEASE_PERMISSION, APPLICATION_PERMISSION, PRIVATE_PERMISSION):
+        path.unlink(missing_ok=True)
+
+
+def remove_runtime_probe():
+    unique_tree(RUNTIME_PROBE.parent)
+    if present(RUNTIME_PROBE):
+        regular_file(RUNTIME_PROBE, allowed=0o644)
+        if RUNTIME_PROBE.read_bytes() != RUNTIME_PROBE_CONTENT:
+            raise BackupError("A conflicting recovery health check drop-in needs review.")
+        RUNTIME_PROBE.unlink()
+        return True
+    return False
+
+
 def enter_maintenance(release):
-    # Revoke any previous release attempt before writing the persistent hold.
-    RELEASE_PERMISSION.unlink(missing_ok=True)
+    revoke_permissions()
     paths = guard_paths()
+    marker = paths[0]
+    previous = {path: read_guard(path, marker) for path in paths}
+    # Install the ingress drop-in first. It also acts as the shared hold marker.
     for path in paths:
-        write_guard(path)
-    tls.sync_directory(paths[0].parent.parent)
+        expected = guard_content(path, marker)
+        if previous[path] != expected:
+            path.parent.mkdir(mode=0o755, exist_ok=True)
+            tls.atomic(path, expected, 0o644, exclusive=previous[path] is None)
+            if path == marker:
+                tls.sync_directory(path.parent.parent)
+    tls.sync_directory(marker.parent.parent)
     systemctl("daemon-reload")
     systemctl("stop", "nginx.service")
     systemd_helper(release, "Installer service quiescence", "quiesce")
+    verify_guard_configuration(paths)
+    if remove_runtime_probe():
+        systemctl("daemon-reload")
+
+
+def reconcile_maintenance(release):
+    if maintenance_pending():
+        enter_maintenance(release)
+        return
+    revoke_permissions()
+    marker, *others = guard_paths()
+    changed = remove_runtime_probe()
+    for path in others:
+        if present(path):
+            remove_guard(path, marker)
+            changed = True
+    if changed:
+        systemctl("daemon-reload")
 
 
 def health_probe(release, runtime, *, isolated=False):
@@ -375,23 +465,14 @@ def health_probe(release, runtime, *, isolated=False):
 
 
 def verify_running_application(release, runtime):
-    backend = [
-        path
-        for path in guard_paths()
-        if path.parent.name in {f"{unit}.d" for unit in BACKEND_UNITS}
-    ]
     RUNTIME_PROBE.parent.mkdir(mode=0o755, exist_ok=True)
     unique_tree(RUNTIME_PROBE.parent)
-    if RUNTIME_PROBE.exists():
-        regular_file(RUNTIME_PROBE, allowed=0o644)
-        if RUNTIME_PROBE.read_bytes() != RUNTIME_PROBE_CONTENT:
-            raise BackupError("A conflicting recovery health check drop-in needs review.")
-    else:
-        tls.atomic(RUNTIME_PROBE, RUNTIME_PROBE_CONTENT, 0o644, exclusive=True)
+    remove_runtime_probe()
+    tls.atomic(RUNTIME_PROBE, RUNTIME_PROBE_CONTENT, 0o644, exclusive=True)
     try:
-        for path in backend:
-            remove_guard(path)
         systemctl("daemon-reload")
+        verify_guard_configuration(guard_paths())
+        tls.atomic(PRIVATE_PERMISSION, b"", 0o600, exclusive=True)
         # ExecStartPre uses the web service's actual user, configuration,
         # systemd credentials and sandbox. Nothing starts Nginx or workers.
         systemctl("start", *BACKEND_UNITS)
@@ -399,20 +480,30 @@ def verify_running_application(release, runtime):
         for unit in BACKEND_UNITS:
             systemctl("is-active", "--quiet", unit)
     finally:
-        for path in backend:
-            write_guard(path)
-        RUNTIME_PROBE.unlink(missing_ok=True)
-        systemctl("daemon-reload")
+        PRIVATE_PERMISSION.unlink(missing_ok=True)
         systemctl("stop", *BACKEND_UNITS)
+        remove_runtime_probe()
+        systemctl("daemon-reload")
 
 
 def release_services(release, runtime, *, backup_configured):
-    paths = guard_paths()
-    ingress, *others = paths
+    marker, *others = guard_paths()
     try:
-        for path in reversed(others):
-            remove_guard(path)
-        systemctl("daemon-reload")
+        if any(
+            present(path)
+            for path in (
+                PRIVATE_PERMISSION,
+                APPLICATION_PERMISSION,
+                RELEASE_PERMISSION,
+                RUNTIME_PROBE,
+            )
+        ):
+            raise BackupError("Reconcile the previous recovery verification before release.")
+        for path in (marker, *others):
+            if read_guard(path, marker) != guard_content(path, marker):
+                raise BackupError("A required recovery unit drop-in is missing or changed.")
+        verify_guard_configuration([marker, *others])
+        tls.atomic(APPLICATION_PERMISSION, b"", 0o600, exclusive=True)
         systemd_helper(release, "Installer socket activation", "activate_socket")
         systemd_helper(release, "Installer timer activation", "activate_timers", "recovery")
         required: tuple[str, ...] = (
@@ -426,21 +517,26 @@ def release_services(release, runtime, *, backup_configured):
             required += ("fire-backup.timer", "fire-backup-prune.timer")
         for unit in required:
             systemctl("is-active", "--quiet", unit)
-        # Keep ingress closed through partial activation. The persistent ingress
-        # override outlives this permission if the host reboots during release.
+        # Keep ingress closed until the required sockets, services and timers are active.
         tls.atomic(RELEASE_PERMISSION, b"", 0o600, exclusive=True)
         systemctl("start", "nginx.service")
         health_probe(release, runtime)
         for unit in ("nginx.service", "fire-backend.service"):
             systemctl("is-active", "--quiet", unit)
-        remove_guard(ingress)
-        # Discard the loaded guard before removing its runtime permission, so
-        # subsequent Nginx restarts are governed by the released unit.
-        systemctl("daemon-reload")
-        RELEASE_PERMISSION.unlink()
+        # This unlink and directory sync commit release for every guarded unit.
+        # Loaded and on-disk drop-ins all allow normal activation without the marker.
+        remove_guard(marker, marker)
     except BaseException:
         enter_maintenance(release)
         raise
+    revoke_permissions()
+    for path in others:
+        remove_guard(path, marker)
+    systemctl("daemon-reload")
+
+
+def replacement_workspace(target):
+    return target.with_name(f".{target.name}.firedash-recovery")
 
 
 def provision_tree(source, target, owner, group):
@@ -448,7 +544,7 @@ def provision_tree(source, target, owner, group):
     uid = pwd.getpwnam(owner).pw_uid
     gid = grp.getgrnam(group).gr_gid
     # This sibling is on the target filesystem, including for configured roots.
-    work = target.with_name(f".{target.name}.firedash-recovery")
+    work = replacement_workspace(target)
     if work.exists() or work.is_symlink():
         validate_credential_metadata(work, directory=True)
         shutil.rmtree(work)
@@ -567,6 +663,36 @@ def restore_selected(backup, snapshot, meta, restored):
     return dump, source, credentials, paths
 
 
+def takeover_path_locations(path):
+    locations = path_locations(path)
+    current = Path("/")
+    pending = deque((Path.cwd() / path).parts[1:])
+    links = 0
+    while pending:
+        part = pending.popleft()
+        if part == "..":
+            locations.add(current)
+            current = current.parent
+            continue
+        candidate = current / part
+        if candidate.is_symlink():
+            # An intermediate link can be deleted by takeover even if both
+            # the configured path and the final target are outside its trees.
+            locations.add(candidate)
+            links += 1
+            if links > 40:
+                raise BackupError("Resolve ambiguous independent credential or repository links.")
+            link = candidate.readlink()
+            if link.is_absolute():
+                current = Path("/")
+                pending.extendleft(reversed(link.parts[1:]))
+            else:
+                pending.extendleft(reversed(link.parts))
+        else:
+            current = candidate
+    return locations
+
+
 def target_config(backup):
     for name in CONFIGS:
         regular_file(backup.etc / name)
@@ -577,9 +703,7 @@ def target_config(backup):
         or runtime.get("POSTGRES_USER") != "application_runtime"
     ):
         raise BackupError("Prepare the target using the supported local PostgreSQL deployment.")
-    port = runtime.get("POSTGRES_PORT", "5432")
-    if not port.isdecimal() or not 1 <= int(port) <= 65535:
-        raise BackupError("Target PostgreSQL port is invalid.")
+    port = postgres_port(runtime.get("POSTGRES_PORT", "5432"))
     cred_dir = backup.etc / "credentials"
     validate_credential_metadata(cred_dir, directory=True)
     for name in ("database-owner-password", "backup-role-password"):
@@ -591,12 +715,37 @@ def target_config(backup):
         raise BackupError(
             "Mount durable storage at its parent so recovery can replace the dataset directories."
         )
+    replaced = [RESTORE_ROOT / "assistant", *roots.values()]
+    replaced.extend(replacement_workspace(path) for path in roots.values())
     for name in ("REPORT_TRANSFER_ROOT", "INGESTION_STAGING_ROOT"):
         path = Path(runtime.get(name, EXCLUDED_ROOTS[name]))
         validate_transient(path)
         if any(path.is_relative_to(root) or root.is_relative_to(path) for root in roots.values()):
             raise BackupError(
                 "Temporary staging and durable storage must be separated for takeover."
+            )
+        replaced.append(path)
+    if any(
+        location.is_relative_to(tree)
+        for path in set(backup.independent_paths())
+        for location in takeover_path_locations(path)
+        for tree in replaced
+    ):
+        raise BackupError(
+            "An independent backup or TLS credential overlaps a recovery tree. "
+            "Move or reprovision the affected configuration outside the managed recovery trees."
+        )
+    repository = backup.local_repository_path()
+    if repository is not None:
+        locations = takeover_path_locations(repository)
+        if any(location.is_relative_to(tree) for location in locations for tree in replaced) or any(
+            tree.is_relative_to(location)
+            for location in path_locations(repository)
+            for tree in replaced
+        ):
+            raise BackupError(
+                "Local Restic repository storage overlaps a recovery tree. "
+                "Place the repository outside the managed recovery trees before takeover."
             )
     return runtime, port
 
@@ -827,8 +976,11 @@ def isolated_files():
 
 
 def verify_target_database(port, major):
+    # The administrative socket and the application TCP endpoint must belong
+    # to the same cluster under the supported single-address deployment.
+    query = "SELECT current_setting('server_version_num'), current_setting('listen_addresses')"
     try:
-        version = pg_sql(port, "postgres", "SHOW server_version_num")
+        version, address = pg_sql(port, "postgres", query).split("|")
     except BackupError:
         if not confirm(
             "Production PostgreSQL is unavailable. Start the local PostgreSQL service "
@@ -837,9 +989,11 @@ def verify_target_database(port, major):
         ):
             raise BackupError("Production PostgreSQL must be reachable for takeover.") from None
         systemctl("start", "postgresql.service")
-        version = pg_sql(port, "postgres", "SHOW server_version_num")
+        version, address = pg_sql(port, "postgres", query).split("|")
     if int(version) // 10000 != major:
         raise BackupError("Production PostgreSQL must match the validated PostgreSQL major.")
+    if address != "127.0.0.1":
+        raise BackupError("Prepare PostgreSQL with the supported local loopback binding.")
     names = pg_sql(
         port,
         "postgres",
@@ -892,7 +1046,16 @@ def validate_recovery_point(backup, release, snapshot, meta, runtime, workspace)
 
 def validate_rollback(backup, release, runtime, port, workspace):
     # Called only against a quiesced target before changing its data.
-    rollback = backup.create(recovery=True)
+    connection = backup.database_connection()
+    expected = DatabaseConnection(
+        runtime["POSTGRES_HOST"], port, runtime["POSTGRES_DB"], "backup_role"
+    )
+    if connection != expected:
+        raise BackupError(
+            "The backup database host, port, database or role does not match the prepared "
+            "production rollback source. Check the local endpoint and backup_role configuration."
+        )
+    rollback = backup.create(recovery=True, connection=connection)
     if rollback is None:
         raise BackupError("No rollback snapshot was created.")
     meta = backup.metadata(rollback)
@@ -1084,6 +1247,7 @@ def main():
         signal.signal(signal.SIGTERM, stop_operation)
         signal.signal(signal.SIGHUP, stop_operation)
         with tls.renewal_lock():
+            reconcile_maintenance(RELEASE)
             tls.require_migration_reconciled()
             if maintenance_pending():
                 print(

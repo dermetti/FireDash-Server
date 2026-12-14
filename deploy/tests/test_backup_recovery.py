@@ -4,7 +4,9 @@
 
 import json
 import os
+import pwd
 import shutil
+import socket
 import stat
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -17,12 +19,19 @@ from deploy.lib import backup, recovery
 
 
 @pytest.fixture
-def local_postgres(tmp_path):
+def local_postgres(tmp_path, request):
     """Actual source/restore server using an unprivileged private Unix socket."""
     binary_dir = Path(backup.run("PostgreSQL tools", "pg_config", "--bindir").strip())
     if not (binary_dir / "initdb").is_file() or os.getuid() == 0:
         pytest.skip("Disposable unprivileged PostgreSQL server tools are unavailable.")
     data = tmp_path / "postgres-data"
+    tcp = getattr(request, "param", False)
+    port = "5432"
+    if tcp:
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = str(listener.getsockname()[1])
+    address = "127.0.0.1" if tcp else ""
     # pytest workspace paths can exceed Unix socket sockaddr_un.sun_path.
     with pytest.MonkeyPatch.context() as monkeypatch:
         import tempfile
@@ -30,7 +39,14 @@ def local_postgres(tmp_path):
         with tempfile.TemporaryDirectory(prefix="fd-pg-", dir="/tmp") as name:
             socket_dir = Path(name)
             monkeypatch.setenv("LC_ALL", "C.utf8")
-            backup.run("Fixture init", binary_dir / "initdb", "-D", data, "-A", "trust")
+            backup.run(
+                "Fixture init",
+                binary_dir / "initdb",
+                "-D",
+                data,
+                "--auth-local=trust",
+                "--auth-host=scram-sha-256",
+            )
             backup.run(
                 "Fixture start",
                 binary_dir / "pg_ctl",
@@ -41,19 +57,16 @@ def local_postgres(tmp_path):
                 "-l",
                 tmp_path / "postgres.log",
                 "-o",
-                f"-k {socket_dir} -c listen_addresses=''",
+                f"-k {socket_dir} -p {port} -c listen_addresses='{address}'",
             )
             try:
-                yield socket_dir
+                yield socket_dir, port
             finally:
                 backup.run("Fixture stop", binary_dir / "pg_ctl", "stop", "-w", "-D", data)
 
 
 @pytest.fixture
-def encrypted_repository(tmp_path, monkeypatch):
-    if not shutil.which("restic"):
-        pytest.skip("Restic is unavailable for disposable encrypted repository tests.")
-
+def prepared_backup(tmp_path, monkeypatch):
     # Verify the same filesystem type/mode rules with the current unprivileged
     # fixture owner. The deployment entry point still requires root.
     def fixture_regular(path, *, allowed=0o640):
@@ -87,9 +100,15 @@ def encrypted_repository(tmp_path, monkeypatch):
     monkeypatch.setattr(backup, "STAGING", tmp_path / "backup-staging")
     release = tmp_path / ("a" * 40)
     release.mkdir()
-    instance = backup.Backup(etc=etc, staging=backup.STAGING, release=release)
-    instance.restic("Fixture repository", "init")
-    return instance
+    return backup.Backup(etc=etc, staging=backup.STAGING, release=release)
+
+
+@pytest.fixture
+def encrypted_repository(prepared_backup):
+    if not shutil.which("restic"):
+        pytest.skip("Restic is unavailable for disposable encrypted repository tests.")
+    prepared_backup.restic("Fixture repository", "init")
+    return prepared_backup
 
 
 @pytest.mark.skipif(shutil.which("pg_config") is None, reason="PostgreSQL client tools unavailable")
@@ -97,7 +116,8 @@ def test_combined_backup_restores_files_and_database(
     local_postgres, encrypted_repository, tmp_path, monkeypatch
 ):
     instance = encrypted_repository
-    user = os.environ["USER"]
+    local_postgres, port = local_postgres
+    user = pwd.getpwuid(os.getuid()).pw_name
     with (instance.etc / "backup.env").open("a") as configuration:
         configuration.write(
             f"BACKUP_PG_HOST={local_postgres}\nBACKUP_PG_USER={user}\nBACKUP_PG_DATABASE=postgres\n"
@@ -125,6 +145,17 @@ def test_combined_backup_restores_files_and_database(
         configured_secret.chmod(0o600)
         key = "PGPASSFILE" if name == "backup-pgpass" else "RESTIC_PASSWORD_FILE"
         instance.env[key] = str(configured_secret)
+    for key, path in (
+        ("RESTIC_REPOSITORY_FILE", accepted / "repository-location"),
+        ("RESTIC_REST_PASSWORD_FILE", publications / "rest-backend"),
+    ):
+        path.write_text("independent fixture data")
+        path.chmod(0o600)
+        instance.config[key] = str(path)
+    tls_password = accepted / "tls-backup-password"
+    tls_password.write_text("independent fixture data")
+    tls_password.chmod(0o600)
+    instance.tls_settings["RESTIC_PASSWORD_FILE"] = str(tls_password)
     env = instance.etc / "fire-backend.env"
     env.write_text(
         f"REFERENCE_DATA_ACCEPTED_ROOT={accepted}\nPUBLICATION_ARTIFACT_ROOT={publications}\n"
@@ -209,7 +240,7 @@ def test_combined_backup_restores_files_and_database(
     backup.run("Fixture recovered database", "createdb", "-h", local_postgres, "restored")
     # Use the actual pg_restore entry point, under the unprivileged cluster owner.
     monkeypatch.setattr(recovery, "pg_postgres", backup.run)
-    recovery.restore_db(dump, port="5432", database="restored", host=local_postgres)
+    recovery.restore_db(dump, port=port, database="restored", host=local_postgres)
     output = backup.run(
         "Recovered SQL",
         "psql",
@@ -294,25 +325,14 @@ def test_legacy_cleanup_requires_explicit_approval(monkeypatch):
     operator.forget.assert_called_once_with([owned["id"]])
 
 
-def test_systemd_hold_survives_takeover_failure_until_explicit_release(tmp_path, monkeypatch):
-    guards = [tmp_path / f"{name}.d" / recovery.GUARD_NAME for name in recovery.UNITS]
-    actions = Mock()
-    monkeypatch.setattr(recovery, "guard_paths", lambda: guards)
-    monkeypatch.setattr(recovery, "RELEASE_PERMISSION", tmp_path / "release-permission")
-    monkeypatch.setattr(recovery, "systemctl", actions)
-    monkeypatch.setattr(
-        recovery,
-        "regular_file",
-        lambda path, **kwargs: backup.regular_file(path, owner=os.getuid(), **kwargs),
-    )
-    runner = Mock(side_effect=backup.BackupError("quiesce failed"))
-    monkeypatch.setattr(recovery, "run", runner)
+def test_systemd_hold_survives_takeover_failure_until_explicit_release(
+    tmp_path, recovery_unit_state
+):
+    guards, actions, runner = recovery_unit_state
+    runner.side_effect = backup.BackupError("quiesce failed")
     with pytest.raises(backup.BackupError, match="quiesce failed"):
         recovery.enter_maintenance(tmp_path)
-    assert [path.read_bytes() for path in guards] == [
-        recovery.INGRESS_GUARD,
-        *([recovery.GUARD] * (len(guards) - 1)),
-    ]
+    assert all(not activation_allowed(path) for path in guards)
     assert recovery.maintenance_pending()
     assert ("stop", "nginx.service") in [call.args for call in actions.call_args_list]
     assert ("start", "nginx.service") not in [call.args for call in actions.call_args_list]
@@ -335,6 +355,7 @@ def test_missing_or_symlinked_restored_files_are_blocked(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("pg_config") is None, reason="PostgreSQL client tools unavailable")
+@pytest.mark.parametrize("local_postgres", [True], indirect=True)
 def test_restored_application_schema_privileges_and_active_file(
     local_postgres, encrypted_repository, tmp_path, monkeypatch, capsys
 ):
@@ -349,6 +370,7 @@ def test_restored_application_schema_privileges_and_active_file(
     from apps.report_transfer.contract import public_key_pem
 
     instance = encrypted_repository
+    local_postgres, port = local_postgres
     source_release = instance.release
     project = Path(__file__).resolve().parents[2]
     (source_release / "venv").symlink_to(Path(sys.executable).parent.parent)
@@ -356,11 +378,11 @@ def test_restored_application_schema_privileges_and_active_file(
     (source_release / "deploy").symlink_to(project / "deploy")
     with (instance.etc / "backup.env").open("a") as configuration:
         configuration.write(
-            f"BACKUP_PG_HOST={local_postgres}\nBACKUP_PG_USER=backup_role\n"
+            f"BACKUP_PG_HOST=127.0.0.1\nBACKUP_PG_PORT={port}\nBACKUP_PG_USER=backup_role\n"
             "BACKUP_PG_DATABASE=fire_backend\n"
         )
     instance.config = backup.read(instance.etc / "backup.env")
-    source_connection = ("-Xw", "-h", local_postgres)
+    source_connection = ("-Xw", "-h", local_postgres, "-p", port)
     backup.run(
         "Fixture roles",
         "psql",
@@ -369,13 +391,36 @@ def test_restored_application_schema_privileges_and_active_file(
         "postgres",
         "-c",
         "CREATE ROLE database_owner LOGIN; CREATE ROLE application_runtime LOGIN; "
-        "CREATE ROLE backup_role LOGIN",
+        "CREATE ROLE backup_role LOGIN PASSWORD 'rollback-fixture'",
+    )
+    Path(instance.env["PGPASSFILE"]).write_text(
+        f"127.0.0.1:{port}:fire_backend:backup_role:rollback-fixture\n"
     )
     backup.run(
-        "Fixture database", "createdb", "-h", local_postgres, "-O", "database_owner", "fire_backend"
+        "Fixture database",
+        "createdb",
+        "-h",
+        local_postgres,
+        "-p",
+        port,
+        "-O",
+        "database_owner",
+        "fire_backend",
     )
     source_database = (*source_connection, "-d", "fire_backend")
     backup.run("Fixture PostGIS", "psql", *source_database, "-c", "CREATE EXTENSION postgis")
+    with monkeypatch.context() as context:
+        context.setattr(
+            recovery,
+            "pg_postgres",
+            lambda label, *args, **kwargs: backup.run(
+                label, *args, env={**os.environ, "PGHOST": str(local_postgres)}, **kwargs
+            ),
+        )
+        recovery.verify_target_database(
+            port,
+            int(Path(backup.run("PostgreSQL tools", "pg_config", "--bindir").strip()).parent.name),
+        )
     publication_root = tmp_path / "source-publications"
     source_paths = {
         "REFERENCE_DATA_ACCEPTED_ROOT": tmp_path / "accepted",
@@ -385,7 +430,8 @@ def test_restored_application_schema_privileges_and_active_file(
         path.mkdir()
     runtime = {
         "POSTGRES_DB": "fire_backend",
-        "POSTGRES_HOST": str(local_postgres),
+        "POSTGRES_HOST": "127.0.0.1",
+        "POSTGRES_PORT": port,
         "POSTGRES_USER": "database_owner",
         "POSTGRES_PASSWORD": "fixture",
         "DJANGO_SECRET_KEY": "fixture-secret",
@@ -436,6 +482,7 @@ def test_restored_application_schema_privileges_and_active_file(
     app_env = recovery.recovery_environment(
         runtime, runtime, source_paths, credentials, socket=local_postgres, workspace=isolation
     )
+    app_env["POSTGRES_PORT"] = port
     recovery.manage(source_release, app_env, "migrate", "--noinput")
     backup.run(
         "Fixture privileges",
@@ -516,10 +563,18 @@ transfer.submissions.add(report)
         instance, snapshot, instance.metadata(snapshot), restored
     )
     backup.run(
-        "Fixture target", "createdb", "-h", local_postgres, "-O", "database_owner", "recovered"
+        "Fixture target",
+        "createdb",
+        "-h",
+        local_postgres,
+        "-p",
+        port,
+        "-O",
+        "database_owner",
+        "recovered",
     )
     monkeypatch.setattr(recovery, "pg_postgres", backup.run)
-    recovery.restore_db(dump, port="5432", database="recovered", host=local_postgres)
+    recovery.restore_db(dump, port=port, database="recovered", host=local_postgres)
     backup.run(
         "Recovered database privileges",
         "psql",
@@ -539,6 +594,7 @@ transfer.submissions.add(report)
         socket=local_postgres,
         workspace=isolation,
     )
+    restored_env["POSTGRES_PORT"] = port
     recovery.manage(source_release, restored_env, "verify_firedash_recovery")
     (paths["REFERENCE_DATA_ACCEPTED_ROOT"] / "fixture.pdf").unlink()
     with pytest.raises(backup.BackupError, match="verify_firedash_recovery"):
@@ -550,7 +606,6 @@ transfer.submissions.add(report)
 
     # The source and restored fixture initially share a disposable cluster.
     # Rollback validation itself must restore into a separate private cluster.
-    import pwd
     import tempfile
 
     tester = pwd.getpwuid(os.getuid())
@@ -629,14 +684,14 @@ assert not transfer.submissions.exists()
         runtime["POSTGRES_USER"] = "application_runtime"
         with instance.lock(), monkeypatch.context() as context:
             context.setattr(recovery, "manage", exercise_running_app)
-            recovery.validate_rollback(instance, source_release, runtime, "5432", isolation)
+            recovery.validate_rollback(instance, source_release, runtime, port, isolation)
         rollback = instance.completed(own=True)[0]
         assert rollback["id"] != snapshot["id"]
         assert f"Validated rollback snapshot {rollback['id']}." in capsys.readouterr().out
         assert snapshot["id"] in {point["id"] for point in instance.completed(own=True)}
         (source_paths["REFERENCE_DATA_ACCEPTED_ROOT"] / "fixture.pdf").unlink()
         with instance.lock(), pytest.raises(backup.BackupError, match="verify_firedash_recovery"):
-            recovery.validate_rollback(instance, source_release, runtime, "5432", isolation)
+            recovery.validate_rollback(instance, source_release, runtime, port, isolation)
         assert "Validated rollback snapshot" not in capsys.readouterr().out
 
 
@@ -672,7 +727,14 @@ def test_wizard_requires_separate_production_review_and_release(
         "release": tmp_path.name,
     }
     instance.metadata.return_value = metadata
-    environment = {"FIREDASH_PUBLIC_ORIGIN": "https://fixture.test"}
+    environment = {
+        "FIREDASH_PUBLIC_ORIGIN": "https://fixture.test",
+        "POSTGRES_HOST": "127.0.0.1",
+        "POSTGRES_DB": "fire_backend",
+    }
+    instance.database_connection.return_value = backup.DatabaseConnection(
+        "127.0.0.1", "5433", "fire_backend", "backup_role"
+    )
     work = tmp_path / "work"
     work.mkdir()
     handlers = {
@@ -695,11 +757,7 @@ def test_wizard_requires_separate_production_review_and_release(
         "switch_database": Mock(),
         "privilege_check": Mock(),
         "verify_runtime_storage": Mock(),
-        "validate_rollback": Mock(
-            side_effect=backup.BackupError("isolated rollback validation failed")
-            if rollback_failure
-            else None
-        ),
+        "validate_rollback": Mock(wraps=recovery.validate_rollback if rollback_failure else None),
         "verify_running_application": Mock(),
         "review_authorizations": Mock(return_value=bool(review)),
         "run": Mock(),
@@ -737,7 +795,8 @@ def test_wizard_requires_separate_production_review_and_release(
     handlers["enter_maintenance"].assert_called_once()
     handlers["validate_rollback"].assert_called_once()
     if rollback_failure:
-        assert "isolated rollback validation failed" in capsys.readouterr().out
+        assert "does not match the prepared production rollback source" in capsys.readouterr().out
+        instance.create.assert_not_called()
     if rollback_failure and not bypass:
         handlers["restore_candidate"].assert_not_called()
         handlers["install_recovered_files"].assert_not_called()
@@ -754,7 +813,6 @@ def test_wizard_requires_separate_production_review_and_release(
 
 
 def test_isolated_postgres_and_atomic_database_switch(monkeypatch):
-    import pwd
     import tempfile
 
     binary_dir = Path(backup.run("PostgreSQL tools", "pg_config", "--bindir").strip())
@@ -817,40 +875,67 @@ def test_recovery_inventory_uses_encrypted_snapshot_tags_without_reading_each_du
     instance.metadata.assert_not_called()
 
 
+def activation_allowed(path):
+    if not path.exists():
+        return True
+    triggers = []
+    for line in path.read_text().splitlines()[1:]:
+        value = line.removeprefix("ConditionPathExists=")
+        condition = value.removeprefix("|")
+        matches = Path(condition.removeprefix("!")).exists() != condition.startswith("!")
+        if value.startswith("|"):
+            triggers.append(matches)
+        elif not matches:
+            return False
+    return not triggers or any(triggers)
+
+
 @pytest.fixture
 def recovery_unit_state(tmp_path, monkeypatch):
     guards = [tmp_path / f"{name}.d" / recovery.GUARD_NAME for name in recovery.UNITS]
-    permission = tmp_path / "allow-ingress"
-    probe = tmp_path / "runtime" / "web-preflight.conf"
     monkeypatch.setattr(recovery, "guard_paths", lambda: guards)
-    monkeypatch.setattr(recovery, "RELEASE_PERMISSION", permission)
-    monkeypatch.setattr(recovery, "RUNTIME_PROBE", probe)
+    for name in ("APPLICATION_PERMISSION", "RELEASE_PERMISSION", "PRIVATE_PERMISSION"):
+        monkeypatch.setattr(recovery, name, tmp_path / "run" / name)
+    monkeypatch.setattr(recovery, "RUNTIME_PROBE", tmp_path / "run" / "web-preflight.conf")
+    (tmp_path / "run").mkdir()
     monkeypatch.setattr(
         recovery,
         "regular_file",
         lambda path, **kwargs: backup.regular_file(path, owner=os.getuid(), **kwargs),
     )
     runner = Mock()
-    services = Mock()
+
+    def control(*args):
+        if args[0] == "cat":
+            return "\n".join(path.read_text() for path in guards)
+        return ""
+
+    services = Mock(side_effect=control)
     monkeypatch.setattr(recovery, "systemctl", services)
     monkeypatch.setattr(recovery, "run", runner)
     recovery.enter_maintenance(tmp_path)
     services.reset_mock()
     runner.reset_mock()
-    return guards, permission, probe, services, runner
+    return guards, services, runner
 
 
 @pytest.mark.parametrize("failure", ("start", "readiness", "none"))
 def test_private_probe_runs_only_the_web_service(tmp_path, recovery_unit_state, failure):
-    guards, permission, probe, services, runner = recovery_unit_state
+    guards, services, runner = recovery_unit_state
+    inspect_units = services.side_effect
 
     def control(*args):
         if args == ("start", *recovery.BACKEND_UNITS):
-            assert guards[0].is_file() and not permission.exists()
-            assert all(path.is_file() for path in guards[3:])
-            assert probe.read_bytes() == recovery.RUNTIME_PROBE_CONTENT
+            assert all(path.is_file() for path in guards)
+            assert [
+                unit
+                for unit, path in zip(recovery.UNITS, guards, strict=True)
+                if activation_allowed(path)
+            ] == list(recovery.BACKEND_UNITS)
+            assert recovery.RUNTIME_PROBE.read_bytes() == recovery.RUNTIME_PROBE_CONTENT
             if failure == "start":
                 raise backup.BackupError("web startup failed")
+        return inspect_units(*args)
 
     services.side_effect = control
     if failure == "readiness":
@@ -861,44 +946,233 @@ def test_private_probe_runs_only_the_web_service(tmp_path, recovery_unit_state, 
     else:
         with pytest.raises(backup.BackupError, match="failed"):
             recovery.verify_running_application(tmp_path, runtime)
-    assert all(path.is_file() for path in guards)
-    assert not probe.exists() and not permission.exists()
+    assert all(not activation_allowed(path) for path in guards)
+    assert not recovery.RUNTIME_PROBE.exists() and not recovery.PRIVATE_PERMISSION.exists()
     assert [call.args for call in services.call_args_list if call.args[0] == "start"] == [
         ("start", *recovery.BACKEND_UNITS)
     ]
-    services.assert_called_with("stop", *recovery.BACKEND_UNITS)
+    services.assert_any_call("stop", *recovery.BACKEND_UNITS)
 
 
-@pytest.mark.parametrize(
-    "failure", ("https", "timer", "interrupt", "interrupt-https", "unexpected")
-)
+@pytest.mark.parametrize("failure", ("socket", "service", "timer", "https", "interrupt"))
 def test_incomplete_release_reinstates_public_hold(tmp_path, recovery_unit_state, failure):
-    guards, permission, _, services, runner = recovery_unit_state
+    guards, services, runner = recovery_unit_state
+    inspect_units = services.side_effect
 
     def command(label, *args):
+        if label == "Installer service quiescence":
+            return
+        assert all(path.is_file() for path in guards)
+        assert activation_allowed(guards[0]) == (label == "HTTPS liveness/readiness")
+        assert recovery.APPLICATION_PERMISSION.is_file()
+        if label == "Installer socket activation" and failure == "socket":
+            raise backup.BackupError("socket activation failed")
         if label == "HTTPS liveness/readiness":
-            assert permission.is_file() and guards[0].is_file()
             if failure == "https":
                 raise backup.BackupError("HTTPS readiness failed")
-            if failure == "interrupt-https":
+            if failure == "interrupt":
                 raise KeyboardInterrupt
-            if failure == "unexpected":
-                raise RuntimeError("unexpected health verification failure")
-        if label == "Installer timer activation" and failure == "interrupt":
-            raise KeyboardInterrupt
 
     def control(*args):
-        if failure == "timer" and args == ("is-active", "--quiet", "fire-report-expiry.timer"):
-            raise backup.BackupError("required timer failed")
+        failed_unit = {
+            "service": "fire-publication-delivery.service",
+            "timer": "fire-report-expiry.timer",
+        }.get(failure)
+        if args == ("is-active", "--quiet", failed_unit):
+            raise backup.BackupError("required unit failed")
+        return inspect_units(*args)
 
     runner.side_effect = command
     services.side_effect = control
-    with pytest.raises((backup.BackupError, KeyboardInterrupt, RuntimeError)):
+    with pytest.raises((backup.BackupError, KeyboardInterrupt)):
         recovery.release_services(
             tmp_path, {"FIREDASH_PUBLIC_ORIGIN": "https://fixture.test"}, backup_configured=True
         )
-    assert all(path.is_file() for path in guards) and not permission.exists()
+    assert all(path.is_file() and not activation_allowed(path) for path in guards)
     services.assert_any_call("stop", "nginx.service")
-    if failure in ("timer", "interrupt"):
+    if failure in ("socket", "service", "timer"):
         assert ("start", "nginx.service") not in [call.args for call in services.call_args_list]
     assert runner.call_args.args[0] == "Installer service quiescence"
+
+
+@pytest.mark.parametrize("reboot", (False, True))
+def test_restart_reconciles_abandoned_release(tmp_path, recovery_unit_state, reboot):
+    guards, services, runner = recovery_unit_state
+    # Durable state left by abrupt termination after HTTPS was permitted.
+    recovery.APPLICATION_PERMISSION.touch()
+    recovery.RELEASE_PERMISSION.touch()
+    assert activation_allowed(guards[0])
+    if reboot:
+        shutil.rmtree(recovery.RELEASE_PERMISSION.parent)
+        recovery.RELEASE_PERMISSION.parent.mkdir()
+        assert all(not activation_allowed(path) for path in guards)
+    recovery.reconcile_maintenance(tmp_path)
+    assert all(path.is_file() and not activation_allowed(path) for path in guards)
+    services.assert_any_call("stop", "nginx.service")
+    assert all(call.args[0] != "start" for call in services.call_args_list)
+    assert runner.call_args.args[0] == "Installer service quiescence"
+
+
+def test_cleanup_after_durable_release_cannot_reinstate_partial_hold(
+    tmp_path, recovery_unit_state, monkeypatch
+):
+    guards, services, _ = recovery_unit_state
+    remove = recovery.remove_guard
+
+    def interrupt_cleanup(path, marker):
+        if path == guards[2]:
+            raise KeyboardInterrupt
+        remove(path, marker)
+
+    with monkeypatch.context() as context:
+        context.setattr(recovery, "remove_guard", interrupt_cleanup)
+        with pytest.raises(KeyboardInterrupt):
+            recovery.release_services(
+                tmp_path, {"FIREDASH_PUBLIC_ORIGIN": "https://fixture.test"}, backup_configured=True
+            )
+    assert not recovery.maintenance_pending()
+    assert guards[2].is_file()
+    assert all(activation_allowed(path) for path in guards)
+    assert not list(recovery.RELEASE_PERMISSION.parent.iterdir())
+    services.reset_mock()
+    recovery.reconcile_maintenance(tmp_path)
+    assert not any(path.exists() for path in guards)
+    services.assert_called_once_with("daemon-reload")
+
+
+def test_legacy_and_conflicting_recovery_drop_ins(tmp_path, recovery_unit_state):
+    guards, services, _ = recovery_unit_state
+    guards[0].write_bytes(recovery.LEGACY_INGRESS_GUARD)
+    guards[1].write_bytes(recovery.LEGACY_GUARD)
+    recovery.reconcile_maintenance(tmp_path)
+    assert all(path.read_bytes() == recovery.guard_content(path, guards[0]) for path in guards)
+    guards[-1].write_text("[Unit]\n# administrator-owned\n")
+    services.reset_mock()
+    with pytest.raises(backup.BackupError, match="conflicting recovery unit drop-in"):
+        recovery.reconcile_maintenance(tmp_path)
+    services.assert_not_called()
+    assert "administrator-owned" in guards[-1].read_text()
+
+
+@pytest.mark.parametrize("overrides", ("ConditionPathExists=|/dev/null", "ConditionUser=\n"))
+def test_guard_rejects_trigger_and_reset_from_other_drop_ins(recovery_unit_state, overrides):
+    guards, services, _ = recovery_unit_state
+    text = services.side_effect("cat")
+    services.side_effect = None
+    services.return_value = f"{text}\n# administrator.conf\n[Unit]\n{overrides}"
+    with pytest.raises(backup.BackupError, match="Conflicting systemd unit conditions"):
+        recovery.verify_guard_configuration(guards)
+
+
+@pytest.mark.parametrize(
+    ("changes", "matches"),
+    [
+        ({}, True),
+        ({"BACKUP_PG_PORT": "5432"}, True),
+        ({"BACKUP_PG_PORT": "05432"}, True),
+        ({"BACKUP_PG_PORT": "5433"}, False),
+        ({"BACKUP_PG_PORT": "5432,5433"}, False),
+        ({"BACKUP_PG_PORT": ""}, False),
+        ({"BACKUP_PG_DATABASE": "different"}, False),
+        ({"BACKUP_PG_DATABASE": "postgresql://127.0.0.1/fire_backend"}, False),
+        ({"BACKUP_PG_DATABASE": "dbname=fire_backend"}, False),
+        ({"BACKUP_PG_HOST": "127.0.0.2"}, False),
+        ({"BACKUP_PG_HOST": "localhost"}, False),
+        ({"BACKUP_PG_HOST": "/run/postgresql"}, False),
+        ({"BACKUP_PG_HOST": "127.0.0.1,127.0.0.2"}, False),
+        ({"BACKUP_PG_USER": "application_runtime"}, False),
+    ],
+)
+def test_rollback_requires_exact_effective_database_source(
+    tmp_path, monkeypatch, prepared_backup, changes, matches
+):
+    prepared_backup.config.update(
+        BACKUP_PG_HOST="127.0.0.1", BACKUP_PG_DATABASE="fire_backend", BACKUP_PG_USER="backup_role"
+    )
+    prepared_backup.config.update(changes)
+    runtime = {"POSTGRES_HOST": "127.0.0.1", "POSTGRES_DB": "fire_backend"}
+    create = Mock(return_value=None)
+    monkeypatch.setattr(prepared_backup, "create", create)
+    with pytest.raises(
+        backup.BackupError, match="No rollback snapshot" if matches else r"rollback source|port"
+    ):
+        recovery.validate_rollback(prepared_backup, tmp_path, runtime, "5432", tmp_path)
+    if matches:
+        create.assert_called_once_with(
+            recovery=True,
+            connection=backup.DatabaseConnection(
+                "127.0.0.1", "5432", "fire_backend", "backup_role"
+            ),
+        )
+    else:
+        create.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("setting", "tree"),
+    [
+        ("RESTIC_REPOSITORY_FILE", "accepted"),
+        ("RESTIC_PASSWORD_FILE", "publications"),
+        ("RESTIC_REST_PASSWORD_FILE", "reports"),
+        ("PGPASSFILE", "imports"),
+        ("TLS_PASSWORD", "publications"),
+        ("REPOSITORY", "imports"),
+        ("CREDENTIAL_LINK", "accepted"),
+        ("INTERMEDIATE_LINK", "accepted"),
+        ("RESTIC_REPOSITORY_FILE", "separate"),
+    ],
+)
+def test_takeover_preflight_protects_independent_paths(
+    tmp_path, monkeypatch, prepared_backup, setting, tree
+):
+    paths = {
+        "REFERENCE_DATA_ACCEPTED_ROOT": "accepted",
+        "PUBLICATION_ARTIFACT_ROOT": "publications",
+        "REPORT_TRANSFER_ROOT": "reports",
+        "INGESTION_STAGING_ROOT": "imports",
+    }
+    for dirname in (*paths.values(), "separate"):
+        (tmp_path / dirname).mkdir(mode=0o700)
+    etc = prepared_backup.etc
+    for name in ("database-owner-password", "backup-role-password"):
+        (etc / "credentials" / name).touch(mode=0o600)
+    (etc / "install.conf").touch(mode=0o640)
+    (etc / "fire-backend.env").write_text(
+        "POSTGRES_DB=fire_backend\nPOSTGRES_HOST=127.0.0.1\nPOSTGRES_USER=application_runtime\n"
+        + "".join(f"{key}={tmp_path / dirname}\n" for key, dirname in paths.items())
+    )
+    (etc / "fire-backend.env").chmod(0o640)
+    credential = tmp_path / tree / "independent"
+    if setting == "REPOSITORY":
+        credential.mkdir()
+        prepared_backup.repository = f"local:{credential}"
+    else:
+        credential.touch(mode=0o600)
+        if setting == "TLS_PASSWORD":
+            prepared_backup.tls_settings["RESTIC_REST_PASSWORD_FILE"] = str(credential)
+        elif setting == "CREDENTIAL_LINK":
+            link = tmp_path / "separate" / "link"
+            link.symlink_to(credential)
+            prepared_backup.config["RESTIC_PASSWORD_FILE"] = str(link)
+        elif setting == "INTERMEDIATE_LINK":
+            credential.unlink()
+            credential.symlink_to(tmp_path / "separate" / "restic-secret")
+            credential.resolve().touch(mode=0o600)
+            link = tmp_path / "separate" / "link"
+            link.symlink_to(credential)
+            prepared_backup.config["RESTIC_PASSWORD_FILE"] = str(link)
+        else:
+            prepared_backup.config[setting] = str(credential)
+    monkeypatch.setattr(recovery.pwd, "getpwnam", lambda user: pwd.getpwuid(os.getuid()))
+    maintenance = Mock()
+    monkeypatch.setattr(recovery, "enter_maintenance", maintenance)
+    monkeypatch.setattr(recovery, "list_recovery_points", lambda *args: [{"id": "a" * 64}])
+    monkeypatch.setattr(prepared_backup, "metadata", Mock(return_value={}))
+    monkeypatch.setattr("builtins.input", lambda prompt: "1")
+    if tree == "separate":
+        assert recovery.target_config(prepared_backup)[1] == "5432"
+    else:
+        with pytest.raises(backup.BackupError, match="overlaps a recovery tree"):
+            recovery.wizard(prepared_backup)
+        maintenance.assert_not_called()
+        assert credential.exists()
