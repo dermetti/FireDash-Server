@@ -9,6 +9,7 @@ import shutil
 import socket
 import stat
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock
@@ -16,6 +17,7 @@ from unittest.mock import Mock
 import pytest
 
 from deploy.lib import backup, recovery
+from deploy.lib.recovery_validation import FAILURE_MESSAGES, UNKNOWN_FAILURE, RecoveryCheck
 
 
 @pytest.fixture
@@ -354,6 +356,54 @@ def test_missing_or_symlinked_restored_files_are_blocked(tmp_path):
         recovery.check_tree(tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("check", "routine", "args"),
+    [
+        (RecoveryCheck.SCHEMA, "verify_schema", []),
+        (RecoveryCheck.CREDENTIALS, "verify_keys", []),
+        (RecoveryCheck.ASSETS, "verify_assets", []),
+        (RecoveryCheck.RUNTIME, "verify_web_runtime", ["--runtime"]),
+    ],
+)
+def test_recovery_command_reports_only_fixed_group(check, routine, args, monkeypatch, capsys):
+    from apps.privacy.management.commands import verify_firedash_recovery as verifier
+
+    for name in ("verify_schema", "verify_keys", "verify_assets", "verify_web_runtime"):
+        monkeypatch.setattr(verifier, name, Mock())
+    getattr(verifier, routine).side_effect = ValueError("private fixture path or data")
+    with pytest.raises(SystemExit) as failure:
+        verifier.Command().run_from_argv(["manage.py", "verify_firedash_recovery", *args])
+    assert failure.value.code == check
+    assert capsys.readouterr() == ("", f"CommandError: {FAILURE_MESSAGES[check]}\n")
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        *FAILURE_MESSAGES.items(),
+        (1, UNKNOWN_FAILURE),
+        (None, UNKNOWN_FAILURE),
+    ],
+)
+def test_recovery_wrapper_reports_only_fixed_group(tmp_path, capsys, code, message):
+    if code is not None:
+        interpreter = tmp_path / "venv/bin/python"
+        interpreter.parent.mkdir(parents=True)
+        interpreter.symlink_to(sys.executable)
+        (tmp_path / "manage.py").write_text(
+            "import sys\n"
+            "print('private fixture output')\n"
+            "print('private fixture diagnostics', file=sys.stderr)\n"
+            f"sys.exit({int(code)})\n",
+            encoding="utf-8",
+        )
+    with pytest.raises(backup.BackupError) as failure:
+        recovery.manage(tmp_path, {}, "verify_firedash_recovery")
+    assert str(failure.value) == message
+    assert failure.value.__suppress_context__
+    assert capsys.readouterr() == ("", "")
+
+
 @pytest.mark.skipif(shutil.which("pg_config") is None, reason="PostgreSQL client tools unavailable")
 @pytest.mark.parametrize("local_postgres", [True], indirect=True)
 def test_restored_application_schema_privileges_and_active_file(
@@ -361,7 +411,6 @@ def test_restored_application_schema_privileges_and_active_file(
 ):
     """Validate an exact rollback point and exercise the real restored application."""
     import base64
-    import sys
 
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
@@ -500,6 +549,8 @@ def test_restored_application_schema_privileges_and_active_file(
         "-c",
         """
 from hashlib import sha256
+from os import getgid
+from unittest.mock import patch
 from django.conf import settings
 from apps.accounts.models import User
 from datetime import timedelta
@@ -509,6 +560,8 @@ from apps.authorization.models import DepartmentMembership
 from apps.organizations.models import Department, Station
 from apps.privacy.models import PrivacyInvitation, PrivacySubject
 from apps.privacy.tests.test_consent_engine import DECLINED, PERSONNEL, _publish, _submit, _version
+from apps.publications.models import DatasetScopeState
+from apps.publications.tests.test_fire_plan_v2_delivery import build_recovery_fire_plan_fixture
 from apps.reference_data.models import FirePlan
 from apps.report_transfer.models import ReportSubmission, ReportTransfer
 from apps.report_transfer.tests.fixtures import request_context
@@ -522,6 +575,11 @@ FirePlan.objects.create(
     file_size=len(content), page_count=1, sha256=sha256(content).hexdigest(),
     uploaded_by=actor,
 )
+scope = DatasetScopeState.objects.create(
+    department=department, dataset_type_code="department_fire_plans",
+)
+with patch("apps.publications.artifacts._fire_nginx_gid", return_value=getgid()):
+    build_recovery_fire_plan_fixture(department, scope, legacy_path=True)
 DepartmentMembership.objects.create(user=actor, department=department, created_by=actor)
 station = Station.objects.create(department=department, name="Station", short_code="STA")
 subject = PrivacySubject.objects.create(
@@ -597,11 +655,11 @@ transfer.submissions.add(report)
     restored_env["POSTGRES_PORT"] = port
     recovery.manage(source_release, restored_env, "verify_firedash_recovery")
     (paths["REFERENCE_DATA_ACCEPTED_ROOT"] / "fixture.pdf").unlink()
-    with pytest.raises(backup.BackupError, match="verify_firedash_recovery"):
+    with pytest.raises(backup.BackupError, match="accepted sources or publication references"):
         recovery.manage(source_release, restored_env, "verify_firedash_recovery")
     (paths["REFERENCE_DATA_ACCEPTED_ROOT"] / "fixture.pdf").write_bytes(b"fixture PDF bytes")
     (recovered_credentials / "publication-signing-key").unlink()
-    with pytest.raises(backup.BackupError, match="verify_firedash_recovery"):
+    with pytest.raises(backup.BackupError, match="required credentials or key versions"):
         recovery.manage(source_release, restored_env, "verify_firedash_recovery")
 
     # The source and restored fixture initially share a disposable cluster.
@@ -618,7 +676,7 @@ transfer.submissions.add(report)
         result = manage(release, env, command, *args)
         if command != "verify_firedash_recovery":
             return result
-        with pytest.raises(backup.BackupError, match="verify_firedash_recovery"):
+        with pytest.raises(backup.BackupError, match="web runtime identity or service credentials"):
             manage(
                 release,
                 {**env, "POSTGRES_USER": "database_owner"},
@@ -690,7 +748,10 @@ assert not transfer.submissions.exists()
         assert f"Validated rollback snapshot {rollback['id']}." in capsys.readouterr().out
         assert snapshot["id"] in {point["id"] for point in instance.completed(own=True)}
         (source_paths["REFERENCE_DATA_ACCEPTED_ROOT"] / "fixture.pdf").unlink()
-        with instance.lock(), pytest.raises(backup.BackupError, match="verify_firedash_recovery"):
+        with (
+            instance.lock(),
+            pytest.raises(backup.BackupError, match="accepted sources or publication references"),
+        ):
             recovery.validate_rollback(instance, source_release, runtime, port, isolation)
         assert "Validated rollback snapshot" not in capsys.readouterr().out
 

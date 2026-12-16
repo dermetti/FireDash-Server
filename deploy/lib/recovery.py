@@ -46,6 +46,7 @@ from deploy.lib.backup import (
     unique_tree,
 )
 from deploy.lib.configuration import ConfigurationError, read, validate_credential_metadata
+from deploy.lib.recovery_validation import FAILURE_MESSAGES, UNKNOWN_FAILURE
 
 RESTORE_ROOT = Path("/var/lib/fire-backend/restore-tests")
 ISOLATED_ROOT = Path("/var/lib/postgresql/firedash-restore")
@@ -276,14 +277,23 @@ def isolated_postgres(major):
 
 
 def manage(release, env, command, *args):
-    return run(
-        f"Django {command}",
-        release / "venv/bin/python",
-        release / "manage.py",
-        command,
-        *args,
-        env={**env, "DJANGO_SETTINGS_MODULE": "config.settings.production"},
-    )
+    try:
+        return run(
+            f"Django {command}",
+            release / "venv/bin/python",
+            release / "manage.py",
+            command,
+            *args,
+            env={**env, "DJANGO_SETTINGS_MODULE": "config.settings.production"},
+        )
+    except BackupCommandError as error:
+        if command != "verify_firedash_recovery":
+            raise
+        raise BackupError(FAILURE_MESSAGES.get(error.returncode, UNKNOWN_FAILURE)) from None
+    except (OSError, UnicodeError):
+        if command != "verify_firedash_recovery":
+            raise
+        raise BackupError(UNKNOWN_FAILURE) from None
 
 
 def recovery_environment(runtime, source, paths, credentials, *, socket=None, workspace=None):

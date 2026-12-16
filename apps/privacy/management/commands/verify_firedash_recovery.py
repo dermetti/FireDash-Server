@@ -34,6 +34,7 @@ from apps.publications.signing_keys import (
 )
 from apps.reference_data.models import FirePlan, KlgvPlan
 from apps.report_transfer.contract import active_public_key_pem, private_keys, public_key_pem
+from deploy.lib.recovery_validation import FAILURE_MESSAGES, RecoveryCheck
 
 
 def verify_file(root, key, size, digest):
@@ -172,7 +173,7 @@ def verify_assets():
         definition = get_dataset_definition(publication.dataset_type_code)
         if publication.schema_version == 2 and definition.artifact_format == "document-manifest-v2":
             validate_ready_document_generation(
-                publication, historical=publication.status != "READY_FOR_REVIEW"
+                publication, historical=publication.status != "READY_FOR_REVIEW", recovery=True
             )
             manifest = publication.document_generation_manifest
             Ed25519PublicKey.from_public_bytes(ring[manifest.signing_key_version]).verify(
@@ -204,16 +205,16 @@ class Command(BaseCommand):
         parser.add_argument("--runtime", action="store_true")
 
     def handle(self, *args, **options):
-        checks: tuple[tuple[str, Callable[[], None]], ...] = (
-            ("schema, PostGIS and member portal state", verify_schema),
-            ("required credentials and key versions", verify_keys),
-            ("accepted sources and publication references", verify_assets),
+        checks: tuple[tuple[RecoveryCheck, Callable[[], None]], ...] = (
+            (RecoveryCheck.SCHEMA, verify_schema),
+            (RecoveryCheck.CREDENTIALS, verify_keys),
+            (RecoveryCheck.ASSETS, verify_assets),
         )
         if options["runtime"]:
-            checks = (("web runtime identity and service credentials", verify_web_runtime),)
-        for label, check in checks:
+            checks = ((RecoveryCheck.RUNTIME, verify_web_runtime),)
+        for group, check in checks:
             try:
                 check()
             except Exception:
-                raise CommandError(f"Recovery validation failed for {label}.") from None
+                raise CommandError(FAILURE_MESSAGES[group], returncode=group) from None
         self.stdout.write("Recovery validation passed.")

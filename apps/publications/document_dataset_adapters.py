@@ -33,7 +33,7 @@ class DocumentDatasetAdapter:
     manifest_metadata_fields: tuple[str, ...]
 
     def frozen_documents(
-        self, publication, *, resolve_accepted_source=True
+        self, publication, *, resolve_accepted_source=True, recovery=False
     ) -> tuple[FrozenDocument, ...]:
         if (
             publication.station_id
@@ -85,8 +85,21 @@ class DocumentDatasetAdapter:
                 )
         metadata = {str(entry["id"]): entry for entry in entries}
         snapshot_fields = set(self.manifest_metadata_fields)
-        if any(set(entry) != snapshot_fields for entry in metadata.values()):
-            raise PublicationBuildError("Frozen document metadata is invalid.")
+        allow_legacy_path = (
+            recovery
+            and not resolve_accepted_source
+            and is_fire_plan
+            and publication.status in ("PUBLISHED", "SUPERSEDED")
+        )
+        legacy_fields = snapshot_fields | {"path"} if allow_legacy_path else snapshot_fields
+        for document_id, entry in metadata.items():
+            fields = set(entry)
+            if fields == snapshot_fields:
+                continue
+            if fields != legacy_fields:
+                raise PublicationBuildError("Frozen document metadata is invalid.")
+            if entry["path"] != f"plans/{document_id}.pdf":
+                raise PublicationBuildError("Frozen document path is invalid.")
         if is_fire_plan:
             for entry in metadata.values():
                 if type(entry["page_count"]) is not int or entry["page_count"] <= 0:

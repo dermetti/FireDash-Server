@@ -418,6 +418,12 @@ compatibility before allowing takeover. PostgreSQL and filesystem snapshots
 can differ across a concurrent change. Missing referenced files block
 takeover. Choose another point if a complete set cannot be recovered.
 
+Recovery validation reports the failing check group without exposing
+subprocess diagnostics. Historical published or superseded Fire Plan
+generations may retain a legacy path in their snapshot. Recovery checks that
+the path matches the document ID, then verifies the canonical metadata against
+the signed manifest and checks the referenced ciphertext.
+
 Production replacement installs persistent systemd recovery overrides and
 quiesces the prepared host's Nginx ingress and application workers. Use a
 dedicated FireDash deployment host, since stopping Nginx also stops any other

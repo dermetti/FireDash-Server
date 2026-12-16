@@ -403,7 +403,7 @@ def process_next_generation_key_grant():
         return grant
 
 
-def validate_ready_document_generation(publication, *, historical=False):
+def validate_ready_document_generation(publication, *, historical=False, recovery=False):
     """Validate persisted generic membership before model-level publication closeout."""
     adapter = document_dataset_adapter(dataset_type_code=publication.dataset_type_code)
     # Historical delivery is bound to its immutable snapshot and encrypted
@@ -411,7 +411,7 @@ def validate_ready_document_generation(publication, *, historical=False):
     from apps.publications.document_dataset_adapters import DocumentDatasetAdapter
 
     frozen = (
-        adapter.frozen_documents(publication, resolve_accepted_source=False)
+        adapter.frozen_documents(publication, resolve_accepted_source=False, recovery=recovery)
         if historical and isinstance(adapter, DocumentDatasetAdapter)
         else adapter.frozen_documents(publication)
     )
