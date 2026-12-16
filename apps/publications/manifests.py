@@ -55,6 +55,17 @@ def canonical_manifest_payload(payload: dict[str, object]) -> bytes:
     return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii")
 
 
+def signed_metadata_matches_frozen(signed, frozen) -> bool:
+    """Compare only signed fields without coercing JSON types or changing the payload."""
+    return (
+        isinstance(signed, dict)
+        and isinstance(frozen, dict)
+        and signed.keys() <= frozen.keys()
+        and canonical_manifest_payload({"metadata": signed})
+        == canonical_manifest_payload({"metadata": {key: frozen[key] for key in signed}})
+    )
+
+
 def attach_manifest_signature(*, payload: dict[str, object], signature: bytes) -> dict[str, object]:
     signed = dict(payload)
     signed["signature"] = base64.b64encode(signature).decode("ascii")

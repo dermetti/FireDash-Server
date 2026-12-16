@@ -42,23 +42,29 @@ def _authorized_generation(*, publication, installation):
         publication.pk not in {candidate.pk for candidate in publications}
         or publication.scope_state.current_published_publication_id != publication.pk
     ):
-        retained_library = (
-            publication.dataset_type_code in {"department_files", "station_files"}
-            and publication.status == publication.Status.SUPERSEDED
-            and publication.artifact_ready
-            and any(
-                candidate.scope_state_id == publication.scope_state_id
-                and candidate.pk == publication.scope_state.current_published_publication_id
-                for candidate in publications
-            )
+        current_is_authorized = any(
+            candidate.scope_state_id == publication.scope_state_id
+            and candidate.pk == publication.scope_state.current_published_publication_id
+            for candidate in publications
         )
-        if retained_library and publication.station_id:
-            from apps.publications.restore import station_generation_was_withdrawn
-
-            retained_library = (
-                publication.published_at is not None
-                and not station_generation_was_withdrawn(publication)
-            )
-        if not retained_library:
+        if not current_is_authorized or not is_retained_library_generation(publication):
             raise ManifestError("Installation is not authorized for this publication.")
     return active_installation
+
+
+def is_retained_library_generation(publication):
+    """Check retention and withdrawal eligibility independently of installation scope."""
+    if not (
+        publication.scope_state.current_published_publication_id is not None
+        and publication.dataset_type_code in {"department_files", "station_files"}
+        and publication.status == publication.Status.SUPERSEDED
+        and publication.artifact_ready
+    ):
+        return False
+    if publication.station_id:
+        from apps.publications.restore import station_generation_was_withdrawn
+
+        return publication.published_at is not None and not station_generation_was_withdrawn(
+            publication
+        )
+    return True

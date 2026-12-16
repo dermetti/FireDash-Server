@@ -25,17 +25,25 @@ from apps.publications.artifacts import (
     ArtifactError,
     _credential,
     build_encrypted_generic_document_artifact,
+    generic_document_signature_payload,
 )
 from apps.publications.builders import PublicationBuildError
 from apps.publications.document_authorization import _authorized_generation
-from apps.publications.document_dataset_adapters import document_dataset_adapter
+from apps.publications.document_dataset_adapters import (
+    DocumentDatasetAdapter,
+    document_dataset_adapter,
+)
 from apps.publications.hpke import (
     HPKE_CIPHERSUITE,
     DocumentGenerationHPKEContext,
     hpke_seal,
     parse_p256_public_key,
 )
-from apps.publications.manifests import ManifestError
+from apps.publications.manifests import (
+    ManifestError,
+    canonical_manifest_payload,
+    signed_metadata_matches_frozen,
+)
 from apps.publications.models import (
     DocumentArtifact,
     DocumentGenerationKey,
@@ -235,6 +243,23 @@ def _unwrap_generation_key(key):
     return keywrap.aes_key_unwrap(_kek(), bytes(key.wrapped_key))
 
 
+def _document_artifact_manifest_fields(*, artifact, publication) -> dict[str, object]:
+    return {
+        "sanitized_pdf_sha256": artifact.sanitized_pdf_sha256,
+        "ciphertext_sha256": artifact.ciphertext_sha256,
+        "ciphertext_size": artifact.ciphertext_size,
+        "nonce": base64.b64encode(bytes(artifact.nonce)).decode("ascii"),
+        "encryption_algorithm": artifact.encryption_algorithm,
+        "wrapping_algorithm": artifact.wrapping_algorithm,
+        "kek_version": artifact.kek_version,
+        "signature": base64.b64encode(bytes(artifact.signature)).decode("ascii"),
+        "signature_algorithm": artifact.signature_algorithm,
+        "signing_key_version": artifact.signing_key_version,
+        "generation_key_wrapping_algorithm": "AES-KW-RFC3394",
+        "download_path": f"/api/v1/tablet/document-generations/{publication.id}/artifacts/{artifact.id}/download",
+    }
+
+
 def build_document_v2_manifest(*, publication):
     adapter = document_dataset_adapter(dataset_type_code=publication.dataset_type_code)
     entries = {
@@ -264,21 +289,10 @@ def build_document_v2_manifest(*, publication):
             {
                 adapter.manifest_metadata_key: entry.metadata,
                 "artifact_id": str(artifact.id),
-                "sanitized_pdf_sha256": artifact.sanitized_pdf_sha256,
-                "ciphertext_sha256": artifact.ciphertext_sha256,
-                "ciphertext_size": artifact.ciphertext_size,
-                "nonce": base64.b64encode(bytes(artifact.nonce)).decode("ascii"),
-                "encryption_algorithm": artifact.encryption_algorithm,
-                "wrapping_algorithm": artifact.wrapping_algorithm,
-                "kek_version": artifact.kek_version,
-                "signature": base64.b64encode(bytes(artifact.signature)).decode("ascii"),
-                "signature_algorithm": artifact.signature_algorithm,
-                "signing_key_version": artifact.signing_key_version,
+                **_document_artifact_manifest_fields(artifact=artifact, publication=publication),
                 "generation_wrapped_cek": base64.b64encode(
                     keywrap.aes_key_wrap(generation_key, cek)
                 ).decode("ascii"),
-                "generation_key_wrapping_algorithm": "AES-KW-RFC3394",
-                "download_path": f"/api/v1/tablet/document-generations/{publication.id}/artifacts/{artifact.id}/download",
             }
         )
     payload = {
@@ -403,23 +417,26 @@ def process_next_generation_key_grant():
         return grant
 
 
-def validate_ready_document_generation(publication, *, historical=False, recovery=False):
-    """Validate persisted generic membership before model-level publication closeout."""
-    adapter = document_dataset_adapter(dataset_type_code=publication.dataset_type_code)
-    # Historical delivery is bound to its immutable snapshot and encrypted
-    # references, not the mutable accepted PDF source used to build new versions.
-    from apps.publications.document_dataset_adapters import DocumentDatasetAdapter
+def validate_ready_document_generation(publication, *, historical=False):
+    """Check current publication eligibility, including the builder snapshot contract."""
+    _validate_document_generation(publication, historical=historical)
 
-    frozen = (
-        adapter.frozen_documents(publication, resolve_accepted_source=False, recovery=recovery)
-        if historical and isinstance(adapter, DocumentDatasetAdapter)
-        else adapter.frozen_documents(publication)
-    )
+
+def _validate_document_generation(
+    publication, *, historical, for_integrity=False, operational=False
+):
+    adapter = document_dataset_adapter(dataset_type_code=publication.dataset_type_code)
+    if isinstance(adapter, DocumentDatasetAdapter):
+        frozen = adapter.frozen_documents(
+            publication, resolve_accepted_source=not historical, for_integrity=for_integrity
+        )
+    else:
+        frozen = adapter.frozen_documents(publication, for_integrity=for_integrity)
     entries = {str(e.canonical_document_id): e for e in frozen}
-    # Only the strict read-only batch assessor opts into its fresh full projection.
-    # Ordinary activation/build callers continue to query persisted state.
+    # The read-only assessors load fresh joined rows. Activation and build
+    # callers query persisted state to avoid using stale caller caches.
     batched = getattr(publication, "_restore_validation_batch", False)
-    cache = publication._state.fields_cache if batched else {}
+    cache = publication._state.fields_cache if batched or for_integrity else {}
     manifest = (
         cache["document_generation_manifest"]
         if "document_generation_manifest" in cache
@@ -445,20 +462,23 @@ def validate_ready_document_generation(publication, *, historical=False, recover
     payload = manifest.payload
     if not isinstance(payload, dict):
         raise DocumentV2Error("Document generation manifest is invalid.")
+    header = {
+        "format": "document-generation-v2",
+        "dataset_type": publication.dataset_type_code,
+        "publication_id": str(publication.id),
+        "schema_version": 2,
+        "version": publication.version_number,
+    }
+    is_library = not isinstance(adapter, DocumentDatasetAdapter)
+    delivery_fields = set(header) | {"documents"}
+    if is_library:
+        delivery_fields |= {"library", "folders", "source_revision"}
     if (
-        any(
-            payload.get(k) != v
-            for k, v in {
-                "format": "document-generation-v2",
-                "dataset_type": publication.dataset_type_code,
-                "publication_id": str(publication.id),
-                "schema_version": 2,
-                "version": publication.version_number,
-            }.items()
-        )
+        any(payload.get(k) != v for k, v in header.items())
         or type(payload.get("version")) is not int
         or type(payload.get("schema_version")) is not int
         or not isinstance(payload.get("documents"), list)
+        or (operational and set(payload) != delivery_fields)
     ):
         raise DocumentV2Error("Document generation manifest is invalid.")
     refs = list(
@@ -481,14 +501,18 @@ def validate_ready_document_generation(publication, *, historical=False, recover
         if not isinstance(identity, str) or identity in documents_by_artifact_id:
             raise DocumentV2Error("Invalid or duplicate document artifact identity.")
         documents_by_artifact_id[identity] = document
-    if set(documents_by_artifact_id) != {str(ref.document_artifact_id) for ref in refs}:
+    if set(documents_by_artifact_id) != {
+        str(ref.document_artifact_id) for ref in refs
+    } or entries.keys() != {str(ref.canonical_document_id) for ref in refs}:
         raise DocumentV2Error("Document v2 generation membership is incomplete.")
     for ref in refs:
         artifact = ref.document_artifact
         entry = entries.get(str(ref.canonical_document_id))
-        document = documents_by_artifact_id[str(artifact.id)]
+        document = documents_by_artifact_id[str(ref.document_artifact_id)]
+        envelope = _document_artifact_manifest_fields(artifact=artifact, publication=publication)
         if (
             not entry
+            or artifact.id != ref.document_artifact_id
             or not artifact.artifact_path
             or artifact.ciphertext_size <= 0
             or not re.fullmatch(r"[0-9a-f]{64}", artifact.ciphertext_sha256)
@@ -503,30 +527,90 @@ def validate_ready_document_generation(publication, *, historical=False, recover
             or artifact.dataset_type_code != publication.dataset_type_code
             or artifact.canonical_document_id != ref.canonical_document_id
             or artifact.sanitized_pdf_sha256 != entry.sanitized_pdf_sha256
-            or document.get(adapter.manifest_metadata_key) != entry.metadata
-            or document.get("ciphertext_sha256") != artifact.ciphertext_sha256
+            or any(document.get(field) != value for field, value in envelope.items())
             or type(document.get("ciphertext_size")) is not int
-            or document.get("ciphertext_size") != artifact.ciphertext_size
-            or document.get("sanitized_pdf_sha256") != artifact.sanitized_pdf_sha256
-            or document.get("nonce") != base64.b64encode(bytes(artifact.nonce)).decode("ascii")
-            or document.get("download_path")
-            != (
-                f"/api/v1/tablet/document-generations/{publication.id}/artifacts/{artifact.id}/download"
-            )
-            or document.get("generation_key_wrapping_algorithm") != "AES-KW-RFC3394"
             or not isinstance(document.get("generation_wrapped_cek"), str)
             or not re.fullmatch(r"[A-Za-z0-9+/]{54}==", document["generation_wrapped_cek"])
-            or any(
-                document.get(field) != getattr(artifact, field)
-                for field in (
-                    "encryption_algorithm",
-                    "wrapping_algorithm",
-                    "kek_version",
-                    "signature_algorithm",
-                    "signing_key_version",
-                )
+            or (
+                operational
+                and set(document)
+                != envelope.keys()
+                | {"artifact_id", adapter.manifest_metadata_key, "generation_wrapped_cek"}
             )
-            or document.get("signature")
-            != base64.b64encode(bytes(artifact.signature)).decode("ascii")
         ):
             raise DocumentV2Error("Artifact does not match frozen document content.")
+        signed_metadata = document.get(adapter.manifest_metadata_key)
+        if for_integrity:
+            if (
+                not isinstance(signed_metadata, dict)
+                or signed_metadata.get("id") != str(ref.canonical_document_id)
+                or signed_metadata.get("sha256") != entry.sanitized_pdf_sha256
+                or not signed_metadata_matches_frozen(signed_metadata, entry.metadata)
+            ):
+                raise DocumentV2Error("Signed document metadata does not match the frozen source.")
+        elif signed_metadata != entry.metadata:
+            raise DocumentV2Error("Artifact does not match frozen document content.")
+        if operational:
+            adapter.validate_delivery_metadata(signed_metadata)
+
+    if operational and list(documents_by_artifact_id) != [
+        str(ref.document_artifact_id)
+        for ref in sorted(refs, key=lambda ref: ref.canonical_document_id)
+    ]:
+        raise DocumentV2Error("Signed documents are out of delivery order.")
+    if not isinstance(adapter, DocumentDatasetAdapter) and (for_integrity or operational):
+        adapter.validate_frozen_library(publication, payload, operational=operational)
+    return manifest, key, refs, documents_by_artifact_id
+
+
+def validate_recovered_document_generation(publication, *, operational, kek, signing_keys):
+    """Verify original signed data and generation keys without rebuilding anything."""
+    historical = publication.status != publication.Status.READY_FOR_REVIEW
+    manifest, key, refs, documents = _validate_document_generation(
+        publication,
+        historical=historical,
+        for_integrity=historical,
+        operational=operational or not historical,
+    )
+    signing_keys[manifest.signing_key_version].verify(
+        bytes(manifest.signature), canonical_manifest_payload(manifest.payload)
+    )
+    if key.kek_version != settings.PUBLICATION_KEK_VERSION:
+        raise DocumentV2Error("Missing key version for a restored document generation.")
+    generation_key = keywrap.aes_key_unwrap(kek, bytes(key.wrapped_key))
+    for ref in refs:
+        artifact = ref.document_artifact
+        document = documents[str(artifact.id)]
+        if keywrap.aes_key_unwrap(
+            generation_key, base64.b64decode(document["generation_wrapped_cek"], validate=True)
+        ) != keywrap.aes_key_unwrap(kek, bytes(artifact.wrapped_cek)):
+            raise DocumentV2Error("Document generation key does not match the referenced artifact.")
+
+
+def validate_recovered_document_artifact(artifact, *, kek, signing_keys):
+    """Check one referenced ciphertext even when several generations share it."""
+    if (
+        artifact.kek_version != settings.PUBLICATION_KEK_VERSION
+        or artifact.signature_algorithm != "Ed25519"
+        or artifact.encryption_algorithm != "AES-256-GCM"
+        or artifact.wrapping_algorithm != "AES-KW-RFC3394"
+        or len(bytes(artifact.wrapped_cek)) != 40
+        or len(bytes(artifact.nonce)) != 12
+    ):
+        raise DocumentV2Error("Invalid restored document ciphertext envelope.")
+    signing_keys[artifact.signing_key_version].verify(
+        bytes(artifact.signature),
+        generic_document_signature_payload(
+            artifact_id=artifact.id,
+            dataset_type_code=artifact.dataset_type_code,
+            canonical_document_id=artifact.canonical_document_id,
+            digest=artifact.sanitized_pdf_sha256,
+            wrapped_cek=bytes(artifact.wrapped_cek),
+            nonce=bytes(artifact.nonce),
+            ciphertext_sha256=artifact.ciphertext_sha256,
+            ciphertext_size=artifact.ciphertext_size,
+            kek_version=artifact.kek_version,
+        ),
+    )
+    keywrap.aes_key_unwrap(kek, bytes(artifact.wrapped_cek))
+    validate_document_artifact_storage(artifact)

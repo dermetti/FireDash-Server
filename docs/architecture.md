@@ -199,15 +199,35 @@ activation supersedes normally. Terminal obsolete attempts are not resurrected.
 
 File Library workers freeze complete source under the source/scope/library locks
 and pin immutable content before BUILDING commits. Current source mutation cannot
-mix revisions into a frozen build. Restore uses exact scope/dataset/owner/schema,
-READY state and, for documents, frozen membership, manifest/key/reference and
-cryptographic metadata validation. Direct rollback and active-delete predecessor
+mix revisions into a frozen build. Publication rollback checks exact scope,
+dataset, owner, schema and READY state, plus frozen membership, manifest, keys,
+references and cryptographic metadata for document generations. Direct rollback and active-delete predecessor
 selection validate strictly under lifecycle locks; UI metadata checks do not
 replace them. Historical Fire Plan/KLGV validation does not depend on mutable
 accepted files retaining old hashes; complete empty generations remain valid.
 Neither strict restore eligibility nor retention selection reads physical
 ciphertext or freshly verifies signatures, so storage recovery still requires
 independent integrity/backup evidence.
+
+### Publication validation during disaster recovery
+
+Durable integrity binds each retained generation to its original signed
+manifest, frozen source identities, references, keys and physical ciphertext.
+Recovery uses the persisted storage representation and checks signed metadata
+against the corresponding frozen values. An obsolete unsigned snapshot field
+is opaque when it serves no delivery, authorization, filesystem or activation
+purpose.
+
+Operational compatibility checks the supported wire contract for current
+scope generations and File Library predecessors still eligible for delivery
+under the existing lifecycle rules. Request authorization still checks the
+installation and its entitlement. Publication eligibility remains a separate
+decision. New builds, review, activation and rollback continue to apply their
+current strict requirements.
+
+Future dataset metadata changes must preserve recovery validation for retained
+signed generations. Keep interpreters for the persisted storage and wire
+contracts while those generations are retained.
 
 ## Canonical data ingestion
 

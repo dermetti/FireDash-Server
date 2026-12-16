@@ -94,27 +94,79 @@ def _set_final_directory_permissions(path: Path) -> None:
 def _signature_payload(
     *, publication, wrapped_cek: bytes, nonce: bytes, ciphertext: bytes
 ) -> bytes:
+    return publication_artifact_signature_payload(
+        publication=publication,
+        wrapped_cek=wrapped_cek,
+        nonce=nonce,
+        ciphertext_sha256=hashlib.sha256(ciphertext).hexdigest(),
+        ciphertext_size=len(ciphertext),
+        kek_version=settings.PUBLICATION_KEK_VERSION,
+    )
+
+
+def publication_artifact_signature_payload(
+    *,
+    publication,
+    wrapped_cek,
+    nonce,
+    ciphertext_sha256,
+    ciphertext_size,
+    kek_version,
+    legacy_scope=False,
+) -> bytes:
+    scope: dict[str, str | None] = {
+        "type": publication.scope_type,
+        "dataset_type_code": publication.dataset_type_code,
+        **({"department_id": str(publication.department_id)} if publication.department_id else {}),
+        **({"station_id": str(publication.station_id)} if publication.station_id else {}),
+    }
+    if legacy_scope:
+        # Original pre-scope envelope, identified by the persisted migration marker.
+        del scope["type"]
+        scope["station_id"] = str(publication.station_id) if publication.station_id else None
     return json.dumps(
         {
             "wrapped_cek": base64.b64encode(wrapped_cek).decode("ascii"),
             "wrapping_algorithm": "AES-KW-RFC3394",
             "encryption_algorithm": "AES-256-GCM",
             "nonce": base64.b64encode(nonce).decode("ascii"),
-            "ciphertext_sha256": hashlib.sha256(ciphertext).hexdigest(),
-            "ciphertext_size": len(ciphertext),
+            "ciphertext_sha256": ciphertext_sha256,
+            "ciphertext_size": ciphertext_size,
             "schema_version": publication.schema_version,
             "version_number": publication.version_number,
-            "scope": {
-                "type": publication.scope_type,
-                "dataset_type_code": publication.dataset_type_code,
-                **(
-                    {"department_id": str(publication.department_id)}
-                    if publication.department_id
-                    else {}
-                ),
-                **({"station_id": str(publication.station_id)} if publication.station_id else {}),
-            },
-            "kek_version": settings.PUBLICATION_KEK_VERSION,
+            "scope": scope,
+            "kek_version": kek_version,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def generic_document_signature_payload(
+    *,
+    artifact_id,
+    dataset_type_code,
+    canonical_document_id,
+    digest,
+    wrapped_cek,
+    nonce,
+    ciphertext_sha256,
+    ciphertext_size,
+    kek_version,
+) -> bytes:
+    return json.dumps(
+        {
+            "artifact_id": str(artifact_id),
+            "dataset_type_code": dataset_type_code,
+            "canonical_document_id": str(canonical_document_id),
+            "sanitized_pdf_sha256": digest,
+            "wrapped_cek": base64.b64encode(wrapped_cek).decode("ascii"),
+            "wrapping_algorithm": "AES-KW-RFC3394",
+            "encryption_algorithm": "AES-256-GCM",
+            "nonce": base64.b64encode(nonce).decode("ascii"),
+            "ciphertext_sha256": ciphertext_sha256,
+            "ciphertext_size": ciphertext_size,
+            "kek_version": kek_version,
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -139,23 +191,18 @@ def build_encrypted_generic_document_artifact(
     ciphertext = AESGCM(cek).encrypt(nonce, sanitized_pdf, None)
     wrapped_cek = keywrap.aes_key_wrap(kek, cek)
     digest = hashlib.sha256(sanitized_pdf).hexdigest()
-    signature_payload = json.dumps(
-        {
-            "artifact_id": str(artifact_id),
-            "dataset_type_code": dataset_type_code,
-            "canonical_document_id": str(canonical_document_id),
-            "sanitized_pdf_sha256": digest,
-            "wrapped_cek": base64.b64encode(wrapped_cek).decode("ascii"),
-            "wrapping_algorithm": "AES-KW-RFC3394",
-            "encryption_algorithm": "AES-256-GCM",
-            "nonce": base64.b64encode(nonce).decode("ascii"),
-            "ciphertext_sha256": hashlib.sha256(ciphertext).hexdigest(),
-            "ciphertext_size": len(ciphertext),
-            "kek_version": settings.PUBLICATION_KEK_VERSION,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
+    ciphertext_sha256 = hashlib.sha256(ciphertext).hexdigest()
+    signature_payload = generic_document_signature_payload(
+        artifact_id=artifact_id,
+        dataset_type_code=dataset_type_code,
+        canonical_document_id=canonical_document_id,
+        digest=digest,
+        wrapped_cek=wrapped_cek,
+        nonce=nonce,
+        ciphertext_sha256=ciphertext_sha256,
+        ciphertext_size=len(ciphertext),
+        kek_version=settings.PUBLICATION_KEK_VERSION,
+    )
     relative_path = document_artifact_relative_path(artifact_id=artifact_id)
     final_path = settings.PUBLICATION_ARTIFACT_ROOT / relative_path
     temp_dir = settings.PUBLICATION_ARTIFACT_TEMP_ROOT / str(artifact_id)
@@ -179,7 +226,7 @@ def build_encrypted_generic_document_artifact(
         "sanitized_pdf_sha256": digest,
         "artifact_path": relative_path,
         "ciphertext_size": len(ciphertext),
-        "ciphertext_sha256": hashlib.sha256(ciphertext).hexdigest(),
+        "ciphertext_sha256": ciphertext_sha256,
         "nonce": nonce,
         "wrapped_cek": wrapped_cek,
         "encryption_algorithm": "AES-256-GCM",

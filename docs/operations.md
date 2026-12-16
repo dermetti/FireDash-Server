@@ -418,11 +418,22 @@ compatibility before allowing takeover. PostgreSQL and filesystem snapshots
 can differ across a concurrent change. Missing referenced files block
 takeover. Choose another point if a complete set cannot be recovered.
 
-Recovery validation reports the failing check group without exposing
-subprocess diagnostics. Historical published or superseded Fire Plan
-generations may retain a legacy path in their snapshot. Recovery checks that
-the path matches the document ID, then verifies the canonical metadata against
-the signed manifest and checks the referenced ciphertext.
+Recovery reports a fixed failure group and keeps subprocess diagnostics
+private. Publication verification is read-only. It checks retained signed
+generations, ciphertext, keys and references, including the wire contract
+for current and deliverable File Library generations. Historical unsigned
+snapshot fields such as the former Fire Plan path are ignored. Publication
+review, activation and rollback still apply their strict eligibility rules.
+
+A terminal retirement can leave historical metadata after cleanup removes the
+ciphertext and releases its references. Missing data still required by a
+retained generation, or an ambiguous storage or reference state, blocks
+takeover. Review the asset failure and choose a complete recovery point.
+
+For Alpha acceptance, restore an exact encrypted snapshot from an upgraded
+installation with historical signed Fire Plans and retained File Library
+generations. Verify the isolated recovery checks and exercise delivery with an
+authorized installation before recording acceptance.
 
 Production replacement installs persistent systemd recovery overrides and
 quiesces the prepared host's Nginx ingress and application workers. Use a

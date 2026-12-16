@@ -14,19 +14,27 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.loader import MigrationLoader
+from django.db.models import Exists, F, OuterRef, Q
 
 from apps.application_secrets.crypto import configured_application_secret_cipher
-from apps.file_library.models import Content
+from apps.file_library.models import Content, PublicationContent
 from apps.health.services import check_postgis
 from apps.outbound_mail.secret_rotation import _live_secret_references, _secret_value
 from apps.privacy.models import PrivacyPolicy
-from apps.publications.artifacts import _credential
+from apps.publications.artifacts import _credential, publication_artifact_signature_payload
+from apps.publications.document_artifacts import TERMINAL_PUBLICATION_STATUSES
+from apps.publications.document_authorization import is_retained_library_generation
 from apps.publications.document_v2 import (
-    validate_document_artifact_storage,
-    validate_ready_document_generation,
+    validate_recovered_document_artifact,
+    validate_recovered_document_generation,
 )
-from apps.publications.manifests import canonical_manifest_payload
-from apps.publications.models import DatasetPublication, DocumentArtifact, DocumentGenerationKey
+from apps.publications.models import (
+    DatasetPublication,
+    DatasetScopeState,
+    DocumentArtifact,
+    PublicationDocumentArtifactReference,
+)
+from apps.publications.paths import publication_artifact_relative_path
 from apps.publications.registry import get_dataset_definition
 from apps.publications.signing_keys import (
     active_publication_signing_key,
@@ -155,47 +163,153 @@ def verify_assets():
     kek = _credential(settings.PUBLICATION_KEK_CREDENTIAL_PATH, "KEK")
     if len(kek) != 32:
         raise ValueError("Invalid publication KEK.")
-    ring = publication_signing_public_key_ring()
-    for artifact in (
-        DocumentArtifact.objects.filter(publication_references__isnull=False).distinct().iterator()
-    ):
-        validate_document_artifact_storage(artifact)
-        if (
-            artifact.kek_version != settings.PUBLICATION_KEK_VERSION
-            or artifact.signing_key_version not in ring
-        ):
-            raise ValueError("Missing key version for restored document ciphertext.")
-        keywrap.aes_key_unwrap(kek, bytes(artifact.wrapped_cek))
-    publications = DatasetPublication.objects.filter(
-        status__in=("PUBLISHED", "READY_FOR_REVIEW", "SUPERSEDED"), artifact_status="READY"
-    )
-    for publication in publications.select_related("document_generation_manifest").iterator():
-        definition = get_dataset_definition(publication.dataset_type_code)
-        if publication.schema_version == 2 and definition.artifact_format == "document-manifest-v2":
-            validate_ready_document_generation(
-                publication, historical=publication.status != "READY_FOR_REVIEW", recovery=True
-            )
-            manifest = publication.document_generation_manifest
-            Ed25519PublicKey.from_public_bytes(ring[manifest.signing_key_version]).verify(
-                bytes(manifest.signature), canonical_manifest_payload(manifest.payload)
-            )
-            continue
-        verify_file(
-            settings.PUBLICATION_ARTIFACT_ROOT,
-            publication.artifact_path,
-            publication.artifact_size,
-            publication.artifact_sha256,
+    signing_keys = {
+        version: Ed25519PublicKey.from_public_bytes(key)
+        for version, key in publication_signing_public_key_ring().items()
+    }
+    for artifact in DocumentArtifact.objects.filter(
+        Exists(
+            PublicationDocumentArtifactReference.objects.filter(document_artifact_id=OuterRef("pk"))
         )
+    ).iterator():
+        validate_recovered_document_artifact(artifact, kek=kek, signing_keys=signing_keys)
+
+    if (
+        DatasetScopeState.objects.filter(current_published_publication__isnull=False)
+        .exclude(
+            current_published_publication__scope_state_id=F("pk"),
+            current_published_publication__status=DatasetPublication.Status.PUBLISHED,
+            current_published_publication__artifact_status=DatasetPublication.ArtifactStatus.READY,
+        )
+        .exists()
+    ):
+        raise ValueError("Invalid current publication pointer.")
+
+    publications = (
+        DatasetPublication.objects.filter(
+            Q(artifact_status=DatasetPublication.ArtifactStatus.READY)
+            | Q(artifact_ready=True)
+            | Q(
+                status__in=(
+                    DatasetPublication.Status.PUBLISHED,
+                    DatasetPublication.Status.READY_FOR_REVIEW,
+                )
+            )
+        )
+        .select_related(
+            "scope_state",
+            "station",
+            "document_generation_manifest",
+            "document_generation_key",
+            "legacy_scope_signature_upgrade",
+        )
+        .annotate(
+            has_document_references=Exists(
+                PublicationDocumentArtifactReference.objects.filter(publication_id=OuterRef("pk"))
+            ),
+            has_content_pins=Exists(
+                PublicationContent.objects.filter(publication_id=OuterRef("pk"))
+            ),
+        )
+    )
+    # Terminal cleanup explicitly allows deleting their bytes while
+    # retaining immutable envelope and manifest rows.
+    publications = publications.exclude(
+        status__in=TERMINAL_PUBLICATION_STATUSES,
+        has_document_references=False,
+        has_content_pins=False,
+    )
+    for publication in publications.iterator(chunk_size=100):
+        verify_publication(publication, kek=kek, signing_keys=signing_keys)
+
+
+def verify_publication(publication, *, kek, signing_keys):
+    scope = publication.scope_state
+    if (
+        scope.scope_type != publication.scope_type
+        or scope.department_id != publication.department_id
+        or scope.station_id != publication.station_id
+        or scope.dataset_type_code != publication.dataset_type_code
+        or (
+            publication.station_id
+            and publication.station.department_id != publication.department_id
+        )
+    ):
+        raise ValueError("Publication ownership does not match the persisted scope.")
+
+    # Verify the wire contract for potential delivery even if no tablet is
+    # currently authorized. Requests still enforce their full entitlement.
+    operational = (
+        publication.pk == scope.current_published_publication_id
+        or is_retained_library_generation(publication)
+    )
+    has_references = publication.has_document_references or publication.has_content_pins
+    if publication.artifact_status != publication.ArtifactStatus.READY:
+        raise ValueError("Retained publication has no ready artifact.")
+
+    # Use the persisted storage representation first. The registry describes
+    # what the service can offer today, even when older storage is retained.
+    manifest = getattr(publication, "document_generation_manifest", None)
+    generation_key = getattr(publication, "document_generation_key", None)
+    document_format = not publication.artifact_path
+    if operational or publication.status == publication.Status.READY_FOR_REVIEW:
+        definition = get_dataset_definition(publication.dataset_type_code)
         if (
-            publication.artifact_signing_key_version not in ring
-            or publication.artifact_kek_version != settings.PUBLICATION_KEK_VERSION
+            publication.schema_version not in definition.supported_schema_versions
+            or definition.scope.upper() != publication.scope_type
+            or document_format != (definition.artifact_format == "document-manifest-v2")
         ):
-            raise ValueError("Missing key version for a restored publication.")
-        keywrap.aes_key_unwrap(kek, bytes(publication.artifact_wrapped_cek or b""))
-    for generation in DocumentGenerationKey.objects.filter(publication__in=publications).iterator():
-        if generation.kek_version != settings.PUBLICATION_KEK_VERSION:
-            raise ValueError("Missing key version for a restored document generation.")
-        keywrap.aes_key_unwrap(kek, bytes(generation.wrapped_key))
+            raise ValueError("Unsupported operational publication format.")
+    if document_format:
+        if publication.schema_version != 2 or not manifest or not generation_key:
+            raise ValueError("A retained document publication is missing its manifest or key.")
+        validate_recovered_document_generation(
+            publication, operational=operational, kek=kek, signing_keys=signing_keys
+        )
+    else:
+        if manifest or generation_key or has_references:
+            raise ValueError("Publication storage representation is ambiguous.")
+        verify_publication_artifact(publication, kek=kek, signing_keys=signing_keys)
+
+
+def verify_publication_artifact(publication, *, kek, signing_keys):
+    legacy_scope = hasattr(publication, "legacy_scope_signature_upgrade")
+    nonce = bytes(publication.artifact_nonce or b"")
+    wrapped_cek = bytes(publication.artifact_wrapped_cek or b"")
+    if (
+        publication.artifact_path
+        != publication_artifact_relative_path(
+            department_id=publication.department_id,
+            publication_id=publication.pk,
+            scope_type=publication.scope_type,
+        )
+        or publication.artifact_encryption_algorithm != "AES-256-GCM"
+        or publication.artifact_wrapping_algorithm != "AES-KW-RFC3394"
+        or publication.artifact_signature_algorithm != "Ed25519"
+        or publication.artifact_kek_version != settings.PUBLICATION_KEK_VERSION
+        or len(nonce) != 12
+        or len(wrapped_cek) != 40
+    ):
+        raise ValueError("Invalid restored publication artifact envelope.")
+    signing_keys[publication.artifact_signing_key_version].verify(
+        bytes(publication.artifact_signature or b""),
+        publication_artifact_signature_payload(
+            publication=publication,
+            wrapped_cek=wrapped_cek,
+            nonce=nonce,
+            ciphertext_sha256=publication.artifact_sha256,
+            ciphertext_size=publication.artifact_size,
+            kek_version=publication.artifact_kek_version,
+            legacy_scope=legacy_scope,
+        ),
+    )
+    keywrap.aes_key_unwrap(kek, wrapped_cek)
+    verify_file(
+        settings.PUBLICATION_ARTIFACT_ROOT,
+        publication.artifact_path,
+        publication.artifact_size,
+        publication.artifact_sha256,
+    )
 
 
 class Command(BaseCommand):

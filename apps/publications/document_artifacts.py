@@ -14,12 +14,21 @@ from apps.publications.artifacts import (
 )
 from apps.publications.cleanup_results import CleanupResult
 from apps.publications.models import (
+    DatasetPublication,
     DocumentArtifact,
     DocumentArtifactCleanup,
     PublicationDocumentArtifactReference,
 )
 
 logger = logging.getLogger(__name__)
+
+
+TERMINAL_PUBLICATION_STATUSES = {
+    DatasetPublication.Status.FAILED,
+    DatasetPublication.Status.CANCELLED,
+    DatasetPublication.Status.REJECTED,
+    DatasetPublication.Status.OBSOLETE,
+}
 
 
 def _remove_queued_ciphertext(cleanup):
@@ -62,13 +71,7 @@ def release_terminal_document_artifact_references(*, publication, cleanup_result
     acquires the reusable artifact first or observes its deletion and creates
     a new identity; it can never receive a ciphertext queued for removal.
     """
-    terminal_statuses = {
-        publication.Status.FAILED,
-        publication.Status.CANCELLED,
-        publication.Status.REJECTED,
-        publication.Status.OBSOLETE,
-    }
-    if publication.status not in terminal_statuses:
+    if publication.status not in TERMINAL_PUBLICATION_STATUSES:
         raise ValueError("Only terminal publications can release document artifacts.")
     if publication.dataset_type_code in {"department_files", "station_files"}:
         from apps.file_library.models import PublicationContent

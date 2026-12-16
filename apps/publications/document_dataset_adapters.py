@@ -33,7 +33,7 @@ class DocumentDatasetAdapter:
     manifest_metadata_fields: tuple[str, ...]
 
     def frozen_documents(
-        self, publication, *, resolve_accepted_source=True, recovery=False
+        self, publication, *, resolve_accepted_source=True, for_integrity=False
     ) -> tuple[FrozenDocument, ...]:
         if (
             publication.station_id
@@ -69,6 +69,17 @@ class DocumentDatasetAdapter:
         is_fire_plan = self.dataset_type_code == "department_fire_plans"
         model = FirePlan if is_fire_plan else KlgvPlan
         plans = {}
+        if for_integrity:
+            # The accepted source may have been replaced or deleted. If the
+            # identity still exists, its tenant must agree with the frozen scope.
+            if (
+                model.objects.filter(
+                    id__in=[document_id for document_id, _ in validated_identities],
+                )
+                .exclude(department_id=publication.department_id)
+                .exists()
+            ):
+                raise PublicationBuildError("Frozen document belongs to another department.")
         if resolve_accepted_source:
             plans = {
                 str(plan.id): plan
@@ -84,49 +95,21 @@ class DocumentDatasetAdapter:
                     "Accepted document hash does not match frozen metadata."
                 )
         metadata = {str(entry["id"]): entry for entry in entries}
-        snapshot_fields = set(self.manifest_metadata_fields)
-        allow_legacy_path = (
-            recovery
-            and not resolve_accepted_source
-            and is_fire_plan
-            and publication.status in ("PUBLISHED", "SUPERSEDED")
-        )
-        legacy_fields = snapshot_fields | {"path"} if allow_legacy_path else snapshot_fields
-        for document_id, entry in metadata.items():
-            fields = set(entry)
-            if fields == snapshot_fields:
-                continue
-            if fields != legacy_fields:
-                raise PublicationBuildError("Frozen document metadata is invalid.")
-            if entry["path"] != f"plans/{document_id}.pdf":
-                raise PublicationBuildError("Frozen document path is invalid.")
-        if is_fire_plan:
+        if not for_integrity:
             for entry in metadata.values():
-                if type(entry["page_count"]) is not int or entry["page_count"] <= 0:
-                    raise PublicationBuildError("Frozen document page count is invalid.")
-                if any(
-                    entry[field] is not None and not isinstance(entry[field], str)
-                    for field in self.manifest_metadata_fields
-                    if field not in {"id", "sha256", "page_count", "longitude", "latitude"}
-                ):
-                    raise PublicationBuildError("Frozen document metadata is invalid.")
-                for field, bound in (("longitude", 180), ("latitude", 90)):
-                    value = entry[field]
-                    if value is not None and (
-                        type(value) not in (int, float)
-                        or not math.isfinite(value)
-                        or abs(value) > bound
-                    ):
-                        raise PublicationBuildError("Frozen document coordinate is invalid.")
-                if (entry["longitude"] is None) != (entry["latitude"] is None):
-                    raise PublicationBuildError("Frozen document coordinates are incomplete.")
+                self.validate_delivery_metadata(entry)
         return tuple(
             FrozenDocument(
                 canonical_document_id=UUID(document_id),
                 sanitized_pdf_sha256=digest,
-                metadata={
-                    field: metadata[document_id][field] for field in self.manifest_metadata_fields
-                },
+                metadata=(
+                    metadata[document_id]
+                    if for_integrity
+                    else {
+                        field: metadata[document_id][field]
+                        for field in self.manifest_metadata_fields
+                    }
+                ),
                 accepted_document_key=(
                     (
                         cast(FirePlan, plans[document_id]).document_key
@@ -139,6 +122,29 @@ class DocumentDatasetAdapter:
             )
             for document_id, digest in validated_identities
         )
+
+    def validate_delivery_metadata(self, entry):
+        # The signed v2 wire contract is independent of the frozen builder input.
+        if set(entry) != set(self.manifest_metadata_fields):
+            raise PublicationBuildError("Frozen document metadata is invalid.")
+        if self.dataset_type_code != "department_fire_plans":
+            return
+        if type(entry["page_count"]) is not int or entry["page_count"] <= 0:
+            raise PublicationBuildError("Frozen document page count is invalid.")
+        if any(
+            entry[field] is not None and not isinstance(entry[field], str)
+            for field in self.manifest_metadata_fields
+            if field not in {"id", "sha256", "page_count", "longitude", "latitude"}
+        ):
+            raise PublicationBuildError("Frozen document metadata is invalid.")
+        for field, bound in (("longitude", 180), ("latitude", 90)):
+            value = entry[field]
+            if value is not None and (
+                type(value) not in (int, float) or not math.isfinite(value) or abs(value) > bound
+            ):
+                raise PublicationBuildError("Frozen document coordinate is invalid.")
+        if (entry["longitude"] is None) != (entry["latitude"] is None):
+            raise PublicationBuildError("Frozen document coordinates are incomplete.")
 
 
 _KLGV_ADAPTER = DocumentDatasetAdapter(

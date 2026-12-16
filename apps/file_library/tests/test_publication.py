@@ -168,9 +168,79 @@ def test_frozen_metadata_reuse_replacement_and_retention(scope, pdf_pipeline, cr
     run_publication_retention()
     assert services.collect_content(original.id)
     assert not services.content_path(original).exists()
+    assert not (settings.PUBLICATION_ARTIFACT_ROOT / artifact.artifact_path).exists()
     library.refresh_from_db()
     assert library.usage_bytes == 0
     assert third.document_artifact_references.exists()
+
+    from apps.privacy.management.commands.verify_firedash_recovery import verify_assets
+
+    verify_assets()
+
+
+def test_recovery_checks_retained_deliverable_library(scope, pdf_pipeline, crypto, monkeypatch):
+    from apps.file_library.publication import FileLibraryAdapter
+    from apps.privacy.management.commands.verify_firedash_recovery import verify_assets
+    from apps.publications.builders import PublicationBuildError
+
+    library = library_for(scope)
+    common = dict(actor=scope[0], library_id=library.id)
+    doc = services.upload_pdf(**common, upload=pdf())
+    retained = publish(scope[0], library)
+    services.edit_entry(**common, entry_id=doc.id, name="Current.pdf")
+    current = publish(scope[0], library)
+    retained.refresh_from_db()
+    assert retained.status == "SUPERSEDED" and current.status == "PUBLISHED"
+    # Both generations must satisfy the signed wire contract. The retained
+    # one still shares the scope's delivery entitlement after supersession.
+    checked = []
+    validate = FileLibraryAdapter.validate_frozen_library
+
+    def check(self, publication, payload, *, operational):
+        if operational:
+            checked.append(publication.id)
+        validate(self, publication, payload, operational=operational)
+
+    monkeypatch.setattr(FileLibraryAdapter, "validate_frozen_library", check)
+    verify_assets()
+    assert set(checked) == {retained.id, current.id}
+
+    from_db = DocumentGenerationManifest.from_db
+
+    def incompatible_wire(cls, db, field_names, values):
+        row = from_db(db, field_names, values)
+        if row.publication_id == retained.id:
+            del row.payload["documents"][0]["file"]["name"]
+            row.signature = Ed25519PrivateKey.from_private_bytes(b"b" * 32).sign(
+                canonical_manifest_payload(row.payload)
+            )
+        return row
+
+    monkeypatch.setattr(DocumentGenerationManifest, "from_db", classmethod(incompatible_wire))
+    with pytest.raises(PublicationBuildError, match="Signed file metadata is invalid"):
+        verify_assets()
+
+
+def test_recovery_rejects_cross_tenant_library_pin(scope, pdf_pipeline, crypto, monkeypatch):
+    from apps.privacy.management.commands.verify_firedash_recovery import verify_assets
+    from apps.publications.builders import PublicationBuildError
+
+    library = library_for(scope)
+    foreign = services.get_library(scope[2], department_id=scope[4].id)
+    services.upload_pdf(actor=scope[0], library_id=library.id, upload=pdf())
+    publish(scope[0], library)
+    verify_assets()
+
+    from_db = Content.from_db
+
+    def foreign_pin(cls, db, field_names, values):
+        row = from_db(db, field_names, values)
+        row.library_id = foreign.id
+        return row
+
+    monkeypatch.setattr(Content, "from_db", classmethod(foreign_pin))
+    with pytest.raises(PublicationBuildError, match="Frozen library content is invalid"):
+        verify_assets()
 
 
 def test_department_admin_deletion_preserves_published_station_content(scope, pdf_pipeline, crypto):

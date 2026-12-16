@@ -579,7 +579,8 @@ scope = DatasetScopeState.objects.create(
     department=department, dataset_type_code="department_fire_plans",
 )
 with patch("apps.publications.artifacts._fire_nginx_gid", return_value=getgid()):
-    build_recovery_fire_plan_fixture(department, scope, legacy_path=True)
+    build_recovery_fire_plan_fixture(department, scope, legacy_path=True, obsolete_field=True)
+    build_recovery_fire_plan_fixture(department, scope, version=2)
 DepartmentMembership.objects.create(user=actor, department=department, created_by=actor)
 station = Station.objects.create(department=department, name="Station", short_code="STA")
 subject = PrivacySubject.objects.create(

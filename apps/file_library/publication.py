@@ -112,8 +112,99 @@ def pin_source(publication):
 
 class FileLibraryAdapter:
     manifest_metadata_key = "file"
+    delivery_fields = {"id", "name", "folder_id", "size_bytes", "sha256"}
 
-    def frozen_documents(self, publication):
+    def validate_delivery_metadata(self, entry):
+        if (
+            set(entry) != self.delivery_fields
+            or not isinstance(entry["name"], str)
+            or type(entry["size_bytes"]) is not int
+            or (entry["folder_id"] is not None and not isinstance(entry["folder_id"], str))
+        ):
+            raise PublicationBuildError("Signed file metadata is invalid.")
+
+    def validate_frozen_library(self, publication, payload, *, operational):
+        from apps.publications.manifests import (
+            _publication_scope_payload,
+            signed_metadata_matches_frozen,
+        )
+
+        snapshot = publication.source_snapshot
+        library = payload.get("library")
+        folders = payload.get("folders")
+        revision = payload.get("source_revision")
+        if (
+            not isinstance(library, dict)
+            or not isinstance(folders, list)
+            or type(revision) is not int
+            or revision != publication.source_revision
+            or type(snapshot.get("source_revision")) is not int
+            or revision != snapshot["source_revision"]
+            or not signed_metadata_matches_frozen(library, snapshot["library"])
+            or not isinstance(snapshot.get("folders"), list)
+            or len(folders) != len(snapshot["folders"])
+            or not all(
+                signed_metadata_matches_frozen(signed, frozen)
+                for signed, frozen in zip(folders, snapshot["folders"], strict=True)
+            )
+            or library.get("scope") != _publication_scope_payload(publication)
+        ):
+            raise PublicationBuildError("Signed file library does not match the frozen scope.")
+        owner_scope = (
+            Library.objects.filter(station_id=publication.station_id, department__isnull=True)
+            if publication.station_id
+            else Library.objects.filter(
+                department_id=publication.department_id, station__isnull=True
+            )
+        )
+        owner = owner_scope.values_list("id", flat=True).first()
+        if owner is None or library.get("id") != str(owner):
+            raise PublicationBuildError("Frozen file library belongs to another scope.")
+        if operational and (
+            set(library) != {"id", "name", "scope"} or not isinstance(library["name"], str)
+        ):
+            raise PublicationBuildError("Signed file library metadata is invalid.")
+        parents: dict[str, str | None] = {}
+        for folder in folders:
+            if (
+                not isinstance(folder, dict)
+                or not isinstance(folder.get("id"), str)
+                or str(uuid.UUID(folder["id"])) != folder["id"]
+                or "parent_id" not in folder
+                or (folder["parent_id"] is not None and not isinstance(folder["parent_id"], str))
+                or (
+                    operational
+                    and (
+                        set(folder) != {"id", "name", "parent_id"}
+                        or not isinstance(folder["name"], str)
+                    )
+                )
+                or folder["id"] in parents
+            ):
+                raise PublicationBuildError("Signed file library folder is invalid.")
+            parents[folder["id"]] = folder["parent_id"]
+        if operational and list(parents) != sorted(parents):
+            raise PublicationBuildError("Signed file library folders are out of delivery order.")
+        for folder_id in parents:
+            ancestor: str | None = folder_id
+            for _ in range(5):
+                if ancestor is None or ancestor not in parents:
+                    raise PublicationBuildError("Signed file library folder parent is missing.")
+                ancestor = parents[ancestor]
+                if ancestor is None:
+                    break
+            else:
+                raise PublicationBuildError("Signed file library folder depth is invalid.")
+        for document in payload["documents"]:
+            entry = document["file"]
+            if (
+                entry["id"] in parents
+                or "folder_id" not in entry
+                or (entry["folder_id"] is not None and entry["folder_id"] not in parents)
+            ):
+                raise PublicationBuildError("Signed file library document parent is invalid.")
+
+    def frozen_documents(self, publication, *, for_integrity=False):
         snapshot = publication.source_snapshot
         if not isinstance(snapshot, dict) or not isinstance(snapshot.get("documents"), list):
             raise PublicationBuildError("Frozen file library is unavailable.")
@@ -123,9 +214,11 @@ class FileLibraryAdapter:
             or not isinstance(snapshot["library"].get("id"), str)
             or not all(
                 isinstance(entry, dict)
-                and set(entry) == {"id", "name", "folder_id", "size_bytes", "sha256", "content_id"}
-                and isinstance(entry["id"], str)
-                and isinstance(entry["content_id"], str)
+                and (for_integrity or set(entry) == self.delivery_fields | {"content_id"})
+                and isinstance(entry.get("id"), str)
+                and isinstance(entry.get("content_id"), str)
+                and "sha256" in entry
+                and "size_bytes" in entry
                 for entry in entries
             )
         ):
@@ -148,13 +241,17 @@ class FileLibraryAdapter:
             if (
                 str(content.id) != entry["content_id"]
                 or content.sha256 != entry["sha256"]
+                or (for_integrity and type(entry["size_bytes"]) is not int)
                 or content.size_bytes != entry["size_bytes"]
                 or str(content.library_id) != snapshot["library"]["id"]
             ):
                 raise PublicationBuildError("Frozen library content is invalid.")
+            identity = uuid.UUID(entry["id"])
+            if for_integrity and str(identity) != entry["id"]:
+                raise PublicationBuildError("Frozen library document identity is invalid.")
             result.append(
                 FrozenDocument(
-                    uuid.UUID(entry["id"]),
+                    identity,
                     content.sha256,
                     {k: v for k, v in entry.items() if k != "content_id"},
                     content.storage_key,

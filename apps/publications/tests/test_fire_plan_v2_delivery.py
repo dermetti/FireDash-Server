@@ -140,15 +140,15 @@ def _plan(user, department, accepted, name, pdf):
     return plan
 
 
-def _generation(department, scope, version, *, legacy_path=False):
+def _generation(department, scope, version, *, historical_fields=None):
     snapshot = build_source_payload(
         definition=get_dataset_definition("department_fire_plans"),
         department=department,
         station=None,
     )
-    if legacy_path:
+    if historical_fields:
         for entry in snapshot["fire_plans"]:
-            entry["path"] = f"plans/{entry['id']}.pdf"
+            entry.update(historical_fields(entry))
     return DatasetPublication.objects.create(
         department=department,
         dataset_type_code="department_fire_plans",
@@ -161,59 +161,118 @@ def _generation(department, scope, version, *, legacy_path=False):
     )
 
 
-def build_recovery_fire_plan_fixture(department, scope, *, legacy_path):
-    publication = _generation(department, scope, 1, legacy_path=legacy_path)
-    if legacy_path:
-        # Reproduce the old builder's projection while using the real signing
-        # and encryption code and keeping the historical snapshot in the database.
+def build_recovery_fire_plan_fixture(
+    department, scope, *, legacy_path=False, obsolete_field=False, version=1
+):
+    def historical_fields(entry):
+        return {
+            **({"path": f"plans/{entry['id']}.pdf"} if legacy_path else {}),
+            **({"obsolete_hint": {"value": "unused"}} if obsolete_field else {}),
+        }
+
+    publication = _generation(department, scope, version, historical_fields=historical_fields)
+    if legacy_path or obsolete_field:
+        # Reproduce historical signing with only the delivery fields while
+        # retaining the original snapshot under the real database guards.
         publication.source_snapshot = {
             "fire_plans": [
-                {key: value for key, value in entry.items() if key != "path"}
+                {key: value for key, value in entry.items() if key not in historical_fields(entry)}
                 for entry in publication.source_snapshot["fire_plans"]
             ]
         }
     build_document_v2_generation(publication=publication)
     build_document_v2_manifest(publication=publication)
-    publication.status = "SUPERSEDED" if legacy_path else "PUBLISHED"
+    publication.status = "SUPERSEDED" if legacy_path or obsolete_field else "PUBLISHED"
     publication.artifact_ready = True
     publication.artifact_status = "READY"
     publication.published_at = timezone.now()
     publication.save(update_fields=("status", "artifact_ready", "artifact_status", "published_at"))
+    if publication.status == "PUBLISHED":
+        scope.current_published_publication = publication
+        scope.save(update_fields=("current_published_publication",))
     publication.refresh_from_db()
     return publication
 
 
-@pytest.mark.parametrize("legacy_path", [False, True])
-def test_recovery_verifies_signed_fire_plan(v2_delivery_context, legacy_path):
+@pytest.mark.parametrize(
+    "legacy_path, obsolete_field", [(False, False), (True, False), (True, True)]
+)
+def test_recovery_verifies_signed_fire_plan(v2_delivery_context, legacy_path, obsolete_field):
+    from django.db import connection
+
     from apps.privacy.management.commands.verify_firedash_recovery import verify_assets
-    from apps.publications.document_v2 import validate_ready_document_generation
 
     user, department, scope, accepted, _, _, _ = v2_delivery_context
     _plan(user, department, accepted, "Recovery fixture", b"PDF fixture")
-    publication = build_recovery_fire_plan_fixture(department, scope, legacy_path=legacy_path)
-    snapshot = publication.source_snapshot["fire_plans"][0]
+    publication = build_recovery_fire_plan_fixture(
+        department, scope, legacy_path=legacy_path, obsolete_field=obsolete_field
+    )
+    snapshot = publication.source_snapshot
+    entry = snapshot["fire_plans"][0]
     manifest = publication.document_generation_manifest
-    assert ("path" in snapshot) == legacy_path
+    assert ("path" in entry) == legacy_path
+    assert ("obsolete_hint" in entry) == obsolete_field
     assert manifest.payload["documents"][0]["fire_plan"] == {
-        key: value for key, value in snapshot.items() if key != "path"
+        key: value for key, value in entry.items() if key not in {"path", "obsolete_hint"}
     }
+
+    def files():
+        return {
+            path: (path.read_bytes(), path.stat().st_mtime_ns)
+            for root in (accepted, settings.PUBLICATION_ARTIFACT_ROOT)
+            for path in root.rglob("*")
+            if path.is_file()
+        }
+
+    before = files()
+
+    def read_only(execute, sql, params, many, context):
+        assert sql.lstrip().upper().startswith("SELECT")
+        return execute(sql, params, many, context)
+
+    with connection.execute_wrapper(read_only):
+        verify_assets()
+    assert files() == before
+    publication.refresh_from_db()
+    assert publication.source_snapshot == snapshot
+    assert publication.document_generation_manifest.payload == manifest.payload
+    assert publication.document_generation_manifest.signature == manifest.signature
+
+
+@pytest.mark.parametrize("legacy_path", [False, True])
+def test_recovery_never_uses_unsigned_plan_path(v2_delivery_context, monkeypatch, legacy_path):
+    from apps.privacy.management.commands.verify_firedash_recovery import verify_assets
+
+    user, department, scope, accepted, _, _, _ = v2_delivery_context
+    _plan(user, department, accepted, "Recovery fixture", b"PDF fixture")
+    build_recovery_fire_plan_fixture(department, scope, legacy_path=legacy_path)
+    from_db = DatasetPublication.from_db
+
+    def change_unsigned_path(cls, db, field_names, values):
+        row = from_db(db, field_names, values)
+        assert isinstance(row.source_snapshot, dict)
+        row.source_snapshot["fire_plans"][0]["path"] = "../../missing.pdf"
+        return row
+
+    monkeypatch.setattr(DatasetPublication, "from_db", classmethod(change_unsigned_path))
     verify_assets()
-    if legacy_path:
-        # A published historical row has the same frozen generation contract.
-        publication.status = "PUBLISHED"
-        validate_ready_document_generation(publication, historical=True, recovery=True)
 
 
 @pytest.mark.parametrize(
     "fault",
     [
-        "wrong_path",
-        "traversal_path",
-        "unknown_field",
         "missing_metadata",
+        "changed_frozen_metadata",
         "manifest_metadata",
         "signature",
+        "generation_kek",
+        "generation_cek",
+        "artifact_signature",
         "reference",
+        "wrong_owner",
+        "missing_manifest",
+        "missing_ciphertext",
+        "damaged_ciphertext",
     ],
 )
 def test_recovery_rejects_corrupted_historical_fire_plan(v2_delivery_context, monkeypatch, fault):
@@ -221,49 +280,85 @@ def test_recovery_rejects_corrupted_historical_fire_plan(v2_delivery_context, mo
     from apps.publications.builders import PublicationBuildError
     from apps.publications.document_v2 import DocumentV2Error
     from apps.publications.models import (
+        DocumentArtifact,
+        DocumentGenerationKey,
         DocumentGenerationManifest,
         PublicationDocumentArtifactReference,
     )
 
     user, department, scope, accepted, _, _, _ = v2_delivery_context
-    _plan(user, department, accepted, "Recovery fixture", b"PDF fixture")
-    build_recovery_fire_plan_fixture(department, scope, legacy_path=True)
-    model: type[
-        DatasetPublication | DocumentGenerationManifest | PublicationDocumentArtifactReference
-    ]
-    error: type[Exception]
-    if fault == "reference":
-        model, error = PublicationDocumentArtifactReference, DocumentV2Error
-    elif fault in ("manifest_metadata", "signature"):
-        model = DocumentGenerationManifest
-        error = InvalidSignature if fault == "signature" else DocumentV2Error
-    else:
-        model, error = DatasetPublication, PublicationBuildError
+    plan = _plan(user, department, accepted, "Recovery fixture", b"PDF fixture")
+    publication = build_recovery_fire_plan_fixture(department, scope, legacy_path=True)
+    if fault in ("missing_ciphertext", "damaged_ciphertext"):
+        ciphertext = (
+            settings.PUBLICATION_ARTIFACT_ROOT / DocumentArtifact.objects.get().artifact_path
+        )
+        if fault == "missing_ciphertext":
+            ciphertext.unlink()
+        else:
+            data = ciphertext.read_bytes()
+            ciphertext.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+        with pytest.raises(DocumentV2Error):
+            verify_assets()
+        return
+    if fault == "wrong_owner":
+        foreign = Department.objects.create(name="Foreign", short_code="FOR", created_by=user)
+        FirePlan.objects.filter(pk=plan.pk).update(department=foreign)
+        with pytest.raises(PublicationBuildError, match="another department"):
+            verify_assets()
+        return
+    if fault == "missing_manifest":
+        monkeypatch.setattr(DatasetPublication, "document_generation_manifest", None)
+        with pytest.raises(ValueError, match="missing its manifest or key"):
+            verify_assets()
+        return
+
+    model, error = {
+        "missing_metadata": (DatasetPublication, DocumentV2Error),
+        "changed_frozen_metadata": (DatasetPublication, DocumentV2Error),
+        "manifest_metadata": (DocumentGenerationManifest, DocumentV2Error),
+        "signature": (DocumentGenerationManifest, InvalidSignature),
+        "generation_cek": (DocumentGenerationManifest, DocumentV2Error),
+        "generation_kek": (DocumentGenerationKey, DocumentV2Error),
+        "artifact_signature": (DocumentArtifact, InvalidSignature),
+        "reference": (PublicationDocumentArtifactReference, DocumentV2Error),
+    }[fault]
     from_db = model.from_db
 
     def corrupted_row(cls, db, field_names, values):
         row = from_db(db, field_names, values)
         if isinstance(row, DatasetPublication):
-            snapshot = row.source_snapshot
-            assert isinstance(snapshot, dict)
-            entry = snapshot["fire_plans"][0]
-            if fault == "wrong_path":
-                entry["path"] = f"plans/{uuid.uuid4()}.pdf"
-            elif fault == "traversal_path":
-                entry["path"] = f"plans/../plans/{entry['id']}.pdf"
-            elif fault == "unknown_field":
-                entry["extra"] = "unexpected"
-            else:
+            assert isinstance(row.source_snapshot, dict)
+            entry = row.source_snapshot["fire_plans"][0]
+            if fault == "missing_metadata":
                 del entry["city"]
-        elif isinstance(row, DocumentGenerationManifest):
-            if fault == "manifest_metadata":
-                row.payload["documents"][0]["fire_plan"]["object_name"] = "different"
             else:
-                signature = bytes(row.signature)
-                row.signature = bytes([signature[0] ^ 1]) + signature[1:]
+                entry["object_name"] = "different"
+        elif fault == "manifest_metadata":
+            assert isinstance(row, DocumentGenerationManifest)
+            row.payload["documents"][0]["fire_plan"]["object_name"] = "different"
+        elif fault == "generation_cek":
+            assert isinstance(row, DocumentGenerationManifest)
+            generation_key = keywrap.aes_key_unwrap(
+                b"k" * 32, bytes(publication.document_generation_key.wrapped_key)
+            )
+            row.payload["documents"][0]["generation_wrapped_cek"] = base64.b64encode(
+                keywrap.aes_key_wrap(generation_key, b"x" * 32)
+            ).decode("ascii")
+            row.signature = Ed25519PrivateKey.from_private_bytes(b"s" * 32).sign(
+                canonical_manifest_payload(row.payload)
+            )
+        elif isinstance(row, DocumentArtifact | DocumentGenerationManifest):
+            signature = bytes(row.signature)
+            row.signature = bytes([signature[0] ^ 1]) + signature[1:]
+        elif isinstance(row, DocumentGenerationKey):
+            row.kek_version = "unavailable"
         else:
+            assert isinstance(row, PublicationDocumentArtifactReference)
             row.canonical_document_id = uuid.uuid4()
         return row
+
+    from apps.publications.manifests import canonical_manifest_payload
 
     monkeypatch.setattr(model, "from_db", classmethod(corrupted_row))
     with pytest.raises(error):
@@ -276,6 +371,7 @@ def test_legacy_fire_plan_stays_blocked_in_build_review_and_activation(v2_delive
     from apps.publications.builders import PublicationBuildError
     from apps.publications.document_v2 import validate_ready_document_generation
     from apps.publications.restore import publication_restore_blocked_reason
+    from apps.publications.services import PublicationError, rollback_publication
 
     user, department, scope, accepted, _, _, _ = v2_delivery_context
     _plan(user, department, accepted, "Recovery fixture", b"PDF fixture")
@@ -283,14 +379,19 @@ def test_legacy_fire_plan_stays_blocked_in_build_review_and_activation(v2_delive
     assert "Frozen document metadata is invalid" in publication_restore_blocked_reason(
         publication, scope=scope, strict=True
     )
-    with (
-        pytest.raises(DatabaseError, match="complete ready document generation"),
-        transaction.atomic(),
-    ):
-        DatasetPublication.objects.filter(pk=publication.pk).update(status="READY_FOR_REVIEW")
+    DepartmentMembership.objects.create(user=user, department=department, created_by=user)
+    build_recovery_fire_plan_fixture(department, scope, version=2)
+    with pytest.raises(PublicationError, match="Frozen document metadata is invalid"):
+        rollback_publication(actor=user, publication=publication)
+    for status in ("READY_FOR_REVIEW", "PUBLISHED"):
+        with (
+            pytest.raises(DatabaseError, match="complete ready document generation"),
+            transaction.atomic(),
+        ):
+            DatasetPublication.objects.filter(pk=publication.pk).update(status=status)
     publication.status = "READY_FOR_REVIEW"
     with pytest.raises(PublicationBuildError, match="Frozen document metadata is invalid"):
-        validate_ready_document_generation(publication, historical=True, recovery=True)
+        validate_ready_document_generation(publication, historical=True)
     publication.status = "BUILDING"
     with pytest.raises(PublicationBuildError, match="Frozen document metadata is invalid"):
         build_document_v2_generation(publication=publication)
