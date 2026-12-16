@@ -17,7 +17,8 @@ from uuid import uuid4
 import pytest
 from django.apps import apps
 from django.core.management import call_command
-from django.db import DatabaseError, transaction
+from django.db import DatabaseError, connection, transaction
+from django.db.migrations.exceptions import InconsistentMigrationHistory
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.loader import MigrationLoader
 from django.db.migrations.operations.fields import RemoveField
@@ -26,6 +27,7 @@ from django.db.migrations.recorder import MigrationRecorder
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
+from apps.privacy.management.commands.verify_firedash_recovery import verify_schema
 from tools.migration_catalog import (
     catalog,
     disposable_database,
@@ -1094,6 +1096,7 @@ def test_fresh_baseline_matches_accepted_phase_one_schema():
             tuple(name.split(".", 1)) for names in PHASE1_MAPPING.values() for name in names
         }
         assert not originals.intersection(recorded)
+        verify_schema()
         # Independent evidence from the original-history reference pins security SQL.
         assert [
             (name, args, hashlib.sha256(definition.encode()).hexdigest())
@@ -1102,6 +1105,64 @@ def test_fresh_baseline_matches_accepted_phase_one_schema():
             (row["name"], row["arguments"], row["definition_sha256"])
             for row in evidence["functions"]
         ]
+
+
+@pytest.mark.django_db
+def test_recovery_schema_rejects_unknown_migration():
+    MigrationRecorder(connection).record_applied("accounts", "9999_unknown")
+    with pytest.raises(ValueError, match="Database migrations do not match this release"):
+        verify_schema()
+
+
+@pytest.mark.django_db
+def test_recovery_schema_rejects_historical_migration_without_baseline():
+    recorder = MigrationRecorder(connection)
+    # Leave only the original in the recorder so consistency does not mask the
+    # missing baseline check.
+    recorder.migration_qs.all().delete()
+    original_labels = next(iter(PHASE1_MAPPING.values()))
+    recorder.record_applied(*original_labels[0].split(".", 1))
+    with pytest.raises(
+        ValueError, match="Historical migration is missing its applied beta baseline"
+    ):
+        verify_schema()
+
+
+@pytest.mark.django_db
+def test_recovery_schema_rejects_pending_migration():
+    graph = MigrationLoader(connection).graph
+    leaf = next(key for key in graph.leaf_nodes() if not graph.node_map[key].children)
+    MigrationRecorder(connection).record_unapplied(*leaf)
+    with pytest.raises(ValueError, match="Database migrations do not match this release"):
+        verify_schema()
+
+
+@pytest.mark.django_db
+def test_recovery_schema_rejects_inconsistent_history():
+    MigrationRecorder(connection).record_unapplied(*PRIVACY_RETENTION_MIGRATION)
+    with pytest.raises(InconsistentMigrationHistory):
+        verify_schema()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("content", "error"),
+    [
+        (None, FileNotFoundError),
+        ("{", ValueError),
+        ("{}", ValueError),
+        ('{"accounts.9999_unknown": ["accounts.0001_initial"]}', ValueError),
+        ('{"accounts.0001_squashed_0002_beta": ["organizations.0001_initial"]}', ValueError),
+    ],
+)
+def test_recovery_schema_rejects_missing_or_invalid_mapping(settings, tmp_path, content, error):
+    settings.BASE_DIR = tmp_path
+    path = tmp_path / "docs" / "migrations" / "beta-baseline-mapping.json"
+    if content is not None:
+        path.parent.mkdir(parents=True)
+        path.write_text(content, encoding="utf-8")
+    with pytest.raises(error):
+        verify_schema()
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1445,6 +1506,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
         assert len(plan) == len(APPROVED_FORWARD_MIGRATIONS)
         assert set(plan) == {(*key, False) for key in APPROVED_FORWARD_MIGRATIONS}
         executor.migrate(targets)
+        verify_schema()
         upgraded = catalog(db)
         assert_only_approved_forward_changes(schema, upgraded, pg_version=db.pg_version)
         assert upgraded == fresh_current

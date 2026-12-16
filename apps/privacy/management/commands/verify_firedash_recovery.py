@@ -3,6 +3,8 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 import hashlib
+import json
+import re
 from collections.abc import Callable
 
 from cryptography.hazmat.primitives import keywrap
@@ -11,6 +13,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
+from django.db.migrations.loader import MigrationLoader
 
 from apps.application_secrets.crypto import configured_application_secret_cipher
 from apps.file_library.models import Content
@@ -45,6 +48,49 @@ def verify_file(root, key, size, digest):
             raise ValueError("Stored artifact integrity mismatch.")
 
 
+def unique_mapping_entries(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    entries = dict(pairs)
+    if len(entries) != len(pairs):
+        raise ValueError("Duplicate beta baseline mapping entry.")
+    return entries
+
+
+def historical_migration_baselines(
+    loader: MigrationLoader,
+) -> dict[tuple[str, str], tuple[str, str]]:
+    path = settings.BASE_DIR / "docs" / "migrations" / "beta-baseline-mapping.json"
+    mapping = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_mapping_entries)
+    if not isinstance(mapping, dict) or not mapping:
+        raise ValueError("Invalid beta baseline migration mapping.")
+
+    historical = {}
+    for baseline_label, original_labels in mapping.items():
+        app, _, name = baseline_label.partition(".")
+        baseline = (app, name)
+        if (
+            baseline not in loader.graph.nodes
+            # Django can infer an applied replacement from its original records.
+            or baseline in loader.replacements
+            or not isinstance(original_labels, list)
+            or not original_labels
+        ):
+            raise ValueError("Invalid beta baseline migration mapping.")
+        for label in original_labels:
+            if not isinstance(label, str):
+                raise ValueError("Invalid historical migration mapping entry.")
+            original_app, _, original_name = label.partition(".")
+            original = (original_app, original_name)
+            if (
+                original_app != app
+                or not re.fullmatch(r"[0-9][A-Za-z0-9_]*", original_name)
+                or original in loader.disk_migrations
+                or original in historical
+            ):
+                raise ValueError("Invalid historical migration mapping entry.")
+            historical[original] = baseline
+    return historical
+
+
 def verify_schema():
     executor = MigrationExecutor(connection)
     loader = executor.loader
@@ -52,7 +98,12 @@ def verify_schema():
     supported = set(loader.disk_migrations)
     for replacement in loader.replacements.values():
         supported.update(replacement.replaces)
-    if set(loader.applied_migrations) - supported or executor.migration_plan(
+    historical = historical_migration_baselines(loader)
+    applied = set(loader.applied_migrations)
+    for original in applied & historical.keys():
+        if historical[original] not in applied:
+            raise ValueError("Historical migration is missing its applied beta baseline.")
+    if applied - supported - historical.keys() or executor.migration_plan(
         loader.graph.leaf_nodes()
     ):
         raise ValueError("Database migrations do not match this release.")
