@@ -127,8 +127,6 @@ class DocumentDatasetAdapter:
         # The signed v2 wire contract is independent of the frozen builder input.
         if set(entry) != set(self.manifest_metadata_fields):
             raise PublicationBuildError("Frozen document metadata is invalid.")
-        if self.dataset_type_code != "department_fire_plans":
-            return
         if type(entry["page_count"]) is not int or entry["page_count"] <= 0:
             raise PublicationBuildError("Frozen document page count is invalid.")
         if any(

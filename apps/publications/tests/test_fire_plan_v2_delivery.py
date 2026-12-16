@@ -239,6 +239,20 @@ def test_recovery_verifies_signed_fire_plan(v2_delivery_context, legacy_path, ob
     assert publication.document_generation_manifest.signature == manifest.signature
 
 
+def test_recovery_rejects_published_generation_without_current_pointer(v2_delivery_context):
+    from apps.privacy.management.commands.verify_firedash_recovery import verify_assets
+
+    user, department, scope, accepted, _, _, _ = v2_delivery_context
+    _plan(user, department, accepted, "Recovery fixture", b"PDF fixture")
+    build_recovery_fire_plan_fixture(department, scope)
+    verify_assets()
+
+    scope.current_published_publication = None
+    scope.save(update_fields=("current_published_publication",))
+    with pytest.raises(ValueError, match="Published publication does not match"):
+        verify_assets()
+
+
 @pytest.mark.parametrize("legacy_path", [False, True])
 def test_recovery_never_uses_unsigned_plan_path(v2_delivery_context, monkeypatch, legacy_path):
     from apps.privacy.management.commands.verify_firedash_recovery import verify_assets

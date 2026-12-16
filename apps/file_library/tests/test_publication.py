@@ -28,7 +28,12 @@ from apps.assignments.models import TabletVehicleAssignment
 from apps.audit.models import AuditEvent
 from apps.file_library import services
 from apps.file_library.models import Content, PublicationContent
-from apps.file_library.publication import initialize_missing_libraries, publish_now, scope_kwargs
+from apps.file_library.publication import (
+    FileLibraryAdapter,
+    initialize_missing_libraries,
+    publish_now,
+    scope_kwargs,
+)
 from apps.file_library.reconciliation import reconcile_orphans
 from apps.file_library.tests.test_libraries import (  # noqa: F401
     library_for,
@@ -37,6 +42,7 @@ from apps.file_library.tests.test_libraries import (  # noqa: F401
     scope,
 )
 from apps.organizations.models import Station, Vehicle
+from apps.publications.builders import PublicationBuildError
 from apps.publications.document_v2 import process_next_generation_key_grant
 from apps.publications.hpke import (
     DocumentGenerationHPKEContext,
@@ -45,6 +51,7 @@ from apps.publications.hpke import (
 )
 from apps.publications.manifests import canonical_manifest_payload, manifest_publications
 from apps.publications.models import (
+    DatasetPublication,
     DatasetScopeState,
     DocumentArtifact,
     DocumentGenerationKeyGrant,
@@ -178,14 +185,24 @@ def test_frozen_metadata_reuse_replacement_and_retention(scope, pdf_pipeline, cr
     verify_assets()
 
 
-def test_recovery_checks_retained_deliverable_library(scope, pdf_pipeline, crypto, monkeypatch):
-    from apps.file_library.publication import FileLibraryAdapter
+@pytest.mark.parametrize(
+    "field, error",
+    [
+        ("missing_file_name", "Signed file metadata is invalid"),
+        ("file_name", "Signed file metadata is invalid"),
+        ("library_name", "Signed file library metadata is invalid"),
+        ("folder_name", "Signed file library folder is invalid"),
+    ],
+)
+def test_recovery_checks_retained_deliverable_library(
+    scope, pdf_pipeline, crypto, monkeypatch, field, error
+):
     from apps.privacy.management.commands.verify_firedash_recovery import verify_assets
-    from apps.publications.builders import PublicationBuildError
 
     library = library_for(scope)
     common = dict(actor=scope[0], library_id=library.id)
-    doc = services.upload_pdf(**common, upload=pdf())
+    folder = services.create_folder(**common, name="Guides")
+    doc = services.upload_pdf(**common, upload=pdf(), parent_id=folder.id)
     retained = publish(scope[0], library)
     services.edit_entry(**common, entry_id=doc.id, name="Current.pdf")
     current = publish(scope[0], library)
@@ -205,25 +222,63 @@ def test_recovery_checks_retained_deliverable_library(scope, pdf_pipeline, crypt
     verify_assets()
     assert set(checked) == {retained.id, current.id}
 
-    from_db = DocumentGenerationManifest.from_db
+    publication_from_db = DatasetPublication.from_db
+    manifest_from_db = DocumentGenerationManifest.from_db
+
+    def set_empty_name(payload, document):
+        if field == "library_name":
+            payload["library"]["name"] = ""
+        elif field == "folder_name":
+            payload["folders"][0]["name"] = ""
+        else:
+            document["name"] = ""
+
+    def incompatible_frozen_metadata(cls, db, field_names, values):
+        row = publication_from_db(db, field_names, values)
+        if row.pk == retained.id and field != "missing_file_name":
+            snapshot = row.source_snapshot
+            assert isinstance(snapshot, dict)
+            set_empty_name(snapshot, snapshot["documents"][0])
+        return row
 
     def incompatible_wire(cls, db, field_names, values):
-        row = from_db(db, field_names, values)
+        row = manifest_from_db(db, field_names, values)
         if row.publication_id == retained.id:
-            del row.payload["documents"][0]["file"]["name"]
+            document = row.payload["documents"][0]["file"]
+            if field == "missing_file_name":
+                del document["name"]
+            else:
+                set_empty_name(row.payload, document)
             row.signature = Ed25519PrivateKey.from_private_bytes(b"b" * 32).sign(
                 canonical_manifest_payload(row.payload)
             )
         return row
 
+    monkeypatch.setattr(DatasetPublication, "from_db", classmethod(incompatible_frozen_metadata))
     monkeypatch.setattr(DocumentGenerationManifest, "from_db", classmethod(incompatible_wire))
-    with pytest.raises(PublicationBuildError, match="Signed file metadata is invalid"):
+    with pytest.raises(PublicationBuildError, match=error):
         verify_assets()
+
+
+@pytest.mark.parametrize("size", [1, 0, -1])
+def test_file_library_wire_requires_positive_file_size(size):
+    adapter = FileLibraryAdapter()
+    metadata = {
+        "id": "11111111-1111-1111-1111-111111111111",
+        "name": "Guide.pdf",
+        "folder_id": None,
+        "size_bytes": size,
+        "sha256": "a" * 64,
+    }
+    if size == 1:
+        adapter.validate_delivery_metadata(metadata)
+    else:
+        with pytest.raises(PublicationBuildError, match="Signed file metadata is invalid"):
+            adapter.validate_delivery_metadata(metadata)
 
 
 def test_recovery_rejects_cross_tenant_library_pin(scope, pdf_pipeline, crypto, monkeypatch):
     from apps.privacy.management.commands.verify_firedash_recovery import verify_assets
-    from apps.publications.builders import PublicationBuildError
 
     library = library_for(scope)
     foreign = services.get_library(scope[2], department_id=scope[4].id)

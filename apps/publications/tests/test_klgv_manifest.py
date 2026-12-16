@@ -26,7 +26,7 @@ from apps.accounts.models import User
 from apps.assignments.models import TabletVehicleAssignment
 from apps.authorization.models import DepartmentMembership
 from apps.organizations.models import Department, Station, Vehicle
-from apps.publications.builders import build_source_payload
+from apps.publications.builders import PublicationBuildError, build_source_payload
 from apps.publications.document_artifacts import release_terminal_document_artifact_references
 from apps.publications.document_v2 import (
     build_document_v2_generation,
@@ -42,13 +42,18 @@ from apps.publications.hpke import (
     hpke_open,
     serialize_p256_public_key,
 )
-from apps.publications.manifests import manifest_publications, request_manifest
+from apps.publications.manifests import (
+    canonical_manifest_payload,
+    manifest_publications,
+    request_manifest,
+)
 from apps.publications.models import (
     DatasetPublication,
     DatasetScopeState,
     DepartmentFeature,
     DocumentArtifact,
     DocumentGenerationKeyGrant,
+    DocumentGenerationManifest,
     PublicationDocumentArtifactReference,
 )
 from apps.publications.registry import get_dataset_definition
@@ -308,6 +313,69 @@ def _klgv_publication(*, department, scope, version, status=DatasetPublication.S
         source_snapshot=snapshot,
         status=status,
     )
+
+
+@pytest.mark.parametrize(
+    "historical, metadata, error",
+    [
+        (False, {"longitude": 180, "latitude": -90}, None),
+        (False, {"object_name": 1}, "metadata is invalid"),
+        (False, {"page_count": 0}, "page count is invalid"),
+        (False, {"longitude": 10}, "coordinates are incomplete"),
+        (False, {"longitude": 181, "latitude": 53}, "coordinate is invalid"),
+        (True, {"object_name": 1}, None),
+    ],
+)
+def test_recovery_checks_klgv_wire_metadata(
+    klgv_delivery_context, monkeypatch, historical, metadata, error
+):
+    from apps.privacy.management.commands.verify_firedash_recovery import verify_assets
+
+    user, department, accepted, _, _, _ = klgv_delivery_context
+    _klgv_plan(
+        user=user, department=department, accepted=accepted, identifier="K-1", pdf=b"PDF fixture"
+    )
+    scope = DatasetScopeState.objects.create(
+        department=department, dataset_type_code="department_klgv_plans"
+    )
+    publication = _klgv_publication(department=department, scope=scope, version=1)
+    build_document_v2_generation(publication=publication)
+    build_document_v2_manifest(publication=publication)
+    publication.status = (
+        publication.Status.SUPERSEDED if historical else publication.Status.PUBLISHED
+    )
+    publication.artifact_status = publication.ArtifactStatus.READY
+    publication.artifact_ready = True
+    publication.save(update_fields=("status", "artifact_status", "artifact_ready"))
+    if not historical:
+        scope.current_published_publication = publication
+        scope.save(update_fields=("current_published_publication",))
+
+    # Present matching persisted and signed metadata without modifying a READY row.
+    publication_from_db = DatasetPublication.from_db
+    manifest_from_db = DocumentGenerationManifest.from_db
+
+    def historical_snapshot(cls, db, field_names, values):
+        row = publication_from_db(db, field_names, values)
+        assert isinstance(row.source_snapshot, dict)
+        row.source_snapshot["klgv_plans"][0].update(metadata)
+        return row
+
+    def historical_manifest(cls, db, field_names, values):
+        row = manifest_from_db(db, field_names, values)
+        row.payload["documents"][0]["klgv_plan"].update(metadata)
+        row.signature = Ed25519PrivateKey.from_private_bytes(b"s" * 32).sign(
+            canonical_manifest_payload(row.payload)
+        )
+        return row
+
+    monkeypatch.setattr(DatasetPublication, "from_db", classmethod(historical_snapshot))
+    monkeypatch.setattr(DocumentGenerationManifest, "from_db", classmethod(historical_manifest))
+    if error is None:
+        verify_assets()
+    else:
+        with pytest.raises(PublicationBuildError, match=error):
+            verify_assets()
 
 
 def _ready_artifact_publication(*, department, scope, dataset_type_code, version):

@@ -237,12 +237,13 @@ def verify_publication(publication, *, kek, signing_keys):
     ):
         raise ValueError("Publication ownership does not match the persisted scope.")
 
+    is_current = publication.pk == scope.current_published_publication_id
+    if publication.status == publication.Status.PUBLISHED and not is_current:
+        raise ValueError("Published publication does not match the current scope pointer.")
+
     # Verify the wire contract for potential delivery even if no tablet is
     # currently authorized. Requests still enforce their full entitlement.
-    operational = (
-        publication.pk == scope.current_published_publication_id
-        or is_retained_library_generation(publication)
-    )
+    operational = is_current or is_retained_library_generation(publication)
     has_references = publication.has_document_references or publication.has_content_pins
     if publication.artifact_status != publication.ArtifactStatus.READY:
         raise ValueError("Retained publication has no ready artifact.")

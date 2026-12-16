@@ -118,7 +118,9 @@ class FileLibraryAdapter:
         if (
             set(entry) != self.delivery_fields
             or not isinstance(entry["name"], str)
+            or not entry["name"]
             or type(entry["size_bytes"]) is not int
+            or entry["size_bytes"] <= 0
             or (entry["folder_id"] is not None and not isinstance(entry["folder_id"], str))
         ):
             raise PublicationBuildError("Signed file metadata is invalid.")
@@ -161,7 +163,9 @@ class FileLibraryAdapter:
         if owner is None or library.get("id") != str(owner):
             raise PublicationBuildError("Frozen file library belongs to another scope.")
         if operational and (
-            set(library) != {"id", "name", "scope"} or not isinstance(library["name"], str)
+            set(library) != {"id", "name", "scope"}
+            or not isinstance(library["name"], str)
+            or not library["name"]
         ):
             raise PublicationBuildError("Signed file library metadata is invalid.")
         parents: dict[str, str | None] = {}
@@ -177,6 +181,7 @@ class FileLibraryAdapter:
                     and (
                         set(folder) != {"id", "name", "parent_id"}
                         or not isinstance(folder["name"], str)
+                        or not folder["name"]
                     )
                 )
                 or folder["id"] in parents
