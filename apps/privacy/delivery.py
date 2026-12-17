@@ -33,6 +33,7 @@ from apps.outbound_mail.runtime import (
     MessageRejectedError,
     OutboundMessage,
 )
+from apps.outbound_mail.services import get_department_recipient_policy
 from apps.privacy.access import (
     GRANT_LIFETIME,
     IDLE,
@@ -135,8 +136,9 @@ def queue_invitations(
         .filter(department=department, id__in=subjects)
         .order_by("pk")
     )
+    recipients = get_department_recipient_policy(department=department)
     if len(identities) != len(subjects) or not all(
-        eligible(s, department, policy) for s in identities
+        eligible(s, department, policy, recipients=recipients) for s in identities
     ):
         raise ValidationError(
             "Mindestens eine ausgewählte Identität ist nicht für den Versand zugelassen."

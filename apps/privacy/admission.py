@@ -21,10 +21,14 @@ from apps.accounts.reauth import require_recent_reauthentication
 from apps.audit.services import record_event
 from apps.authorization.services import require_department_admin
 from apps.organizations.models import Department, Station
+from apps.outbound_mail.services import (
+    DepartmentRecipientPolicyState,
+    get_department_recipient_policy,
+)
 from apps.personnel.models import Person
 from apps.personnel.services import PersonnelError, update_person_official_email
-from apps.privacy.access import address_digest, domain_allowed
-from apps.privacy.models import IdentityReconciliation, PrivacyPolicy, PrivacySubject
+from apps.privacy.access import address_digest
+from apps.privacy.models import IdentityReconciliation, PrivacySubject
 from apps.privacy.overview import home_assignments, operational_people, personal_contacts
 from apps.privacy.portal_versions import _digest
 from apps.privacy.reconciliation import (
@@ -36,7 +40,7 @@ from apps.privacy.reconciliation import (
     reconcile_identities,
     select_identity_record,
 )
-from apps.privacy.services import _read_policy, create_privacy_subject
+from apps.privacy.services import create_privacy_subject
 from apps.privacy.validators import normalize_identity_name, normalize_subject_email
 from apps.reference_data.models import PhonebookEntry
 from apps.reference_data.services import update_phonebook_official_email
@@ -90,14 +94,14 @@ class Candidate:
         )
 
 
-def official_email(raw: str, policy: PrivacyPolicy) -> str:
+def official_email(raw: str, policy: DepartmentRecipientPolicyState) -> str:
     try:
         email = normalize_subject_email(raw)
         if len(email) > 254:
             raise ValidationError(INVALID_ADDRESS)
     except ValidationError:
         raise ValidationError(INVALID_ADDRESS) from None
-    if not domain_allowed(email, policy):
+    if not policy.allows(email):
         raise ValidationError(
             "Die E-Mail-Domain ist für dieses Datenschutzportal nicht zugelassen."
         )
@@ -270,7 +274,18 @@ def admit_one(
     if confirm is not True:
         raise ValidationError(CONFIRM_ADDRESS)
     department = _lock_inventory_department(actor, department)
-    policy = _read_policy(department)
+    return _admit_locked(
+        actor=actor,
+        department=department,
+        row=row,
+        policy=get_department_recipient_policy(department=department),
+    )
+
+
+@transaction.atomic
+def _admit_locked(
+    *, actor: User, department: Department, row: Admission, policy: DepartmentRecipientPolicyState
+) -> PrivacySubject:
     candidate = None
     if row.target is not None:
         candidate = candidate_for(department, row.target)
@@ -418,9 +433,12 @@ def change_access(
     if access_change_fingerprint(department, subject, lock=True) != expected:
         raise ValidationError("Die Angaben wurden geändert. Prüfen Sie die Änderung erneut.")
     now = timezone.now()
-    policy = _read_policy(department)
     if operation in {"correct", "release"}:
-        new_address = official_email(email, policy) if operation == "correct" else None
+        new_address = (
+            official_email(email, get_department_recipient_policy(department=department))
+            if operation == "correct"
+            else None
+        )
         if new_address == subject.email:
             return
         if (
@@ -482,7 +500,7 @@ def change_access(
             raise ValidationError(
                 "Für die Wiederaufnahme ist eine aktuell zugeordnete E-Mail-Adresse erforderlich."
             )
-        official_email(subject.email, policy)
+        official_email(subject.email, get_department_recipient_policy(department=department))
         subject.admitted_at = subject.admitted_at or now
         subject.access_revoked_at = None
     else:

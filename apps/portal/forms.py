@@ -548,8 +548,13 @@ class DepartmentOutboundEmailSettingsForm(forms.Form):
     )
     approved_domains = forms.CharField(
         required=False,
-        label="Approved recipient domains",
-        help_text="One exact domain per line, for example feuerwehr.hamburg.de. Do not include @; subdomains are not included.",
+        label="Zulässige E-Mail-Domains",
+        help_text=(
+            "Geben Sie eine Domain pro Zeile ein, beispielsweise feuerwehr.hamburg.de. "
+            "Wenn das Feld leer ist, sind alle ansonsten berechtigten E-Mail-Adressen zulässig. "
+            "Subdomains müssen separat eingetragen werden. "
+            "Dies gilt für Berichtsempfänger sowie für Einladungen und den Zugang zum Datenschutzportal."
+        ),
         widget=forms.Textarea(attrs={"class": "form-control", "rows": 4, "spellcheck": "false"}),
     )
 

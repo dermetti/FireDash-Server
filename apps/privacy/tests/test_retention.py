@@ -33,7 +33,7 @@ from apps.privacy.retention import (
     cleanup_closed_families,
     retain_audit_events,
 )
-from apps.privacy.services import update_privacy_policy
+from apps.privacy.services import RetentionConfirmationRequired, update_privacy_policy
 from apps.privacy.tests.test_consent_engine import (
     DECLINED,
     GRANTED,
@@ -89,11 +89,14 @@ def test_expired_family_has_no_admin_access_and_is_deleted_atomically(client, te
 
     archive = reverse("privacy-evidence", args=(department.id, subject.id, withdrawal.id))
     assert client.get(archive, {"download": "json"}).status_code == 200
+    with pytest.raises(RetentionConfirmationRequired) as preview:
+        update_privacy_policy(actor=actor, department=department, closed_evidence_retention_years=1)
+    assert preview.value.count == 1
     update_privacy_policy(
         actor=actor,
         department=department,
         closed_evidence_retention_years=1,
-        confirm_shorter_retention=True,
+        retention_token=preview.value.token,
     )
     assert client.get(archive, {"download": "json"}).status_code == 404
     assert (
@@ -338,3 +341,27 @@ def test_recovery_keeps_refusals_and_retires_restored_privacy_work(tenant):
         assert preview.staging_key == str(preview.pk) and preview.original_filename == ""
         assert _state(tenant, PERSONNEL) == DECLINED
         assert DeclarationIdentity.objects.filter(declaration=refusal).exists()
+
+
+def test_preview_excludes_due_and_rechecks_count(client, tenant, django_assert_num_queries):
+    from django.core.exceptions import ValidationError
+
+    from apps.privacy.retention import newly_due_families
+
+    actor, department, subject = tenant
+    _close(client, tenant, 4)
+    another = PrivacySubject.objects.create(department=department, email="additional@example.test")
+    with pytest.raises(RetentionConfirmationRequired) as preview:
+        update_privacy_policy(actor=actor, department=department, closed_evidence_retention_years=1)
+    assert preview.value.count == 0
+    _close(client, (actor, department, another), 2)
+    with django_assert_num_queries(1):
+        assert newly_due_families(department.id, 3, 1) == 1
+    with pytest.raises(ValidationError, match="ungültig"):
+        update_privacy_policy(
+            actor=actor,
+            department=department,
+            closed_evidence_retention_years=1,
+            retention_token=preview.value.token,
+        )
+    assert PrivacySubject.objects.filter(pk__in=[subject.id, another.id]).count() == 2

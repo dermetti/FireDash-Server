@@ -83,7 +83,10 @@ def test_dedicated_email_workflow_requires_department_scope_and_reauth(client, s
     system, admin, department, other = scope
     client.force_login(admin)
     url = _url(department)
-    assert client.get(url).status_code == 200
+    page = client.get(url)
+    assert page.status_code == 200
+    assert "Zulässige E-Mail-Domains" in page.content.decode()
+    assert "Subdomains müssen separat" in page.content.decode()
     assert client.get(_url(other)).status_code == 404
     assert client.post(_url(other), _smtp_payload()).status_code == 404
     settings_url = reverse("portal-department-settings", args=(department.id,))
@@ -107,8 +110,14 @@ def test_one_apply_preserves_blank_password_sets_domains_and_verifies(
     with patch(
         "apps.outbound_mail.smtp.SmtpProvider.verify", side_effect=ProviderUnavailableError()
     ) as verify:
-        response = client.post(url, _smtp_payload())
+        response = client.post(
+            url, _smtp_payload(approved_domains="Example.test\nsub.example.test")
+        )
     verify.assert_called_once()
+    assert get_department_recipient_policy(department=department).approved_domains == (
+        "example.test",
+        "sub.example.test",
+    )
     assert response.url == url
     config = DepartmentMailConfiguration.objects.get(department=department)
     encrypted = config.smtp_password_encrypted

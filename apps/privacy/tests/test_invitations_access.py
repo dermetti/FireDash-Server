@@ -25,6 +25,7 @@ from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership, StationAdminAssignment, SystemRole
 from apps.organizations.models import Department, Station, SystemImpressum
 from apps.outbound_mail.runtime import MailAddress, MailSendResult, MessageRejectedError
+from apps.outbound_mail.services import set_department_recipient_policy
 from apps.personnel.models import Person
 from apps.privacy import access, delivery
 from apps.privacy.admission import Admission, admit_one
@@ -72,6 +73,12 @@ def scope():
         updated_by=actor,
         portal_email_domains=["example.test"],
         portal_url=access.canonical_portal_url(department.id),
+    )
+    set_department_recipient_policy(
+        actor=actor,
+        department=department,
+        restriction_enabled=True,
+        approved_domains=["example.test"],
     )
     return actor, department
 
@@ -780,10 +787,10 @@ def test_revocation_readmission_policy_restoration_and_expired_session(client, e
     queued = _request(department)
     claimed = delivery._claim_magic(queued.id, department.id)
     assert claimed
-    PrivacyPolicy.objects.filter(department=department).update(portal_email_domains=[])
-    PrivacyPolicy.objects.filter(department=department).update(
-        portal_email_domains=["example.test"]
-    )
+    for domain in ("other.test", "example.test"):
+        set_department_recipient_policy(
+            actor=actor, department=department, restriction_enabled=True, approved_domains=[domain]
+        )
     delivery._finish_magic(claimed[0], department.id, DeliveryState.SENT)
     assert access.redeem(department.id, claimed[2]) is None
 
@@ -972,7 +979,12 @@ def test_obsolete_invitation_attempts_stay_terminal_after_policy_restoration(
 ):
     actor, department = enabled
     policy = PrivacyPolicy.objects.filter(department=department)
-    policy.update(portal_email_domains=["example.test", "allowed.test"])
+    set_department_recipient_policy(
+        actor=actor,
+        department=department,
+        restriction_enabled=True,
+        approved_domains=["example.test", "allowed.test"],
+    )
     pending = _admit(enabled, "pending@example.test")
     sending = _admit(enabled, "sending@example.test")
     completed = _admit(enabled, "completed@example.test")
@@ -996,7 +1008,11 @@ def test_obsolete_invitation_attempts_stay_terminal_after_policy_restoration(
 
     batch = uuid4()
     subjects = [pending, sending, completed, unrelated_domain]
-    assert queue(subjects, batch=batch) == 4
+    from django.test.utils import CaptureQueriesContext
+
+    with CaptureQueriesContext(connection) as queries:
+        assert queue(subjects, batch=batch) == 4
+    assert sum('FROM "outbound_mail_departmentrecipientpolicy"' in q["sql"] for q in queries) == 1
     attempts = {
         row.subject_id: row for row in PrivacyInvitation.objects.filter(department=department)
     }
@@ -1013,10 +1029,11 @@ def test_obsolete_invitation_attempts_stay_terminal_after_policy_restoration(
         if change == "portal":
             policy.update(portal_enabled=restored)
         elif change == "domain":
-            policy.update(
-                portal_email_domains=["example.test", "allowed.test"]
-                if restored
-                else ["allowed.test"]
+            set_department_recipient_policy(
+                actor=actor,
+                department=department,
+                restriction_enabled=True,
+                approved_domains=["example.test", "allowed.test"] if restored else ["allowed.test"],
             )
         elif change == "department":
             Department.objects.filter(pk=department.pk).update(
@@ -1090,6 +1107,9 @@ def test_rejected_invitation_cannot_bypass_provider_or_trusted_url(
     PrivacyPolicy.objects.filter(department=department).update(
         portal_url="https://other.example.test/privacy/"
     )
+    response = client.post(send, payload, follow=True)
+    assert "kein geprüfter E-Mail-Versand" in response.content.decode()
+    monkeypatch.setattr(access.settings, "FIREDASH_PUBLIC_ORIGIN", "http://invalid.test")
     response = client.post(send, payload, follow=True)
     assert "seine Adresse ist ungültig" in response.content.decode()
     assert not PrivacyInvitation.objects.exists()
@@ -1197,3 +1217,17 @@ def test_ordinary_operational_email_changes_cannot_bypass_identity_correction(sc
     contacts[0].refresh_from_db()
     assert person.email == subject.email == contacts[0].personal_email
     assert not AuditEvent.objects.filter(action="personnel.updated", target_uuid=person.pk).exists()
+
+
+def test_settings_display_only_canonical_address_for_enabled_tenant(client, enabled, settings):
+    actor, department = enabled
+    client.force_login(actor)
+    PrivacyPolicy.objects.filter(department=department).update(
+        portal_url="https://legacy.example.test/"
+    )
+    url = reverse("portal-department-privacy", args=(department.id,))
+    html = client.get(url, {"portal_url": "https://query.example.test/"}).content.decode()
+    assert f'href="{access.canonical_portal_url(department.id)}"' in html
+    assert "legacy.example.test" not in html and "query.example.test" not in html
+    settings.FIREDASH_PUBLIC_ORIGIN = "https://example.test/invalid"
+    assert client.get(url).context["portal_address"] is None

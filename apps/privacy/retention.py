@@ -5,7 +5,7 @@
 from uuid import UUID
 
 from django.db import DatabaseError, connection, transaction
-from django.db.models import DateTimeField, Exists, Func, OuterRef, Q, Value
+from django.db.models import DateTimeField, Exists, Func, OuterRef, Q, QuerySet, Value
 from django.db.models.functions import Coalesce, Now
 
 from apps.file_library.locking import lock_department_sources
@@ -16,20 +16,37 @@ from apps.privacy.models import (
 )
 
 
-def expired_closed_roots():
+def _expires_at(years):
+    return Func(
+        "closed_at",
+        years,
+        function="public.privacy_evidence_expires_at",
+        output_field=DateTimeField(),
+    )
+
+
+def _closed_roots() -> QuerySet[PrivacySubject]:
+    return PrivacySubject.objects.filter(closed_at__isnull=False, merged_into__isnull=True)
+
+
+def newly_due_families(department_id: UUID, old: int, new: int) -> int:
     return (
-        PrivacySubject.objects.filter(closed_at__isnull=False, merged_into__isnull=True)
-        .alias(
-            evidence_expires_at=Func(
-                "closed_at",
-                Coalesce(
-                    "department__privacy_policy__closed_evidence_retention_years",
-                    Value(DEFAULT_CLOSED_EVIDENCE_RETENTION_YEARS),
-                ),
-                function="public.privacy_evidence_expires_at",
-                output_field=DateTimeField(),
-            )
-        )
+        _closed_roots()
+        .filter(department_id=department_id)
+        .alias(previous_expiry=_expires_at(Value(old)), proposed_expiry=_expires_at(Value(new)))
+        .filter(previous_expiry__gt=Now(), proposed_expiry__lte=Now())
+        .count()
+    )
+
+
+def expired_closed_roots():
+    years = Coalesce(
+        "department__privacy_policy__closed_evidence_retention_years",
+        Value(DEFAULT_CLOSED_EVIDENCE_RETENTION_YEARS),
+    )
+    return (
+        _closed_roots()
+        .alias(evidence_expires_at=_expires_at(years))
         .filter(evidence_expires_at__lte=Now())
     )
 

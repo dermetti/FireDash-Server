@@ -65,7 +65,11 @@ def test_defaults_for_existing_and_new_departments_are_read_only(client, scope):
     assert ConsentState.values == ["UNDECIDED", "GRANTED", "DECLINED"]
     response = client.get(_url(department))
     assert response.status_code == 200
-    assert response.context["portal_form"].initial == {"portal_url": "", "portal_email_domains": ""}
+    html = response.content.decode()
+    assert "Das Datenschutzportal ist derzeit deaktiviert." in html
+    assert reverse("portal-department-outbound-email", args=(department.id,)) in html
+    assert "portal_email_domains" not in html and "portal_url" not in html
+    assert "confirm_shorter_retention" not in html
     assert not any(response.context["consent_form"].initial.values())
     policy = get_privacy_policy(actor=actor, department=department)
     assert policy.pk is None
@@ -98,7 +102,7 @@ def test_policy_uniqueness_and_activation_are_database_constraints(scope):
         PrivacyPolicy.objects.filter(pk=policy.pk).update(portal_enabled=True)
 
 
-def test_draft_updates_normalize_and_keep_forms_independent(client, scope):
+def test_retired_portal_settings_cannot_change_consent_or_mail(client, scope):
     actor, department = scope
     client.force_login(actor)
     _reauth(client)
@@ -117,18 +121,8 @@ def test_draft_updates_normalize_and_keep_forms_independent(client, scope):
     )
     counts = [model.objects.count() for model in unaffected]
 
-    assert (
-        client.post(
-            url,
-            {
-                **PORTAL_VALUES,
-                "portal_url": " HTTPS://Portal.Example.TEST:443/Members ",
-                "portal_email_domains": "Z.Example.test\n\n BÜCHER.example.test \n z.example.test",
-                "expect_phonebook_consent": "on",
-            },
-        ).url
-        == url
-    )
+    assert client.post(url, PORTAL_VALUES).status_code == 403
+    assert not PrivacyPolicy.objects.exists()
     assert (
         client.post(
             url,
@@ -144,8 +138,8 @@ def test_draft_updates_normalize_and_keep_forms_independent(client, scope):
 
     summary = client.get(reverse("portal-department-settings", args=(department.id,)))
     policy = summary.context["privacy_policy"]
-    assert policy.portal_url == "https://portal.example.test/Members"
-    assert policy.portal_email_domains == ["xn--bcher-kva.example.test", "z.example.test"]
+    assert policy.portal_url == ""
+    assert policy.portal_email_domains == []
     assert policy.expected_consent_scopes == (DataScope.PERSONNEL, DataScope.REPORT_RECIPIENT)
     assert not policy.portal_enabled
     assert policy.updated_by_id == actor.id
@@ -164,10 +158,13 @@ def test_draft_updates_normalize_and_keep_forms_independent(client, scope):
     events = AuditEvent.objects.filter(action=AUDIT_ACTION, department=department).order_by(
         "timestamp"
     )
-    assert events.count() == 3
+    assert events.count() == 2
     assert events[0].actor_user_id == actor.id
     assert events[0].target_uuid == department.id
-    assert events[0].metadata == {"portal_url_changed": True, "portal_email_domains_changed": True}
+    assert events[0].metadata == {
+        "expect_personnel_consent_changed": True,
+        "expect_report_recipient_consent_changed": True,
+    }
 
 
 @pytest.mark.parametrize(
@@ -187,18 +184,12 @@ def test_draft_updates_normalize_and_keep_forms_independent(client, scope):
         ("portal_email_domains", "127.0.0.1"),
     ],
 )
-def test_invalid_draft_is_a_field_error_and_service_rejects_it(client, scope, field, value):
+def test_removed_draft_action_is_rejected(client, scope, field, value):
     actor, department = scope
     client.force_login(actor)
     _reauth(client)
     response = client.post(_url(department), {**PORTAL_VALUES, field: value})
-    assert response.status_code == 200
-    assert response.context["portal_form"].has_error(field)
-    with pytest.raises(ValidationError):
-        if field == "portal_email_domains":
-            update_privacy_policy(actor=actor, department=department, portal_email_domains=[value])
-        else:
-            update_privacy_policy(actor=actor, department=department, portal_url=value)
+    assert response.status_code == 403
     assert not PrivacyPolicy.objects.exists()
     assert not AuditEvent.objects.filter(action=AUDIT_ACTION).exists()
 
@@ -267,9 +258,7 @@ def test_persisted_department_scope_is_required_for_get_post_and_service(
         if role == "inactive":
             # Keep the caller’s in-memory user active, so the service must consult the DB.
             User.objects.filter(pk=actor.pk).update(is_active=False)
-    update_privacy_policy(
-        actor=owner, department=department, portal_url=PORTAL_VALUES["portal_url"]
-    )
+    update_privacy_policy(actor=owner, department=department, expect_personnel_consent=True)
     assert client.get(_url(department)).status_code == status
     assert client.post(_url(department), PORTAL_VALUES).status_code == status
     with pytest.raises(PermissionDenied):
@@ -283,7 +272,6 @@ def test_persisted_department_scope_is_required_for_get_post_and_service(
 @pytest.mark.parametrize(
     "values",
     [
-        PORTAL_VALUES,
         {"action": "consent-expectations", "expect_personnel_consent": "on"},
         {"action": "retention", "closed_evidence_retention_years": "4"},
     ],
@@ -342,13 +330,13 @@ def test_concurrent_first_writes_preserve_both_independent_updates(scope):
             connections.close_all()
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        portal = pool.submit(update, portal_url=PORTAL_VALUES["portal_url"])
+        retention = pool.submit(update, closed_evidence_retention_years=5)
         consent = pool.submit(update, expect_report_recipient_consent=True)
-        portal.result(timeout=15)
+        retention.result(timeout=15)
         consent.result(timeout=15)
 
     policy = PrivacyPolicy.objects.get(department=department)
-    assert policy.portal_url == PORTAL_VALUES["portal_url"]
+    assert policy.closed_evidence_retention_years == 5
     assert policy.expected_consent_scopes == (DataScope.REPORT_RECIPIENT,)
     assert AuditEvent.objects.filter(action=AUDIT_ACTION).count() == 2
 
@@ -414,12 +402,15 @@ def test_closed_evidence_settings_validate_and_require_confirmation(client, scop
     assert "closed_evidence_retention_years" in response.context["retention_form"].errors
     data["closed_evidence_retention_years"] = "2"
     response = client.post(_url(department), data)
-    assert "confirm_shorter_retention" in response.context["retention_form"].errors
-    data["confirm_shorter_retention"] = "off"
-    response = client.post(_url(department), data)
-    assert "confirm_shorter_retention" in response.context["retention_form"].errors
+    preview = response.context["preview"]
+    assert preview.count == 0
+    assert "Abbrechen" in response.content.decode()
+    assert client.get(_url(department)).status_code == 200
     assert not PrivacyPolicy.objects.exists()
-    data["confirm_shorter_retention"] = "on"
+    data["retention_token"] = preview.token + "x"
+    assert client.post(_url(department), data).context["retention_form"].non_field_errors()
+    assert not PrivacyPolicy.objects.exists()
+    data["retention_token"] = preview.token
     assert client.post(_url(department), data).status_code == 302
     policy = PrivacyPolicy.objects.get(department=department)
     assert policy.closed_evidence_retention_years == 2 and not policy.portal_enabled
@@ -429,3 +420,114 @@ def test_closed_evidence_settings_validate_and_require_confirmation(client, scop
     outsider = User.objects.create_user("outsider-retention@example.test", "Outsider")
     client.force_login(outsider)
     assert client.post(_url(department), data).status_code in (403, 404)
+
+
+def test_retention_confirmation_binding_and_noop(scope):
+    from apps.privacy.services import RetentionConfirmationRequired
+
+    actor, department = scope
+    other = Department.objects.create(name="Other", short_code="OTH", created_by=actor)
+    second = User.objects.create_user("second@example.test", "Second")
+    DepartmentMembership.objects.create(user=second, department=department, created_by=actor)
+
+    def save(years, token=None, user=actor, dep=department):
+        return update_privacy_policy(
+            actor=user, department=dep, closed_evidence_retention_years=years, retention_token=token
+        )
+
+    save(3)
+    assert not PrivacyPolicy.objects.exists()
+    with pytest.raises(RetentionConfirmationRequired) as preview:
+        save(2)
+    token = preview.value.token
+    with pytest.raises(ValidationError):
+        save(2, token, user=second)
+    with transaction.atomic():
+        DepartmentMembership.objects.filter(user=actor).update(
+            status=DepartmentMembership.Status.SUSPENDED
+        )
+        DepartmentMembership.objects.create(user=actor, department=other, created_by=actor)
+        with pytest.raises(ValidationError):
+            save(2, token, dep=other)
+        transaction.set_rollback(True)
+    with pytest.raises(ValidationError):
+        save(1, token)
+    with (
+        patch("django.core.signing.time.time", return_value=time() + 601),
+        pytest.raises(ValidationError),
+    ):
+        save(2, token)
+    assert not PrivacyPolicy.objects.exists()
+    save(5)
+    save(5)
+    with pytest.raises(ValidationError):
+        save(2, token)
+    assert PrivacyPolicy.objects.get().closed_evidence_retention_years == 5
+    assert AuditEvent.objects.filter(action=AUDIT_ACTION).count() == 1
+
+
+def test_legacy_warning_and_authoritative_domains(client, scope, django_assert_num_queries):
+    from apps.outbound_mail.models import DepartmentRecipientDomain
+    from apps.outbound_mail.services import (
+        get_department_recipient_policy,
+        set_department_recipient_policy,
+    )
+    from apps.privacy.access import canonical_portal_url
+    from apps.privacy.admission import official_email
+
+    actor, department = scope
+    client.force_login(actor)
+    legacy = PrivacyPolicy.objects.create(
+        department=department,
+        updated_by=actor,
+        portal_url="https://old.example.test",
+        portal_email_domains=["legacy.test"],
+    )
+    page = client.get(_url(department))
+    assert page.context["domain_conflict"]
+    assert "früheren Domainbeschränkungen" in page.content.decode()
+    assert canonical_portal_url(department.id) not in page.content.decode()
+    assert not DepartmentRecipientPolicy.objects.exists()
+    other = Department.objects.create(name="Other", short_code="OTH", created_by=actor)
+    assert canonical_portal_url(other.id) != canonical_portal_url(department.id)
+    assert (
+        official_email("a@other.test", get_department_recipient_policy(department=department))
+        == "a@other.test"
+    )
+    set_department_recipient_policy(
+        actor=actor, department=department, restriction_enabled=False, approved_domains=[]
+    )
+    assert (
+        official_email("a@other.test", get_department_recipient_policy(department=department))
+        == "a@other.test"
+    )
+    saved = set_department_recipient_policy(
+        actor=actor,
+        department=department,
+        restriction_enabled=True,
+        approved_domains=["EXAMPLE.org", "xn--bcher-kva.test"],
+    )
+    with django_assert_num_queries(1):
+        state = get_department_recipient_policy(department=department)
+        assert official_email("a@EXAMPLE.ORG", state) == "a@example.org"
+        assert official_email("a@BÜCHER.test", state) == "a@xn--bcher-kva.test"
+        for domain in [
+            "sub.example.org",
+            "other-example.org",
+            "example.org.invalid",
+            "legacy.test",
+        ]:
+            with pytest.raises(ValidationError):
+                official_email(f"a@{domain}", state)
+    assert get_department_recipient_policy(department=other).allows("a@legacy.test")
+    legacy.refresh_from_db()
+    assert legacy.portal_email_domains == ["legacy.test"] and not legacy.portal_enabled
+    PrivacyPolicy.objects.filter(pk=legacy.pk).update(portal_url="invalid historical value")
+    update_privacy_policy(actor=actor, department=department, expect_personnel_consent=True)
+    legacy.refresh_from_db()
+    assert legacy.portal_url == "invalid historical value"
+    assert legacy.portal_email_domains == ["legacy.test"]
+    DepartmentRecipientDomain.objects.create(policy=saved, domain="*.test")
+    assert not get_department_recipient_policy(department=department).allows("a@example.org")
+    saved.approved_domains.all().delete()
+    assert not get_department_recipient_policy(department=department).allows("a@example.org")

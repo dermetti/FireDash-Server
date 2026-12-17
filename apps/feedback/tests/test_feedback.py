@@ -206,9 +206,14 @@ def test_mail(context, report_key, settings, tmp_path, monkeypatch, transient, c
     from types import SimpleNamespace
 
     from apps.outbound_mail.addresses import recipient_to_mail_address
+    from apps.outbound_mail.models import DepartmentRecipientDomain, DepartmentRecipientPolicy
 
     _, h, _, _, body, _, _, send, _ = setup_client(context, settings, tmp_path, 0)
     assert send(encrypt(report_key, h, body)).status_code == 201
+    policy = DepartmentRecipientPolicy.objects.create(
+        department=context[0].tablet.department, restriction_enabled=True
+    )
+    DepartmentRecipientDomain.objects.create(policy=policy, domain="unrelated.test")
     calls = []
 
     def deliver(message):

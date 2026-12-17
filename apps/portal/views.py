@@ -117,12 +117,16 @@ from apps.portal.operational_safety import request_safety_scope
 from apps.portal.overview import attention_for_request, attention_total, operational_summary
 from apps.privacy.forms import (
     PrivacyConsentExpectationsForm,
-    PrivacyPortalSettingsForm,
     PrivacyRetentionForm,
 )
 from apps.privacy.models import CONSENT_EXPECTATION_FIELDS, PrivacySubject
 from apps.privacy.portal_versions import get_latest_privacy_portal_version
-from apps.privacy.services import get_privacy_policy, portal_is_enabled, update_privacy_policy
+from apps.privacy.services import (
+    RetentionConfirmationRequired,
+    get_privacy_policy,
+    portal_is_enabled,
+    update_privacy_policy,
+)
 from apps.tablets import versions as tablet_versions
 from deploy.lib.eula import EULAError
 from deploy.lib.eula_status import read_acceptance_identity
@@ -1686,19 +1690,13 @@ def department_privacy(request: HttpRequest, department_id) -> HttpResponse:
                 "Das Datenschutzportal kann derzeit nicht aktiviert werden."
             )
         action = request.POST.get("action", "")
-        if action not in {"portal-settings", "consent-expectations", "retention"}:
+        if action not in {"consent-expectations", "retention"}:
             raise PermissionDenied(
                 "Wählen Sie eine gültige Aktion in den Datenschutzeinstellungen."
             )
 
     policy = get_privacy_policy(actor=request.user, department=department)
-    portal_form = PrivacyPortalSettingsForm(
-        request.POST if action == "portal-settings" else None,
-        initial={
-            "portal_url": policy.portal_url,
-            "portal_email_domains": "\n".join(policy.portal_email_domains),
-        },
-    )
+    preview = None
     consent_form = PrivacyConsentExpectationsForm(
         request.POST if action == "consent-expectations" else None,
         initial={field: getattr(policy, field) for field in CONSENT_EXPECTATION_FIELDS.values()},
@@ -1709,14 +1707,22 @@ def department_privacy(request: HttpRequest, department_id) -> HttpResponse:
     )
     forms = {
         "retention": retention_form,
-        "portal-settings": portal_form,
         "consent-expectations": consent_form,
     }
     form = forms.get(action)
     if form is not None and form.is_valid():
         require_recent_reauthentication(request, return_url=return_url)
         try:
-            update_privacy_policy(actor=request.user, department=department, **form.cleaned_data)
+            update_privacy_policy(
+                actor=request.user,
+                department=department,
+                retention_token=request.POST.get("retention_token")
+                if action == "retention"
+                else None,
+                **form.cleaned_data,
+            )
+        except RetentionConfirmationRequired as confirmation:
+            preview = confirmation
         except ValidationError as error:
             if hasattr(error, "error_dict"):
                 for field, errors in error.error_dict.items():
@@ -1727,12 +1733,25 @@ def department_privacy(request: HttpRequest, department_id) -> HttpResponse:
             messages.success(request, "Datenschutzeinstellungen gespeichert.")
             return redirect(return_url)
 
+    from apps.outbound_mail.services import get_department_recipient_policy
+    from apps.privacy.access import canonical_portal_url, portal_available
+
+    conflict = False
+    if policy.portal_email_domains:
+        recipients = get_department_recipient_policy(department=department)
+        conflict = not recipients.restriction_enabled or set(policy.portal_email_domains) != set(
+            recipients.approved_domains
+        )
     return render(
         request,
         "portal/department_privacy.html",
         {
             "department": department,
-            "portal_form": portal_form,
+            "domain_conflict": conflict,
+            "portal_address": canonical_portal_url(department.id)
+            if portal_available(department, policy)
+            else None,
+            "preview": preview,
             "consent_form": consent_form,
             "retention_form": retention_form,
             "privacy_has_identities": PrivacySubject.objects.filter(

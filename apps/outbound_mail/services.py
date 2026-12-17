@@ -839,15 +839,26 @@ class DepartmentRecipientPolicyState:
 
 
 def get_department_recipient_policy(*, department: Department) -> DepartmentRecipientPolicyState:
-    policy = DepartmentRecipientPolicy.objects.filter(department=department).first()
-    if policy is None:
-        return DepartmentRecipientPolicyState(restriction_enabled=False, approved_domains=())
-    return DepartmentRecipientPolicyState(
-        restriction_enabled=policy.restriction_enabled,
-        approved_domains=tuple(
-            policy.approved_domains.order_by("domain").values_list("domain", flat=True)
-        ),
+    from django.contrib.postgres.expressions import ArraySubquery
+    from django.db.models import OuterRef
+
+    domains = DepartmentRecipientDomain.objects.filter(policy_id=OuterRef("pk")).order_by("domain")
+    # Read the flag and its domains from the same statement snapshot.
+    row = (
+        DepartmentRecipientPolicy.objects.filter(department=department)
+        .values_list("restriction_enabled", ArraySubquery(domains.values("domain")))
+        .first()
     )
+    if row is None:
+        return DepartmentRecipientPolicyState(False, ())
+    enabled, approved = row
+    try:
+        invalid = enabled and any(normalize_recipient_domain(d) != d for d in approved)
+    except ValidationError:
+        invalid = True
+    if invalid:
+        return DepartmentRecipientPolicyState(True, ())
+    return DepartmentRecipientPolicyState(enabled, tuple(approved))
 
 
 @transaction.atomic
@@ -889,9 +900,11 @@ def set_department_recipient_policy(
         [DepartmentRecipientDomain(policy=policy, domain=domain) for domain in normalized_domains]
     )
     if restriction_enabled:
+        from apps.privacy.access import invalidate_excluded_access
         from apps.report_transfer.models import ReportTransfer
         from apps.report_transfer.transfers import revoke_transfers
 
+        invalidate_excluded_access(department, state)
         recipients = (
             ReportTransfer.objects.filter(
                 installation__tablet__department=department, revoked_at__isnull=True

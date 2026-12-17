@@ -24,8 +24,6 @@ from apps.privacy.types import (
 )
 from apps.privacy.validators import (
     normalize_consent_scopes,
-    normalize_portal_email_domains,
-    normalize_portal_url,
     normalize_subject_email,
 )
 
@@ -46,6 +44,7 @@ class PrivacyPolicy(models.Model):
         Department, on_delete=models.CASCADE, related_name="privacy_policy"
     )
     portal_enabled = models.BooleanField(default=False)
+    # Historical settings only. Routing and recipient authorization never read these fields.
     portal_email_domains = ArrayField(models.CharField(max_length=253), default=list, blank=True)
     portal_url = models.URLField(max_length=2048, blank=True)
     closed_evidence_retention_years = models.PositiveSmallIntegerField(
@@ -78,19 +77,6 @@ class PrivacyPolicy(models.Model):
         return tuple(
             scope for scope, field in CONSENT_EXPECTATION_FIELDS.items() if getattr(self, field)
         )
-
-    def clean(self) -> None:
-        errors = {}
-        for field, normalize in (
-            ("portal_email_domains", normalize_portal_email_domains),
-            ("portal_url", normalize_portal_url),
-        ):
-            try:
-                setattr(self, field, normalize(getattr(self, field)))
-            except ValidationError as error:
-                errors[field] = error
-        if errors:
-            raise ValidationError(errors)
 
 
 class InvitationState(models.TextChoices):

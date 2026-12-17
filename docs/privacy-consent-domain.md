@@ -663,10 +663,17 @@ holds its latest admission, access and invitation state and timestamps.
 Invitation sending is a separate, explicit action over at most 100 displayed
 subjects. The published immutable invitation template is verified and pinned
 when queued. Its original plain text is used and the canonical general portal
-URL is appended. The URL must match configuration exactly and is derived from
+URL is appended. The URL is derived solely from
 validated `FIREDASH_PUBLIC_ORIGIN` and Django reversal, independently of request
 headers. Invitation templates may contain only the canonical portal URL as a
-link. Invitation mail never generates a Magic Link. The same outbound provider
+link. The legacy portal URL cannot override routing. Department email settings
+are the sole source of exact domain restrictions for Report Transfer and
+portal admission, invitations and access. An absent or disabled restriction
+allows otherwise eligible addresses. An enabled empty or invalid list denies
+access. Review any discrepancy with historical privacy domains shown in
+privacy settings before a future activation. The activation gate remains closed.
+
+Invitation mail never generates a Magic Link. The same outbound provider
 resolution and message boundary used by Report Transfer select the verified
 Department provider. A queued attempt is claimed once. Known rejection has a
 failed outcome, and ambiguous or abandoned sends become unknown. Deliberate
@@ -745,7 +752,8 @@ privacy policy updates. Subject revocation and identity change also terminate
 administrative invitation attempts for the old identity. Migration
 `0008_invalidate_obsolete_invitations` adds Department and policy invitation
 triggers. A Department status or portal enablement/URL change invalidates
-outstanding invitations, and a domain change invalidates invitations whose
+outstanding invitations. The email settings service advances the access epoch
+under the Department source lock for admitted subjects whose
 addresses no longer qualify. Pending attempts become failed and claimed attempts
 become unknown, with the subject's latest status updated in the same
 transaction. Existing terminal outcomes and successful-delivery timestamps
@@ -1214,6 +1222,11 @@ acceptance are pending the separate Swift implementation.
 | D-57 | Personnel and phonebook imports | Applied, cancelled and unrecoverably failed imports release their source data. Pending previews remain available for the existing seven-day period. Database payloads are cleared in the terminal transaction. Files are unlinked after commit and remaining opaque staging keys allow retry. |
 | D-58 | Unnecessary personal audit data | At 90 days from the event timestamp, remove actor and target identifiers, installation UUID, request correlation, source IP, user agent and metadata. Preserve the event action, time and Department or station context. |
 | Existing | Reports and publications | The 48-hour report content deadline and 96-hour submission replay retention remain. Historical personal bundles follow Fail Forward. |
+
+Shortening the period requires a signed ten-minute confirmation bound to
+the administrator, Department, policy revision, both durations and the number
+of newly due closed canonical families. The service rechecks this count with
+the database clock under lock. Saving does not delete evidence.
 
 Restricted, owner-executed PostgreSQL functions implement evidence deletion and
 audit minimization. Family deletion rechecks Department ownership, the current

@@ -7,7 +7,7 @@
 <nav class="d-flex flex-wrap gap-3 mb-4" aria-label="Datenschutz">
   <a href="{% url 'portal-department-privacy' department.id %}">Datenschutzeinstellungen</a>
   <a href="?view=cleanup">Offene Datenbereinigungen</a>
-  <a href="?view=closed">Geschlossene Identitäten</a>
+  <a href="?view=closed">Ausgeschiedene Mitglieder</a>
 </nav>
 {% if view == "cleanup" %}
   {% if page.object_list %}<h2 class="h5">Datenbereinigung nicht abgeschlossen</h2>{% endif %}
@@ -23,15 +23,15 @@
   </ul>
 {% elif subject %}
   <h2 class="h5">Erklärungsnachweise</h2>
-  <p>Geschlossene Identität <span class="text-break">{{ subject.id }}</span></p>
+  <p>Ausgeschiedenes Mitglied <span class="text-break">{{ subject.id }}</span></p>
   <ul class="list-group mb-3">{% for declaration in page %}
     <li class="list-group-item"><a href="{% url 'privacy-evidence' department.id subject.id declaration.id %}">{{ declaration.recorded_at }} · {{ declaration.kind|privacy_label }}</a></li>
   {% empty %}<li class="list-group-item">Keine Erklärungsnachweise vorhanden.</li>{% endfor %}</ul>
 {% else %}
-  <h2 class="h5">Geschlossene Identitäten</h2>
+  <h2 class="h5">Ausgeschiedene Mitglieder</h2>
   <ul class="list-group mb-3">{% for root in page %}
     <li class="list-group-item"><a href="?view=closed&amp;subject={{ root.id }}">{{ root.id }}</a> · {{ root.closed_at }}</li>
-  {% empty %}<li class="list-group-item">Keine geschlossenen Identitäten.</li>{% endfor %}</ul>
+  {% empty %}<li class="list-group-item">Keine ausgeschiedenen Mitglieder.</li>{% endfor %}</ul>
 {% endif %}
 {% if page.has_previous %}<a href="?{{ page_query }}page={{ page.previous_page_number }}">Zurück</a>{% endif %}
 {% if page.has_next %}<a href="?{{ page_query }}page={{ page.next_page_number }}">Weiter</a>{% endif %}

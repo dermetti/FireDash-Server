@@ -28,12 +28,14 @@ from django.views.decorators.http import require_http_methods
 
 from apps.accounts.models import User
 from apps.organizations.models import Station
+from apps.outbound_mail.services import get_department_recipient_policy
 from apps.personnel.models import Person
 from apps.portal.views import _department_or_403
 from apps.privacy.admission import (
     CONFIRM_ADDRESS,
     CSV_MAX_BYTES,
     Admission,
+    _admit_locked,
     access_change_fingerprint,
     admit_one,
     candidate_for,
@@ -218,7 +220,7 @@ def manual(request: HttpRequest, department_id: UUID) -> HttpResponse:
 
 
 def _csv_preview(department, payload):
-    policy = _read_policy(department)
+    policy = get_department_recipient_policy(department=department)
     rows = []
     seen: set[str] = set()
     for number, address, station in parse_csv(payload):
@@ -272,7 +274,7 @@ def _confirm_csv(request, department):
         return None
     succeeded = 0
     excluded = []
-    policy = _read_policy(department)
+    policy = get_department_recipient_policy(department=department)
     for row in staged["rows"]:
         if row["error"]:
             continue
@@ -286,10 +288,10 @@ def _confirm_csv(request, department):
                 raise ValidationError(conflict)
             if fingerprint != row["fingerprint"]:
                 raise ValidationError("Die Zuordnung oder der Zugang hat sich geändert.")
-            admit_one(
+            _admit_locked(
                 actor=cast(User, request.user),
                 department=department,
-                confirm=True,
+                policy=policy,
                 row=Admission(email, station_id=station_id),
             )
             succeeded += 1
@@ -414,6 +416,7 @@ def _verify(request, department, payload, salt):
 @never_cache
 @require_http_methods(["GET", "POST"])
 @sensitive_post_parameters()
+@transaction.atomic
 def select_records(request: HttpRequest, department_id: UUID, kind: str) -> HttpResponse:
     department = _invitation_department(request, department_id)
     if kind not in {"person", "phonebook"}:
@@ -431,6 +434,8 @@ def select_records(request: HttpRequest, department_id: UUID, kind: str) -> Http
                 "Wählen Sie Personen aus und bestätigen Sie die Zuordnung der E-Mail-Adressen.",
             )
         else:
+            department = _lock_inventory_department(cast(User, request.user), department)
+            policy = get_department_recipient_policy(department=department)
             count = 0
             for index, selection in enumerate(selected, 1):
                 try:
@@ -439,10 +444,10 @@ def select_records(request: HttpRequest, department_id: UUID, kind: str) -> Http
                     )
                     if record_kind != kind:
                         raise ValidationError("Der ausgewählte Datensatz ist ungültig.")
-                    admit_one(
+                    _admit_locked(
                         actor=cast(User, request.user),
                         department=department,
-                        confirm=True,
+                        policy=policy,
                         row=Admission(
                             request.POST.get(f"email_{record_id}", "")[:255],
                             target=IdentityTarget(UUID(record_id), model),

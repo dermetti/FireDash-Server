@@ -23,6 +23,10 @@ from django.views.decorators.debug import sensitive_variables
 from apps.audit.services import record_event
 from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department
+from apps.outbound_mail.services import (
+    DepartmentRecipientPolicyState,
+    get_department_recipient_policy,
+)
 from apps.privacy.models import (
     DeliveryState,
     PrivacyAccessGrant,
@@ -67,19 +71,62 @@ def canonical_portal_url(department_id: UUID) -> str:
 
 
 def portal_available(department: Department, policy: PrivacyPolicy) -> bool:
-    if department.status != Department.Status.ACTIVE or not policy.portal_enabled:
+    if (
+        policy.department_id != department.id
+        or department.status != Department.Status.ACTIVE
+        or not policy.portal_enabled
+    ):
         return False
     try:
-        return policy.portal_url == canonical_portal_url(department.id)
+        canonical_portal_url(department.id)
+        return True
     except (RuntimeError, ValueError, ValidationError):
         return False
 
 
-def domain_allowed(email: str, policy: PrivacyPolicy) -> bool:
-    return email.rsplit("@", 1)[-1] in policy.portal_email_domains
+def invalidate_excluded_access(
+    department: Department, policy: DepartmentRecipientPolicyState
+) -> None:
+    # Stored subject addresses already use canonical ASCII domains. Advancing
+    # the epoch invokes the existing credential and invitation revocation trigger.
+    from django.db.models import Case, CharField, Exists, F, Func, OuterRef, Value, When
+
+    from apps.privacy.models import PrivacyInvitation
+
+    subjects = PrivacySubject.objects.filter(
+        department=department,
+        admitted_at__isnull=False,
+        closed_at__isnull=True,
+        merged_into__isnull=True,
+        access_revoked_at__isnull=True,
+    )
+    subjects.alias(
+        domain=Func("email", Value("@"), Value(-1), function="split_part", output_field=CharField())
+    ).exclude(domain__in=policy.approved_domains).update(
+        access_changed_at=timezone.now(),
+        invitation_state=Case(
+            When(
+                Exists(
+                    PrivacyInvitation.objects.filter(
+                        department=department,
+                        subject_id=OuterRef("pk"),
+                        delivery=DeliveryState.PENDING,
+                    )
+                ),
+                then=Value(DeliveryState.FAILED),
+            ),
+            default=F("invitation_state"),
+        ),
+    )
 
 
-def eligible(subject: PrivacySubject, department: Department, policy: PrivacyPolicy) -> bool:
+def eligible(
+    subject: PrivacySubject,
+    department: Department,
+    policy: PrivacyPolicy,
+    *,
+    recipients: DepartmentRecipientPolicyState | None = None,
+) -> bool:
     return bool(
         subject.department_id == department.id
         and subject.merged_into_id is None
@@ -87,7 +134,9 @@ def eligible(subject: PrivacySubject, department: Department, policy: PrivacyPol
         and subject.admitted_at
         and not subject.access_revoked_at
         and subject.email
-        and domain_allowed(subject.email, policy)
+        and (recipients or get_department_recipient_policy(department=department)).allows(
+            subject.email
+        )
         and subject.access_email_digest
         and hmac.compare_digest(
             subject.access_email_digest, address_digest(department.id, subject.email)

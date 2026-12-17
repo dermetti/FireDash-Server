@@ -4,6 +4,7 @@
 
 from uuid import UUID
 
+from django.core import signing
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 
@@ -21,8 +22,6 @@ from apps.privacy.models import (
 from apps.privacy.types import ConsentVersionChange, DataScope
 from apps.privacy.validators import (
     normalize_consent_scopes,
-    normalize_portal_email_domains,
-    normalize_portal_url,
     normalize_subject_email,
 )
 
@@ -62,19 +61,26 @@ def get_privacy_policy(*, actor, department: Department) -> PrivacyPolicy:
     return _read_policy(department)
 
 
+RETENTION_SALT = "privacy-retention"
+
+
+class RetentionConfirmationRequired(ValidationError):
+    def __init__(self, old: int, new: int, count: int, token: str):
+        super().__init__("Bestätigen Sie die kürzere Aufbewahrungsfrist.")
+        self.old, self.new, self.count, self.token = old, new, count, token
+
+
 @transaction.atomic
 def update_privacy_policy(
     *,
     actor,
     department: Department,
     portal_enabled: bool = False,
-    portal_email_domains: list[str] | tuple[str, ...] | None = None,
-    portal_url: str | None = None,
     expect_personnel_consent: bool | None = None,
     expect_phonebook_consent: bool | None = None,
     expect_report_recipient_consent: bool | None = None,
     closed_evidence_retention_years: int | None = None,
-    confirm_shorter_retention: bool = False,
+    retention_token: str | None = None,
 ) -> PrivacyPolicy:
     """Update draft settings only. Omitted values retain the persisted configuration."""
     lock_department_sources(department.id)
@@ -82,11 +88,7 @@ def update_privacy_policy(
 
     if portal_enabled is not False:
         raise ValidationError("The privacy portal cannot be enabled yet.")
-    changes: dict[str, bool | int | str | list[str]] = {}
-    if portal_email_domains is not None:
-        changes["portal_email_domains"] = normalize_portal_email_domains(portal_email_domains)
-    if portal_url is not None:
-        changes["portal_url"] = normalize_portal_url(portal_url)
+    changes: dict[str, bool | int] = {}
     for field, expected in (
         ("expect_personnel_consent", expect_personnel_consent),
         ("expect_phonebook_consent", expect_phonebook_consent),
@@ -97,7 +99,7 @@ def update_privacy_policy(
                 raise ValidationError({field: "Enter a boolean consent expectation."})
             changes[field] = expected
 
-    policy = _read_policy(locked_department)
+    policy = _read_policy(locked_department, lock=True)
     if closed_evidence_retention_years is not None:
         if (
             type(closed_evidence_retention_years) is not int
@@ -106,17 +108,32 @@ def update_privacy_policy(
             raise ValidationError(
                 {"closed_evidence_retention_years": "Geben Sie eine gültige Anzahl Jahre ein."}
             )
-        if (
-            closed_evidence_retention_years < policy.closed_evidence_retention_years
-            and confirm_shorter_retention is not True
-        ):
-            raise ValidationError(
-                {
-                    "confirm_shorter_retention": (
-                        "Bestätigen Sie ausdrücklich die kürzere Aufbewahrungsfrist."
-                    )
-                }
-            )
+        old = policy.closed_evidence_retention_years
+        new = closed_evidence_retention_years
+        if new < old or retention_token is not None:
+            from apps.privacy.retention import newly_due_families
+
+            count = newly_due_families(locked_department.id, old, new)
+            state = [
+                str(actor.pk),
+                str(locked_department.id),
+                old,
+                new,
+                count,
+                str(policy.updated_at),
+            ]
+            if retention_token is None:
+                raise RetentionConfirmationRequired(
+                    old, new, count, signing.dumps(state, salt=RETENTION_SALT)
+                )
+            try:
+                valid = signing.loads(retention_token, salt=RETENTION_SALT, max_age=600) == state
+            except signing.BadSignature:
+                valid = False
+            if not valid or new >= old:
+                raise ValidationError(
+                    "Die Bestätigung ist ungültig oder abgelaufen. Prüfen Sie die Frist erneut."
+                )
         changes["closed_evidence_retention_years"] = closed_evidence_retention_years
     changed_fields = []
     for field, value in changes.items():
@@ -127,8 +144,8 @@ def update_privacy_policy(
         return policy
 
     policy.updated_by_id = actor.pk
-    policy.full_clean()
-    policy.save()
+    policy.full_clean(exclude={"portal_url", "portal_email_domains"})
+    policy.save(update_fields=[*changed_fields, "updated_by", "updated_at"] if policy.pk else None)
     record_event(
         action="privacy.department_policy_changed",
         actor_user=actor,

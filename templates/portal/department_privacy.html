@@ -1,29 +1,29 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "privacy/admin_base.html" %}
 {% block title %}Datenschutzeinstellungen{% endblock %}
 {% block content %}
-{% include "portal/_settings_subpage_header.html" with back_label="Zu den Systemeinstellungen" breadcrumb=department.name title="Datenschutzeinstellungen" description="Datenschutzportal vorbereiten, Datenbereinigung prüfen und Nachweise einsehen." %}
+{% include "portal/_settings_subpage_header.html" with back_label="Zu den Systemeinstellungen" breadcrumb=department.name title="Datenschutzeinstellungen" description="Datenschutzportal, Einwilligungen und Aufbewahrungsfristen verwalten." %}
 
 <section class="card mb-4"><div class="card-body">
   <h2 class="h5">Datenschutzportal</h2>
-  <p>Das Portal ist deaktiviert. Sie können seine Adresse und die zugelassenen E-Mail-Domains vorbereiten.</p>
+  {% if portal_address %}
+    <p><span class="badge text-bg-success">Aktiviert</span> <a href="{{ portal_address }}">{{ portal_address }}</a></p>
+  {% else %}
+    <p><span class="badge text-bg-secondary">Deaktiviert</span> Das Datenschutzportal ist derzeit deaktiviert.</p>
+  {% endif %}
+  {% if domain_conflict %}
+    <div class="alert alert-warning">Die früheren Domainbeschränkungen des Datenschutzportals weichen von den aktuellen E-Mail-Einstellungen ab. Prüfen Sie vor einer künftigen Freigabe die dort zulässigen Domains.</div>
+  {% endif %}
+  <p>Die zulässigen E-Mail-Domains werden in den <a href="{% url 'portal-department-outbound-email' department.id %}">E-Mail-Einstellungen</a> verwaltet.</p>
   <p>Veröffentlichtes Formular: {% if privacy_publication %}Version {{ privacy_publication.version_number }}{% else %}Keine Veröffentlichung{% endif %}</p>
   <a class="btn btn-outline-primary mb-3" href="{% url 'privacy-portal-builder' department.id %}">Portal-Konfiguration öffnen</a>
   {% if privacy_has_identities %}
-    <a class="btn btn-outline-secondary mb-3" href="{% url 'privacy-overview' department.id %}">Bestehende Datenschutzidentitäten prüfen</a>
+    <a class="btn btn-outline-secondary mb-3" href="{% url 'privacy-overview' department.id %}">Erfasste Personen prüfen</a>
   {% endif %}
-  <form method="post" action="{{ privacy_url }}" novalidate>
-    {% csrf_token %}
-    <input type="hidden" name="action" value="portal-settings">
-    {% for field in portal_form %}
-      {% include "components/_form_field.html" with field=field %}
-    {% endfor %}
-    <button class="btn btn-primary" type="submit">Portaleinstellungen speichern</button>
-  </form>
 </div></section>
 
 <section class="card mb-4"><div class="card-body">
-  <h2 class="h5">Erwartete digitale Einwilligungen</h2>
-  <p>Legen Sie fest, für welche Bereiche das Department eine dokumentierte Einwilligung erwartet. Das wirkt sich noch nicht auf die laufende Verarbeitung aus.</p>
+  <h2 class="h5">Digitale Einwilligungen</h2>
+  <p>Legen Sie fest, für welche Bereiche eine digitale Einwilligung erwartet wird. Das wirkt sich noch nicht auf die laufende Verarbeitung aus.</p>
   <form method="post" action="{{ privacy_url }}">
     {% csrf_token %}
     <input type="hidden" name="action" value="consent-expectations">
@@ -37,25 +37,48 @@
         </div>
       {% endfor %}
     </fieldset>
-    <button class="btn btn-primary" type="submit">Erwartungen speichern</button>
+    <button class="btn btn-primary" type="submit">Änderungen speichern</button>
   </form>
 </div></section>
 
 <section class="card mb-4"><div class="card-body">
   <h2 class="h5">Datenbereinigung und Nachweise</h2>
-  <a href="{% url 'privacy-compliance' department.id %}">Offene Datenbereinigungen und Nachweise geschlossener Identitäten</a>
+  <a href="{% url 'privacy-compliance' department.id %}">Datenbereinigung und Nachweise ausgeschiedener Mitglieder</a>
 </div></section>
 
-<section class="card mb-4"><div class="card-body">
-  <h2 class="h5">Datenschutz-Aufbewahrung</h2>
-  <p>Legt fest, wie lange Nachweise nach dem endgültigen Ausscheiden aufbewahrt werden. Nachweise aktiver Identitäten bleiben erhalten.</p>
-  <form method="post" action="{{ privacy_url }}">
+<section id="aufbewahrung" class="card mb-4"><div class="card-body">
+  <h2 class="h5">Aufbewahrung von Einwilligungen und Ablehnungen</h2>
+  <p>FireDash speichert Einwilligungen, Ablehnungen und Widerrufe einschließlich der zugehörigen Nachweise, solange die betreffende Person der Abteilung angehört.</p>
+  <p>Nach dem endgültigen Ausscheiden werden diese Nachweise einschließlich früherer, zusammengeführter Einträge für die festgelegte Dauer aufbewahrt. Danach löscht FireDash sie automatisch, sobald alle Voraussetzungen erfüllt sind.</p>
+  <form method="post" action="{{ privacy_url }}#aufbewahrung">
     {% csrf_token %}
     <input type="hidden" name="action" value="retention">
-    {% for field in retention_form %}
-      {% include "components/_form_field.html" with field=field %}
-    {% endfor %}
-    <button class="btn btn-primary" type="submit">Aufbewahrungsfrist speichern</button>
+    {{ retention_form.non_field_errors }}
+    {% with field=retention_form.closed_evidence_retention_years %}
+      {% if preview %}
+        <div class="alert alert-warning">
+          <h3 class="h6">Aufbewahrungsfrist verkürzen?</h3>
+          <p>Sie verkürzen die Aufbewahrungsfrist von {{ preview.old }} auf {{ preview.new }} Jahr{{ preview.new|pluralize:"e" }}.</p>
+          {% if preview.count %}
+            <p>Dadurch werden die Nachweise von {% if preview.count == 1 %}einer bereits ausgeschiedenen Person{% else %}{{ preview.count }} bereits ausgeschiedenen Personen{% endif %} zusätzlich zur Löschung fällig.</p>
+          {% else %}
+            <p>Derzeit werden keine weiteren Nachweise zur Löschung fällig.</p>
+          {% endif %}
+          <p>Die Löschung dieser Nachweise kann nicht rückgängig gemacht werden.</p>
+          {{ field.as_hidden }}
+          <a class="btn btn-outline-secondary" href="{{ privacy_url }}#aufbewahrung">Abbrechen</a>
+          <button class="btn btn-danger" name="retention_token" value="{{ preview.token }}" type="submit">Frist verkürzen</button>
+        </div>
+      {% else %}
+        <label class="form-label d-block" for="{{ field.id_for_label }}">{{ field.label }}</label>
+        <div class="input-group input-group-sm w-auto d-inline-flex">
+          {{ field }}<span class="input-group-text">Jahre</span>
+        </div>
+        {% for error in field.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+        <div class="form-text mb-3" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</div>
+        <button class="btn btn-primary" type="submit">Änderungen speichern</button>
+      {% endif %}
+    {% endwith %}
   </form>
 </div></section>
 {% endblock %}
