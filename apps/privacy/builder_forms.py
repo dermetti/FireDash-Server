@@ -10,11 +10,11 @@ from django.core.exceptions import ValidationError
 from django.forms import BaseFormSet, formset_factory
 from django.http import QueryDict
 
-from apps.privacy.builder import MAX_BLOCKS, MAX_TEXT, BuilderDraft, DraftBlock
+from apps.privacy.builder import MAX_BLOCKS, BuilderDraft, DraftBlock
 from apps.privacy.portal_versions import PortalContent, PortalEmailTemplate
 from apps.privacy.templatetags.privacy_display import privacy_label
 from apps.privacy.types import ConsentVersionChange, DataScope
-from apps.privacy.validators import normalize_consent_scopes
+from apps.privacy.validators import MAX_TEXT, normalize_consent_scopes
 
 DIGEST_PATTERN = r"\A[0-9a-f]{64}\Z"
 SCOPE_CHOICES = (
@@ -87,7 +87,9 @@ class DraftForm(forms.Form):
 
     def content(self) -> PortalContent:
         values = {
-            name: self.cleaned_data[name] for name in self.fields if name != "expected_digest"
+            name: self.cleaned_data[name]
+            for name in self.fields
+            if name not in {"expected_digest", "controller_transferred"}
         }
         for template in ("invitation_email", "confirmation_email"):
             values[template] = PortalEmailTemplate(
@@ -170,8 +172,17 @@ def builder_forms(
     for template in ("invitation_email", "confirmation_email"):
         for key, value in vars(initial.pop(template)).items():
             initial[f"{template}_{key}"] = value
+    form = DraftForm(data, initial={**initial, "expected_digest": draft.digest})
+    if draft.content.controller and not draft.stale_base:
+        form.fields["controller_transferred"] = forms.BooleanField(
+            required=False,
+            initial=False,
+            label="Ich habe die bisherigen Angaben zur verantwortlichen Stelle geprüft "
+            "und in die Datenschutzinformationen übernommen.",
+            widget=forms.CheckboxInput(attrs={"class": "form-check-input"}),
+        )
     return (
-        DraftForm(data, initial={**initial, "expected_digest": draft.digest}),
+        form,
         cast(
             BaseBlockFormSet,
             BlockFormSet(

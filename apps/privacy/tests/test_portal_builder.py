@@ -44,6 +44,7 @@ from apps.privacy.models import (
 from apps.privacy.portal_versions import _digest, _portal_identity, publish_privacy_portal_version
 from apps.privacy.services import append_consent_definition_version, update_privacy_policy
 from apps.privacy.types import ConsentVersionChange, DataScope
+from apps.privacy.validators import email_template_errors
 
 pytestmark = pytest.mark.django_db
 
@@ -91,7 +92,7 @@ def _payload(scope):
     actor, department = scope
     draft = get_builder_draft(actor=actor, department=department)
     form, formset = builder_forms(draft)
-    data = {field.name: field.value() for field in form}
+    data = {field.name: field.value() for field in form if field.name != "controller_transferred"}
     data.update({field.html_name: field.value() for field in formset.management_form})
     data.update({field.html_name: field.value() for block in formset.forms for field in block})
     return data
@@ -689,3 +690,119 @@ def test_legacy_draft_requires_review_and_plain_text_transfer(client, scope):
     draft.refresh_from_db()
     assert draft.document["content"]["controller"] == ""
     assert draft.document["content"]["privacy_information_content"] == text
+
+
+@pytest.mark.parametrize(
+    "action", [{"action": "save"}, {"action": "prepare-publish"}, {"add_block": ""}]
+)
+def test_legacy_transfer_is_explicit_and_digest_bound(client, scope, action):
+    actor, department = scope
+    assert _post(client, scope, VALUES, action="save").status_code == 302
+    draft = PrivacyPortalDraft.objects.get()
+    draft.document["content"]["controller"] = "Alte Stelle"
+    draft.save()
+    old = _payload(scope)
+    for field, value in (
+        ("title", "Neuer Titel"),
+        ("privacy_information_content", VALUES["privacy_information_content"] + "!"),
+    ):
+        response = _post(client, scope, {field: value}, **action)
+        assert response.status_code == 400
+        assert b'name="controller_transferred"' in response.content
+        assert response.context["draft_form"][field].value() == value
+        assert PrivacyPortalDraft.objects.get().document == draft.document
+    draft.document["content"]["controller"] = "Neue Stelle"
+    draft.save()
+    transfer = {
+        "privacy_information_content": "Zuständig ist die neue Organisation.",
+        "controller_transferred": "on",
+    }
+    assert client.post(_url(department), {**old, **transfer, **action}).status_code == 400
+    assert PrivacyPortalDraft.objects.get().document == draft.document
+    assert _post(client, scope, transfer, **action).status_code == 302
+    current = get_builder_draft(actor=actor, department=department)
+    assert current.content.controller == ""
+    assert current.content.privacy_information_content == transfer["privacy_information_content"]
+    assert "controller_transferred" not in builder_forms(current)[0].fields
+    assert _post(client, scope, {"title": "Weitere Änderung"}, action="save").status_code == 302
+
+
+def test_stale_replacement_keeps_pending_transfer_and_accepts_browser_lines(client, scope):
+    actor, department = scope
+    _prepare(client, scope, VALUES)
+    original = get_builder_draft(actor=actor, department=department)
+    row = PrivacyPortalDraft.objects.get()
+    row.document["content"]["controller"] = "Stelle\r\nAnschrift"
+    row.save()
+    publication = publish_privacy_portal_version(
+        actor=actor, department=department, content=original.content, definition_version_ids=()
+    )
+    assert _post(client, scope, action="replace-stale").status_code == 302
+    assert _post(client, scope, action="save").status_code == 400
+    text = "Kontakt\nStelle\nAnschrift"
+    assert (
+        _post(client, scope, {"privacy_information_content": text}, action="save").status_code
+        == 302
+    )
+    row.refresh_from_db()
+    assert row.document["content"]["privacy_information_content"] == text
+    assert row.document["content"]["controller"] == ""
+    assert PrivacyPortalVersion.objects.get().content_digest == publication.content_digest
+
+
+@pytest.mark.parametrize("template", ["invitation_email", "confirmation_email"])
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("subject", "A\rB"),
+        ("subject", "A\nB"),
+        ("markdown_body", "https://external.test/"),
+        ("markdown_body", "  "),
+    ],
+)
+def test_invalid_mail_stays_draft_without_publication_side_effects(
+    client, scope, template, key, value
+):
+    actor, department = scope
+    field = f"{template}_{key}"
+    _add(client, scope, VALUES)
+    edits = {field: value, **_block(0, title="Beispiel", scopes=[DataScope.PERSONNEL])}
+    response = _post(client, scope, edits, action="prepare-publish")
+    assert response.status_code == 400
+    form = response.context["draft_form"]
+    assert form[field].errors and form[field].value() == value
+    assert _post(client, scope, edits, action="save").status_code == 302
+    draft = get_builder_draft(actor=actor, department=department)
+    with pytest.raises(ValidationError) as error:
+        publish_builder_draft(actor=actor, department=department, expected_digest=draft.digest)
+    assert field in error.value.message_dict
+    assert not ConsentDefinition.objects.exists()
+    assert not ConsentDefinitionVersion.objects.exists()
+    assert not PrivacyPortalVersion.objects.exists()
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        None,
+        42,
+        "",
+        "  ",
+        "www.example.test",
+        "WwW.example.test",
+        "custom+scheme://external.test",
+        "/reports/access/example/",
+        "/privacy/example/access/example/",
+        "%2Freports%2Faccess%2Fexample%2F",
+        "https%3A%2F%2Fexternal.test",
+    ],
+)
+def test_template_validation_without_queries(invalid, django_assert_num_queries):
+    url = "https://portal.test/privacy/example/"
+    with django_assert_num_queries(0):
+        assert not email_template_errors("Betreff", url + ".", url)
+        assert "subject" in email_template_errors(invalid, "Text", url)
+        assert "markdown_body" in email_template_errors("Betreff", invalid, url)
+        assert not email_template_errors("a" * 255, "a" * 50000, url)
+        assert "subject" in email_template_errors("a" * 256, "Text", url)
+        assert "markdown_body" in email_template_errors("Betreff", "a" * 50001, url)

@@ -19,12 +19,19 @@
 </ul>
 {% include "privacy/_missing_scopes.html" with scope_context="in der aktuellen Veröffentlichung" %}
 
+<form method="post" action="{{ builder_url }}" id="portal-builder-form" novalidate>
 {% if draft.content.controller %}
-<div class="alert alert-warning">Übernehmen Sie die bisherigen Angaben zur verantwortlichen Stelle vor dem Speichern in die Datenschutzinformationen. Das separate Feld entfällt.
+<div class="alert alert-warning">Übernehmen Sie die bisherigen Angaben zur verantwortlichen Stelle vor dem Speichern in die Datenschutzinformationen. Beim Speichern wird die separate Angabe entfernt.
   <div class="mt-2">{{ draft.content.controller|linebreaksbr }}</div>
+  {% if draft_form.controller_transferred %}
+    <p class="mt-2">Nur bei abweichendem Wortlaut ist eine Bestätigung erforderlich.</p>
+    <div class="form-check">
+      {{ draft_form.controller_transferred }}
+      <label class="form-check-label" for="{{ draft_form.controller_transferred.id_for_label }}">{{ draft_form.controller_transferred.label }}</label>
+    </div>
+  {% endif %}
 </div>
 {% endif %}
-<form method="post" action="{{ builder_url }}" id="portal-builder-form" novalidate>
   {% csrf_token %}
   {{ draft_form.expected_digest }}
   {{ block_formset.management_form }}
@@ -52,7 +59,7 @@
         {% if section.id == "blocks" %}
           {% include "privacy/_builder_blocks.html" %}
         {% else %}
-          {% if section.id == "email" %}<p class="text-body-secondary">Die Vorlagen werden mit dem Formular gespeichert. Einladungen verwenden die veröffentlichte Vorlage.</p>{% endif %}
+          {% if section.id == "email" %}<p class="text-body-secondary">Verwenden Sie einen einzeiligen Betreff. Als Link ist nur die Portaladresse dieses Departments zulässig. Sie wird beim Versand automatisch ergänzt.</p>{% endif %}
           {% for field in section.fields %}
             {% include "components/_form_field.html" with field=field %}
           {% endfor %}

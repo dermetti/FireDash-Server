@@ -182,7 +182,14 @@ Use synthetic identities and controlled test recipients only. Under Department
 System Settings → **Datenschutzeinstellungen**, open **Portal-Konfiguration**.
 Write the complete privacy information in plain text, including the responsible
 organization and contact details. Review any older separate entry and transfer
-it manually. Paragraphs and Unicode are preserved. HTML and Markdown stay literal.
+it manually. Saving removes the separate entry. If you reword the information,
+confirm the transfer once in the builder. Paragraphs and Unicode are preserved.
+HTML and Markdown stay literal.
+
+Drafts can be incomplete. Before publication, both email templates need a
+single-line subject and a message. The Department portal address is appended
+automatically and is the only permitted link in either template. After recovery,
+correct outdated links and publish again before explicitly reactivating.
 Publish the form and check the version, date and address. Publishing a later
 version updates the form for an active portal immediately.
 

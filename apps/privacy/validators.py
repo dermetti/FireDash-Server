@@ -13,6 +13,12 @@ from django.core.validators import URLValidator, validate_email
 
 from apps.privacy.types import DataScope
 
+MAX_TEXT = 50_000
+# Start a scheme scan only once per run of possible scheme characters. Skip
+# leading digits and punctuation as before. Bare www links are never canonical.
+_EMAIL_LINK = re.compile(
+    r"""(?i)(?<![a-z0-9+.-])[0-9+.-]*([a-z][a-z0-9+.-]*://[^\s<>"']+)|www\.[^\s<>"']+"""
+)
 _validate_https = URLValidator(schemes=["https"])
 
 
@@ -76,3 +82,25 @@ def normalize_portal_url(value: str) -> str:
     if port == 443:
         host = host.rsplit(":", 1)[0]
     return urlunsplit(("https", host, parsed.path, "", ""))
+
+
+def email_template_errors(subject: str, body: str, portal_url: str) -> dict[str, str]:
+    """Check authored plain text against the department's resolved canonical URL."""
+    errors = {}
+    for key, text, limit in (("subject", subject, 255), ("markdown_body", body, MAX_TEXT)):
+        if not isinstance(text, str) or not text.strip():
+            errors[key] = "Füllen Sie dieses Feld vor der Veröffentlichung aus."
+        elif len(text) > limit or "\x00" in text:
+            errors[key] = f"Verwenden Sie gültigen Text mit höchstens {limit} Zeichen."
+        elif key == "subject" and ("\r" in text or "\n" in text):
+            errors[key] = "Der Betreff darf keine Zeilenumbrüche enthalten."
+        else:
+            decoded = unquote(text)
+            if any(
+                link.rstrip(".,;!?)]}") != portal_url for link in _EMAIL_LINK.findall(decoded)
+            ) or re.search(r"(?i)/(?:privacy/[^/\s]+/access|reports/access)/", decoded):
+                errors[key] = (
+                    "Nicht zulässiger Link. Verwenden Sie ausschließlich die Portaladresse "
+                    "dieses Departments."
+                )
+    return errors

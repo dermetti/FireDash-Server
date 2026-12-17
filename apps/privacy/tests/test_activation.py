@@ -3,6 +3,7 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from threading import Barrier
 from time import time
 from unittest.mock import patch
@@ -27,6 +28,7 @@ from apps.privacy.management.commands.prepare_firedash_recovery import (
 )
 from apps.privacy.management.commands.verify_firedash_recovery import verify_schema
 from apps.privacy.models import (
+    PrivacyAccessGrant,
     PrivacyDeclaration,
     PrivacyInvitation,
     PrivacyPolicy,
@@ -37,6 +39,7 @@ from apps.privacy.portal_versions import _digest, _portal_identity
 from apps.privacy.tests import test_policy
 from apps.privacy.tests.portal_setup import apply_state, configure_portal, transition
 from apps.privacy.tests.test_consent_engine import (
+    CONTENT,
     DECLINED,
     GRANTED,
     PERSONNEL,
@@ -210,6 +213,19 @@ def test_access_and_evidence_survive_only_as_intended(ready, takeover):
         resend=False,
         expected={subject.pk: delivery.invitation_confirmation(subject)},
     )
+    protected = (PrivacyPortalSession, PrivacyAccessGrant, PrivacyInvitation, PrivacyDeclaration)
+    before = [list(model.objects.order_by("pk").values()) for model in protected]
+    with pytest.raises(ValidationError):
+        _publish(
+            ready,
+            first,
+            second,
+            content=replace(
+                CONTENT, invitation_email=replace(CONTENT.invitation_email, subject="A\nB")
+            ),
+        )
+    assert before == [list(model.objects.order_by("pk").values()) for model in protected]
+    assert PrivacyPortalVersion.objects.get().pk == version.pk
     if takeover:
         assert invalidate_restored_credentials() == 1
         assert invalidate_restored_credentials() == 0
@@ -248,3 +264,58 @@ def test_concurrent_reviews(ready):
         with ThreadPoolExecutor(max_workers=2) as pool:
             assert sorted(pool.map(confirm, range(2))) == [False, True]
         assert PrivacyPolicy.objects.get().portal_enabled == enabled
+
+
+@pytest.mark.parametrize("confirmation", [True, False])
+def test_mail_rules_across_publication_delivery_and_recovery(ready, settings, confirmation):
+    _, department, _ = ready
+    name = "confirmation_email" if confirmation else "invitation_email"
+    url = access.canonical_portal_url(department.pk)
+    template = replace(getattr(CONTENT, name), markdown_body=url)
+    content = replace(
+        CONTENT, privacy_information_content="Kontakt https://organization.test", **{name: template}
+    )
+    first = _publish(ready, content=content)
+    apply_state(ready, True)
+    assert delivery._template(first, confirmation=confirmation) == (template.subject, url)
+    for invalid in (
+        replace(template, subject="A\rB"),
+        replace(template, markdown_body="https://other.test"),
+    ):
+        with pytest.raises(ValidationError):
+            _publish(ready, content=replace(content, **{name: invalid}))
+        assert PrivacyPortalVersion.objects.get().pk == first.pk
+        assert PrivacyPolicy.objects.get().portal_enabled
+    settings.FIREDASH_PUBLIC_ORIGIN = "https://restored.test"
+    verify_schema()
+    assert PrivacyPolicy.objects.get().portal_enabled
+    with pytest.raises(ValidationError):
+        delivery._template(first, confirmation=confirmation)
+    assert invalidate_restored_credentials() == 1
+    with pytest.raises(ValidationError, match="korrigierte Version"):
+        transition(ready, True)
+    assert _publish(ready).version_number == 2
+    assert not PrivacyPolicy.objects.get().portal_enabled
+    apply_state(ready, True)
+    assert _publish(ready).version_number == 3
+    assert PrivacyPolicy.objects.get().portal_enabled
+    assert (
+        _digest(PrivacyPortalVersion.objects.get(pk=first.pk).content_snapshot)
+        == first.content_digest
+    )
+
+
+@pytest.mark.parametrize("name", ["invitation_email", "confirmation_email"])
+def test_recovery_rejects_malformed_subject_even_with_consistent_digest(ready, name):
+    actor, department, _ = ready
+    current = _publish(ready)
+    apply_state(ready, True)
+    legacy = PrivacyPortalVersion(
+        department=department, published_by=actor, published_at=timezone.now(), version_number=2
+    )
+    legacy.content_snapshot = {**current.content_snapshot, **_portal_identity(legacy)}
+    legacy.content_snapshot["content"][name]["subject"] = "A\r\nB"
+    legacy.content_digest = _digest(legacy.content_snapshot)
+    legacy.save()
+    with pytest.raises(ValidationError, match="Formularversion"):
+        verify_schema()

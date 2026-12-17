@@ -5,12 +5,10 @@
 
 """One-attempt invitation and credential delivery on the database worker."""
 
-import re
 import secrets
 from datetime import timedelta
 from itertools import zip_longest
 from time import monotonic
-from urllib.parse import unquote
 from uuid import UUID
 
 from django.conf import settings
@@ -61,6 +59,7 @@ from apps.privacy.models import (
 )
 from apps.privacy.portal_versions import _latest_portal_versions, verified_portal_snapshot
 from apps.privacy.services import _lock_department_admin, _read_policy
+from apps.privacy.validators import email_template_errors
 from apps.report_transfer.transfers import digest
 
 MAX_SELECTION = 100
@@ -74,17 +73,7 @@ def _template(version: PrivacyPortalVersion, *, confirmation: bool = False) -> t
         key = "confirmation_email" if confirmation else "invitation_email"
         template = verified_portal_snapshot(version)["content"][key]
         subject, body = template["subject"], template["markdown_body"]
-        if not (
-            isinstance(subject, str) and subject.strip() and isinstance(body, str) and body.strip()
-        ):
-            raise ValueError
-        if "\r" in subject or "\n" in subject:
-            raise ValueError
-        text = unquote(subject + "\n" + body)
-        links = re.findall(r"""(?i)(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>"']+""", text)
-        if any(link.rstrip(".,;!?)]}") != url for link in links) or re.search(
-            r"(?i)/(?:privacy/[^/\s]+/access|reports/access)/", text
-        ):
+        if email_template_errors(subject, body, url):
             raise ValueError
     except (ValidationError, TypeError, KeyError, RuntimeError, ValueError):
         raise ValidationError(

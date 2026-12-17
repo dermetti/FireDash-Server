@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import QuerySet
+from django.urls import NoReverseMatch
 from django.utils import timezone
 
 from apps.accounts.models import User
@@ -20,9 +21,11 @@ from apps.audit.services import record_event
 from apps.authorization.services import require_department_admin
 from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department
+from apps.privacy.access import canonical_portal_url
 from apps.privacy.models import ConsentDefinitionVersion, PrivacyPortalVersion
 from apps.privacy.services import _lock_department_admin
 from apps.privacy.types import DataScope
+from apps.privacy.validators import email_template_errors
 
 
 @dataclass(frozen=True)
@@ -166,6 +169,25 @@ def _portal_identity(portal: PrivacyPortalVersion) -> dict[str, str | int]:
     }
 
 
+def publication_email_errors(content: dict[str, Any], department_id: UUID) -> dict[str, str]:
+    try:
+        url = canonical_portal_url(department_id)
+    except (RuntimeError, ValueError, ValidationError, NoReverseMatch):
+        raise ValidationError(
+            "Lassen Sie die öffentliche HTTPS-Adresse durch die Systemadministration prüfen."
+        ) from None
+    errors = {}
+    for name in ("invitation_email", "confirmation_email"):
+        template = content[name]
+        if not isinstance(template, dict) or set(template) != {"subject", "markdown_body"}:
+            raise ValidationError("Prüfen Sie die E-Mail-Vorlagen.")
+        for field_name, message in email_template_errors(
+            template["subject"], template["markdown_body"], url
+        ).items():
+            errors[f"{name}_{field_name}"] = message
+    return errors
+
+
 @transaction.atomic
 def publish_privacy_portal_version(
     *,
@@ -181,6 +203,8 @@ def publish_privacy_portal_version(
     if content.controller:
         raise ValidationError("Die verantwortliche Stelle gehört in die Datenschutzinformationen.")
     fields = asdict(content)
+    if errors := publication_email_errors(fields, department.id):
+        raise ValidationError(errors)
     for text in (
         content.title,
         content.privacy_information_version,

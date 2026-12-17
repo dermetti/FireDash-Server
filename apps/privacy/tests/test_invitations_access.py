@@ -41,12 +41,15 @@ from apps.privacy.models import (
     PrivacyInvitation,
     PrivacyPolicy,
     PrivacyPortalSession,
+    PrivacyPortalVersion,
     PrivacyRateBucket,
     PrivacySubject,
 )
 from apps.privacy.portal_versions import (
     PortalContent,
     PortalEmailTemplate,
+    _digest,
+    _portal_identity,
     publish_privacy_portal_version,
 )
 from apps.privacy.services import create_privacy_subject
@@ -1105,9 +1108,20 @@ def test_invitation_template_refuses_bearer_link(client, enabled, provider):
     actor, department = enabled
     subject = _admit(enabled)
     canonical = access.canonical_portal_url(department.id)
-    _publish_invitation(
-        enabled, body="Unzulässiger Link: " + canonical + "access/inert-test-token/"
+    body = "Unzulässiger Link: " + canonical + "access/inert-test-token/"
+    with pytest.raises(ValidationError):
+        _publish_invitation(enabled, body=body)
+    # Reproduce an intact pre-validation snapshot to exercise runtime rejection.
+    legacy = PrivacyPortalVersion(
+        department=department, published_by=actor, published_at=timezone.now(), version_number=2
     )
+    legacy.content_snapshot = {
+        **PrivacyPortalVersion.objects.get().content_snapshot,
+        **_portal_identity(legacy),
+    }
+    legacy.content_snapshot["content"]["invitation_email"]["markdown_body"] = body
+    legacy.content_digest = _digest(legacy.content_snapshot)
+    legacy.save()
     client.force_login(actor)
     send = _url(department, "send-invitations")
     page = client.post(send, {"subjects": [subject.id]})

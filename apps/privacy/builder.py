@@ -26,16 +26,16 @@ from apps.privacy.portal_versions import (
     _digest,
     _latest_portal_versions,
     _verified_blocks,
+    publication_email_errors,
     publish_privacy_portal_version,
     validate_report_scope_assignment,
     verified_portal_snapshot,
 )
 from apps.privacy.services import _lock_department_admin, append_consent_definition_version
 from apps.privacy.types import ConsentVersionChange, DataScope
-from apps.privacy.validators import normalize_consent_scopes
+from apps.privacy.validators import MAX_TEXT, normalize_consent_scopes
 
 MAX_BLOCKS = 24
-MAX_TEXT = 50_000
 DRAFT_FORMAT = "firedash-privacy-portal-draft-v1"
 StructureAction = Literal["add_block", "move_up", "move_down", "remove_block"]
 
@@ -246,13 +246,14 @@ def _persist(actor: User, draft: BuilderDraft, *, audit: bool) -> BuilderDraft:
     return replace(draft, saved=row)
 
 
+def _normalize_lines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _original(value: str, prior: str) -> str:
     # Browsers normalize textarea line endings during form submission. An
     # untouched value must reuse the exact original evidence representation.
-    def normalize(text: str) -> str:
-        return text.replace("\r\n", "\n").replace("\r", "\n")
-
-    return prior if normalize(value) == normalize(prior) else value
+    return prior if _normalize_lines(value) == _normalize_lines(prior) else value
 
 
 def _preserve_content(content: PortalContent, prior: PortalContent) -> PortalContent:
@@ -282,6 +283,7 @@ def save_builder_draft(
     blocks: tuple[DraftBlock, ...],
     structure: tuple[StructureAction, str] | None = None,
     prepare_publish: bool = False,
+    controller_transferred: bool = False,
 ) -> BuilderDraft:
     current = _lock_current(actor, department, expected_digest)
     if current.stale_base:
@@ -295,8 +297,9 @@ def save_builder_draft(
     content = _preserve_content(replace(content, controller=""), current.content)
     if (
         current.content.controller
-        and content.privacy_information_content == current.content.privacy_information_content
-        and current.content.controller not in content.privacy_information_content
+        and controller_transferred is not True
+        and _normalize_lines(current.content.controller)
+        not in _normalize_lines(content.privacy_information_content)
     ):
         raise ValidationError(
             "Übertragen Sie die bisherigen Angaben zur verantwortlichen Stelle "
@@ -360,7 +363,14 @@ def replace_stale_draft(*, actor: User, department: Department, expected_digest:
     draft = _lock_current(actor, department, expected_digest)
     if not draft.stale_base:
         raise ValidationError("Der Entwurf basiert bereits auf der aktuellen Veröffentlichung.")
-    _persist(actor, _initial(department.id, draft.latest, draft.saved), audit=True)
+    replacement = _initial(department.id, draft.latest, draft.saved)
+    # Replacing a stale base discards submitted edits. Keep the pending transfer
+    # for the next ordinary save, even if the new publication has no controller.
+    if draft.content.controller:
+        replacement = replace(
+            replacement, content=replace(replacement.content, controller=draft.content.controller)
+        )
+    _persist(actor, replacement, audit=True)
 
 
 @dataclass(frozen=True)
@@ -383,16 +393,12 @@ def _publication_plan(draft: BuilderDraft) -> tuple[PlannedBlock, ...]:
         raise ValidationError(
             "Prüfen und speichern Sie die Datenschutzinformationen vor der Veröffentlichung."
         )
+    errors.update(publication_email_errors(content, draft.department_id))
     for field, value in content.items():
-        if field == "controller":
-            continue
-        if isinstance(value, dict):
-            for name, text in value.items():
-                if not text.strip():
-                    errors[f"{field}_{name}"] = (
-                        "Füllen Sie dieses Feld vor der Veröffentlichung aus."
-                    )
-        elif not value.strip():
+        if (
+            field not in {"controller", "invitation_email", "confirmation_email"}
+            and not value.strip()
+        ):
             errors[field] = "Füllen Sie dieses Feld vor der Veröffentlichung aus."
     plan = []
     assigned: set[DataScope] = set()

@@ -515,9 +515,10 @@ references alongside the existing evidence dependencies.
 
 Enter the responsible organization and contact details in the complete privacy
 information. The v1 `controller` key remains an empty server value in new
-documents. Legacy drafts show their separate text for manual transfer. A save
-with unchanged privacy information is blocked unless it already contains those
-details. Historical nonempty values remain visible in their original forms,
+documents. Legacy drafts show their separate text for manual transfer. Saving
+requires the complete text (allowing line-ending differences) or a one-time
+confirmation that the administrator reviewed and transferred the information.
+This applies to block edits and publication preparation as well. Historical nonempty values remain visible in their original forms,
 evidence and exports. The server verifies the original bytes before reading
 legacy content and never rewrites stored hashes.
 
@@ -686,8 +687,14 @@ subjects. The published immutable invitation template is verified and pinned
 when queued. Its original plain text is used and the canonical general portal
 URL is appended. The URL is derived solely from
 validated `FIREDASH_PUBLIC_ORIGIN` and Django reversal, independently of request
-headers. Invitation templates may contain only the canonical portal URL as a
-link. The legacy portal URL cannot override routing. Department email settings
+headers. Both invitation and confirmation templates require a nonempty
+single-line subject and a nonempty body. Their only permitted link is the
+canonical Department portal URL. Publication preparation, final publication,
+activation and delivery enforce these rules. Isolated recovery checks durable
+content, subject integrity, digests and references independently of the current
+origin and provider. Takeover disables restored portals. Publish a corrected
+version before explicit reactivation if historical links no longer qualify.
+The legacy portal URL cannot override routing. Department email settings
 are the sole source of exact domain restrictions for Report Transfer and
 portal admission, invitations and access. An absent or disabled restriction
 allows otherwise eligible addresses. An enabled empty or invalid list denies

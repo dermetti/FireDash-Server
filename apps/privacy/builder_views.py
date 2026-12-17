@@ -148,15 +148,20 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
                 *(field.html_name for form in block_forms for field in form),
             }
             scope_fields = {form["scopes"].html_name for form in block_forms}
-            if set(data) - allowed_fields or any(
-                len(data.getlist(name)) != 1
-                for name in allowed_fields
-                - scope_fields
-                - {
-                    "csrfmiddlewaretoken",
-                    "blocks-MIN_NUM_FORMS",
-                    "blocks-MAX_NUM_FORMS",
-                }
+            if (
+                data.getlist("controller_transferred") not in ([], ["on"])
+                or set(data) - allowed_fields
+                or any(
+                    len(data.getlist(name)) != 1
+                    for name in allowed_fields
+                    - scope_fields
+                    - {
+                        "csrfmiddlewaretoken",
+                        "controller_transferred",
+                        "blocks-MIN_NUM_FORMS",
+                        "blocks-MAX_NUM_FORMS",
+                    }
+                )
             ):
                 return HttpResponseBadRequest("Ungültige Formularfelder.")
             if draft_form.is_valid() and formset.is_valid():
@@ -166,6 +171,9 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
                         department=department,
                         expected_digest=digests[0],
                         content=draft_form.content(),
+                        controller_transferred=draft_form.cleaned_data.get(
+                            "controller_transferred", False
+                        ),
                         blocks=tuple(form.block() for form in block_forms),
                         structure=(cast(StructureAction, key), value)
                         if key in STRUCTURE_ACTIONS

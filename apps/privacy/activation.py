@@ -19,10 +19,10 @@ from apps.organizations.models import Department
 from apps.outbound_mail.resolution import resolve_department_mail_provider
 from apps.outbound_mail.services import get_department_recipient_policy
 from apps.privacy.access import canonical_portal_url
-from apps.privacy.delivery import _template
 from apps.privacy.models import PrivacyPolicy, PrivacyPortalVersion
 from apps.privacy.portal_versions import _latest_portal_versions, verify_publication
 from apps.privacy.services import _lock_department_admin, _read_policy
+from apps.privacy.validators import email_template_errors
 
 SALT = "privacy-portal-activation"
 
@@ -60,11 +60,16 @@ def readiness(
             "Lassen Sie die öffentliche HTTPS-Adresse durch die Systemadministration prüfen."
         )
     if address and published and version:
-        try:
-            _template(version)
-            _template(version, confirmation=True)
-        except ValidationError as error:
-            problems.extend(error.messages)
+        for key, label in (
+            ("invitation_email", "Einladung"),
+            ("confirmation_email", "Bestätigung"),
+        ):
+            template = version.content_snapshot["content"][key]
+            if email_template_errors(template["subject"], template["markdown_body"], address):
+                problems.append(
+                    f"Prüfen Sie die E-Mail-Vorlage für die {label} "
+                    "und veröffentlichen Sie vor der Aktivierung eine korrigierte Version."
+                )
     if not published_impressum_url():
         problems.append(
             "Lassen Sie die Systemadministration ein gültiges Impressum veröffentlichen."
