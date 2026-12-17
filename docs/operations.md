@@ -10,6 +10,23 @@ For installation, routine updates and interrupted-upgrade recovery, use
 [Deployment](deployment.md). Apply host tuning through the allowlist in
 [Configuration](configuration.md), then converge the installation.
 
+## Administrator account upgrades
+
+The forward migration `accounts.0003_administrator_lifecycle` preserves
+account IDs and authority history. It disables authentication for a single
+documented legacy suspension and retains pending setup links, including
+expired links for identification. A legacy anonymized account must have
+the generated address format, deleted name, disabled login, unusable password
+and revoked history. Its latest revocation supplies the historical date.
+Revoked history alone never marks an account as offboarded.
+
+If the migration reports an administrator UUID, stop the upgrade and review
+the account's current scopes, system roles, suspension provenance, setup
+state and audit history with the owner. Resolve ambiguous data through the
+approved recovery process before retrying. Keep historical records intact.
+Never enable an inactive account to bypass the check. Users partway through
+MFA when upgrading must restart login.
+
 ## Administrative SSH access
 
 Manage SSH policy on the host. If an install or upgrade reports an SSH policy

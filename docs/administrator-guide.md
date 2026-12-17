@@ -84,8 +84,8 @@ Administrators confirm lifecycle changes after recent reauthentication.
 - **Inactive** stations are out of operational service and can be reactivated
   or retired. Existing inactive stations remain inactive after the upgrade.
   Activation requires resolving retained live or scheduled assignments and any
-  active or suspended Station Administrator authority. Reassign or grant new
-  authority explicitly when needed. Previously revoked permission, ended
+  active or suspended Station Administrator authority. Use **Change scope** or
+  **Offboard** to resolve remaining administrators. Previously revoked permission, ended
   assignments and withdrawn publications do not return on activation.
 - **Retired** stations are permanent, read-only historical records. Station
   deletion has been removed. Retire a duplicate or mistaken station to keep its
@@ -192,19 +192,35 @@ owns input formats, identity rules and staging behavior.
 
 ## Administrator accounts
 
-Administrator authority is a lifecycle, not a profile flag. Department and
-Station Administrator authority can be **Active**, **Suspended**, or
-**Revoked**. Suspended authority has no effective access and can be
-**Reinstated**; revocation is terminal for that authority record and a new
-provisioning action is required if access is needed again. These transitions
-are server-side, require an effective Department Administrator in the owning
-department, and are audited.
+Open **Administrator Accounts** as a Department Administrator. **Current**
+shows Active, Pending Setup and Suspended accounts. Use **All** or
+**Deactivated** for former administrators. Select Station scope to narrow
+the list by station name or short code.
 
-Before suspending, revoking, or permanently removing a Department
-Administrator, FireDash verifies that the department retains another effective
-Department Administrator. It rejects an action that would leave the department
-without one. Department Administrators are never given a Station scope; Station
-Administrator authority is a separate, station-specific assignment.
+- **Provision Department Admin** grants department-wide management, including
+  all stations. **Provision Station Admin** grants access to one station.
+  Share the one-time setup link securely. Setup activates the account and
+  the first login requires MFA enrollment. To replace a pending link or
+  correct a pending address, offboard the pending account and provision again.
+- **Suspend** signs the administrator out and stops access immediately.
+  **Reinstate** requires a new login and MFA using the existing credentials.
+  Temporary File Library access must be requested again.
+- **Change scope** replaces a station assignment with another active station
+  in this department. If the original station is unavailable, change scope
+  before reinstating. Changing scope preserves suspension.
+- **Change email** signs the account out everywhere. When changing your own
+  address, sign in again with the new address. Password and MFA stay the same.
+  Check the address carefully. FireDash sends no verification email.
+- **Offboard** permanently disables the account, anonymizes its name and email,
+  removes credentials and releases assigned Feedback tickets for other
+  administrators. History is retained under the old account ID. Provision a
+  new account for a returning administrator, even when reusing the address.
+
+Confirm suspension, reinstatement and station changes after recent
+reauthentication. For every email change and offboarding, enter your own
+current password and a fresh TOTP code. You cannot suspend or offboard
+yourself. Another effective Department Administrator must remain in service.
+Pending and suspended administrators do not count toward that requirement.
 
 ## Publications
 

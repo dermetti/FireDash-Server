@@ -8,7 +8,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
-from apps.accounts.models import AccountSetupToken
+from apps.accounts.models import AccountSetupToken, User
 from apps.accounts.services import create_setup_token_for_user
 from apps.authorization.models import SystemRole
 
@@ -50,11 +50,15 @@ class Command(BaseCommand):
             raise CommandError("Multiple system administrators exist; refusing to reissue.")
         with transaction.atomic():
             role = SystemRole.objects.select_for_update().get(pk=active_roles[0].pk)
-            user = role.user
+            user = User.objects.select_for_update().get(pk=role.user_id)
+            if not role.active or user.offboarded_at or user.suspended_at:
+                raise CommandError("The system administrator is ineligible for setup.")
             if user.is_active:
                 raise CommandError(
                     "The system administrator is already active; refusing to reissue."
                 )
+            if user.has_usable_password():
+                raise CommandError("Setup requires a pending bootstrap account.")
             AccountSetupToken.objects.filter(user=user, used_at__isnull=True).update(
                 expires_at=timezone.now()
             )

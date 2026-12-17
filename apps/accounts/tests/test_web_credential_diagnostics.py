@@ -53,6 +53,7 @@ def _post(client, url, data=None):
 
 def _start_mfa(client, user):
     session = client.session
+    session["pending_mfa_version"] = user.security_version
     session["pending_mfa_user_id"] = str(user.id)
     session["pending_mfa_started_at"] = timezone.now().timestamp()
     session.save()
@@ -309,3 +310,45 @@ def test_privacy_bearer_and_session_do_not_reach_diagnostics(
         assert all(
             value not in output for value in (token, session_value, QUERY_SECRET, LOCAL_SECRET)
         )
+
+
+@pytest.mark.django_db
+def test_email_change_failure_hides_account_addresses_and_credentials(
+    monkeypatch, diagnostic_console, diagnostic_email
+):
+    client = Client(raise_request_exception=False)
+    actor = User.objects.create_user("old-address@example.test", "Administrator", PASSWORD)
+    department = Department.objects.create(name="One", short_code="ONE", created_by=actor)
+    DepartmentMembership.objects.create(user=actor, department=department, created_by=actor)
+    _recent_login(client, actor)
+    endpoint = "portal-administrator-detail"
+    email = "new-address@example.test"
+
+    def fail(**kwargs):
+        fail_with_private_diagnostics(
+            kwargs["user"].email, kwargs["new_email"], kwargs["password"], kwargs["token"]
+        )
+
+    monkeypatch.setattr(portal_views, "change_administrator_email", fail)
+    response = _post(
+        client,
+        reverse(endpoint, args=[department.pk, actor.pk]),
+        {
+            "action": "email",
+            "new_email": email,
+            "confirm_email": email,
+            "password": PASSWORD,
+            "token": CODE,
+        },
+    )
+    assert_safe_failure(
+        response,
+        diagnostic_console,
+        diagnostic_email,
+        endpoint,
+        "POST",
+        actor.email,
+        email,
+        PASSWORD,
+        CODE,
+    )

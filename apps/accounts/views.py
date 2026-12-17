@@ -94,6 +94,7 @@ def account_login(request: HttpRequest) -> HttpResponse:
                 messages.error(request, "Invalid credentials.")
             else:
                 request.session.cycle_key()
+                request.session["pending_mfa_version"] = user.security_version
                 request.session["pending_mfa_user_id"] = str(user.id)
                 request.session["pending_mfa_started_at"] = timezone_now_timestamp()
                 return redirect(

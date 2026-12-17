@@ -11,6 +11,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
+from apps.accounts.tests.test_authentication_integration import _confirmed_device, _current_token
 from apps.audit.models import AuditEvent
 from apps.audit.services import record_event
 from apps.authorization.models import DepartmentMembership, SystemRole
@@ -247,7 +248,13 @@ def test_permanent_removal_audit_safe_context_and_boundaries(client, scope, auth
         target.display_name = "Distinct removed identity"
         target.save(update_fields=("display_name",))
     email, name = target.email, target.display_name
-    permanently_remove_administrator(actor=admin, user=target, department=department)
+    permanently_remove_administrator(
+        password="password",
+        token=_current_token(_confirmed_device(admin)),
+        actor=admin,
+        user=target,
+        department=department,
+    )
     event = AuditEvent.objects.get(action="authorization.administrator_permanently_removed")
     assert set(event.metadata) == {
         "department_authority_count",

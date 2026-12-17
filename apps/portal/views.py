@@ -3,17 +3,16 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # ruff: noqa: E501
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
-from uuid import UUID
 
 from django.contrib import messages
+from django.contrib.auth import logout
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Prefetch, Q
+from django.db.models import Exists, F, OuterRef, Prefetch, Q
 from django.forms import BaseForm
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
@@ -43,10 +42,11 @@ from apps.authorization.scopes import (
     visible_departments,
 )
 from apps.authorization.services import (
+    change_administrator_email,
     change_department_status,
     change_own_department,
+    change_station_scope,
     create_department,
-    grant_station_admin,
     is_system_managed_mail_allowed,
     own_department_scope_reference,
     permanently_remove_administrator,
@@ -54,8 +54,6 @@ from apps.authorization.services import (
     provision_station_admin,
     reinstate_department_admin,
     reinstate_station_admin,
-    revoke_department_admin,
-    revoke_station_admin,
     set_api_version_compatibility_policy,
     set_department_locale_time_policy,
     set_department_tablet_asset_number_policy,
@@ -88,8 +86,9 @@ from apps.organizations.services import (
     update_vehicle,
 )
 from apps.portal.forms import (
+    AdministratorCredentialsForm,
+    AdministratorEmailForm,
     AdministratorForm,
-    AdministratorRemovalForm,
     ApiVersionCompatibilityPolicyForm,
     BrevoMailConfigurationForm,
     DepartmentForm,
@@ -131,86 +130,115 @@ from apps.tablets import versions as tablet_versions
 from deploy.lib.eula import EULAError
 from deploy.lib.eula_status import read_acceptance_identity
 
+STATUS_OPTIONS = {
+    "current": "Current",
+    "all": "All",
+    "active": "Active",
+    "pending_setup": "Pending Setup",
+    "suspended": "Suspended",
+    "deactivated": "Deactivated",
+}
+
 
 @dataclass(frozen=True)
 class AdministratorListRow:
-    """One current authority presentation for an active or pending User.
-
-    The management list intentionally projects current authority only.  Full
-    Department and Station lifecycle history remains on the administrator detail
-    view and is never reconstructed from the list's joins.
-    """
-
     administrator: User
-    scope: str
-    lifecycle: str
-    lifecycle_display: str
     membership: DepartmentMembership | None
     station_assignment: StationAdminAssignment | None
-    can_lifecycle_actions: bool
+    lifecycle: str
+    protected: bool
 
     @property
-    def lifecycle_css(self) -> str:
-        badges: dict[str, str] = {
-            DepartmentMembership.Status.ACTIVE: "success",
-            DepartmentMembership.Status.SUSPENDED: "warning",
-            DepartmentMembership.Status.REVOKED: "secondary",
-            "PENDING_SETUP": "warning",
-        }
-        return badges[self.lifecycle]
+    def scope(self):
+        return "Department" if self.membership else "Station"
+
+    @property
+    def lifecycle_display(self):
+        return STATUS_OPTIONS[self.lifecycle.lower()]
+
+    @property
+    def lifecycle_css(self):
+        return {
+            "ACTIVE": "success",
+            "SUSPENDED": "warning",
+            "PENDING_SETUP": "info",
+            "DEACTIVATED": "secondary",
+        }[self.lifecycle]
 
 
-def _current_administrator_rows(
-    *, users, protected_membership_id: UUID | None
-) -> list[AdministratorListRow]:
-    """Build one sparse list row per User from current authority only.
+def _administrator_row(user, protected):
+    membership = next(iter(user.current_department_memberships), None)
+    assignment = None if membership else next(iter(user.current_station_assignments), None)
+    state = (
+        "DEACTIVATED"
+        if user.offboarded_at
+        else "SUSPENDED"
+        if user.suspended_at
+        else "ACTIVE"
+        if user.is_active
+        else "PENDING_SETUP"
+    )
+    return AdministratorListRow(
+        user, membership, assignment, state, bool(membership and membership.pk == protected)
+    )
 
-    Current Department administration takes precedence over any Station
-    assignments, including accounts awaiting setup. Station-only rows contain
-    only active assignments at active Stations; suspended and revoked Station
-    history is detail-only.
-    """
-    rows: list[AdministratorListRow] = []
-    for administrator in users:
-        memberships = administrator.current_department_memberships
-        if memberships:
-            membership = memberships[0]
-            rows.append(
-                AdministratorListRow(
-                    administrator=administrator,
-                    scope="Department",
-                    lifecycle=membership.status if administrator.is_active else "PENDING_SETUP",
-                    lifecycle_display=(
-                        membership.get_status_display()
-                        if administrator.is_active
-                        else "Pending setup"
-                    ),
-                    membership=membership,
-                    station_assignment=None,
-                    can_lifecycle_actions=membership.pk != protected_membership_id,
-                )
-            )
-            continue
 
-        assignments = administrator.current_station_assignments
-        if not assignments:
-            continue
-        scope = ", ".join(assignment.station.short_code for assignment in assignments)
-        assignment = assignments[0]
-        rows.append(
-            AdministratorListRow(
-                administrator=administrator,
-                scope=scope,
-                lifecycle=assignment.status if administrator.is_active else "PENDING_SETUP",
-                lifecycle_display=(
-                    assignment.get_status_display() if administrator.is_active else "Pending setup"
-                ),
-                membership=None,
-                station_assignment=assignment,
-                can_lifecycle_actions=True,
-            )
+def _administrators(department, *, scope="", station="", outstanding=None, status="current"):
+    # A historical relationship alone never makes today's identity visible.
+    relevant = (
+        Q(status="ACTIVE", user__suspended_at=None, user__offboarded_at=None)
+        | Q(status="SUSPENDED", user__suspended_at__isnull=False, user__offboarded_at=None)
+        | Q(status="REVOKED", revoked_at=F("user__offboarded_at"))
+    )
+    memberships = DepartmentMembership.objects.filter(relevant, department=department)
+    assignments = StationAdminAssignment.objects.filter(relevant, station__department=department)
+    if outstanding:
+        assignments = assignments.filter(station=outstanding).exclude(status="REVOKED")
+    if station:
+        assignments = assignments.filter(
+            Q(station__short_code__icontains=station) | Q(station__name__icontains=station)
         )
-    return rows
+    active = Q(is_active=True, suspended_at=None, offboarded_at=None)
+    pending = Q(is_active=False, suspended_at=None, offboarded_at=None) & Q(
+        Exists(AccountSetupToken.objects.filter(user_id=OuterRef("pk"), used_at=None))
+    )
+    suspended = Q(is_active=False, suspended_at__isnull=False, offboarded_at=None)
+    deactivated = Q(is_active=False, offboarded_at__isnull=False)
+    current = active | pending | suspended
+    states = {
+        "current": current,
+        "all": current | deactivated,
+        "active": active,
+        "pending_setup": pending,
+        "suspended": suspended,
+        "deactivated": deactivated,
+    }
+    users = (
+        User.objects.alias(
+            has_department=Exists(memberships.filter(user_id=OuterRef("pk"))),
+            has_station=Exists(assignments.filter(user_id=OuterRef("pk"))),
+        )
+        .filter(states.get(status, current), is_staff=False, is_superuser=False)
+        .exclude(system_roles__isnull=False)
+    )
+    if scope == "station" or outstanding:
+        users = users.filter(has_department=False, has_station=True)
+    elif scope == "department":
+        users = users.filter(has_department=True)
+    else:
+        users = users.filter(Q(has_department=True) | Q(has_station=True))
+    return users.prefetch_related(
+        Prefetch(
+            "department_memberships",
+            queryset=memberships.order_by("pk"),
+            to_attr="current_department_memberships",
+        ),
+        Prefetch(
+            "station_admin_assignments",
+            queryset=assignments.select_related("station").order_by("pk"),
+            to_attr="current_station_assignments",
+        ),
+    ).order_by("email", "pk")
 
 
 def _mark_active(sections: list[dict[str, object]], path: str) -> None:
@@ -1271,124 +1299,54 @@ def system_department_association(request: HttpRequest, department_id, action: s
 
 
 @login_required
+@never_cache
 @require_http_methods(["GET", "POST"])
 def department_manage(request: HttpRequest, department_id) -> HttpResponse:
     department = _department_or_403(request, department_id)
-    if request.method == "POST":
-        require_recent_reauthentication(request, return_url=request.path)
-        action = request.POST.get("action")
-        if action == "grant-station":
-            user = get_object_or_404(User, pk=request.POST.get("user_id"))
-            station = get_object_or_404(
-                Station, pk=request.POST.get("station_id"), department=department, active=True
-            )
-            grant_station_admin(actor=request.user, user=user, station=station)
-        elif action == "revoke-station":
-            assignment = get_object_or_404(
-                StationAdminAssignment,
-                pk=request.POST.get("assignment_id"),
-                station__department=department,
-                status__in=(
-                    StationAdminAssignment.Status.ACTIVE,
-                    StationAdminAssignment.Status.SUSPENDED,
-                ),
-            )
-            revoke_station_admin(actor=request.user, assignment=assignment)
-        else:
-            raise PermissionDenied("Unsupported administrator action.")
-        return redirect("portal-department-manage", department_id=department.id)
-    current_station_assignments = StationAdminAssignment.objects.filter(
-        station__department=department
-    )
-    outstanding_station_id = request.GET.get("outstanding_station")
-    if outstanding_station_id:
+    if is_system_admin(request.user) or request.method == "POST":
+        raise PermissionDenied
+    outstanding = None
+    if request.GET.get("outstanding_station"):
         try:
-            outstanding_station = get_object_or_404(
-                Station, pk=outstanding_station_id, department=department, retired_at__isnull=True
+            outstanding = get_object_or_404(
+                Station,
+                department=department,
+                pk=request.GET["outstanding_station"],
+                retired_at=None,
             )
         except ValidationError as error:
             raise Http404 from error
-        current_station_assignments = current_station_assignments.filter(
-            station=outstanding_station,
-            status__in=(
-                StationAdminAssignment.Status.ACTIVE,
-                StationAdminAssignment.Status.SUSPENDED,
-            ),
-        )
-    else:
-        current_station_assignments = current_station_assignments.filter(
-            station__active=True, status=StationAdminAssignment.Status.ACTIVE
-        )
-    # This presentation query includes pending users without treating them as
-    # effective administrators for authorization or last-administrator protection.
-    current_memberships = DepartmentMembership.objects.filter(
-        department=department,
-        department__status=Department.Status.ACTIVE,
-        status=DepartmentMembership.Status.ACTIVE,
-    )
-    current_membership_for_user = current_memberships.filter(user_id=OuterRef("pk"))
-    current_station_assignment_for_user = current_station_assignments.filter(user_id=OuterRef("pk"))
-    administrators = User.objects.annotate(
-        has_pending_setup=Exists(
-            AccountSetupToken.objects.filter(user_id=OuterRef("pk"), used_at__isnull=True)
-        ),
-        has_current_department_admin=Exists(current_membership_for_user),
-        has_current_station_admin=Exists(current_station_assignment_for_user),
-    )
-    if outstanding_station_id:
-        administrators = administrators.filter(has_current_station_admin=True)
-    else:
-        administrators = administrators.filter(
-            Q(is_active=True) | Q(has_pending_setup=True),
-            Q(has_current_department_admin=True) | Q(has_current_station_admin=True),
-        )
     query = request.GET.get("q", "").strip()
-    scope_filter = request.GET.get("scope", request.GET.get("station", ""))
+    scope = request.GET.get("scope", "")
+    station = request.GET.get("station", "").strip() if scope == "station" else ""
+    status = request.GET.get("status", "current")
+    administrators = _administrators(
+        department, scope=scope, station=station, status=status, outstanding=outstanding
+    )
     if query:
         administrators = administrators.filter(
-            Q(display_name__icontains=query) | Q(email__icontains=query)
+            Q(display_name__icontains=query) | Q(email__icontains=query), offboarded_at=None
         )
-    if scope_filter == "department":
-        administrators = administrators.filter(has_current_department_admin=True)
-    elif scope_filter:
-        administrators = administrators.filter(
-            has_current_department_admin=False,
-            station_admin_assignments__station_id=scope_filter,
-            station_admin_assignments__station__department=department,
-            station_admin_assignments__station__active=True,
-            station_admin_assignments__status=StationAdminAssignment.Status.ACTIVE,
-        )
-    administrators = administrators.prefetch_related(
-        Prefetch(
-            "department_memberships",
-            queryset=current_memberships.order_by("pk"),
-            to_attr="current_department_memberships",
-        ),
-        Prefetch(
-            "station_admin_assignments",
-            queryset=current_station_assignments.select_related("station").order_by(
-                "station__short_code", "pk"
-            ),
-            to_attr="current_station_assignments",
-        ),
-    ).order_by("email", "pk")
     paginator = Paginator(administrators, 100)
-    page = paginator.get_page(request.GET.get("page", 1))
+    page = paginator.get_page(request.GET.get("page"))
     page_query = request.GET.copy()
     page_query.pop("page", None)
-    current_user_id = request.user.id
+    if not station:
+        page_query.pop("station", None)
+    protected = sole_effective_department_admin_membership_id(department)
     context = {
         "department": department,
-        "administrators": _current_administrator_rows(
-            users=page.object_list,
-            protected_membership_id=sole_effective_department_admin_membership_id(department),
-        ),
+        "administrators": [_administrator_row(user, protected) for user in page.object_list],
         "page": page,
         "total_count": paginator.count,
-        "stations": department.stations.filter(active=True).order_by("name"),
+        "stations": department.stations.filter(active=True, retired_at=None).order_by("name"),
         "query": query,
-        "scope_filter": scope_filter,
-        "current_user_id": current_user_id,
+        "scope_filter": scope,
+        "station_filter": station,
+        "status_filter": status,
+        "status_options": STATUS_OPTIONS,
+        "outstanding": outstanding,
+        "current_user_id": request.user.pk,
         "page_query": page_query.urlencode(),
     }
     if request.headers.get("HX-Request") == "true":
@@ -1450,109 +1408,92 @@ def administrator_provision_modal(
 
 
 @login_required
+@never_cache
+@sensitive_post_parameters()
 @require_http_methods(["GET", "POST"])
 def administrator_detail(request: HttpRequest, department_id, user_id) -> HttpResponse:
     department = _department_or_403(request, department_id)
-    # Historical memberships and assignments still confer lifecycle visibility.
-    administrators = User.objects.filter(
-        Q(department_memberships__department=department)
-        | Q(station_admin_assignments__station__department=department)
-    ).distinct()
-    administrator = get_object_or_404(administrators, pk=user_id)
-    memberships = DepartmentMembership.objects.filter(
-        user=administrator, department=department
-    ).order_by("-created_at")
-    assignments = (
-        StationAdminAssignment.objects.filter(user=administrator, station__department=department)
-        .select_related("station")
-        .order_by("station__short_code")
+    if is_system_admin(request.user):
+        raise PermissionDenied
+    user = get_object_or_404(_administrators(department, status="all"), pk=user_id)
+    row = _administrator_row(user, sole_effective_department_admin_membership_id(department))
+    assignment = row.station_assignment
+    destinations = (
+        Station.objects.filter(department=department, active=True, retired_at=None)
+        .exclude(pk=assignment.station_id)
+        .order_by("name", "pk")
+        if assignment and not user.offboarded_at
+        else Station.objects.none()
     )
-    removal_form = AdministratorRemovalForm(request.POST or None)
     if request.method == "POST":
-        require_recent_reauthentication(request, return_url=request.path)
         action = request.POST.get("action")
+        if user.offboarded_at or action not in (
+            "email",
+            "offboard",
+            "scope",
+            "suspend",
+            "reinstate",
+        ):
+            raise PermissionDenied
         try:
-            if action == "permanent-remove" and removal_form.is_valid():
-                permanently_remove_administrator(
-                    actor=request.user, user=administrator, department=department
-                )
-                messages.success(request, "Administrator was permanently removed and anonymized.")
-                return redirect("portal-department-manage", department_id=department.id)
-            target = (
-                get_object_or_404(
-                    DepartmentMembership,
-                    pk=request.POST.get("membership_id"),
+            if action in ("email", "offboard"):
+                form = (
+                    AdministratorEmailForm if action == "email" else AdministratorCredentialsForm
+                )(request.POST)
+                if not form.is_valid():
+                    raise ValueError("Check the required fields and submit again.")
+                params = dict(
+                    actor=request.user,
+                    user=user,
                     department=department,
-                    user=administrator,
+                    source_ip=getattr(request, "client_ip", None),
+                    **form.cleaned_data,
                 )
-                if request.POST.get("membership_id")
-                else get_object_or_404(
-                    StationAdminAssignment,
-                    pk=request.POST.get("assignment_id"),
-                    station__department=department,
-                    user=administrator,
-                )
-            )
-            operations: dict[str, Callable[..., Any]] = {
-                "suspend": suspend_department_admin
-                if isinstance(target, DepartmentMembership)
-                else suspend_station_admin,
-                "reinstate": reinstate_department_admin
-                if isinstance(target, DepartmentMembership)
-                else reinstate_station_admin,
-                "revoke": revoke_department_admin
-                if isinstance(target, DepartmentMembership)
-                else revoke_station_admin,
-            }
-            if action not in operations:
-                raise ValueError("Unsupported administrator lifecycle action.")
-            operations[action](actor=request.user, membership=target) if isinstance(
-                target, DepartmentMembership
-            ) else operations[action](actor=request.user, assignment=target)
-            return redirect(request.path)
+                if action == "email":
+                    changed = change_administrator_email(**params)
+                    if changed and user == request.user:
+                        logout(request)
+                        return redirect("accounts-login")
+                else:
+                    permanently_remove_administrator(**params)
+                    return redirect("portal-department-manage", department_id=department.pk)
+            else:
+                require_recent_reauthentication(request, return_url=request.path)
+                if action == "scope":
+                    if not assignment:
+                        raise PermissionDenied
+                    station = get_object_or_404(destinations, pk=request.POST.get("station_id"))
+                    change_station_scope(actor=request.user, assignment=assignment, station=station)
+                elif assignment:
+                    operation = (
+                        suspend_station_admin if action == "suspend" else reinstate_station_admin
+                    )
+                    operation(actor=request.user, assignment=assignment)
+                elif row.membership:
+                    department_operation = (
+                        suspend_department_admin
+                        if action == "suspend"
+                        else reinstate_department_admin
+                    )
+                    department_operation(actor=request.user, membership=row.membership)
+                else:
+                    raise PermissionDenied
+            return _modal_redirect(request, request.path)
+        except ValidationError:
+            messages.error(request, "Check the supplied value.")
         except ValueError as error:
             messages.error(request, str(error))
-    protected_membership_id = sole_effective_department_admin_membership_id(department)
     return render(
         request,
         "portal/administrator_detail.html",
         {
             "department": department,
-            "administrator": administrator,
-            "memberships": memberships,
-            "protected_membership_id": protected_membership_id,
-            "is_only_active_admin": any(
-                membership.pk == protected_membership_id for membership in memberships
-            ),
-            "assignments": assignments,
-            "removal_form": removal_form,
+            "administrator": user,
+            "row": row,
+            "destinations": destinations,
+            "email_form": AdministratorEmailForm(),
+            "offboard_form": AdministratorCredentialsForm(auto_id="offboard_%s"),
         },
-    )
-
-
-@login_required
-@require_http_methods(["GET", "POST"])
-def department_admin_revoke_modal(
-    request: HttpRequest, department_id, membership_id
-) -> HttpResponse:
-    department = _department_or_403(request, department_id)
-    membership = get_object_or_404(
-        DepartmentMembership.objects.select_related("user"),
-        pk=membership_id,
-        department=department,
-        status=DepartmentMembership.Status.ACTIVE,
-    )
-    if request.method == "POST":
-        require_recent_reauthentication(
-            request,
-            return_url=reverse("portal-department-manage", args=(department.id,)),
-        )
-        revoke_department_admin(actor=request.user, membership=membership)
-        return _modal_redirect(request, reverse("portal-department-manage", args=(department.id,)))
-    return render(
-        request,
-        "portal/_revoke_department_admin_modal.html",
-        {"department": department, "membership": membership},
     )
 
 

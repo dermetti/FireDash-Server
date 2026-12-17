@@ -15,6 +15,7 @@ def test_mfa_enrollment_creates_pending_device_without_authenticating() -> None:
     user = User.objects.create_user("admin@example.test", "Admin User", "safe-password")
     client = Client()
     session = client.session
+    session["pending_mfa_version"] = user.security_version
     session["pending_mfa_user_id"] = str(user.id)
     session["pending_mfa_started_at"] = timezone.now().timestamp()
     session.save()

@@ -18,8 +18,9 @@ from apps.accounts.models import AccountSetupToken, AuthenticationThrottle
 @transaction.atomic
 def enrollment_device(user):
     """Serialize creation against confirmation, using the existing account row."""
+    version = user.security_version
     user = get_user_model().objects.select_for_update().get(pk=user.pk)
-    if not user.is_active or user.mfa_enabled:
+    if version != user.security_version or not user.is_active or user.mfa_enabled:
         return None
     if TOTPDevice.objects.filter(user=user, confirmed=True).exists():
         return None
@@ -32,8 +33,9 @@ def enrollment_device(user):
 @transaction.atomic(durable=True)
 def verify_totp(*, user, token: str, enrollment: bool = False) -> bool:
     """Commit django-otp replay/throttle state before publishing authentication."""
+    version = user.security_version
     user = get_user_model().objects.select_for_update().get(pk=user.pk)
-    if not user.is_active or user.mfa_enabled == enrollment:
+    if version != user.security_version or not user.is_active or user.mfa_enabled == enrollment:
         return False
     devices = TOTPDevice.objects.select_for_update().filter(user=user, confirmed=not enrollment)
     if enrollment:
@@ -66,21 +68,36 @@ def validate_new_account_email(email: str) -> str:
 
 def permanently_deactivate_and_anonymize_user(*, user) -> None:
     """Retain an audited identity while removing reusable personal/account data."""
-    now = timezone.now()
+    if not user.offboarded_at:
+        raise ValueError("Offboarding must be recorded before anonymization.")
+    TOTPDevice.objects.filter(user=user).delete()
     user.email = f"deleted-{secrets.token_hex(16)}@anonymized.invalid"
     user.display_name = "Deleted administrator"
     user.is_active = False
     user.mfa_enabled = False
     user.set_unusable_password()
-    user.save(update_fields=("email", "display_name", "is_active", "mfa_enabled", "password"))
-    AccountSetupToken.objects.filter(user=user, used_at__isnull=True).update(used_at=now)
+    user.save(
+        update_fields=(
+            "email",
+            "display_name",
+            "is_active",
+            "mfa_enabled",
+            "password",
+            "offboarded_at",
+            "security_version",
+        )
+    )
 
 
 def _hash(value: str) -> str:
     return salted_hmac("fire-backend-auth", value).hexdigest()
 
 
+@transaction.atomic
 def create_setup_token_for_user(*, user, actor) -> tuple[AccountSetupToken, str]:
+    user = get_user_model().objects.select_for_update().get(pk=user.pk)
+    if user.is_active or user.suspended_at or user.offboarded_at or user.has_usable_password():
+        raise ValueError("Account is ineligible for setup.")
     raw_token = secrets.token_urlsafe(32)
     token = AccountSetupToken.objects.create(
         user=user,
@@ -115,10 +132,19 @@ def create_setup_token(*, actor, email: str, display_name: str) -> tuple[Account
 def consume_setup_token(*, raw_token: str, password: str):
     token_hash = _hash(raw_token)
     with transaction.atomic():
+        user_id = (
+            AccountSetupToken.objects.filter(token_hash=token_hash)
+            .values_list("user_id", flat=True)
+            .first()
+        )
+        if user_id is None:
+            return None
+        user = get_user_model().objects.select_for_update().get(pk=user_id)
+        if user.is_active or user.suspended_at or user.offboarded_at or user.has_usable_password():
+            return None
         token = (
             AccountSetupToken.objects.select_for_update()
-            .select_related("user")
-            .filter(token_hash=token_hash)
+            .filter(token_hash=token_hash, user=user)
             .first()
         )
         if (
@@ -127,12 +153,11 @@ def consume_setup_token(*, raw_token: str, password: str):
             or not token.is_usable(timezone.now())
         ):
             return None
-        token.user.set_password(password)
-        token.user.is_active = True
-        token.user.save(update_fields=("password", "is_active"))
-        token.used_at = timezone.now()
-        token.save(update_fields=("used_at",))
-        return token.user
+        user.set_password(password)
+        user.is_active = True
+        user.save(update_fields=("password", "is_active"))
+        user.setup_tokens.filter(used_at=None).update(used_at=timezone.now())
+        return user
 
 
 def is_throttled(*, scope: str, account: str, source_ip: str | None) -> bool:
@@ -179,7 +204,7 @@ def record_auth_failure(*, scope: str, account: str, source_ip: str | None) -> N
 
 
 def clear_pre_mfa_session(session) -> None:
-    for key in ("pending_mfa_user_id", "pending_mfa_started_at"):
+    for key in ("pending_mfa_user_id", "pending_mfa_started_at", "pending_mfa_version"):
         session.pop(key, None)
 
 
@@ -193,4 +218,49 @@ def pending_mfa_user(session):
     ):
         clear_pre_mfa_session(session)
         return None
-    return get_user_model().objects.filter(id=user_id, is_active=True).first()
+    user = (
+        get_user_model()
+        .objects.filter(
+            id=user_id, is_active=True, security_version=session.get("pending_mfa_version")
+        )
+        .first()
+    )
+    if user is None:
+        clear_pre_mfa_session(session)
+    return user
+
+
+def verify_sensitive_action(*, actor, password, token, source_ip=None):
+    """Persist failures and OTP consumption before opening a business transaction."""
+    from apps.audit.services import record_event
+
+    user = get_user_model().objects.get(pk=actor.pk)
+    if not user.is_active or user.get_session_auth_hash() != actor.get_session_auth_hash():
+        raise ValueError("Sign in again.")
+    for scope, account in (
+        (AuthenticationThrottle.Scope.PASSWORD, user.email),
+        (AuthenticationThrottle.Scope.MFA, str(user.pk)),
+    ):
+        if is_throttled(scope=scope, account=account, source_ip=source_ip):
+            raise ValueError("Authentication is temporarily unavailable.")
+        valid = (
+            user.check_password(password)
+            if scope == AuthenticationThrottle.Scope.PASSWORD
+            else verify_totp(user=user, token=token)
+        )
+        if not valid:
+            record_auth_failure(scope=scope, account=account, source_ip=source_ip)
+            record_event(
+                action="authentication.reauthentication_failed",
+                actor_user=user,
+                target_type="user",
+                target_uuid=user.pk,
+            )
+            raise ValueError("Invalid credentials.")
+    record_event(
+        action="authentication.reauthenticated",
+        actor_user=user,
+        target_type="user",
+        target_uuid=user.pk,
+    )
+    return user

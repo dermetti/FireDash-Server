@@ -282,6 +282,7 @@ PERSONNEL_REMOVED_COLUMNS = {"anonymized_at", "anonymized_by_id", "departed_at",
 PERSONNEL_RETENTION_TABLE = "personnel_personnelretentionpolicy"
 
 APPROVED_FORWARD_MIGRATIONS = {
+    ("accounts", "0003_administrator_lifecycle"),
     ("feedback", "0001_initial"),
     *RECOVERY_RETENTION_MIGRATIONS,
     PRIVACY_RETENTION_MIGRATION,
@@ -489,7 +490,12 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
         | STATION_LIFECYCLE_COLUMNS
         | REPORT_RETENTION_COLUMNS
         | PRIVACY_POLICY_COLUMNS
-        | {NEW_OFFICIAL_EMAIL},
+        | {
+            NEW_OFFICIAL_EMAIL,
+            ("accounts_user", "security_version", "bigint", True, "", None),
+            ("accounts_user", "suspended_at", "timestamp with time zone", False, "", None),
+            ("accounts_user", "offboarded_at", "timestamp with time zone", False, "", None),
+        },
         "constraints": ASSOCIATION_CONSTRAINTS
         | PRESENTATION_CONSTRAINTS
         | IMPRESSUM_CONSTRAINTS
@@ -715,6 +721,10 @@ def test_pg17_forward_acl_is_exact_owner_only():
 def assert_unassigned_upgrade_fingerprints(db, before):
     new_columns = IDENTITY_COLUMNS_BY_TABLE | CANONICAL_IDENTITY_COLUMNS
     assert_null_identity_columns(db, new_columns)
+    with db.cursor() as cursor:
+        cursor.execute("SELECT security_version,suspended_at,offboarded_at FROM accounts_user")
+        assert cursor.fetchall() == [(0, None, None)]
+    new_columns["accounts_user"] = ("security_version", "suspended_at", "offboarded_at")
     after = business_fingerprints(db, omit_columns=new_columns, compare_pre_official_email=True)
     with db.cursor() as cursor:
         cursor.execute(
@@ -1835,3 +1845,67 @@ def test_recovery_retention_forward_upgrade():
         for kind in before:
             assert set(after[kind]) - set(before[kind]) == contract["additions"].get(kind, set())
             assert set(before[kind]) - set(after[kind]) == contract["removals"].get(kind, set())
+
+
+@pytest.mark.django_db(transaction=True)
+def test_administrator_forward_reconciliation():
+    from django.contrib.auth.hashers import make_password
+
+    with disposable_database() as db:
+        state = migrate_all(db, historical=True)
+        users = state.get_model("accounts", "User").objects
+        membership = state.get_model("authorization", "DepartmentMembership").objects
+        actor = users.create(email="actor@example.test", display_name="Actor")
+        department = state.get_model("organizations", "Department").objects.create(
+            name="One", short_code="ONE", created_by=actor
+        )
+        suspended = users.create(
+            email="suspended@example.test",
+            display_name="Suspended",
+            password=make_password("password"),
+        )
+        now = timezone.now()
+        membership.create(
+            user=suspended,
+            department=department,
+            created_by=actor,
+            status="SUSPENDED",
+            suspended_at=now,
+            suspended_by=actor,
+        )
+        anonymous = users.create(
+            email="deleted-" + "a" * 32 + "@anonymized.invalid",
+            display_name="Deleted administrator",
+            password=make_password(None),
+            is_active=False,
+        )
+        membership.create(
+            user=anonymous,
+            department=department,
+            created_by=actor,
+            status="REVOKED",
+            revoked_at=now,
+            revoked_by=actor,
+        )
+        pending = users.create(
+            email="pending@example.test",
+            display_name="Pending",
+            password=make_password(None),
+            is_active=False,
+        )
+        membership.create(user=pending, department=department, created_by=actor)
+        target = [("accounts", "0003_administrator_lifecycle")]
+        with pytest.raises(RuntimeError, match=str(pending.pk)):
+            MigrationExecutor(db).migrate(target)
+        state.get_model("accounts", "AccountSetupToken").objects.create(
+            user=pending, created_by=actor, expires_at=now, token_hash="a" * 64
+        )
+        upgraded = MigrationExecutor(db).migrate(target)
+        accounts = upgraded.apps.get_model("accounts", "User").objects
+        assert accounts.filter(
+            pk=pending.pk, is_active=False, suspended_at=None, offboarded_at=None
+        ).exists()
+        assert accounts.filter(pk=anonymous.pk, is_active=False, offboarded_at=now).exists()
+        assert accounts.filter(
+            pk=suspended.pk, is_active=False, suspended_at=now, password=suspended.password
+        ).exists()

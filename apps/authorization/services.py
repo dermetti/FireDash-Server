@@ -8,11 +8,18 @@ from uuid import UUID
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
+from django.core.validators import validate_email
+from django.db import IntegrityError, transaction
 from django.http import HttpRequest
 from django.utils import timezone
 
-from apps.accounts.services import create_setup_token, permanently_deactivate_and_anonymize_user
+from apps.accounts.services import (
+    DuplicateEmailError,
+    create_setup_token,
+    permanently_deactivate_and_anonymize_user,
+    validate_new_account_email,
+    verify_sensitive_action,
+)
 from apps.audit.models import AuditEvent
 from apps.audit.services import record_event
 from apps.authorization.models import (
@@ -634,7 +641,7 @@ def provision_station_admin(*, actor, station: Station, email: str, display_name
     department = _locked_department(station.department_id)
     station = Station.objects.select_for_update().get(pk=station.pk)
     _require_tenant_lifecycle_actor(actor, department)
-    if not station.active or station.department_id != department.pk:
+    if not station.active or station.retired_at or station.department_id != department.pk:
         raise PermissionDenied("Station must be active and belong to the department.")
     token, raw_token = create_setup_token(actor=actor, email=email, display_name=display_name)
     StationAdminAssignment.objects.create(user=token.user, station=station, created_by=actor)
@@ -671,39 +678,9 @@ def _locked_user(user):
     return get_user_model().objects.select_for_update().get(pk=user.pk)
 
 
-def _require_target_eligibility(*, user, department, station=None, excluding=None) -> None:
-    if SystemRole.objects.filter(user=user, active=True).exists():
-        raise PermissionDenied("System Administrator accounts cannot receive tenant authority.")
-    memberships = DepartmentMembership.objects.filter(user=user, status__in=("ACTIVE", "SUSPENDED"))
-    assignments = StationAdminAssignment.objects.filter(
-        user=user, status__in=("ACTIVE", "SUSPENDED")
-    )
-    if station is not None:
-        if not station.active or station.department_id != department.pk:
-            raise PermissionDenied("Station must be active and belong to the department.")
-        if excluding is not None:
-            assignments = assignments.exclude(pk=excluding)
-        if memberships.exists() or assignments.exclude(station=station).exists():
-            raise PermissionDenied("Target account has conflicting administrator authority.")
-        if assignments.filter(status="SUSPENDED").exists():
-            raise PermissionDenied("Suspended authority must be explicitly reinstated.")
-        if not (
-            DepartmentMembership.objects.filter(user=user, department=department).exists()
-            or StationAdminAssignment.objects.filter(
-                user=user, station__department=department
-            ).exists()
-        ):
-            raise PermissionDenied("Target account has no relationship to this department.")
-    else:
-        if excluding is not None:
-            memberships = memberships.exclude(pk=excluding)
-        if memberships.exists() or assignments.exists():
-            raise PermissionDenied("Target account has conflicting administrator authority.")
-
-
 def _require_tenant_lifecycle_actor(actor, department: Department) -> None:
     """Lifecycle administration belongs to the tenant, never the SaaS operator."""
-    if is_system_admin(actor):
+    if actor.is_superuser or actor.is_staff or is_system_admin(actor):
         raise PermissionDenied(
             "System administrators may not manage tenant administrator lifecycle."
         )
@@ -725,73 +702,12 @@ def _prevent_last_effective_admin_removal(
 
 
 @transaction.atomic
-def suspend_department_admin(*, actor, membership: DepartmentMembership) -> None:
-    department = _locked_department(membership.department_id)
-    _locked_user(membership.user)
-    membership = _locked_membership(membership)
-    _require_tenant_lifecycle_actor(actor, department)
-    if membership.status != DepartmentMembership.Status.ACTIVE:
-        raise ValueError("Only an active Department Administrator can be suspended.")
-    _prevent_last_effective_admin_removal(department=department, membership=membership)
-    membership.status = DepartmentMembership.Status.SUSPENDED
-    membership.suspended_at = timezone.now()
-    membership.suspended_by = actor
-    membership.save(update_fields=("status", "suspended_at", "suspended_by"))
-    from apps.file_library.services import revoke_temporary_access_for_user
-
-    revoke_temporary_access_for_user(user=membership.user, actor=actor)
-    record_event(
-        action="authorization.department_admin_suspended",
-        actor_user=actor,
-        department=department,
-        target_type="department_membership",
-        target_uuid=membership.id,
-    )
-    from apps.file_library.services import revoke_temporary_access
-
-    revoke_temporary_access(actor=actor, reason="department_mutation")
-
-
-@transaction.atomic
-def reinstate_department_admin(*, actor, membership: DepartmentMembership) -> None:
-    department = _locked_department(membership.department_id)
-    _locked_user(membership.user)
-    membership = _locked_membership(membership)
-    _require_tenant_lifecycle_actor(actor, department)
-    if membership.status != DepartmentMembership.Status.SUSPENDED:
-        raise ValueError("Only a suspended Department Administrator can be reinstated.")
-    _require_target_eligibility(
-        user=membership.user, department=department, excluding=membership.pk
-    )
-    if (
-        DepartmentMembership.objects.filter(
-            user=membership.user,
-            role=membership.role,
-            status=DepartmentMembership.Status.ACTIVE,
-        )
-        .exclude(pk=membership.pk)
-        .exists()
-    ):
-        raise ValueError("This account already actively administers a department.")
-    membership.status = DepartmentMembership.Status.ACTIVE
-    membership.save(update_fields=("status",))
-    record_event(
-        action="authorization.department_admin_reinstated",
-        actor_user=actor,
-        department=department,
-        target_type="department_membership",
-        target_uuid=membership.id,
-    )
-    from apps.file_library.services import revoke_temporary_access
-
-    revoke_temporary_access(actor=actor, reason="department_mutation")
-
-
-@transaction.atomic
 def revoke_department_admin(*, actor, membership: DepartmentMembership) -> None:
     department = _locked_department(membership.department_id)
-    _locked_user(membership.user)
+    user = _locked_user(membership.user)
     membership = _locked_membership(membership)
+    if membership.user_id != user.pk or membership.department_id != department.pk:
+        raise PermissionDenied
     _require_tenant_lifecycle_actor(actor, department)
     if membership.status not in (
         DepartmentMembership.Status.ACTIVE,
@@ -805,6 +721,7 @@ def revoke_department_admin(*, actor, membership: DepartmentMembership) -> None:
     membership.revoked_at = timezone.now()
     membership.revoked_by = actor
     membership.save(update_fields=("status", "revoked_at", "revoked_by"))
+    user.setup_tokens.filter(used_at=None).update(used_at=membership.revoked_at)
     from apps.file_library.services import revoke_temporary_access_for_user
 
     revoke_temporary_access_for_user(user=membership.user, actor=actor)
@@ -825,13 +742,15 @@ def revoke_station_admin(
     *, actor, assignment: StationAdminAssignment, revoke_actor_access: bool = True
 ) -> None:
     department = _locked_department(assignment.station.department_id)
-    _locked_user(assignment.user)
+    user = _locked_user(assignment.user)
     assignment = (
         StationAdminAssignment.objects.select_for_update()
         .select_related("station__department")
         .get(pk=assignment.pk)
     )
     _require_tenant_lifecycle_actor(actor, department)
+    if assignment.user_id != user.pk or assignment.station.department_id != department.pk:
+        raise PermissionDenied
     if assignment.status not in (
         StationAdminAssignment.Status.ACTIVE,
         StationAdminAssignment.Status.SUSPENDED,
@@ -841,6 +760,7 @@ def revoke_station_admin(
     assignment.revoked_at = timezone.now()
     assignment.revoked_by = actor
     assignment.save(update_fields=("status", "revoked_at", "revoked_by"))
+    user.setup_tokens.filter(used_at=None).update(used_at=assignment.revoked_at)
     record_event(
         action="authorization.station_admin_revoked",
         actor_user=actor,
@@ -855,166 +775,210 @@ def revoke_station_admin(
         revoke_temporary_access(actor=actor, reason="department_mutation")
 
 
-@transaction.atomic
-def suspend_station_admin(*, actor, assignment: StationAdminAssignment) -> None:
-    department = _locked_department(assignment.station.department_id)
-    _locked_user(assignment.user)
-    assignment = (
-        StationAdminAssignment.objects.select_for_update()
-        .select_related("station__department")
-        .get(pk=assignment.pk)
-    )
-    _require_tenant_lifecycle_actor(actor, department)
-    if assignment.status != StationAdminAssignment.Status.ACTIVE:
-        raise ValueError("Only an active Station Administrator can be suspended.")
-    assignment.status = StationAdminAssignment.Status.SUSPENDED
-    assignment.suspended_at = timezone.now()
-    assignment.suspended_by = actor
-    assignment.save(update_fields=("status", "suspended_at", "suspended_by"))
-    record_event(
-        action="authorization.station_admin_suspended",
-        actor_user=actor,
-        department=assignment.station.department,
-        station=assignment.station,
-        target_type="station_admin_assignment",
-        target_uuid=assignment.id,
-    )
-    from apps.file_library.services import revoke_temporary_access
-
-    revoke_temporary_access(actor=actor, reason="department_mutation")
-
-
-@transaction.atomic
-def reinstate_station_admin(*, actor, assignment: StationAdminAssignment) -> None:
-    department = _locked_department(assignment.station.department_id)
-    _locked_user(assignment.user)
-    assignment = (
-        StationAdminAssignment.objects.select_for_update()
-        .select_related("station__department")
-        .get(pk=assignment.pk)
-    )
-    _require_tenant_lifecycle_actor(actor, department)
-    if assignment.status != StationAdminAssignment.Status.SUSPENDED:
-        raise ValueError("Only a suspended Station Administrator can be reinstated.")
-    station = Station.objects.select_for_update().get(pk=assignment.station_id)
-    _require_target_eligibility(
-        user=assignment.user, department=department, station=station, excluding=assignment.pk
-    )
-    if (
-        StationAdminAssignment.objects.filter(
-            user=assignment.user,
-            station=assignment.station,
-            status=StationAdminAssignment.Status.ACTIVE,
-        )
-        .exclude(pk=assignment.pk)
-        .exists()
-    ):
-        raise ValueError("This account already has active authority for this station.")
-    assignment.status = StationAdminAssignment.Status.ACTIVE
-    assignment.save(update_fields=("status",))
-    record_event(
-        action="authorization.station_admin_reinstated",
-        actor_user=actor,
-        department=assignment.station.department,
-        station=assignment.station,
-        target_type="station_admin_assignment",
-        target_uuid=assignment.id,
-    )
-    from apps.file_library.services import revoke_temporary_access
-
-    revoke_temporary_access(actor=actor, reason="department_mutation")
-
-
-@transaction.atomic
 def grant_station_admin(*, actor, user, station: Station) -> StationAdminAssignment:
-    department = _locked_department(station.department_id)
-    user = _locked_user(user)
-    station = Station.objects.select_for_update().get(pk=station.pk)
-    _require_tenant_lifecycle_actor(actor, department)
-    _require_target_eligibility(user=user, department=department, station=station)
-    assignment, created = StationAdminAssignment.objects.get_or_create(
-        user=user,
-        station=station,
-        status=StationAdminAssignment.Status.ACTIVE,
-        defaults={"created_by": actor},
-    )
-    if not created:
-        return assignment
-    record_event(
-        action="authorization.station_admin_granted",
-        actor_user=actor,
-        department=station.department,
-        station=station,
-        target_type="station_admin_assignment",
-        target_uuid=assignment.id,
-    )
-    from apps.file_library.services import revoke_temporary_access
+    raise PermissionDenied("Provision a new account or change its existing scope.")
 
-    revoke_temporary_access(actor=actor, reason="department_mutation")
-    return assignment
+
+def suspend_department_admin(*, actor, membership: DepartmentMembership) -> None:
+    _transition(actor, membership.user, membership.department, "suspend", expected=membership)
+
+
+def reinstate_department_admin(*, actor, membership: DepartmentMembership) -> None:
+    _transition(actor, membership.user, membership.department, "reinstate", expected=membership)
+
+
+def suspend_station_admin(*, actor, assignment: StationAdminAssignment) -> None:
+    _transition(
+        actor, assignment.user, assignment.station.department, "suspend", expected=assignment
+    )
+
+
+def reinstate_station_admin(*, actor, assignment: StationAdminAssignment) -> None:
+    _transition(
+        actor, assignment.user, assignment.station.department, "reinstate", expected=assignment
+    )
+
+
+def change_station_scope(*, actor, assignment, station):
+    _transition(
+        actor,
+        assignment.user,
+        assignment.station.department,
+        "scope",
+        expected=assignment,
+        destination=station,
+    )
+
+
+def permanently_remove_administrator(*, actor, user, department, password, token, source_ip=None):
+    actor = verify_sensitive_action(
+        actor=actor, password=password, token=token, source_ip=source_ip
+    )
+    _transition(actor, user, department, "offboard")
+
+
+def change_administrator_email(
+    *, actor, user, department, new_email, confirm_email, password, token, source_ip=None
+):
+    actor = verify_sensitive_action(
+        actor=actor, password=password, token=token, source_ip=source_ip
+    )
+    normalize = get_user_model().objects.normalize_email
+    email = normalize(new_email).casefold()
+    validate_email(email)
+    if email != normalize(confirm_email).casefold() or len(email) > 254:
+        raise ValueError("Check the new email and confirmation.")
+    try:
+        return _transition(actor, user, department, "email", email=email)
+    except IntegrityError as error:
+        if (
+            getattr(getattr(error.__cause__, "diag", None), "constraint_name", None)
+            == "accounts_user_email_key"
+        ):
+            raise DuplicateEmailError from None
+        raise
+
+
+def _current_authority(user, department, expected):
+    rows: list[DepartmentMembership | StationAdminAssignment] = list(
+        DepartmentMembership.objects.select_for_update()
+        .filter(user=user)
+        .exclude(status="REVOKED")[:2]
+    )
+    rows.extend(
+        StationAdminAssignment.objects.select_for_update()
+        .select_related("station")
+        .filter(user=user)
+        .exclude(status="REVOKED")[:2]
+    )
+    if not rows and expected is not None:
+        raise ValueError("Authority has been revoked.")
+    if (
+        len(rows) != 1
+        or user.is_staff
+        or user.is_superuser
+        or SystemRole.objects.filter(user=user).exists()
+    ):
+        raise PermissionDenied("Account has conflicting or missing authority.")
+    row = rows[0]
+    owner = (
+        row.department_id if isinstance(row, DepartmentMembership) else row.station.department_id
+    )
+    if owner != department.pk or user.offboarded_at:
+        raise PermissionDenied
+    if user.suspended_at:
+        if user.is_active or row.status != "SUSPENDED":
+            raise PermissionDenied
+    elif row.status != "ACTIVE" or (
+        not user.is_active
+        and (user.has_usable_password() or not user.setup_tokens.filter(used_at=None).exists())
+    ):
+        raise PermissionDenied
+    return row
 
 
 @transaction.atomic
-def permanently_remove_administrator(*, actor, user, department: Department) -> None:
-    """Revoke tenant authority and anonymize the retained historical account."""
-    department = Department.objects.select_for_update().get(pk=department.pk)
-    user = _locked_user(user)
-    _require_tenant_lifecycle_actor(actor, department)
-    if SystemRole.objects.filter(user=user, active=True).exists():
-        raise ValueError(
-            "A System Administrator cannot be permanently removed from tenant administration."
-        )
-    memberships = list(
-        DepartmentMembership.objects.select_for_update().filter(user=user, department=department)
-    )
-    assignments = list(
-        StationAdminAssignment.objects.select_for_update().filter(
-            user=user, station__department=department
-        )
-    )
-    if not memberships and not assignments:
-        raise ValueError("User has no administrator authority in this department.")
-    if (
-        DepartmentMembership.objects.filter(user=user, status__in=("ACTIVE", "SUSPENDED"))
-        .exclude(department=department)
-        .exists()
-        or StationAdminAssignment.objects.filter(user=user, status__in=("ACTIVE", "SUSPENDED"))
-        .exclude(station__department=department)
-        .exists()
-    ):
-        raise ValueError(
-            "Administrator has authority outside this department and cannot be permanently "
-            "removed here."
-        )
-    for membership in memberships:
-        _prevent_last_effective_admin_removal(department=department, membership=membership)
-        if membership.status != DepartmentMembership.Status.REVOKED:
-            membership.status = DepartmentMembership.Status.REVOKED
-            membership.revoked_at = timezone.now()
-            membership.revoked_by = actor
-            membership.save(update_fields=("status", "revoked_at", "revoked_by"))
-    for assignment in assignments:
-        if assignment.status != StationAdminAssignment.Status.REVOKED:
-            assignment.status = StationAdminAssignment.Status.REVOKED
-            assignment.revoked_at = timezone.now()
-            assignment.revoked_by = actor
-            assignment.save(update_fields=("status", "revoked_at", "revoked_by"))
-    from apps.file_library.services import revoke_temporary_access_for_user
+def _transition(actor, user, department, action, *, expected=None, destination=None, email=None):
+    from apps.file_library.services import revoke_temporary_access, revoke_temporary_access_for_user
 
+    department = _locked_department(department.pk)
+    current_actor = _locked_user(actor)
+    if current_actor.get_session_auth_hash() != actor.get_session_auth_hash():
+        raise PermissionDenied
+    actor = current_actor
+    _require_tenant_lifecycle_actor(actor, department)
+    user = _locked_user(user)
+    if user == actor and action != "email":
+        raise ValueError("You cannot suspend or offboard yourself.")
+    row = _current_authority(user, department, expected)
+    if expected is not None and row != expected:
+        raise PermissionDenied
+    station = row.station if isinstance(row, StationAdminAssignment) else None
+    kind = "station" if station else "department"
+    now = timezone.now()
+    metadata: dict[str, str | int | bool | None] = {}
+    if action in ("suspend", "offboard") and isinstance(row, DepartmentMembership):
+        _prevent_last_effective_admin_removal(department=department, membership=row)
+    if action == "suspend":
+        if not user.is_active:
+            raise ValueError("Only active administrators can be suspended.")
+        user.suspended_at = now
+        user.is_active = False
+        row.status = "SUSPENDED"
+        row.suspended_at = now
+        row.suspended_by = actor
+        row.save(update_fields=("status", "suspended_at", "suspended_by"))
+        event = f"authorization.{kind}_admin_suspended"
+    elif action == "reinstate":
+        if not user.suspended_at or (station and (not station.active or station.retired_at)):
+            raise ValueError("Reinstatement requires suspension and an operational scope.")
+        user.suspended_at = None
+        user.is_active = True
+        row.status = "ACTIVE"
+        row.save(update_fields=("status",))
+        event = f"authorization.{kind}_admin_reinstated"
+    elif action in ("scope", "offboard"):
+        if action == "scope":
+            if not station or destination.pk == station.pk:
+                raise ValueError("Choose a different station.")
+            metadata = {"previous_station_id": str(station.pk)}
+            station = (
+                Station.objects.select_for_update()
+                .filter(pk=destination.pk, department=department, active=True, retired_at=None)
+                .first()
+            )
+            if not station:
+                raise PermissionDenied
+        previous = row.status
+        row.status = "REVOKED"
+        row.revoked_at = now
+        row.revoked_by = actor
+        row.save(update_fields=("status", "revoked_at", "revoked_by"))
+        if action == "scope":
+            if station is None:
+                raise PermissionDenied
+            StationAdminAssignment.objects.create(
+                user=user,
+                station=station,
+                created_by=actor,
+                status=previous,
+                suspended_at=row.suspended_at,
+                suspended_by=row.suspended_by,
+            )
+            event = "authorization.station_admin_scope_changed"
+        else:
+            user.offboarded_at = now
+            metadata = {
+                "station_id": str(station.pk) if station else None,
+                "department_authority_count": int(not station),
+                "station_authority_count": int(bool(station)),
+            }
+            event = "authorization.administrator_permanently_removed"
+    elif action == "email":
+        if not user.is_active and not user.suspended_at:
+            raise ValueError("Offboard the pending account and provision a new account.")
+        if email == user.email:
+            return False
+        user.email = validate_new_account_email(email)
+        event = "authorization.administrator_email_changed"
+    else:
+        raise PermissionDenied
+    user.security_version += 1
+    if action == "offboard":
+        permanently_deactivate_and_anonymize_user(user=user)
+    else:
+        user.save(update_fields=("email", "security_version", "is_active", "suspended_at"))
+    if action != "scope":
+        user.setup_tokens.filter(used_at=None).update(used_at=now)
     revoke_temporary_access_for_user(user=user, actor=actor)
-    permanently_deactivate_and_anonymize_user(user=user)
     record_event(
-        action="authorization.administrator_permanently_removed",
+        action=event,
         actor_user=actor,
         department=department,
+        station=station,
         target_type="user",
-        target_uuid=user.id,
-        metadata={
-            "department_authority_count": len(memberships),
-            "station_authority_count": len(assignments),
-            "station_id": str(assignments[0].station_id) if len(assignments) == 1 else None,
-        },
+        target_uuid=user.pk,
+        metadata=metadata,
     )
-    from apps.file_library.services import revoke_temporary_access
-
     revoke_temporary_access(actor=actor, reason="department_mutation")
+    return True

@@ -1,0 +1,29 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<button type="button" class="btn btn-outline-{% if action == 'offboard' %}danger{% else %}primary{% endif %}" data-bs-toggle="modal" data-bs-target="#confirm-{{ action }}">{{ label }}</button>
+<div class="modal fade" id="confirm-{{ action }}" tabindex="-1" aria-labelledby="title-{{ action }}" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" method="post" autocomplete="off">
+      {% csrf_token %}
+      <div class="modal-header"><h2 class="modal-title fs-5" id="title-{{ action }}">{{ label }}</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+      <div class="modal-body">
+        <p><strong>{{ administrator.display_name }}</strong></p><p>{{ description }}</p>
+        {% if action == "email" %}<label class="form-label" for="current-email">Current email</label>
+          <input class="form-control mb-3" id="current-email" readonly value="{{ administrator.email }}">{% endif %}
+        {% if action == "scope" %}
+          <p>Current station · {{ row.station_assignment.station.name }}</p>
+          <label class="form-label" for="new-station">New station</label>
+          <select class="form-select" name="station_id" id="new-station" required>
+            <option value="">Choose a station</option>
+            {% for station in destinations %}<option value="{{ station.pk }}">{{ station.name }} · {{ station.short_code }}</option>{% endfor %}
+          </select>
+        {% endif %}
+        {% for field in form %}<div class="mb-3">{{ field.label_tag }}{{ field }}</div>{% endfor %}
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button class="btn btn-{% if action == 'offboard' %}danger{% else %}primary{% endif %}" name="action" value="{{ action }}" type="submit">{{ label }}</button>
+      </div>
+    </form>
+  </div>
+</div>

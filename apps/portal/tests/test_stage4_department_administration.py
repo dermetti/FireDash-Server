@@ -213,21 +213,22 @@ def test_department_accounts_are_bounded_and_mutations_require_reauth(client, st
     assert invalid_provision.status_code == 200
     candidate = User.objects.get(email="stage4-000@example.test")
     membership = DepartmentMembership.objects.get(user=candidate, department=department)
-    revoke_url = reverse("portal-department-admin-revoke", args=(department.id, membership.id))
-    modal = client.get(revoke_url, HTTP_HX_REQUEST="true")
-    assert modal.status_code == 200
-    blocked = client.post(revoke_url)
+    detail = reverse("portal-administrator-detail", args=(department.id, candidate.id))
+    obsolete = f"/departments/{department.pk}/administrators/{membership.pk}/revoke/"
+    assert client.get(obsolete, HTTP_HX_REQUEST="true").status_code == 404
+    assert client.post(obsolete).status_code == 404
+    blocked = client.post(detail, {"action": "suspend"})
     assert blocked.status_code == 302
     membership.refresh_from_db()
     assert membership.status == DepartmentMembership.Status.ACTIVE
     _recent_reauth(client)
-    revoked = client.post(revoke_url, HTTP_HX_REQUEST="true")
+    revoked = client.post(detail, {"action": "suspend"}, HTTP_HX_REQUEST="true")
     assert revoked.status_code == 204
-    assert revoked["HX-Redirect"] == url
+    assert revoked["HX-Redirect"] == detail
     membership.refresh_from_db()
-    assert membership.status == DepartmentMembership.Status.REVOKED
+    assert membership.status == DepartmentMembership.Status.SUSPENDED
     assert AuditEvent.objects.filter(
-        action="authorization.department_admin_revoked", department=department
+        action="authorization.department_admin_suspended", department=department
     ).exists()
     assert (
         client.get(
@@ -238,7 +239,7 @@ def test_department_accounts_are_bounded_and_mutations_require_reauth(client, st
 
 
 @pytest.mark.django_db
-def test_htmx_administrator_revoke_uses_the_shared_reauthentication_redirect(client, stage4_scope):
+def test_htmx_administrator_suspend_uses_the_shared_reauthentication_redirect(client, stage4_scope):
     department = stage4_scope["department"]
     candidate = User.objects.create_user("reauth-candidate@example.test", "Candidate", "password")
     membership = DepartmentMembership.objects.create(
@@ -246,9 +247,9 @@ def test_htmx_administrator_revoke_uses_the_shared_reauthentication_redirect(cli
         department=department,
         created_by=stage4_scope["admin"],
     )
-    revoke_url = reverse("portal-department-admin-revoke", args=(department.id, membership.id))
+    detail = reverse("portal-administrator-detail", args=(department.id, candidate.id))
 
-    response = client.post(revoke_url, HTTP_HX_REQUEST="true")
+    response = client.post(detail, {"action": "suspend"}, HTTP_HX_REQUEST="true")
 
     assert response.status_code == 200
     assert response.content == b""

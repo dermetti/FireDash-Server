@@ -23,6 +23,7 @@ from apps.audit.models import AuditEvent
 def pending_client(user):
     client = Client()
     session = client.session
+    session["pending_mfa_version"] = user.security_version
     session["pending_mfa_user_id"] = str(user.pk)
     session["pending_mfa_started_at"] = time()
     session.save()

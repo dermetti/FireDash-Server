@@ -11,6 +11,7 @@ from django import forms
 from django.conf import settings
 from django.core.exceptions import ValidationError
 
+from apps.accounts.forms import ReauthenticationForm
 from apps.accounts.services import DuplicateEmailError, validate_new_account_email
 from apps.authorization.models import validate_vehicle_rescue_guides_web_url
 from apps.organizations.models import SystemImpressum
@@ -199,24 +200,27 @@ class AdministratorForm(forms.Form):
             raise forms.ValidationError(str(error)) from error
 
 
-class AdministratorRemovalForm(forms.Form):
-    confirmation = forms.CharField(
-        max_length=32, widget=forms.TextInput(attrs={"class": "form-control"})
+class AdministratorCredentialsForm(ReauthenticationForm):
+    password = forms.CharField(
+        label="Your current password",
+        strip=False,
+        widget=forms.PasswordInput(
+            attrs={"class": "form-control", "autocomplete": "current-password"}
+        ),
     )
-
-    def clean_confirmation(self):
-        if self.cleaned_data["confirmation"] != "REMOVE":
-            raise forms.ValidationError("Type REMOVE to permanently remove this administrator.")
-        return "REMOVE"
+    field_order = ["password", "token"]
 
 
-class StationScopeForm(forms.Form):
-    user_id = forms.UUIDField()
-    station_id = forms.UUIDField()
-
-
-class RevokeStationScopeForm(forms.Form):
-    assignment_id = forms.UUIDField()
+class AdministratorEmailForm(AdministratorCredentialsForm):
+    new_email = forms.EmailField(
+        max_length=254, widget=forms.EmailInput(attrs={"class": "form-control"})
+    )
+    confirm_email = forms.EmailField(
+        label="Confirm new email",
+        max_length=254,
+        widget=forms.EmailInput(attrs={"class": "form-control"}),
+    )
+    field_order = ["new_email", "confirm_email", "password", "token"]
 
 
 class DepartmentStatusForm(forms.Form):

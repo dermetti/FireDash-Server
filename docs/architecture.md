@@ -78,6 +78,31 @@ Gunicorn behind Nginx, and hardened systemd units on Debian LXC. PostgreSQL is
 the authoritative work queue and state store. FireDash does not use Redis,
 Celery, Docker, Kubernetes, or a separate queue broker.
 
+## Tenant administrator accounts
+
+A Department Administrator operates across the department through one
+DepartmentMembership. A Station Administrator has one current
+StationAdminAssignment. A station change revokes the old assignment before
+creating its replacement in the same transaction. Revoked rows preserve
+provenance and confer no management rights. Internal revocation also supports
+station retirement and recovery review.
+
+Account transitions lock the department and account rows, recheck persisted
+actor and target authority, and serialize removal with the last effective
+administrator check. Pending setup requires an inactive account with an
+unused setup credential. Suspension disables authentication and preserves
+the current scope. Offboarding is terminal. Its timestamp identifies the
+authority revoked at termination for the read-only historical view.
+Neither operation links records by email.
+
+Django session hashes include the account security version after the first
+transition. Version zero retains Django's original hash. The same version
+binds pending MFA to password authentication. Changes invalidate sessions
+without a session scan. Password and OTP checks for email changes and
+offboarding run before the mutation transaction so replay and throttle state
+survives a rejected change. Feedback eligibility hooks release assignments
+and suppress pending notifications when authority ends.
+
 ## Assignments
 
 Assignments preserve history. `valid_from` is inclusive and `valid_until` is

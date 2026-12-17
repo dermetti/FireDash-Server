@@ -58,6 +58,7 @@ def test_two_concurrent_requests_cannot_accept_same_totp(monkeypatch):
     clients = [Client(), Client()]
     for client in clients:
         session = client.session
+        session["pending_mfa_version"] = user.security_version
         session["pending_mfa_user_id"] = str(user.pk)
         session["pending_mfa_started_at"] = time()
         session.save()

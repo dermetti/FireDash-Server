@@ -232,7 +232,7 @@ def test_vehicle_forms_persist_submitted_fields_and_active_state(client, station
 
 
 @pytest.mark.django_db
-def test_department_admin_can_grant_and_revoke_station_scope(client, station_admin_scope):
+def test_department_admin_must_change_station_scope_atomically(client, station_admin_scope):
     station_admin, department, _, _, _, _, _ = station_admin_scope
     department_admin = User.objects.create_user("scope@example.test", "Scope", "safe-password")
     DepartmentMembership.objects.create(
@@ -264,28 +264,19 @@ def test_department_admin_can_grant_and_revoke_station_scope(client, station_adm
         reverse("portal-department-manage", args=(department.id,)),
         {"action": "revoke-station", "assignment_id": original.id},
     )
-    assert response.status_code == 302
+    assert response.status_code == 403
     response = client.post(
-        reverse("portal-department-manage", args=(department.id,)),
-        {
-            "action": "grant-station",
-            "user_id": station_admin.id,
-            "station_id": additional_station.id,
-        },
+        reverse("portal-administrator-detail", args=(department.pk, station_admin.pk)),
+        {"action": "scope", "station_id": additional_station.pk},
     )
     assert response.status_code == 302
-    assignment = StationAdminAssignment.objects.get(user=station_admin, station=additional_station)
-    assert assignment.status == StationAdminAssignment.Status.ACTIVE
-
-    response = client.post(
-        reverse("portal-department-manage", args=(department.id,)),
-        {"action": "revoke-station", "assignment_id": assignment.id},
+    assert (
+        StationAdminAssignment.objects.get(user=station_admin, status="ACTIVE").station
+        == additional_station
     )
-
-    assert response.status_code == 302
-    assignment.refresh_from_db()
-    assert assignment.status == StationAdminAssignment.Status.REVOKED
-    assert assignment.revoked_by == department_admin
+    original.refresh_from_db()
+    assert original.status == "REVOKED"
+    assert original.revoked_by == department_admin
 
 
 @pytest.mark.django_db

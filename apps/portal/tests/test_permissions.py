@@ -118,7 +118,7 @@ def test_station_pages_are_limited_to_assigned_station(client, portal_data):
 
 
 @pytest.mark.django_db
-def test_department_admin_grants_and_revokes_explicit_station_scope(client, portal_data):
+def test_department_admin_cannot_use_retired_station_actions(client, portal_data):
     _, department_admin, station_admin, _, department, station, _ = portal_data
     client.force_login(department_admin)
     session = client.session
@@ -132,15 +132,15 @@ def test_department_admin_grants_and_revokes_explicit_station_scope(client, port
         reverse("portal-department-manage", args=(department.id,)),
         {"action": "revoke-station", "assignment_id": assignment.id},
     )
-    assert response.status_code == 302
+    assert response.status_code == 403
     assignment.refresh_from_db()
-    assert assignment.status == StationAdminAssignment.Status.REVOKED
-    assert AuditEvent.objects.filter(
+    assert assignment.status == StationAdminAssignment.Status.ACTIVE
+    assert not AuditEvent.objects.filter(
         action="authorization.station_admin_revoked", target_uuid=assignment.id
     ).exists()
 
     client.force_login(station_admin)
-    assert client.get(reverse("portal-station-manage", args=(station.id,))).status_code == 404
+    assert client.get(reverse("portal-station-manage", args=(station.id,))).status_code == 200
 
     client.force_login(department_admin)
     session = client.session
@@ -150,8 +150,8 @@ def test_department_admin_grants_and_revokes_explicit_station_scope(client, port
         reverse("portal-department-manage", args=(department.id,)),
         {"action": "grant-station", "user_id": station_admin.id, "station_id": station.id},
     )
-    assert response.status_code == 302
-    assert AuditEvent.objects.filter(action="authorization.station_admin_granted").exists()
+    assert response.status_code == 403
+    assert not AuditEvent.objects.filter(action="authorization.station_admin_granted").exists()
     client.force_login(station_admin)
     assert client.get(reverse("portal-station-manage", args=(station.id,))).status_code == 200
 

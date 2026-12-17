@@ -222,11 +222,6 @@ urlpatterns = [
         name="portal-department-outbound-email",
     ),
     path(
-        "departments/<uuid:department_id>/administrators/<uuid:membership_id>/revoke/",
-        views.department_admin_revoke_modal,
-        name="portal-department-admin-revoke",
-    ),
-    path(
         "departments/<uuid:department_id>/administrators/provision/",
         views.administrator_provision_modal,
         name="portal-administrator-provision",

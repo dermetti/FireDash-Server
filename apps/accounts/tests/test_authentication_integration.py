@@ -45,6 +45,7 @@ def _current_token(device: TOTPDevice) -> str:
 
 def _set_pending_mfa(client, user: User) -> None:
     session = client.session
+    session["pending_mfa_version"] = user.security_version
     session["pending_mfa_user_id"] = str(user.id)
     session["pending_mfa_started_at"] = time()
     session.save()

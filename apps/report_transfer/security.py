@@ -49,6 +49,7 @@ SENSITIVE_WEB_PATHS = tuple(
         (r"/system/departments/[^/]+/?", "portal-system-department"),
         (r"/stations/[^/]+/?", "portal-station-manage"),
         (r"/departments/[^/]+/administrators/provision/?", "portal-administrator-provision"),
+        (r"/departments/[^/]+/administrators/[^/]+/?", "portal-administrator-detail"),
         (
             r"/departments/[^/]+/stations/[^/]+/administrators/provision/?",
             "portal-station-administrator-provision",
