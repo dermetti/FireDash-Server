@@ -10,6 +10,15 @@ if TYPE_CHECKING:
     from apps.accounts.models import User
 
 
+def is_retired_address(email: str) -> bool:
+    return email.strip().casefold().endswith("@anonymized.invalid")
+
+
+def validate_login_domain(email: str) -> None:
+    if is_retired_address(email):
+        raise ValueError("This email domain is reserved for retired accounts.")
+
+
 class UserManager(BaseUserManager["User"]):
     use_in_migrations = True
 
@@ -25,6 +34,7 @@ class UserManager(BaseUserManager["User"]):
         if not display_name:
             raise ValueError("Users must have a display name.")
         email = self.normalize_email(email).casefold()
+        validate_login_domain(email)
         user = self.model(email=email, display_name=display_name, **extra_fields)
         user.set_password(password)
         user.save(using=self._db)

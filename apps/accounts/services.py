@@ -12,6 +12,7 @@ from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 from django_otp.plugins.otp_totp.models import TOTPDevice
 
+from apps.accounts.managers import validate_login_domain
 from apps.accounts.models import AccountSetupToken, AuthenticationThrottle
 
 
@@ -59,6 +60,7 @@ class DuplicateEmailError(ValueError):
 
 
 def validate_new_account_email(email: str) -> str:
+    validate_login_domain(email)
     user_model = get_user_model()
     email = user_model.objects.normalize_email(email).casefold()
     if user_model.objects.filter(email=email).exists():

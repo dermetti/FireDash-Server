@@ -709,7 +709,10 @@ def _finish_revocation(user, actor, now, *, department_access=False):
     if orphaned:
         user.is_active = False
         user.security_version += 1
-        user.save(update_fields=("is_active", "security_version"))
+        user.email = f"revoked-{user.pk.hex}@anonymized.invalid"
+        if get_user_model().objects.exclude(pk=user.pk).filter(email__iexact=user.email).exists():
+            raise ValueError(f"{user.pk}: conflicting retired account address")
+        user.save(update_fields=("is_active", "security_version", "email"))
         user.setup_tokens.filter(used_at=None).update(used_at=now)
     if orphaned or department_access:
         revoke_temporary_access_for_user(user=user, actor=actor)

@@ -415,7 +415,12 @@ def test_suspension_invalidates_sessions_and_preserves_credentials(admin_scope, 
 def test_offboard_terminal_and_feedback_release(admin_scope, state):
     from django_otp.plugins.otp_totp.models import TOTPDevice
 
-    from apps.accounts.services import consume_setup_token, create_setup_token_for_user
+    from apps.accounts.services import (
+        DuplicateEmailError,
+        consume_setup_token,
+        create_setup_token_for_user,
+        validate_new_account_email,
+    )
     from apps.feedback.models import FeedbackNotification, FeedbackTicket
 
     actor, user, department, _, membership, assignment = admin_scope
@@ -442,6 +447,10 @@ def test_offboard_terminal_and_feedback_release(admin_scope, state):
         job = FeedbackNotification.objects.create(ticket=ticket, recipient=user, due=timezone.now())
     if state == "suspended":
         suspend_department_admin(actor=actor, membership=membership)
+
+    email = user.email
+    with pytest.raises(DuplicateEmailError):
+        validate_new_account_email(email.upper())
     TOTPDevice.objects.create(user=user, confirmed=False, name="pending")
     permanently_remove_administrator(
         actor=actor,
@@ -452,6 +461,7 @@ def test_offboard_terminal_and_feedback_release(admin_scope, state):
     )
     user.refresh_from_db()
     assert user.offboarded_at and not user.is_active and not user.has_usable_password()
+    assert validate_new_account_email(email.upper()) == email
     assert not TOTPDevice.objects.filter(user=user).exists()
     with pytest.raises(ValueError):
         create_setup_token_for_user(user=user, actor=actor)
@@ -496,6 +506,7 @@ def test_scope_move_is_atomic_and_preserves_state(admin_scope, suspended):
     change_station_scope(actor=actor, assignment=assignment, station=destination)
     assignment.refresh_from_db()
     user.refresh_from_db()
+    assert user.email == "station@example.test"
     assert user.security_version > version and user.is_active != suspended
     assert assignment.status == "REVOKED" and assignment.revoked_by == actor
     replacement = StationAdminAssignment.objects.exclude(status="REVOKED").get(user=user)
@@ -798,15 +809,23 @@ def test_incomplete_suspension_requires_offboarding(admin_scope, station):
     user.refresh_from_db()
     row.refresh_from_db()
     assert user.offboarded_at and row.status == "REVOKED"
+    assert user.email.startswith("deleted-")
+    assert not User.objects.filter(
+        email="station@example.test" if station else "second@example.test"
+    ).exists()
 
 
 @pytest.mark.parametrize("station", [False, True])
 def test_final_revocation_invalidates_authentication(admin_scope, client, station):
     from django.contrib.auth import authenticate
     from django.test import Client
+    from django_otp.plugins.otp_totp.models import TOTPDevice
 
-    from apps.accounts.services import pending_mfa_user
+    from apps.accounts.services import consume_setup_token, pending_mfa_user
     from apps.accounts.tests.test_authentication_integration import _set_pending_mfa
+    from apps.authorization.services import provision_station_admin
+    from apps.feedback.models import FeedbackTicket
+    from apps.file_library.models import TemporaryStationAccess
 
     actor, user, department, _, membership, assignment = admin_scope
     if station:
@@ -816,6 +835,7 @@ def test_final_revocation_invalidates_authentication(admin_scope, client, statio
     pending = Client()
     _set_pending_mfa(pending, user)
     assert pending_mfa_user(pending.session) == user
+    original_email = user.email
     old_hash = user.get_session_auth_hash()
     if station:
         revoke_station_admin(actor=actor, assignment=assignment)
@@ -833,7 +853,23 @@ def test_final_revocation_invalidates_authentication(admin_scope, client, statio
         )
     user.refresh_from_db()
     assert not user.is_active and not user.offboarded_at
+    assert user.email == f"revoked-{user.pk.hex}@anonymized.invalid"
     assert user.check_password("password") and user.get_session_auth_hash() != old_hash
+
+    raw = provision_station_admin(
+        actor=actor, station=assignment.station, email=original_email.upper(), display_name="New"
+    )
+    replacement = User.objects.get(email=original_email)
+    assert replacement.pk != user.pk and not replacement.is_active
+    assert not replacement.has_usable_password() and not replacement.mfa_enabled
+    assert not TOTPDevice.objects.filter(user=replacement).exists()
+    assert not replacement.department_memberships.exists()
+    assert not TemporaryStationAccess.objects.filter(user=replacement).exists()
+    assert not FeedbackTicket.objects.filter(assignee=replacement).exists()
+    assert consume_setup_token(raw_token=raw, password="fresh") == replacement
+    replacement.refresh_from_db()
+    assert list(active_station_ids(replacement)) == [assignment.station_id]
+    assert authenticate(username=original_email, password="password") is None
     assert authenticate(username=user.email, password="password") is None
     assert pending_mfa_user(pending.session) is None
     assert client.get(
@@ -850,8 +886,122 @@ def test_revoked_pending_setup_cannot_be_reissued_or_consumed(admin_scope):
     )
     user = User.objects.get(email="new@example.test")
     revoke_department_admin(actor=actor, membership=user.department_memberships.get())
+    fresh = provision_department_admin(
+        actor=actor, department=department, email=user.email.upper(), display_name="New"
+    )
+    assert fresh != raw and User.objects.get(email=user.email).pk != user.pk
     assert not user.setup_tokens.filter(used_at=None).exists()
     with pytest.raises(ValueError):
         create_setup_token_for_user(user=user, actor=actor)
     user.setup_tokens.update(used_at=None)
     assert consume_setup_token(raw_token=raw, password="other") is None
+
+
+def test_reserved_addresses_and_revocation_rollback(admin_scope, monkeypatch):
+    from apps.authorization import services
+
+    actor, user, department, _, membership, _ = admin_scope
+    reserved = f"revoked-{user.pk.hex}@anonymized.invalid"
+    with pytest.raises(ValueError, match="reserved"):
+        provision_department_admin(
+            actor=actor, department=department, email=reserved.upper(), display_name="Other"
+        )
+    with pytest.raises(ValueError, match="reserved"):
+        services.change_administrator_email(
+            actor=actor,
+            user=user,
+            department=department,
+            new_email=reserved,
+            confirm_email=reserved,
+            password="password",
+            token=_current_token(_confirmed_device(actor)),
+        )
+
+    def fail(**kwargs):
+        raise RuntimeError("audit failure")
+
+    monkeypatch.setattr(services, "record_event", fail)
+    with pytest.raises(RuntimeError, match="audit failure"):
+        revoke_department_admin(actor=actor, membership=membership)
+    user.refresh_from_db()
+    membership.refresh_from_db()
+    assert membership.status == "ACTIVE" and user.is_active and user.email == "second@example.test"
+
+
+def test_pending_feedback_stays_with_revoked_identity(admin_scope):
+    from apps.accounts.services import consume_setup_token
+    from apps.feedback import worker
+    from apps.feedback.models import FeedbackNotification, FeedbackTicket
+
+    actor, user, department, _, membership, assignment = admin_scope
+    ticket = FeedbackTicket.objects.create(
+        department=department,
+        station_id=assignment.station_id,
+        installation_id=user.pk,
+        count=0,
+        size=0,
+        subject="History",
+        assignee=user,
+        status="IN_PROGRESS",
+    )
+    job = FeedbackNotification.objects.create(ticket=ticket, recipient=user, due=timezone.now())
+    revoke_department_admin(actor=actor, membership=membership)
+    raw = provision_department_admin(
+        actor=actor, department=department, email=user.email, display_name="New"
+    )
+
+    replacement = consume_setup_token(raw_token=raw, password="fresh")
+    assert replacement.pk != user.pk
+    job.refresh_from_db()
+    assert job.state == "suppressed"
+    # Simulate a pending job restored from before revocation. Delivery rechecks the UUID.
+    FeedbackNotification.objects.filter(pk=job.pk).update(state="pending", error="")
+    assert worker.deliver()
+    job.refresh_from_db()
+    ticket.refresh_from_db()
+    assert job.state == "suppressed" and job.recipient_id == user.pk
+    assert ticket.assignee_id is None
+    # Even a legacy active account in the reserved namespace cannot receive mail.
+    User.objects.filter(pk=replacement.pk).update(email="legacy@anonymized.invalid")
+    legacy = FeedbackNotification.objects.create(
+        ticket=ticket, recipient=replacement, due=timezone.now()
+    )
+    assert worker.deliver()
+    legacy.refresh_from_db()
+    assert legacy.state == "suppressed"
+
+
+def test_offboard_audit_failure_preserves_address_and_authority(admin_scope, monkeypatch):
+    from apps.authorization import services
+
+    actor, user, department, _, membership, _ = admin_scope
+
+    def fail(**kwargs):
+        raise RuntimeError("audit failure")
+
+    monkeypatch.setattr(services, "record_event", fail)
+    with pytest.raises(RuntimeError, match="audit failure"):
+        permanently_remove_administrator(
+            actor=actor,
+            user=user,
+            department=department,
+            password="password",
+            token=_current_token(_confirmed_device(actor)),
+        )
+    user.refresh_from_db()
+    membership.refresh_from_db()
+    assert membership.status == "ACTIVE" and user.is_active and not user.offboarded_at
+    assert user.email == "second@example.test"
+
+
+def test_conflicting_legacy_placeholder_aborts_revocation(admin_scope):
+    actor, user, _, _, membership, assignment = admin_scope
+    conflict = f"revoked-{user.pk.hex}@anonymized.invalid"
+    User.objects.filter(pk=assignment.user_id).update(email=conflict)
+    with pytest.raises(ValueError, match=f"{user.pk}: conflicting retired account address"):
+        revoke_department_admin(actor=actor, membership=membership)
+    user.refresh_from_db()
+    membership.refresh_from_db()
+    assert user.is_active and user.email == "second@example.test"
+    assert membership.status == "ACTIVE"
+    assert User.objects.get(email=conflict).pk == assignment.user_id

@@ -219,6 +219,11 @@ the list by station name or short code.
   administrators. History is retained under the old account ID. Provision a
   new account for a returning administrator, even when reusing the address.
 
+Pending Setup, Active and Suspended accounts reserve their login email.
+Offboarding and final revocation of tenant-only access release it. Each new
+account gets a new UUID and fresh setup. Reusing an address transfers no
+privileges, credentials, Feedback assignments or legal acceptance records.
+
 Confirm suspension, reinstatement and station changes after recent
 reauthentication. For every email change and offboarding, enter your own
 current password and a fresh TOTP code. You cannot suspend or offboard

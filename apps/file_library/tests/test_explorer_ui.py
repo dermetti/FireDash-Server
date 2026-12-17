@@ -550,7 +550,14 @@ def test_retired_station_documents_allow_scoped_historical_read_only(client, sco
     job = PublicationJob.objects.get(station=station, status=PublicationJob.Status.PENDING)
     assert job.build_publication is not None
     delete_staged_publication(actor=admin, publication=job.build_publication)
+    former = Client()
+    original_email = station_admin.email
+    assert former.login(username=original_email, password="password")
+    assignment = StationAdminAssignment.objects.get(user=station_admin, station=station)
     retire_station(actor=admin, station=station)
+    assignment.refresh_from_db()
+    station_admin.refresh_from_db()
+    assert assignment.status == "REVOKED" and not station_admin.is_active
 
     client.force_login(admin)
     assert reverse("accounts-reauthenticate") in client.get(url(library)).url
@@ -570,7 +577,16 @@ def test_retired_station_documents_allow_scoped_historical_read_only(client, sco
     response = client.get(download)
     assert response.status_code == 200 and b"%PDF" in b"".join(response.streaming_content)
     response.close()
-    for unauthorized in (outsider, station_admin):
-        client.force_login(unauthorized)
-        assert client.get(download).status_code == 404
-        assert client.get(url(library)).status_code == 403
+    outsider.refresh_from_db()
+    assert outsider.is_active
+    client.force_login(outsider)
+    for path, denied in [(download, 404), (url(library), 403)]:
+        response = client.get(path)
+        assert response.status_code == denied
+        assert b"%PDF" not in response.content and document.name.encode() not in response.content
+        response = former.get(path)
+        assert response.status_code == 302
+        assert response["Location"] == f"{reverse('accounts-login')}?next={path}"
+        assert response.wsgi_request.user.is_anonymous and not response.content
+    assert not former.login(username=original_email, password="password")
+    assert not former.login(username=station_admin.email, password="password")

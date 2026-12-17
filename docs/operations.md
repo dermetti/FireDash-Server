@@ -30,7 +30,12 @@ installations already on 0003. It disables accounts with tenant history
 only when every authority was revoked and there is no system role, staff
 flag, superuser privilege or offboarding marker. It invalidates sessions,
 setup links and temporary access while retaining the identity and audit
-history. The original email remains reserved.
+history. Migration `accounts.0005_release_revoked_administrator_emails` releases
+the login email for those inactive identities, including upgrades from 0004.
+The original UUID retains its legal and audit history. An active revoked-only
+account or conflicting placeholder stops the upgrade. Review the reported
+UUID and address ownership through the approved recovery process before
+retrying. Never reassign the historical account.
 
 If the migration reports an administrator UUID, stop the upgrade and review
 the account's current scopes, system roles, suspension provenance, setup

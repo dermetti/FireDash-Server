@@ -11,6 +11,7 @@ from django.db.models import DurationField, ExpressionWrapper, F, Window
 from django.db.models.functions import RowNumber
 from django.utils import timezone
 
+from apps.accounts.managers import is_retired_address
 from apps.outbound_mail.addresses import recipient_to_mail_address
 from apps.outbound_mail.resolution import resolve_department_mail_provider
 from apps.outbound_mail.runtime import (
@@ -156,7 +157,7 @@ def _deliver():
             resolution = resolve_department_mail_provider(department=ticket.department)
             provider = resolution.provider
             user = s.admins(ticket.department).filter(pk=job.recipient_id).first()
-            if not user:
+            if not user or is_retired_address(user.email):
                 job.state, job.error = "suppressed", "ineligible"
             elif resolution.is_usable and provider:
                 message = OutboundMessage(

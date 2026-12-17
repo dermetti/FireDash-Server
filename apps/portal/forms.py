@@ -12,7 +12,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 
 from apps.accounts.forms import ReauthenticationForm
-from apps.accounts.services import DuplicateEmailError, validate_new_account_email
+from apps.accounts.services import validate_new_account_email
 from apps.authorization.models import validate_vehicle_rescue_guides_web_url
 from apps.organizations.models import SystemImpressum
 from apps.organizations.presentation import DEPARTMENT_LOCALE_CHOICES, DEPARTMENT_TIMEZONE_CHOICES
@@ -196,7 +196,7 @@ class AdministratorForm(forms.Form):
     def clean_email(self) -> str:
         try:
             return validate_new_account_email(self.cleaned_data["email"])
-        except DuplicateEmailError as error:
+        except ValueError as error:
             raise forms.ValidationError(str(error)) from error
 
 

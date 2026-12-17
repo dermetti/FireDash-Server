@@ -98,8 +98,11 @@ Neither operation links records by email.
 A legacy suspension before setup retains its authority and suspension
 provenance. It cannot be reinstated because setup credentials are invalidated.
 Internal final revocation disables login and invalidates sessions, setup links
-and temporary access for tenant-only identities. It preserves personal data
-and audit references without recording an offboarding. Revoked history alone
+and temporary access for tenant-only identities. In the same transaction it
+replaces the unique login email with `revoked-<UUID hex>@anonymized.invalid`.
+The permanent UUID retains audit references, legal evidence and other identity
+data without recording an offboarding. The internal domain is reserved.
+Fresh provisioning always creates a new UUID. Revoked history alone
 never makes an identity visible in administrator management. Atomic scope
 replacement does not invoke final revocation.
 

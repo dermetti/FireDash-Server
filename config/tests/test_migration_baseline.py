@@ -283,6 +283,7 @@ PERSONNEL_RETENTION_TABLE = "personnel_personnelretentionpolicy"
 
 APPROVED_FORWARD_MIGRATIONS = {
     ("accounts", "0004_revoked_administrators"),
+    ("accounts", "0005_release_revoked_administrator_emails"),
     ("accounts", "0003_administrator_lifecycle"),
     ("feedback", "0001_initial"),
     *RECOVERY_RETENTION_MIGRATIONS,
@@ -1907,6 +1908,8 @@ def test_administrator_forward_reconciliation():
             pk=pending.pk, is_active=False, suspended_at=None, offboarded_at=None
         ).exists()
         assert accounts.filter(pk=anonymous.pk, is_active=False, offboarded_at=now).exists()
+        MigrationExecutor(db).migrate([("accounts", "0005_release_revoked_administrator_emails")])
+        assert accounts.filter(pk=anonymous.pk, email=anonymous.email, offboarded_at=now).exists()
         assert accounts.filter(
             pk=suspended.pk, is_active=False, suspended_at=now, password=suspended.password
         ).exists()
@@ -2049,3 +2052,26 @@ def test_legacy_suspension_and_revoked_only_upgrade():
         assert not accesses.filter(revoked_at=None).exists()
         assert memberships.filter(user=multiple, **revoked).exists()
         assert assignments.filter(user=multiple, **revoked).exists()
+        target = [("accounts", "0005_release_revoked_administrator_emails")]
+        collision = f"revoked-{former.pk.hex}@anonymized.invalid"
+        accounts.filter(pk=former.pk).update(is_active=True)
+        with pytest.raises(RuntimeError, match=f"{former.pk}: active revoked-only account"):
+            MigrationExecutor(db).migrate(target)
+        accounts.filter(pk=former.pk).update(is_active=False)
+        accounts.filter(pk=independent.pk).update(email=collision.upper())
+        with pytest.raises(RuntimeError, match=f"{former.pk}: conflicting retired account address"):
+            MigrationExecutor(db).migrate(target)
+        accounts.filter(pk=independent.pk).update(email=independent.email)
+        accounts.filter(pk=former.pk).update(email=collision)
+        MigrationExecutor(db).migrate(target)
+        for user in [former, local, multiple, pending]:
+            assert accounts.filter(
+                pk=user.pk,
+                email=f"revoked-{user.pk.hex}@anonymized.invalid",
+                is_active=False,
+                security_version=1,
+                display_name=user.display_name,
+                offboarded_at=None,
+            ).exists()
+        for user in [actor, independent, incomplete, expired, *protected]:
+            assert accounts.filter(pk=user.pk, email=user.email).exists()

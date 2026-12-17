@@ -24,9 +24,17 @@ from django.utils import timezone
 from apps.accounts.models import User
 from apps.accounts.reauth import ReauthRedirect
 from apps.accounts.services import permanently_deactivate_and_anonymize_user
+from apps.accounts.tests.test_authentication_integration import (
+    _confirmed_device,
+    _current_token,
+)
 from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership, StationAdminAssignment, SystemRole
-from apps.authorization.services import create_department
+from apps.authorization.services import (
+    create_department,
+    permanently_remove_administrator,
+    provision_department_admin,
+)
 from apps.organizations import legal_services as service
 from apps.organizations.legal import (
     DepartmentAcceptanceState,
@@ -435,11 +443,42 @@ def test_new_and_existing_department_onboarding_and_account_lifecycle(case):
     )
     decision.refresh_from_db()
     assert decision.onboarding_completed_at == completed
-    permanently_deactivate_and_anonymize_user(user=case.actor)
+    evidence = DepartmentAcceptance.objects.values().get(pk=record_id)
+    original_id, email = case.actor.pk, case.actor.email
+    admin = User.objects.create_user("other@example.test", "Other", "password")
+    DepartmentMembership.objects.create(
+        user=admin, department=case.department, created_by=case.actor
+    )
+    permanently_remove_administrator(
+        actor=admin,
+        user=case.actor,
+        department=case.department,
+        password="password",
+        token=_current_token(_confirmed_device(admin)),
+    )
+    case.actor.refresh_from_db()
+    assert case.actor.pk == original_id and case.actor.offboarded_at and not case.actor.is_active
+    assert case.actor.display_name == "Deleted administrator"
+    assert case.actor.email.startswith("deleted-") and case.actor.email.endswith(
+        "@anonymized.invalid"
+    )
+    assert not User.objects.filter(email=email).exists()
+    provision_department_admin(
+        actor=admin, department=case.department, email=email.upper(), display_name="Replacement"
+    )
+    replacement = User.objects.get(email=email)
+    assert replacement.pk != original_id
+    assert not DepartmentAcceptance.objects.filter(actor_id=replacement.pk).exists()
+    assert DepartmentAcceptance.objects.values().get(pk=record_id) == evidence
     record = DepartmentAcceptance.objects.get(pk=record_id)
     assert (
         record.actor_id == case.actor.id and record.representative_name == "Example Representative"
     )
+
+
+def test_anonymization_requires_offboarding(case):
+    with pytest.raises(ValueError, match="Offboarding must be recorded"):
+        permanently_deactivate_and_anonymize_user(user=case.actor)
 
 
 def test_creation_service_marks_only_new_department_and_agpl_completes(case):
