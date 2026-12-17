@@ -49,7 +49,7 @@
     </fieldset>
 
     {% if recipient_policy.restriction_enabled and not recipient_policy.approved_domains %}
-      <div class="alert alert-warning">Die Domainbeschränkung ist fehlerhaft. Berichtsempfang und Portalzugang sind gesperrt. Prüfen Sie die Domains vor dem Speichern. Ein leeres Feld hebt die Beschränkung auf.</div>
+      <div class="alert alert-warning">Die Domainbeschränkung ist fehlerhaft. Berichtsempfang und Portalzugang sind gesperrt. Geben Sie gültige Domains ein und speichern Sie die Einstellungen. Um alle ansonsten berechtigten Adressen zuzulassen, lassen Sie das Feld leer und wählen Sie „Domainbeschränkung aufheben und speichern“.</div>
     {% endif %}
     {% with field=email_form.approved_domains %}
       <div class="border-top pt-3 mb-3">
@@ -60,6 +60,9 @@
       </div>
     {% endwith %}
     <button class="btn btn-primary" type="submit">Save email settings</button>
+    {% if recipient_policy.restriction_enabled and not recipient_policy.approved_domains %}
+      <button class="btn btn-outline-danger" type="submit" name="reset_damaged_restriction" value="1">Domainbeschränkung aufheben und speichern</button>
+    {% endif %}
   </form>
 </div></section>
 

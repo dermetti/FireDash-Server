@@ -18,6 +18,7 @@ from django.utils import timezone
 
 from apps.assignments.services import create_temporary_assignment
 from apps.organizations.models import Station
+from apps.outbound_mail.models import DepartmentRecipientPolicy
 from apps.outbound_mail.recipients import ReportRecipientError, resolve_report_recipient
 from apps.outbound_mail.services import set_department_recipient_policy
 from apps.personnel.models import Person
@@ -717,3 +718,27 @@ def test_targeted_snapshot_inventory_query_counts_and_timings(tenant):
         f"Phonebook batch (queries, rows) and median seconds: {results} {timings}."
         f" Full inventory: {len(queries)} queries, {full_elapsed:.4f}s."
     )
+
+
+def test_repair_mixed_domain_policy_republishes_newly_eligible_commander(tenant):
+    actor, department, subject = tenant
+    policy = DepartmentRecipientPolicy.objects.create(
+        department=department, restriction_enabled=True
+    )
+    policy.approved_domains.create(domain="example.test")
+    policy.approved_domains.create(domain="*.test")
+    _person(tenant, email="other@example.test", incident_commander_eligible=True)
+    scope = DatasetScopeState.objects.get(department=department, station=subject.station)
+    revision = scope.source_revision
+    job = PublicationJob.objects.get(scope_state=scope, status="PENDING")
+    assert _frozen_source(job)["people"][0]["incident_commander_eligible"] is False
+    set_department_recipient_policy(
+        actor=actor,
+        department=department,
+        restriction_enabled=True,
+        approved_domains=["example.test"],
+    )
+    scope.refresh_from_db()
+    assert scope.source_revision == revision + 1
+    job = PublicationJob.objects.get(scope_state=scope, status="PENDING")
+    assert _frozen_source(job)["people"][0]["incident_commander_eligible"] is True

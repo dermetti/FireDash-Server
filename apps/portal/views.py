@@ -1870,6 +1870,8 @@ def department_outbound_email(request: HttpRequest, department_id) -> HttpRespon
                         department=department,
                         restriction_enabled=bool(values["approved_domains"]),
                         approved_domains=values["approved_domains"],
+                        reset_damaged_restriction=request.POST.get("reset_damaged_restriction")
+                        == "1",
                     )
                 messages.success(request, "Outbound email settings were updated.")
             elif action == "smtp-clear":

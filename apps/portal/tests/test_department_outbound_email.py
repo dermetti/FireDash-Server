@@ -17,7 +17,7 @@ from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership, SystemRole
 from apps.authorization.services import grant_system_managed_mail_eligibility
 from apps.organizations.models import Department
-from apps.outbound_mail.models import DepartmentMailConfiguration
+from apps.outbound_mail.models import DepartmentMailConfiguration, DepartmentRecipientPolicy
 from apps.outbound_mail.runtime import ProviderUnavailableError
 from apps.outbound_mail.services import (
     configure_brevo,
@@ -85,6 +85,7 @@ def test_dedicated_email_workflow_requires_department_scope_and_reauth(client, s
     url = _url(department)
     page = client.get(url)
     assert page.status_code == 200
+    assert "reset_damaged_restriction" not in page.content.decode()
     assert "Zulässige E-Mail-Domains" in page.content.decode()
     assert "Subdomains müssen separat" in page.content.decode()
     assert client.get(_url(other)).status_code == 404
@@ -251,3 +252,41 @@ def test_managed_availability_uses_effective_provider_and_does_not_expose_system
 
     assert client.post(url, {"action": "email-settings", "delivery_mode": "DISABLED"}).url == url
     assert get_department_mail_configuration(department=department).delivery_mode == "DISABLED"
+
+
+@pytest.mark.parametrize("domains", [(), ("example.test", "*.test")])
+@pytest.mark.parametrize("reset", [False, True])
+def test_damaged_restriction_requires_replacement_or_explicit_reset(
+    client, scope, secret_settings, domains, reset, django_assert_num_queries
+):
+    _, admin, department, _ = scope
+    client.force_login(admin)
+    _reauth(client)
+    url = _url(department)
+    policy = DepartmentRecipientPolicy.objects.create(
+        department=department, restriction_enabled=True
+    )
+    for domain in domains:
+        policy.approved_domains.create(domain=domain)
+    assert 'name="reset_damaged_restriction"' in client.get(url).content.decode()
+    with patch("apps.outbound_mail.smtp.SmtpProvider.verify") as verify:
+        response = client.post(url, _smtp_payload(approved_domains=""))
+        assert response.status_code == 200
+        assert "ausdrücklich auf" in response.content.decode()
+        verify.assert_not_called()
+        assert not DepartmentMailConfiguration.objects.filter(department=department).exists()
+        with django_assert_num_queries(1):
+            state = get_department_recipient_policy(department=department)
+        assert state.restriction_enabled and not state.approved_domains
+        assert not state.allows("member@example.test")
+        assert set(policy.approved_domains.values_list("domain", flat=True)) == set(domains)
+
+        payload = _smtp_payload()
+        if reset:
+            payload.update(approved_domains="", reset_damaged_restriction="1")
+        assert client.post(url, payload).status_code == 302
+        verify.assert_called_once()
+    state = get_department_recipient_policy(department=department)
+    assert state.allows("member@example.test")
+    assert state.allows("member@other.test") is reset
+    assert 'name="reset_damaged_restriction"' not in client.get(url).content.decode()

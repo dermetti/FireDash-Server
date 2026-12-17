@@ -851,7 +851,12 @@ def get_department_recipient_policy(*, department: Department) -> DepartmentReci
     )
     if row is None:
         return DepartmentRecipientPolicyState(False, ())
-    enabled, approved = row
+    return _effective_recipient_policy(*row)
+
+
+def _effective_recipient_policy(
+    enabled: bool, approved: list[str] | tuple[str, ...]
+) -> DepartmentRecipientPolicyState:
     try:
         invalid = enabled and any(normalize_recipient_domain(d) != d for d in approved)
     except ValidationError:
@@ -868,6 +873,7 @@ def set_department_recipient_policy(
     department: Department,
     restriction_enabled: bool,
     approved_domains: list[str] | tuple[str, ...],
+    reset_damaged_restriction: bool = False,
 ) -> DepartmentRecipientPolicy:
     from apps.file_library.locking import lock_department_sources
 
@@ -890,7 +896,21 @@ def set_department_recipient_policy(
     )
     if policy.restriction_enabled == restriction_enabled and existing_domains == normalized_domains:
         return policy
-    previous = DepartmentRecipientPolicyState(policy.restriction_enabled, existing_domains)
+    previous = _effective_recipient_policy(policy.restriction_enabled, existing_domains)
+    if (
+        previous.restriction_enabled
+        and not previous.approved_domains
+        and not restriction_enabled
+        and not reset_damaged_restriction
+    ):
+        raise ValidationError(
+            {
+                "approved_domains": (
+                    "Geben Sie gültige Domains ein oder heben Sie die "
+                    "fehlerhafte Domainbeschränkung ausdrücklich auf."
+                )
+            }
+        )
     state = DepartmentRecipientPolicyState(restriction_enabled, normalized_domains)
     policy.restriction_enabled = restriction_enabled
     policy.updated_by = actor
