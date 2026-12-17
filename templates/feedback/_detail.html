@@ -1,0 +1,126 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% load department_presentation %}
+<header class="mb-4 text-break">
+  <p class="mb-1"><a href="{% url 'feedback' department.pk %}" class="text-decoration-none">← Feedback / Tickets</a></p>
+  <h1 class="mb-1">{{ document.title }}</h1>
+  <div class="small text-body-secondary">Ticket {{ ticket.pk }}</div>
+</header>
+{% include "components/_alerts.html" %}
+{% if error %}
+  <div class="alert alert-danger" role="alert">
+    {% if error == "conflict" %}
+      Das Ticket wurde inzwischen geändert. Prüfen Sie den aktuellen Stand und wiederholen Sie die Aktion bei Bedarf.
+    {% elif error == "quota_exceeded" %}
+      Der Speicher reicht für den Abschlussvermerk nicht aus. Kürzen Sie den Vermerk oder geben Sie Speicher frei.
+    {% else %}
+      Die Änderung wurde nicht gespeichert. Bitte prüfen Sie Ihre Eingaben.
+    {% endif %}
+  </div>
+{% endif %}
+
+<dl class="row g-2 mb-4 text-break">
+  <div class="col-sm-6 col-xl-3">
+    <dt>Status</dt>
+    <dd>{% include "feedback/_status.html" %}</dd>
+  </div>
+  <div class="col-sm-6 col-xl-3">
+    <dt>Eingangszeitpunkt</dt>
+    <dd>{{ ticket.received|department_datetime:department }}</dd>
+  </div>
+  <div class="col-sm-6 col-xl-3">
+    <dt>Herkunftsstation</dt>
+    <dd>{{ origin }}</dd>
+  </div>
+  <div class="col-sm-6 col-xl-3">
+    <dt>Bearbeiter</dt>
+    <dd>{{ ticket.assignee.display_name|default:"Nicht zugewiesen" }}</dd>
+  </div>
+  {% if ticket.closed %}
+    <div class="col-sm-6 col-xl-3">
+      <dt>Abschlusszeitpunkt</dt>
+      <dd>{{ ticket.closed|department_datetime:department }}</dd>
+    </div>
+  {% endif %}
+</dl>
+
+<div class="report-detail mb-4">
+  {% include "report_transfer/_body.html" %}
+</div>
+
+<section class="card mb-4">
+  <div class="card-body">
+    <h2 class="h5 mb-3">Ticket bearbeiten</h2>
+    {% if ticket.closed %}
+      {% if note %}
+        <h3 class="h6">Abschlussvermerk</h3>
+        <p class="text-break">{{ note|linebreaksbr }}</p>
+      {% endif %}
+      <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="version" value="{{ ticket.version }}">
+        <button class="btn btn-primary" name="action" value="reopen">Wiedereröffnen</button>
+      </form>
+    {% else %}
+      <form method="post" class="d-flex flex-wrap align-items-center gap-2 mb-3">
+        {% csrf_token %}
+        <input type="hidden" name="version" value="{{ ticket.version }}">
+        {% if ticket.assignee_id %}
+          <span class="text-break">Zugewiesen an {{ ticket.assignee.display_name }}</span>
+          <button class="btn btn-outline-secondary" name="action" value="release">Freigeben</button>
+        {% else %}
+          <button class="btn btn-primary" name="action" value="claim">Übernehmen</button>
+        {% endif %}
+      </form>
+      <form method="post" class="row g-2 align-items-end">
+        {% csrf_token %}
+        <input type="hidden" name="version" value="{{ ticket.version }}">
+        <div class="col-md-6">
+          <label class="form-label" for="user">Bearbeiter</label>
+          <select class="form-select" name="user" id="user" required>
+            <option value="">Bitte auswählen</option>
+            {% for admin in admins %}
+              <option value="{{ admin.pk }}"{% if ticket.assignee_id == admin.pk %} selected{% endif %}>{{ admin.display_name }}</option>
+            {% endfor %}
+          </select>
+          {% if error == "invalid_package" %}
+            <div class="invalid-feedback d-block">Bitte wählen Sie einen Bearbeiter aus.</div>
+          {% endif %}
+        </div>
+        <div class="col-auto">
+          <button class="btn btn-outline-primary" name="action" value="assign">
+            {% if ticket.assignee_id %}Bearbeiter ändern{% else %}Zuweisen{% endif %}
+          </button>
+        </div>
+      </form>
+      <form method="post" class="border-top mt-3 pt-3">
+        {% csrf_token %}
+        <input type="hidden" name="version" value="{{ ticket.version }}">
+        <label class="form-label" for="note">Abschlussvermerk (optional)</label>
+        <textarea class="form-control" rows="3" name="note" id="note" maxlength="2000">{% if error == "note" or error == "quota_exceeded" %}{{ request.POST.note }}{% endif %}</textarea>
+        {% if error == "note" %}
+          <div class="invalid-feedback d-block">Der Vermerk darf höchstens 2.000 Zeichen enthalten.</div>
+        {% endif %}
+        <button class="btn btn-outline-primary mt-3" name="action" value="close">Abschließen</button>
+      </form>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card border-danger mb-4">
+  <div class="card-body">
+    <h2 class="h5">Ticket löschen</h2>
+    <p>Das Ticket, die ursprüngliche Rückmeldung und alle Anhänge werden aus dem aktiven System entfernt.</p>
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="version" value="{{ ticket.version }}">
+      <div class="form-check mb-3">
+        <input class="form-check-input" type="checkbox" name="confirm" id="confirm" value="{{ ticket.pk }}" required>
+        <label class="form-check-label" for="confirm">Ich bestätige die endgültige Löschung.</label>
+        {% if error == "confirm" %}
+          <div class="invalid-feedback d-block">Bitte bestätigen Sie die Löschung.</div>
+        {% endif %}
+      </div>
+      <button class="btn btn-danger" name="action" value="delete">Ticket löschen</button>
+    </form>
+  </div>
+</section>

@@ -1,0 +1,45 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% load department_presentation %}
+<div id="ticket-results" hx-history="false" aria-live="polite">
+  {% if page %}
+    <p class="text-body-secondary small mb-2">{{ page.start_index }}–{{ page.end_index }} von {{ page.paginator.count }} Ticket{{ page.paginator.count|pluralize:"s" }}</p>
+    <table class="table table-hover align-middle">
+      <thead>
+        <tr>
+          <th scope="col">Betreff / Ticket</th>
+          <th scope="col" class="d-none d-md-table-cell">Eingang</th>
+          <th scope="col" class="d-none d-xl-table-cell">Herkunftsstation</th>
+          <th scope="col">Status</th>
+          <th scope="col" class="d-none d-md-table-cell">Bearbeiter</th>
+          <th scope="col" class="d-none d-md-table-cell">Bilder</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for ticket in page %}
+          <tr>
+            <td class="text-break">
+              <a href="{% url 'feedback-detail' department.pk ticket.pk %}">{{ ticket.title }}</a>
+              <div class="small text-body-secondary">{{ ticket.pk }}</div>
+              <div class="small d-md-none">Eingang: {{ ticket.received|department_datetime:department }}</div>
+              <div class="small d-xl-none">Herkunftsstation: {{ ticket.origin }}</div>
+              <div class="small d-md-none">Bilder: {{ ticket.count }}</div>
+            </td>
+            <td class="d-none d-md-table-cell">{{ ticket.received|department_datetime:department }}</td>
+            <td class="d-none d-xl-table-cell text-break">{{ ticket.origin }}</td>
+            <td>
+              {% include "feedback/_status.html" %}
+              <div class="small d-md-none text-break">Bearbeiter: {{ ticket.assignee.display_name|default:"Nicht zugewiesen" }}</div>
+            </td>
+            <td class="d-none d-md-table-cell text-break">{{ ticket.assignee.display_name|default:"Nicht zugewiesen" }}</td>
+            <td class="d-none d-md-table-cell">{{ ticket.count }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% include "components/_pagination.html" with hx_target="#ticket-results" hx_base=request.path hx_swap="outerHTML" pagination_label="Ticketseiten" previous_page_label="Vorherige Seite" previous_label="Zurück" next_page_label="Nächste Seite" next_label="Weiter" page_label="Seite" of_label="von" %}
+  {% else %}
+    <p class="text-body-secondary">
+      {% if status %}Keine Tickets mit diesem Status gefunden.{% else %}Noch keine Rückmeldungen vorhanden.{% endif %}
+    </p>
+  {% endif %}
+</div>

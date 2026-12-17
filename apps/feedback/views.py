@@ -4,6 +4,7 @@
 
 from datetime import timedelta
 
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core import signing
 from django.core.paginator import Paginator
@@ -15,6 +16,7 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_http_methods
+from django.views.decorators.vary import vary_on_headers
 
 from apps.authorization.services import require_department_admin
 from apps.organizations.models import Department, Station
@@ -24,28 +26,34 @@ from . import services as s
 from .forms import CloseForm, RetentionForm
 
 
-def conflict():
-    return HttpResponse("Bitte neu laden.", status=409)
+def storage_label(used):
+    for unit, scale in (("GiB", 2**30), ("MiB", 2**20), ("KiB", 1024)):
+        if used >= scale:
+            return f"{used / scale:.1f} {unit}".replace(".", ",")
+    return f"{used} Byte"
 
 
 def change(request, p, t):
     data = request.POST
     action = data.get("action")
     if data.get("version") != str(t.version):
-        return conflict()
-    if action == "delete" and data.get("confirm") == str(t.pk):
+        raise s.c.TransferError("conflict", 409)
+    if action == "delete":
+        if data.get("confirm") != str(t.pk):
+            raise s.c.TransferError("confirm")
         s.remove(p, t, "deleted", request.user)
+        messages.success(request, "Ticket gelöscht.")
         return redirect("feedback", p.pk)
     if action == "reopen" and t.status == "CLOSED":
         s.book(p, -len(t.note))
         t.size -= len(t.note)
         t.status, t.closed, t.note = "OPEN", None, ""
     elif t.status == "CLOSED":
-        return conflict()
+        raise s.c.TransferError("conflict", 409)
     elif action == "close":
         form = CloseForm(data)
         if not form.is_valid():
-            return HttpResponse(status=400)
+            raise s.c.TransferError("note")
         note = form.cleaned_data["note"]
         t.note = s.seal(t, "note", note) if note else ""
         s.book(p, len(t.note))
@@ -55,22 +63,24 @@ def change(request, p, t):
         t.status, t.assignee = "OPEN", None
     elif action in ("assign", "claim"):
         if action == "claim" and t.assignee_id:
-            return conflict()
+            raise s.c.TransferError("conflict", 409)
         user_id = request.user.pk if action == "claim" else s.c.identifier(data.get("user"))
         if t.assignee_id:
             action = "reassign"
         t.assignee = get_object_or_404(s.admins(p.pk), pk=user_id)
         t.status = "IN_PROGRESS"
     else:
-        return HttpResponse(status=400)
+        raise s.c.TransferError("action")
     t.version += 1
     t.save()
     s.audit(t, action, request.user)
+    messages.success(request, "Ticket aktualisiert.")
     return redirect(request.path)
 
 
 @login_required
 @never_cache
+@vary_on_headers("HX-Request", "HX-History-Restore-Request")
 @sensitive_post_parameters()
 @require_http_methods(["GET", "POST"])
 def portal(request, department_id, ticket_id=None, image_id=None):
@@ -79,6 +89,8 @@ def portal(request, department_id, ticket_id=None, image_id=None):
     get_object_or_404(s.admins(dep), pk=request.user.pk)
     rows = s.FeedbackTicket.objects.filter(department=dep)
     ctx = {**_nav_context(request), "department": dep}
+    response_status = 200
+    review_before = timezone.now() - timedelta(days=90)
     if request.method == "POST":
         if image_id:
             return HttpResponse(status=405)
@@ -92,7 +104,7 @@ def portal(request, department_id, ticket_id=None, image_id=None):
                     )
                 form = RetentionForm(request.POST)
                 if not form.is_valid():
-                    return HttpResponse(status=400)
+                    raise s.c.TransferError("days")
                 days = form.cleaned_data["days"]
                 due = rows.filter(closed__lte=timezone.now() - timedelta(days=days)).count()
                 token = signing.Signer(salt="feedback-retention").sign(
@@ -110,13 +122,17 @@ def portal(request, department_id, ticket_id=None, image_id=None):
                         target_type="feedback_policy",
                         metadata={"days": days},
                     )
+                    messages.success(request, "Löschfrist gespeichert.")
                     return redirect(request.path)
         except s.c.TransferError as error:
-            return HttpResponse(error.code, status=error.status)
+            response_status = error.status
+            ctx["error"] = error.code
         except ValueError:
-            return HttpResponse(status=400)
+            response_status = 400
+            ctx["error"] = "action"
     if ticket_id:
-        t = get_object_or_404(rows.select_related("feedbackpayload"), pk=ticket_id)
+        t = get_object_or_404(rows.select_related("feedbackpayload", "assignee"), pk=ticket_id)
+        t.review = not t.closed and t.received < review_before
         package = s.c.parse_json(s.read(t, "payload"))
         doc = s.c.parse_json(s.c.decode(package["report"]["data"]))
         if image_id:
@@ -149,23 +165,40 @@ def portal(request, department_id, ticket_id=None, image_id=None):
             note=s.read(t, "note").decode() if t.note else "",
         )
     else:
+        all_rows = rows
         status = request.GET.get("status")
+        if status not in ("OPEN", "IN_PROGRESS", "CLOSED"):
+            status = ""
         if status:
             rows = rows.filter(status=status)
-        page = Paginator(rows.select_related("assignee").order_by("-received", "pk"), 25).get_page(
-            request.GET.get("page")
-        )
+        page = Paginator(
+            rows.defer("note").select_related("assignee").order_by("-received", "pk"), 25
+        ).get_page(request.GET.get("page"))
         stations = Station.objects.filter(department=dep).in_bulk([t.station_id for t in page])
         for t in page:
             t.title = s.read(t, "subject").decode()
             t.origin = getattr(stations.get(t.station_id), "name", "—")
-            t.review = not t.closed and t.received < timezone.now() - timedelta(days=90)
+            t.review = not t.closed and t.received < review_before
+        ctx.update(page=page, status=status, page_query=f"status={status}" if status else "")
+        if (
+            request.method == "GET"
+            and request.headers.get("HX-Request") == "true"
+            and request.headers.get("HX-History-Restore-Request") != "true"
+        ):
+            return render(request, "feedback/_results.html", ctx)
         policy = s.FeedbackPolicy.objects.filter(pk=dep.pk).first()
         warning = (
-            rows.filter(feedbacknotification__isnull=True).exists()
+            all_rows.filter(feedbacknotification__isnull=True).exists()
             or s.FeedbackNotification.objects.filter(ticket__department=dep)
             .exclude(state__in=["pending", "sent"])
             .exists()
         )
-        ctx.update(page=page, policy=policy, warning=warning)
-    return render(request, "feedback.html", ctx)
+        used = policy.used if policy else 0
+        ctx.update(
+            policy=policy,
+            warning=warning,
+            storage=storage_label(used),
+            full=used >= s.QUOTA,
+            percent=used * 100 // s.QUOTA,
+        )
+    return render(request, "feedback.html", ctx, status=response_status)

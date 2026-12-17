@@ -365,9 +365,12 @@ def test_confirmed_infrastructure_avoids_redundant_acceptance(browser, case, mon
     assert browser.get(reverse("dashboard"))["Location"] == destination
 
 
-@pytest.mark.parametrize("role", ["department", "system", "station"])
+@pytest.mark.parametrize("role", ["department", "superuser", "system", "station"])
 def test_legal_navigation_and_reminders_only_for_appropriate_administrators(browser, case, role):
-    if role == "system":
+    if role == "superuser":
+        case.actor.is_superuser = True
+        case.actor.save(update_fields=["is_superuser"])
+    elif role == "system":
         SystemRole.objects.create(user=case.actor)
     elif role == "station":
         case.membership.delete()
@@ -379,6 +382,13 @@ def test_legal_navigation_and_reminders_only_for_appropriate_administrators(brow
         )
     browser.force_login(case.actor)
     page = browser.get(reverse("dashboard"))
+    feedback_links = [
+        item
+        for section in page.context["nav_sections"]
+        for item in section.get("children", [])
+        if item["label"] == "Feedback / Tickets"
+    ]
+    assert bool(feedback_links) is (role == "department")
     legal_links = [
         item
         for section in page.context["nav_sections"]
@@ -391,6 +401,9 @@ def test_legal_navigation_and_reminders_only_for_appropriate_administrators(brow
             section for section in page.context["nav_sections"] if section["label"] == group_label
         )
         assert group["children"][-1] == legal_links[0]
+        if role == "department":
+            assert group["children"][-2] == feedback_links[0]
+            assert feedback_links[0]["url"] == reverse("feedback", args=(case.department.pk,))
     assert bool(legal_links) is (role != "station")
     assert any("Supplementary" in item.text for item in page.context["nav_attention"]) is (
         role != "station"

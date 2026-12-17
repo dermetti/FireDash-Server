@@ -71,10 +71,13 @@ echo 'ok: report writers quiesce before secrets; failed prerequisites prevent mi
     validate_established_secrets() { echo preserve >> "$TRACE"; }
     render_env() { :; }
     ensure_report_transfer_keyring() { echo report-keyring >> "$TRACE"; }
+    ensure_feedback_keyring() { echo feedback-keyring >> "$TRACE"; }
     for FIREDASH_STATE in PRISTINE ESTABLISHED; do
         : > "$TRACE"
         secrets_ensure
-        [[ $(tail -n1 "$TRACE") == report-keyring ]]
+        expected=generate
+        if [[ $FIREDASH_STATE == ESTABLISHED ]]; then expected=preserve; fi
+        [[ $(cat "$TRACE") == "$expected"$'\nreport-keyring\nfeedback-keyring' ]]
     done
 )
-echo 'ok: fresh and established standard secret initialization both ensure Report Transfer credentials'
+echo 'ok: fresh and established standard secret initialization both ensure Report Transfer and feedback credentials'

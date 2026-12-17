@@ -1,0 +1,74 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<header class="mb-4">
+  {% include "components/_page_header.html" with breadcrumb=department.name title="Feedback / Tickets" description="Rückmeldungen von Tablets Ihrer Abteilung einsehen und bearbeiten." %}
+</header>
+{% include "components/_alerts.html" %}
+{% if full %}
+  <div class="alert alert-warning" role="alert">Speicher voll. Neue Meldungen werden abgelehnt.</div>
+{% endif %}
+{% if warning %}
+  <div class="alert alert-warning" role="alert">Mailzustellung unvollständig oder ungewiss.</div>
+{% endif %}
+
+<section class="mb-4" aria-label="Tickets">
+  <form method="get" id="ticket-filter" class="row g-2 align-items-end mb-3"
+        hx-get="{{ request.path }}" hx-target="#ticket-results" hx-swap="outerHTML" hx-push-url="true">
+    <div class="col-md-4">
+      <label class="form-label" for="status">Status</label>
+      <select class="form-select" name="status" id="status"
+              hx-get="{{ request.path }}" hx-trigger="change" hx-include="#ticket-filter">
+        <option value="">Alle Status</option>
+        <option value="OPEN"{% if status == "OPEN" %} selected{% endif %}>Offen</option>
+        <option value="IN_PROGRESS"{% if status == "IN_PROGRESS" %} selected{% endif %}>In Bearbeitung</option>
+        <option value="CLOSED"{% if status == "CLOSED" %} selected{% endif %}>Geschlossen</option>
+      </select>
+    </div>
+    <div class="col-auto">
+      <button class="btn btn-outline-primary">Filtern</button>
+      <a class="btn btn-outline-secondary" href="{{ request.path }}">Zurücksetzen</a>
+    </div>
+  </form>
+  {% include "feedback/_results.html" %}
+</section>
+
+<section class="card mb-4">
+  <div class="card-body">
+    <h2 class="h5 mb-3">Speicher und Aufbewahrung</h2>
+    <div id="storage" class="mb-2">Belegter Speicher: {{ storage }} von 1 GiB</div>
+    <div class="progress mb-3" role="progressbar" aria-labelledby="storage"
+         aria-valuenow="{{ percent }}" aria-valuemin="0" aria-valuemax="100">
+      <div class="progress-bar" style="width: {{ percent }}%"></div>
+    </div>
+    <form method="post">
+      {% csrf_token %}
+      {% if token %}
+        <div class="alert alert-warning" role="alert">
+          Löschfrist nach Abschluss auf {{ days }} Tag{{ days|pluralize:"e" }} verkürzen?
+          Sofort zur Löschung fällige Tickets: <strong>{{ due }}</strong>
+        </div>
+        <input type="hidden" name="days" value="{{ days }}">
+        <div class="d-flex flex-wrap gap-2">
+          <button class="btn btn-danger" name="confirm" value="{{ token }}">Verkürzung bestätigen</button>
+          <a class="btn btn-outline-secondary" href="{{ request.get_full_path }}">Abbrechen</a>
+        </div>
+      {% else %}
+        <label class="form-label" for="days">Löschfrist nach Abschluss</label>
+        <div class="col-sm-6 col-lg-3">
+          <div class="input-group">
+            <input type="number" class="form-control{% if error %} is-invalid{% endif %}" id="days"
+                   name="days" min="1" max="365" required aria-describedby="days-help days-unit"
+                   value="{{ policy.days|default:30 }}">
+            <span class="input-group-text" id="days-unit">Tage</span>
+          </div>
+        </div>
+        {% if error %}
+          <div class="invalid-feedback d-block" role="alert">Bitte geben Sie eine ganze Zahl zwischen 1 und 365 ein.</div>
+        {% endif %}
+      {% endif %}
+      <div id="days-help" class="form-text">Abgeschlossene Tickets werden nach Ablauf dieser Frist automatisch gelöscht. Offene Tickets und Tickets in Bearbeitung bleiben erhalten.</div>
+      {% if not token %}
+        <button class="btn btn-primary mt-3">Änderungen speichern</button>
+      {% endif %}
+    </form>
+  </div>
+</section>
