@@ -838,8 +838,11 @@ service and its coverage freshness separately.
 Check fire-feedback.timer and fire-feedback.service every deployment.
 The five-minute timer runs process_feedback with at most 25 deliveries,
 50 expired closed tickets and 50 replay expirations per invocation.
-Investigate failed units, overdue cleanup or running jobs left after a
-crash. Never blindly reset running or uncertain sends. Only explicit
+Cleanup takes overdue tickets in rounds across departments, oldest deadline
+first within a round. A failed deletion rolls back individually and fails
+the unit after the batch. Investigate failed units and overdue cleanup.
+The next sender acquires a PostgreSQL session lock and marks interrupted
+claims uncertain. Never reset uncertain sends automatically. Only explicit
 transient negative responses allow up to three attempts. A provider can
 accept mail before the server observes the result.
 

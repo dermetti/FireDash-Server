@@ -69,4 +69,4 @@ cancellation, unpairing or after 24 hours. Never infer success from a timeout.
 Other errors include 400 invalid_package or invalid_submission_time, 401/403
 authentication or scope failure, 409 quota_exceeded, 413 oversized body, 415
 media type, 429 throttling and 503 key unavailability. Proxy errors may omit JSON.
-Use the independent JWE client in apps/feedback/test_feedback.py for Alpha.
+Use the independent JWE client in apps/feedback/tests/test_feedback.py for Alpha.

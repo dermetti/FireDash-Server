@@ -14,6 +14,14 @@ from django.utils import timezone
 
 from apps.application_secrets.crypto import generate_application_secret_keyring
 from apps.authorization.models import DepartmentMembership, SystemRole
+from apps.feedback import maintenance, worker
+from apps.feedback.models import (
+    FeedbackNotification,
+    FeedbackPolicy,
+    FeedbackReplay,
+    FeedbackTicket,
+)
+from apps.feedback.services import read
 from apps.report_transfer.tests.fixtures import request_context  # noqa: F401
 from apps.report_transfer.tests.test_submissions import (  # noqa: F401
     content,
@@ -23,10 +31,6 @@ from apps.report_transfer.tests.test_submissions import (  # noqa: F401
     report_key,
     write_public_credential,
 )
-
-from . import maintenance, worker
-from .models import FeedbackNotification, FeedbackPolicy, FeedbackReplay, FeedbackTicket
-from .services import read
 
 
 def setup_client(context, settings, tmp_path, count):  # noqa: F811
@@ -47,7 +51,7 @@ def setup_client(context, settings, tmp_path, count):  # noqa: F811
     )
     h.pop("recipient_personnel_id")
     h.update(typ="firedash-feedback+jwe", submitted_at=timezone.now().isoformat())
-    doc = json.loads(Path(__file__).with_name("document.json").read_bytes())
+    doc = json.loads(Path(__file__).parent.parent.joinpath("document.json").read_bytes())
     doc["report_id"] = h["report_id"]
     images = [package(h)["attachments"][0] for _ in range(count)]
     ids = [x["id"] for x in images]
@@ -155,8 +159,8 @@ def test_feedback(context, report_key, settings, tmp_path, count):  # noqa: F811
 def test_vector():
     from apps.report_transfer.contract import canonical, validate_package
 
-    raw = Path(__file__).with_name("document.json").read_bytes()
-    vector = json.loads(Path(__file__).with_name("vector.json").read_bytes())
+    raw = Path(__file__).parent.parent.joinpath("document.json").read_bytes()
+    vector = json.loads(Path(__file__).parent.parent.joinpath("vector.json").read_bytes())
     doc, _, digest = validate_package(canonical(vector["package"]), json.loads(raw), feedback=True)
     assert canonical(doc) == raw and digest == vector["document_digest"]
 
@@ -172,7 +176,7 @@ def test_concurrent(context, report_key, settings, tmp_path, conflict):  # noqa:
     client, h, dep, _, body, _, url, _, _ = setup_client(context, settings, tmp_path, 0)
     envelope = encrypt(report_key, h, body)
     if conflict == "quota":
-        from .services import seal
+        from apps.feedback.services import seal
 
         probe = FeedbackTicket(department=dep)
         size = len(seal(probe, "subject", "Plan")) + len(seal(probe, "payload", json.dumps(body)))
@@ -198,7 +202,7 @@ def test_concurrent(context, report_key, settings, tmp_path, conflict):  # noqa:
 
 
 @pytest.mark.parametrize("transient", [True, False])
-def test_mail(context, report_key, settings, tmp_path, monkeypatch, transient):  # noqa: F811
+def test_mail(context, report_key, settings, tmp_path, monkeypatch, transient, caplog):  # noqa: F811
     from types import SimpleNamespace
 
     from apps.outbound_mail.addresses import recipient_to_mail_address
@@ -211,7 +215,7 @@ def test_mail(context, report_key, settings, tmp_path, monkeypatch, transient): 
         calls.append(message)
         if transient:
             raise worker.TransientRejectionError()
-        raise TimeoutError()
+        raise TimeoutError("sensitive details")
 
     provider = SimpleNamespace(
         sender_identity=recipient_to_mail_address("sender@example.test"), send=deliver
@@ -224,6 +228,8 @@ def test_mail(context, report_key, settings, tmp_path, monkeypatch, transient): 
     for _ in range(4):
         FeedbackNotification.objects.update(due=timezone.now())
         worker.deliver()
+    if not transient:
+        assert "Unexpected feedback" in caplog.text and "sensitive details" not in caplog.text
     assert len(calls) == (3 if transient else 1)
     assert all(
         "Plan" not in msg.body and msg.subject == "Neues Feedback in FireDash" for msg in calls
@@ -281,3 +287,157 @@ def test_metadata_roles_and_scope(context, report_key, settings, tmp_path, caplo
     assert FeedbackNotification.objects.get().state == "suppressed"
     Tablet.objects.filter(pk=context[0].tablet_id).update(status="INACTIVE")
     assert client.get(url + "/" + h["submission_id"] + "/status").status_code == 403
+
+
+def test_accounting(context, report_key, settings, tmp_path):  # noqa: F811
+    _, h, _, _, body, _, _, send, _ = setup_client(context, settings, tmp_path, 0)
+    assert send(encrypt(report_key, h, body)).status_code == 201
+    FeedbackPolicy.objects.update(used=0)
+    with pytest.raises(maintenance.s.c.TransferError):
+        maintenance.verify()
+    assert FeedbackPolicy.objects.get().used == 0
+    FeedbackPolicy.objects.all().delete()
+    with pytest.raises(maintenance.s.c.TransferError):
+        maintenance.verify()
+    assert not FeedbackPolicy.objects.exists()
+    with pytest.raises(worker.CommandError):
+        worker.takeover()
+
+
+def test_large_rotation(context, report_key, settings, tmp_path):  # noqa: F811
+    import io
+    from random import Random
+
+    from PIL import Image
+
+    _, h, _, _, body, _, _, send, _ = setup_client(context, settings, tmp_path, 1)
+    stream = io.BytesIO()
+    image = Image.frombytes("RGB", (1280, 1280), Random(1).randbytes(1280 * 1280 * 3))
+    image.save(stream, format="JPEG", quality=90)
+    assert 2**20 < stream.tell() < 2**21
+    body["attachments"][0].update(content(stream.getvalue()))
+    for _ in range(2):
+        h["submission_id"] = str(uuid4())
+        assert send(encrypt(report_key, h, body)).status_code == 201
+    assert list(maintenance.versions()) == ["1"] * 4
+    path = settings.APPLICATION_SECRET_KEK_CREDENTIAL_PATH
+    ring = json.loads(path.read_bytes())
+    ring["keys"].update(
+        json.loads(generate_application_secret_keyring(initial_version="2"))["keys"]
+    )
+    path.write_text(json.dumps(ring))
+    settings.APPLICATION_SECRET_KEK_VERSION = "2"
+    assert maintenance.rotate() == 4
+    assert list(maintenance.versions()) == ["2"] * 4
+    maintenance.verify()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_interrupted_claim(context, report_key, settings, tmp_path, monkeypatch, caplog):  # noqa: F811
+    from concurrent.futures import ThreadPoolExecutor
+
+    from django.core.management import call_command
+    from django.db import connections
+
+    _, h, _, _, body, _, _, send, _ = setup_client(context, settings, tmp_path, 0)
+    assert send(encrypt(report_key, h, body)).status_code == 201
+
+    def competitor():
+        try:
+            return worker.deliver()
+        finally:
+            connections.close_all()
+
+    def interrupt(**kwargs):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            assert pool.submit(competitor).result(timeout=5) is False
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(worker, "resolve_department_mail_provider", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        worker.deliver()
+    assert FeedbackNotification.objects.get().state == "running"
+    call_command("process_feedback")
+    job = FeedbackNotification.objects.get()
+    assert (job.state, job.error, job.attempts) == ("uncertain", "interrupted", 1)
+    assert "Interrupted feedback" in caplog.text
+
+
+def test_cleanup_fairness_and_failure(context, monkeypatch, caplog):  # noqa: F811
+    from apps.organizations.models import Department
+
+    dep = context[0].tablet.department
+    other = Department.objects.create(name="Other", short_code="OTH", created_by=dep.created_by)
+    for department, days in [(dep, 50), (dep, 49), (other, 31)]:
+        FeedbackTicket.objects.create(
+            department=department,
+            station_id=uuid4(),
+            installation_id=uuid4(),
+            status="CLOSED",
+            closed=timezone.now() - timedelta(days=days),
+            size=1,
+            count=0,
+            subject="example",
+        )
+    FeedbackPolicy.objects.create(department=dep, used=2)
+    FeedbackPolicy.objects.create(department=other, used=1)
+    oldest = FeedbackTicket.objects.earliest("closed")
+    remove = worker.s.remove
+
+    def fail_one(policy, ticket, event):
+        broken = ticket.pk == oldest.pk
+        remove(policy, ticket, event)
+        if broken:
+            raise ValueError("sensitive details")
+
+    monkeypatch.setattr(worker.s, "remove", fail_one)
+    # First round must reach both departments even with older rows in one.
+    with pytest.raises(worker.CommandError):
+        worker.cleanup(limit=2, recovery=True)
+    assert not FeedbackTicket.objects.filter(department=other).exists()
+    assert FeedbackPolicy.objects.get(pk=dep.pk).used == 2
+    with pytest.raises(worker.CommandError):
+        worker.takeover()
+    assert FeedbackTicket.objects.get().pk == oldest.pk
+    assert "retention failed" in caplog.text and "sensitive details" not in caplog.text
+    monkeypatch.setattr(worker.s, "remove", remove)
+    with monkeypatch.context() as stalled:
+        stalled.setattr(worker, "_expire", lambda *args: False)
+        with pytest.raises(worker.CommandError):
+            worker.takeover()
+    worker.takeover()
+    assert not FeedbackTicket.objects.exists()
+
+
+def test_cleanup_rotates_past_failed_batch(context, monkeypatch):  # noqa: F811
+    dep = context[0].tablet.department
+    FeedbackPolicy.objects.create(department=dep, used=3)
+    now = timezone.now()
+    # Select the second of two remaining slots on this timer tick.
+    if int(now.timestamp() // 300) % 2 == 0:
+        now += timedelta(minutes=5)
+    monkeypatch.setattr(timezone, "now", lambda: now)
+    for days in (50, 49, 48):
+        FeedbackTicket.objects.create(
+            department=dep,
+            station_id=uuid4(),
+            installation_id=uuid4(),
+            status="CLOSED",
+            closed=now - timedelta(days=days),
+            count=0,
+            size=1,
+            subject="example",
+        )
+    newest = FeedbackTicket.objects.latest("closed")
+    remove = worker.s.remove
+
+    def fail_first_two(policy, ticket, event):
+        if ticket.pk != newest.pk:
+            raise ValueError
+        remove(policy, ticket, event)
+
+    monkeypatch.setattr(worker.s, "remove", fail_first_two)
+    with pytest.raises(worker.CommandError):
+        worker.cleanup(limit=2)
+    assert not FeedbackTicket.objects.filter(pk=newest.pk).exists()
+    assert FeedbackPolicy.objects.get().used == 2
