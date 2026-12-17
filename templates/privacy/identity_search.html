@@ -3,7 +3,7 @@
 {% block title %}Identität oder Datensatz suchen{% endblock %}
 {% block content %}
 <div hx-history="false">
-  <header class="mb-4">{% include "components/_page_header.html" with breadcrumb=department.name title="Identität oder Datensatz suchen" description="Vorhandene Datensätze dieses Departments durchsuchen." %}</header>
+  <h2 class="h4 mb-3 text-break">Identität oder Datensatz suchen</h2>
   <a class="btn btn-outline-secondary mb-4" href="{{ back }}">Zur Datenschutzidentität</a>
   {% include "privacy/_identity_comparison.html" %}
   {% if operation == "correct" %}<p><a class="btn btn-outline-primary" href="{{ action_url }}?detach=1">Lösen der Verknüpfung prüfen</a></p>{% endif %}

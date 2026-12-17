@@ -1,0 +1,23 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "privacy/admin_base.html" %}
+{% block title %}Einladungen · Datenschutzverwaltung{% endblock %}
+{% block content %}
+<div hx-history="false">
+  <h2 class="h4">Einladungen</h2>
+  {% if privacy_enabled %}
+    <p>Die Aufnahme bestätigt die persönliche Zuordnung und erlaubt den Portalzugang. Der Versand erfolgt separat.</p>
+    <ul class="list-unstyled">
+      {% url 'privacy-admit-manual' department.id as manual_url %}
+      <li><a href="{{ manual_url }}" hx-get="{{ manual_url }}" hx-target="#privacy-admission-modal">Person manuell hinzufügen</a></li>
+      <li><a href="{% url 'privacy-admit-csv' department.id %}">CSV-Datei importieren</a></li>
+      <li><a href="{% url 'privacy-admit-select' department.id 'person' %}">Personal auswählen</a></li>
+      <li><a href="{% url 'privacy-admit-select' department.id 'phonebook' %}">Telefonbucheinträge auswählen</a></li>
+    </ul>
+    <a class="btn btn-primary" href="{% url 'privacy-overview' department.id %}?identity=admitted">Personen für den Versand auswählen</a>
+    <p class="small mt-2">Nur aufgenommene Personen mit gültigem Zugang können eingeladen werden. „Versendet“ bedeutet, dass der Anbieter die Nachricht angenommen hat. Ob sie angekommen ist oder gelesen wurde, ist unbekannt.</p>
+    {% include "components/_htmx_action_modal.html" with modal_container_id="privacy-admission-modal" %}
+  {% else %}
+    <p>Bei deaktiviertem Portal sind Aufnahme und Versand gesperrt. Prüfen Sie die <a href="{% url 'portal-department-privacy' department.id %}">Datenschutzeinstellungen</a>.</p>
+  {% endif %}
+</div>
+{% endblock %}

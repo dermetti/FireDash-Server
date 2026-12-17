@@ -43,18 +43,22 @@ from apps.privacy.decisions import (
 )
 from apps.privacy.identities import _open_duplicate_reviews
 from apps.privacy.models import (
+    DeliveryState,
+    EffectiveScopeConsent,
     IdentityReconciliation,
     InvitationState,
     OperationalCleanup,
+    PrivacyDeclaration,
+    PrivacyInvitation,
     PrivacyPolicy,
     PrivacySubject,
 )
 from apps.privacy.operational_need import suppressed_need
-from apps.privacy.portal_versions import _latest_portal_versions
+from apps.privacy.portal_versions import _latest_scope_metadata
 from apps.privacy.reconciliation import _open_identity_cases
 from apps.privacy.services import _read_policy
 from apps.privacy.templatetags.privacy_display import privacy_label
-from apps.privacy.types import ConsentState, DataScope
+from apps.privacy.types import ConsentEventKind, ConsentState, DataScope, DeclarationKind
 from apps.reference_data.models import PhonebookEntry
 
 OVERVIEW = "privacy-overview"
@@ -65,7 +69,7 @@ OPERATIONAL = {
     DataScope.REPORT_RECIPIENT: "reports",
 }
 ATTENTION = {
-    "identity": "Offene operative Identitätszuordnungen",
+    "identity": "Offene Identitätszuordnungen",
     "duplicates": "Offene Prüfungen doppelter Datenschutzidentitäten",
     **{
         scope.value: f"Erwartete Einwilligung fehlt · {privacy_label(scope)}" for scope in DataScope
@@ -75,9 +79,23 @@ ATTENTION = {
 
 INVITATION_LABELS = {
     "NOT_ADMITTED": "Nicht aufgenommen",
-    **dict(InvitationState.choices),
+    "UNSENT": "Noch nicht eingeladen",
+    "PENDING": "Vorgemerkt",
+    "SENDING": "Im Versand",
+    "SENT": "Versendet",
+    "FAILED": "Fehlgeschlagen",
+    "UNKNOWN": "Versand unklar",
+    "UNBOUND": "Zugang nicht bestätigt",
     "REVOKED": "Zugang entzogen",
     "NO_EMAIL": "Keine E-Mail-Adresse hinterlegt",
+}
+
+
+METRICS = {
+    "all": "Alle Personen",
+    "declared": "Erklärung vorhanden",
+    "open": "Antwort offen",
+    "problem": "Versandproblem",
 }
 
 
@@ -93,10 +111,7 @@ class ScopeStatus:
     state: ConsentState
     color: str
     context: str
-
-    @property
-    def label(self) -> str:
-        return privacy_label(self.state)
+    label: str
 
 
 @dataclass(frozen=True)
@@ -110,6 +125,7 @@ class OverviewRow:
     scopes: tuple[ScopeStatus, ...]
     work: tuple[str, ...]
     invitation_status: str
+    prerequisite: str
     can_invite: bool
 
 
@@ -174,12 +190,7 @@ class PrivacyOverview:
 
     @cached_property
     def publication(self):
-        return (
-            _latest_portal_versions(self.department.id)
-            .annotate(overview_blocks=F("content_snapshot__blocks"))
-            .only("id", "version_number")
-            .first()
-        )
+        return _latest_scope_metadata(self.department.id)
 
     @property
     def blocks(self):
@@ -228,6 +239,9 @@ class PrivacyOverview:
             "report_candidate": Value(False),
             "report_blocked": Value(False),
             "has_duplicate": Value(False),
+            "has_submission": Value(False),
+            "delivery_status": Value("UNSENT"),
+            **{f"withdrawn_{scope.value}": Value(False) for scope in DataScope},
             **{f"state_{scope.value}": Value(ConsentState.UNDECIDED.value) for scope in DataScope},
         }
         base: QuerySet[Any]
@@ -238,6 +252,36 @@ class PrivacyOverview:
             )
             name, email = record_name(), F("email")
             annotations.update(
+                has_submission=Exists(
+                    PrivacyDeclaration.objects.filter(
+                        department=department,
+                        subject__department=department,
+                        kind=DeclarationKind.SUBMISSION,
+                    ).filter(
+                        Q(subject_id=OuterRef("pk")) | Q(subject__merged_into_id=OuterRef("pk"))
+                    )
+                ),
+                delivery_status=Coalesce(
+                    Subquery(
+                        PrivacyInvitation.objects.filter(
+                            department=department,
+                            subject_id=OuterRef("pk"),
+                            finished_at__isnull=True,
+                            delivery__in=(DeliveryState.PENDING, DeliveryState.SENDING),
+                        ).values("delivery")[:1]
+                    ),
+                    F("invitation_state"),
+                ),
+                **{
+                    f"withdrawn_{scope.value}": Exists(
+                        EffectiveScopeConsent.objects.filter(
+                            subject_id=OuterRef("pk"),
+                            scope=scope,
+                            event__kind=ConsentEventKind.CONSENT_WITHDRAWN,
+                        )
+                    )
+                    for scope in DataScope
+                },
                 no_need_personnel=suppressed_need(DataScope.PERSONNEL),
                 no_need_phonebook=suppressed_need(DataScope.PHONEBOOK),
                 in_personnel=Exists(people),
@@ -314,7 +358,12 @@ class PrivacyOverview:
             invitation.extend(
                 (
                     When(access_revoked_at__isnull=False, then=Value("REVOKED")),
-                    When(admitted_at__isnull=False, then=F("invitation_state")),
+                    When(
+                        admitted_at__isnull=False,
+                        access_email_digest__isnull=True,
+                        then=Value("UNBOUND"),
+                    ),
+                    When(admitted_at__isnull=False, then=Value("")),
                 )
             )
         return base.annotate(
@@ -401,21 +450,59 @@ class PrivacyOverview:
             **{f"in_{OPERATIONAL[scope]}": False, f"state_{scope.value}": ConsentState.GRANTED},
         )
 
-    def _filter(self, kind: RowKind, base, filters: dict[str, Any]):
+    def _population(self, kind: RowKind, filters: dict[str, Any]):
+        base = self.branch(kind)
         if query := normalized_search(filters.get("q", "")):
             base = base.filter(self._search(kind, query))
         if station := filters.get("station"):
             base = base.filter(self._station(kind, station.id))
-        if invitation := filters.get("invitation"):
-            base = base.filter(invitation=invitation)
-        if identity := filters.get("identity"):
-            base = base.filter(
-                Q(has_case=True) | Q(has_duplicate=True)
-                if identity == "review"
-                else Q(row_kind=RowKind.SUBJECT.value)
-                if identity == "linked"
-                else ~Q(row_kind=RowKind.SUBJECT.value)
+        return base
+
+    @cached_property
+    def statuses(self) -> dict[str, Q]:
+        unanswered = Q(pk__in=())
+        if self.policy.portal_enabled:
+            for scope in self.expected:
+                unanswered |= self.missing(scope)
+        return {
+            "all": Q(),
+            "declared": Q(has_submission=True),
+            "open": unanswered,
+            "problem": Q(delivery_status__in=(InvitationState.FAILED, InvitationState.UNKNOWN)),
+            "unsent": Q(delivery_status=InvitationState.UNSENT),
+            "action": unanswered | Q(has_case=True) | Q(has_duplicate=True),
+        }
+
+    def _decision(self, scope: DataScope, state: str) -> Q:
+        missing = self.missing(scope) if self.policy.portal_enabled else Q(pk__in=())
+        if state == "OPEN":
+            return missing
+        field = f"state_{scope.value}"
+        if state in ("WITHDRAWN", "DECLINED"):
+            return Q(
+                **{field: ConsentState.DECLINED, f"withdrawn_{scope.value}": state == "WITHDRAWN"}
             )
+        if state == ConsentState.UNDECIDED:
+            relevant = Q(**{f"in_{OPERATIONAL[scope]}": True})
+            if scope == DataScope.REPORT_RECIPIENT:
+                relevant |= Q(report_candidate=True)
+            return Q(**{field: state}) & relevant & ~missing
+        return Q(**{field: state})
+
+    def _criteria(self, filters: dict[str, Any]) -> Q:
+        criteria = self.statuses[filters.get("status") or "all"]
+        if invitation := filters.get("invitation"):
+            if invitation in {"NO_EMAIL", "REVOKED", "NOT_ADMITTED", "UNBOUND"}:
+                criteria &= Q(invitation=invitation)
+            else:
+                criteria &= Q(delivery_status=invitation)
+        if identity := filters.get("identity"):
+            criteria &= {
+                "review": Q(has_case=True) | Q(has_duplicate=True),
+                "admitted": Q(invitation=""),
+                "linked": Q(row_kind=RowKind.SUBJECT.value),
+                "unlinked": ~Q(row_kind=RowKind.SUBJECT.value),
+            }[identity]
         if attention := filters.get("attention"):
             conditions = {"identity": Q(has_case=True), "duplicates": Q(has_duplicate=True)}
             for transfer_scope in (DataScope.PERSONNEL, DataScope.PHONEBOOK):
@@ -424,7 +511,7 @@ class PrivacyOverview:
                     & Q(**{f"no_need_{transfer_scope.lower()}": False})
                     & Q(has_case=False, has_duplicate=False)
                 )
-            base = base.filter(
+            criteria &= (
                 conditions[attention]
                 if attention in conditions
                 else self.missing(DataScope(attention))
@@ -435,9 +522,7 @@ class PrivacyOverview:
         if scope or state or presence:
             match = Q(pk__in=())
             for current in (DataScope(scope),) if scope else DataScope:
-                same_scope = Q()
-                if state:
-                    same_scope &= Q(**{f"state_{current.value}": state})
+                same_scope = self._decision(current, state) if state else Q()
                 if presence == "present":
                     same_scope &= Q(**{f"in_{OPERATIONAL[current]}": True})
                 elif presence == "transfer":
@@ -453,8 +538,25 @@ class PrivacyOverview:
                         )
                     )
                 match |= same_scope
-            base = base.filter(match)
-        return base
+            criteria &= match
+        return criteria
+
+    def totals(self, filters: dict[str, Any]) -> dict[str, int]:
+        # One aggregate row per disjoint branch, including the paginator count.
+        counts = {key: Count("pk", filter=self.statuses[key]) for key in METRICS}
+        criteria = self._criteria(filters)
+        matching_metric = next((key for key in METRICS if self.statuses[key] == criteria), None)
+        if not matching_metric:
+            counts["hits"] = Count("pk", filter=criteria)
+        branches = [
+            self._population(kind, filters).order_by().values("row_kind").annotate(**counts)
+            for kind in RowKind
+        ]
+        rows = list(branches[0].union(*branches[1:], all=True))
+        totals = {key: sum(row[key] for row in rows) for key in counts}
+        if matching_metric:
+            totals["hits"] = totals[matching_metric]
+        return totals
 
     def queryset(self, filters: dict[str, Any]):
         fields = (
@@ -463,6 +565,8 @@ class PrivacyOverview:
             "row_name",
             "row_email",
             "invitation",
+            "delivery_status",
+            *(f"withdrawn_{scope.value}" for scope in DataScope),
             "sort_name",
             "own_station",
             "home_stations",
@@ -479,7 +583,10 @@ class PrivacyOverview:
             *(f"state_{scope.value}" for scope in DataScope),
         )
         branches = [
-            self._filter(kind, self.branch(kind), filters).order_by().values(*fields)
+            self._population(kind, filters)
+            .filter(self._criteria(filters))
+            .order_by()
+            .values(*fields)
             for kind in RowKind
         ]
         # All branch identities are disjoint by (kind, UUID).
@@ -490,6 +597,7 @@ class PrivacyOverview:
         from apps.portal.overview import AttentionItem
 
         url = reverse(OVERVIEW, args=(self.department.id,))
+        matching = reverse("privacy-matching", args=(self.department.id,))
         counts = dict.fromkeys(ATTENTION, 0)
         if self.expected:
             for kind in RowKind:
@@ -509,7 +617,8 @@ class PrivacyOverview:
                 "warning",
                 count,
                 label,
-                f"{url}?{urlencode({'attention': key})}",
+                f"{matching if key in ('identity', 'duplicates') else url}?"
+                f"{urlencode({'attention': key})}",
                 "Prüffälle"
                 if key in {"identity", "duplicates"}
                 else "Verknüpfte Identitäten und nicht verknüpfte Datensätze",
@@ -531,10 +640,8 @@ class PrivacyOverview:
         if self.policy.portal_enabled:
             subject_rows = self.branch(RowKind.SUBJECT)
             for scope in (DataScope.PERSONNEL, DataScope.PHONEBOOK):
-                count = self._filter(
-                    RowKind.SUBJECT,
-                    subject_rows,
-                    {"attention": f"transfer_{scope}"},
+                count = subject_rows.filter(
+                    self._criteria({"attention": f"transfer_{scope}"})
                 ).count()
                 if count:
                     items.append(
@@ -574,7 +681,7 @@ class PrivacyOverview:
                 context = (
                     "Berechtigter Berichtsempfänger"
                     if scope == DataScope.REPORT_RECIPIENT
-                    else "Operativer Datensatz vorhanden"
+                    else "Datensatz vorhanden"
                 )
             elif scope == DataScope.REPORT_RECIPIENT:
                 if data["report_blocked"]:
@@ -582,9 +689,9 @@ class PrivacyOverview:
                 elif report_candidate:
                     context = "E-Mail für Berichtsempfang fehlt oder ist nicht zugelassen"
                 else:
-                    context = "Derzeit nicht relevant"
+                    context = ""
             else:
-                context = "Kein operativer Datensatz"
+                context = "Kein Datensatz"
             if missing:
                 work.append(f"{privacy_label(scope)} · Erwartete Einwilligung fehlt")
             if (
@@ -598,17 +705,36 @@ class PrivacyOverview:
                 ConsentState.DECLINED: "danger",
                 ConsentState.UNDECIDED: "warning" if missing else "secondary",
             }[state]
-            scopes.append(ScopeStatus(scope, state, color, context))
+            label = privacy_label(state)
+            if state == ConsentState.DECLINED and data[f"withdrawn_{scope.value}"]:
+                label = "Widerrufen"
+            elif state == ConsentState.UNDECIDED:
+                label = (
+                    "Offen"
+                    if missing
+                    else "Keine Entscheidung"
+                    if present or report_candidate
+                    else "—"
+                )
+            scopes.append(ScopeStatus(scope, state, color, context, label))
         if data["has_case"]:
             work.append("Identitätsprüfung erforderlich")
         if data["has_duplicate"]:
             work.append("Dublettenprüfung")
         kind = RowKind(data["row_kind"])
+        name = data["row_name"]
+        if not name or "@" in name:
+            prefix = {
+                RowKind.SUBJECT: "Person",
+                RowKind.PERSON: "Personal",
+                RowKind.PHONEBOOK: "Telefonbuch",
+            }[kind]
+            name = f"{prefix} · {data['id'].hex[:8]}"
         return OverviewRow(
             kind,
             data["id"],
             reverse("privacy-detail", args=(self.department.id, kind, data["id"])),
-            data["row_name"] or data["row_email"] or "Datensatz ohne Namen",
+            name,
             data["row_email"] or "",
             tuple(
                 dict.fromkeys(
@@ -624,8 +750,10 @@ class PrivacyOverview:
             ),
             tuple(scopes),
             tuple(work),
-            INVITATION_LABELS[data["invitation"]],
-            data["invitation"]
+            INVITATION_LABELS[data["delivery_status"]],
+            INVITATION_LABELS.get(data["invitation"], ""),
+            not data["invitation"]
+            and data["delivery_status"]
             in {
                 InvitationState.UNSENT,
                 InvitationState.SENT,
@@ -638,6 +766,16 @@ class PrivacyOverview:
 def overview_for_request(request, department: Department) -> PrivacyOverview:
     cache: dict[UUID, PrivacyOverview] = getattr(request, "_firedash_privacy_overview", {})
     if department.id not in cache:
-        cache[department.id] = PrivacyOverview(actor=request.user, department=department)
+        from apps.portal.operational_safety import request_safety_scope
+
+        inventory = PrivacyOverview(actor=request.user, department=department)
+        # The shell already joined the policy. Only reuse it for the same tenant,
+        # after the inventory has independently checked persisted authorization.
+        scope = request_safety_scope(request)
+        if scope and scope.department == department and scope.station is None:
+            inventory.policy = getattr(scope.department, "privacy_policy", None) or PrivacyPolicy(
+                department=department
+            )
+        cache[department.id] = inventory
         request._firedash_privacy_overview = cache
     return cache[department.id]

@@ -958,8 +958,26 @@ Infrastructure
 Administration
     Administrator Accounts
     System Settings
+    Datenschutzverwaltung
+        Einladungen
+        Datenabgleich
+        Personen & Einwilligungen
+    Feedback / Tickets (where authorized)
     Audit Logs
+    Legal
 ```
+
+PRIVACY-16.1 approves a horizontal navigation exception for
+**Datenschutzverwaltung**. While active, show the same three links in both
+sidebars and in a wrapping navigation row under the shared department header.
+Mark only the current subsection in each list. The parent opens **Personen &
+Einwilligungen**. Builder and configuration belong to System Settings.
+
+For this six-column inventory, allow horizontal scrolling within the table
+container. Keep the name as the detail link and omit email addresses from the
+table. Use CSRF-protected POST even without JavaScript, 300 ms text debounce,
+immediate select changes and POST pagination. Keep the search field stable,
+disable HTMX history and keep personal criteria out of links.
 
 ## Station Administrator
 

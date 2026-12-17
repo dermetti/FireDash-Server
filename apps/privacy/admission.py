@@ -54,7 +54,7 @@ CONFIRM_ADDRESS = (
 INVALID_ADDRESS = "Geben Sie eine gültige dienstliche E-Mail-Adresse ein."
 IDENTITY_CONFLICT = (
     "Die Angaben widersprechen einer vorhandenen Identität. "
-    "Prüfen Sie die Zuordnung in der Datenschutzübersicht."
+    "Prüfen Sie die Zuordnung in der Datenschutzverwaltung."
 )
 
 

@@ -2,7 +2,8 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
-from time import time
+import re
+from time import perf_counter, time
 from uuid import uuid4
 
 import pytest
@@ -68,13 +69,17 @@ def test_inventory_read_only_and_rendered_filters(client, tenant):
     assert response.status_code == 200
     assert b"Unlinked Person" in response.content
     assert b"Dispatch" not in response.content
-    assert b"input changed delay:1s" in response.content
-    fragment = client.get(url, {"q": "Second"}, HTTP_HX_REQUEST="true")
+    assert b"delay:300ms" in response.content
+    fragment = client.post(url, {"q": "Second"}, HTTP_HX_REQUEST="true")
     assert fragment.status_code == 200
     assert b"Initial Name" in fragment.content
     assert b"Unlinked Person" not in fragment.content
     assert b'<div id="privacy-results"' in fragment.content
     assert b'id="privacy-filter-form"' not in fragment.content
+    assert b'id="privacy-search"' not in fragment.content
+    assert (
+        b'id="privacy-metrics"' in fragment.content and b'id="privacy-options"' in fragment.content
+    )
     assert PrivacySubject.objects.count() == 1
 
 
@@ -158,7 +163,8 @@ def test_scope_applicability_and_attention_share_filtered_rows(client, tenant):
     person.delete()
     row = inv.row(inv.branch(RowKind.SUBJECT).values().get(pk=subject.id))
     assert row.scopes[1].state == ConsentState.DECLINED
-    assert row.scopes[1].context == "Kein operativer Datensatz"
+    assert row.scopes[1].context == "Kein Datensatz"
+    assert row.scopes[1].label == "Abgelehnt"
     response = client.get(_url(department, "detail", "subject", subject.id))
     assert b"Scope-free" in response.content
     assert "Zweck im veröffentlichten Formular".encode() in response.content
@@ -209,11 +215,11 @@ def test_operational_population_search_station_and_same_email_isolation(client, 
         "contact@example.test",
         subject.email,
     ):
-        assert [row.id for row in client.get(url, {"q": query}).context["rows"]] == [subject.id]
+        assert [row.id for row in client.post(url, {"q": query}).context["rows"]] == [subject.id]
     for station in (subject.station, home, phone_station):
         assert client.get(url, {"station": station.id}).context["page"].paginator.count == 1
     assert client.get(url, {"station": temp.id}).context["page"].paginator.count == 0
-    assert client.get(url, {"q": "Foreign"}).context["page"].paginator.count == 0
+    assert client.post(url, {"q": "Foreign"}).context["page"].paginator.count == 0
     assert client.get(_url(foreign), {"q": subject.email}).status_code == 404
     assert (
         str(removed.id).encode()
@@ -290,8 +296,18 @@ def test_stable_pagination_and_bounded_queries(client, tenant):
     client.force_login(actor)
     url = _url(department)
     seed = Person.objects.create(department=department, first_name="Same", last_name="Name")
+
+    def measure_full(size):
+        start = perf_counter()
+        with CaptureQueriesContext(connection) as queries:
+            assert client.post(url, {"q": "same"}).status_code == 200
+        print("Full", size, len(queries), perf_counter() - start)
+
+    start = perf_counter()
     with CaptureQueriesContext(connection) as small:
-        assert client.get(url, {"q": "same"}, HTTP_HX_REQUEST="true").status_code == 200
+        assert client.post(url, {"q": "same"}, HTTP_HX_REQUEST="true").status_code == 200
+    print("Fragment", 1, len(small), perf_counter() - start)
+    measure_full(1)
     seed.delete()
     ids = sorted(uuid4() for _ in range(225))
     Person.objects.bulk_create(
@@ -300,18 +316,28 @@ def test_stable_pagination_and_bounded_queries(client, tenant):
             for pk in reversed(ids)
         ]
     )
+    start = perf_counter()
     with CaptureQueriesContext(connection) as large:
-        first = client.get(url, {"q": "same"}, HTTP_HX_REQUEST="true")
+        first = client.post(url, {"q": "same"}, HTTP_HX_REQUEST="true")
+    print("Fragment", 225, len(large), perf_counter() - start)
+    measure_full(225)
     assert len(large) == len(small) == 19  # Shared navigation no longer runs privacy attention.
     assert [row.id for row in first.context["rows"]] == ids[:100]
-    second = client.get(url, {"q": "same", "page": 2})
+    second = client.post(url, {"q": "same", "page": 2})
     assert [row.id for row in second.context["rows"]] == ids[100:200]
-    assert b"page=3&amp;q=same" in second.content
+    assert b'name="page" value="3"' in second.content
+    assert b"q=same" not in second.content
     assert b"table-responsive" in second.content
-    assert b'hx-trigger="change"' in second.content
-    assert b'hx-include="#privacy-filter-form"' in second.content
-    assert len(client.get(url, {"q": "", "page": 1}).context["rows"]) == 100
+    assert b"change target:select" in second.content
+    assert b'hx-sync="this:replace"' in second.content
+    assert len(client.post(url, {"q": "", "page": 1}).context["rows"]) == 100
     assert b"Filter anwenden" in second.content
+    restored = client.post(
+        url, {"q": "same"}, HTTP_HX_REQUEST="true", HTTP_HX_HISTORY_RESTORE_REQUEST="true"
+    )
+    assert (
+        b'id="privacy-filter-form"' in restored.content and b"hx-push-url" not in restored.content
+    )
     restore = client.get(url, HTTP_HX_REQUEST="true", HTTP_HX_HISTORY_RESTORE_REQUEST="true")
     assert b'id="privacy-filter-form"' in restore.content
 
@@ -478,6 +504,10 @@ def test_evidence_from_original_family_snapshot_and_plain_text_export(client, te
         ).status_code
         == 302
     )
+    result = client.post(_url(department), {"status": "declared", "state": "WITHDRAWN"})
+    assert [row.id for row in result.context["rows"]] == [survivor.id]
+    assert result.context["rows"][0].scopes[0].label == "Widerrufen"
+    assert not client.post(_url(department), {"state": "DECLINED"}).context["rows"]
     url = _url(department, "evidence", survivor.id, declaration.id)
     detail = client.get(url)
     assert detail.status_code == 200
@@ -524,7 +554,11 @@ def test_roles_tenant_and_csrf(client, tenant):
     StationAdminAssignment.objects.create(user=station, station=subject.station, created_by=actor)
     for user in (system, station):
         client.force_login(user)
-        assert client.get(overview).status_code == 403
+        assert b"Datenschutzverwaltung" not in client.get(reverse("dashboard")).content
+        for route in ("invitations", "matching", "overview"):
+            assert client.get(_url(department, route), HTTP_HX_REQUEST="true").status_code == 403
+            assert client.get(_url(department, route)).status_code == 403
+        assert client.post(overview, HTTP_HX_REQUEST="true").status_code == 403
         assert client.get(detail).status_code == 403
         assert client.post(reconcile).status_code == 403
         with pytest.raises(PermissionDenied):
@@ -532,6 +566,9 @@ def test_roles_tenant_and_csrf(client, tenant):
     csrf = Client(enforce_csrf_checks=True)
     csrf.force_login(actor)
     assert csrf.get(overview).status_code == 200
+    for route in ("invitations", "matching", "overview"):
+        assert csrf.get(_url(foreign, route), HTTP_HX_REQUEST="true").status_code == 404
+    assert csrf.post(overview, {"q": "abc"}, HTTP_HX_REQUEST="true").status_code == 403
     assert csrf.post(reconcile).status_code == 403
     assert csrf.post(reconcile, HTTP_X_CSRFTOKEN=csrf.cookies["csrftoken"].value).status_code == 302
     assert csrf.get(_url(department, "detail", "subject", foreign_subject.id)).status_code == 404
@@ -565,15 +602,25 @@ def test_review_and_configuration_attention_in_department_navigation(client, ten
     client.force_login(actor)
     assert client.post(_url(department, "reconcile")).status_code == 302
     dashboard = client.get(reverse("dashboard"))
-    privacy = next(
-        group for group in dashboard.context["nav_sections"] if group["label"] == "Datenschutz"
+    group = next(
+        group for group in dashboard.context["nav_sections"] if group["label"] == "Administration"
     )
-    assert [item["label"] for item in privacy["children"]] == [
-        "Datenschutzübersicht",
-        "Portal-Konfiguration",
+    assert [item["label"] for item in group["children"]] == [
+        "Administrator Accounts",
+        "System Settings",
+        "Datenschutzverwaltung",
+        "Feedback / Tickets",
+        "Audit Logs",
+        "Legal",
     ]
     attention = {item.text: item for item in dashboard.context["nav_attention"]}
-    identity = attention["Offene operative Identitätszuordnungen"]
+    identity = attention["Offene Identitätszuordnungen"]
+    assert identity.url.startswith(_url(department, "matching"))
+    legacy = client.get(_url(department), {"attention": "identity"})
+    assert {row.id for row in legacy.context["rows"]} == {person.id, subject.id, other.id}
+    assert client.post(_url(department), {"status": "open"}).context["page"].paginator.count == 1
+    action = client.post(_url(department), {"status": "action"})
+    assert action.context["page"].paginator.count == 3
     assert identity.count == IdentityReconciliation.objects.count() == 2
     assert {row.id for row in client.get(identity.url).context["rows"]} == {
         person.id,
@@ -712,3 +759,130 @@ def test_admin_evidence_verification_releases_source_lock_before_offboarding(ten
     assert response.json()["identity_status"] == "retained"
     reduced = reader.get(evidence_url, {"download": "json"})
     assert reduced.status_code == 200 and reduced.json()["identity_status"] == "removed"
+
+
+def test_management_navigation_and_disabled_workflows(client, tenant):
+    actor, department, subject = tenant
+    client.force_login(actor)
+    routes = ("invitations", "matching", "overview")
+    for route in routes:
+        page = client.get(_url(department, route))
+        assert page.status_code == 200 and "no-store" in page["Cache-Control"]
+        assert [link["url"] for link in page.context["nav_privacy"]] == [
+            _url(department, name) for name in routes
+        ]
+        current = f'href="{_url(department, route)}" aria-current="page"'
+        assert page.content.decode().count(current) == 3
+        assert reverse("portal-department-privacy", args=[department.id]).encode() in page.content
+        assert b"deaktiviert" in page.content and b"privacy-pick" not in page.content
+        assert _url(department, "admit-manual").encode() not in page.content
+    assert client.get(_url(department, "send-invitations")).status_code == 405
+    assert client.post(_url(department, "admit-manual")).status_code == 403
+    assert client.post(_url(department, "send-invitations")).status_code == 403
+    assert client.post(_url(department, "reconcile")).status_code == 302
+    detail = client.get(_url(department, "detail", "subject", subject.id))
+    assert detail.context["nav_privacy"][2]["active"]
+    builder = client.get(_url(department, "portal-builder"))
+    assert not builder.context["nav_privacy"]
+    assert not PrivacyPolicy.objects.filter(department=department, portal_enabled=True).exists()
+    with CaptureQueriesContext(connection) as queries:
+        page = client.get(reverse("portal-data-hub", args=[department.id]))
+    assert page.status_code == 200
+    assert not any('FROM "privacy_' in q["sql"] for q in queries)
+
+
+def test_post_filter_privacy_and_anonymous_references(client, tenant):
+    actor, department, subject = tenant
+    client.force_login(actor)
+    url = _url(department)
+    PrivacySubject.objects.filter(pk=subject.pk).update(first_name="", last_name="")
+    contact = PhonebookEntry.objects.create(department=department, personal_email=subject.email)
+    person = Person.objects.create(department=department, email=subject.email)
+    neutral = client.post(url, {"state": "UNDECIDED"})
+    assert {row.id for row in neutral.context["rows"]} == {person.id, contact.id}
+    assert all(
+        "Keine Entscheidung" in {s.label for s in row.scopes} for row in neutral.context["rows"]
+    )
+    assert not client.post(url, {"status": "open"}).context["rows"]
+    assert client.head(url).status_code == 200
+    assert client.get(url, {"q": "ignored"}).context["page"].paginator.count == 3
+    for hx in ("false", "true"):
+        response = client.post(url, {"q": subject.email}, HTTP_HX_REQUEST=hx)
+        assert "no-store" in response["Cache-Control"]
+        assert "HX-History-Restore-Request" in response["Vary"]
+        assert b'hx-history="false"' in response.content
+        assert b"hx-push-url" not in response.content
+        assert all(
+            subject.email not in link
+            for link in re.findall(
+                r'(?:href|action|hx-post|hx-get)="([^"]*)"', response.content.decode()
+            )
+        )
+        rows = response.context["rows"]
+        assert {r.id for r in rows} == {subject.id, contact.id, person.id}
+        assert len({r.name for r in rows}) == 3
+        table = response.content.split(b"<thead>")[1].split(b"</table>")[0]
+        assert subject.email.encode() not in table
+        assert re.findall(rb'<th scope="col">([^<]+)', table) == [
+            b"Person",
+            b"Wache",
+            b"Einladung",
+            b"Personal",
+            b"Telefonbuch",
+            b"Berichte",
+        ]
+    foreign = Station.objects.create(department=_other(actor), name="Other", short_code="OT")
+    for key, value in (("station", foreign.pk), ("status", "bad"), ("q", "a" * 256)):
+        response = client.post(url, {key: value}, HTTP_HX_REQUEST="true")
+        assert key in response.context["filter_form"].errors
+        assert b"invalid-feedback" in response.content
+        assert not response.context["rows"]
+    invalid = client.post(url, {"station": subject.email}, HTTP_HX_REQUEST="true")
+    assert b"invalid-feedback" in invalid.content and subject.email.encode() not in invalid.content
+    reset = client.post(url, {"reset": "1", "q": "none", "status": "bad"}, HTTP_HX_REQUEST="true")
+    assert len(reset.context["rows"]) == 3 and b'hx-swap-oob="true"' in reset.content
+
+
+def test_overlapping_metrics_and_advanced_decisions(client, tenant):
+    actor, department, subject = tenant
+    _expected(department, actor)
+    version = _version(tenant, DataScope.PERSONNEL)
+    contact = _version(tenant, DataScope.PHONEBOOK)
+    portal = _publish(tenant, version, contact)
+    activate(tenant)
+    _submit(
+        tenant,
+        portal,
+        {version.definition_id: ConsentState.GRANTED, contact.definition_id: ConsentState.DECLINED},
+    )
+    Person.objects.create(department=department, privacy_subject=subject)
+    Person.objects.create(department=department, first_name="Initial")
+    PrivacySubject.objects.filter(pk=subject.pk).update(invitation_state="FAILED")
+    client.force_login(actor)
+    url = _url(department)
+    before = client.post(url, {"station": subject.station_id})
+    assert before.context["rows"][0].scopes[0].label == "Eingewilligt"
+    assert not client.post(url, {"status": "open", "station": subject.station_id}).context["rows"]
+    _publish(tenant, _version(tenant, DataScope.PERSONNEL, previous=version, title="Revised"))
+    base = {"q": "Initial", "station": subject.station_id}
+    filters = {**base, "state": "GRANTED", "presence": "present", "status": "unsent"}
+    response = client.post(url, filters)
+    assert not response.context["rows"]
+    assert len(response.context["metrics"]) == 4
+    for key, _, count in response.context["metrics"]:
+        assert count == 1
+        quick = client.post(url, {**filters, "quick": key, "page": 3}, HTTP_HX_REQUEST="true")
+        assert quick.context["page"].number == 1
+        assert quick.context["page"].paginator.count == count
+        [row] = quick.context["rows"]
+        assert row.id == subject.id
+        assert [item.label for item in row.scopes] == ["Offen", "Abgelehnt", "—"]
+    assert not client.post(url, {"state": "DECLINED", "presence": "present"}).context["rows"]
+    assert (
+        len(
+            client.post(
+                url, {"scope": "PERSONNEL", "state": "OPEN", "presence": "present"}
+            ).context["rows"]
+        )
+        == 2
+    )

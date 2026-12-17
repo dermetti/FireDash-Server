@@ -121,6 +121,16 @@ urlpatterns = [
         name="privacy-overview",
     ),
     path(
+        "departments/<uuid:department_id>/privacy/invite/",
+        overview_views.invitations,
+        name="privacy-invitations",
+    ),
+    path(
+        "departments/<uuid:department_id>/privacy/matching/",
+        overview_views.matching,
+        name="privacy-matching",
+    ),
+    path(
         "departments/<uuid:department_id>/settings/privacy/compliance/",
         overview_views.compliance,
         name="privacy-compliance",

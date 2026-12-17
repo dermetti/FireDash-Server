@@ -3,7 +3,7 @@
 {% block title %}Identitätszuordnung prüfen{% endblock %}
 {% block content %}
 <div hx-history="false">
-  <header class="mb-4">{% include "components/_page_header.html" with breadcrumb=department.name title="Identitätszuordnung prüfen" %}</header>
+  <h2 class="h4 mb-3 text-break">Identitätszuordnung prüfen</h2>
   <a class="btn btn-outline-secondary mb-4" href="{{ back }}">Zur Datenschutzidentität</a>
   {% include "privacy/_match_fields.html" %}
 </div>

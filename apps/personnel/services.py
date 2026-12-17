@@ -259,7 +259,7 @@ def update_person(
         )
     ):
         raise PersonnelError(
-            "Ändern oder entfernen Sie diese verknüpfte E-Mail-Adresse in der Datenschutzübersicht."
+            "Ändern oder entfernen Sie die verknüpfte E-Mail-Adresse in der Datenschutzverwaltung."
         )
     gate = operational_consent(person.department)
     from copy import copy

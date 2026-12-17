@@ -1,18 +1,18 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
 {% extends "privacy/admin_base.html" %}
 {% load privacy_display %}
-{% block title %}{{ row.name }} · Datenschutzübersicht{% endblock %}
+{% block title %}{{ row.name }} · Datenschutzverwaltung{% endblock %}
 {% block content %}
 <div hx-history="false">
-  <header class="mb-4">{% include "components/_page_header.html" with breadcrumb=department.name title=row.name description="Datenschutzidentität und Einwilligungen" %}</header>
-  <a class="btn btn-outline-secondary mb-4" href="{% url 'privacy-overview' department.id %}">Zur Datenschutzübersicht</a>
+  <h2 class="h4 mb-3 text-break">{{ row.name }}</h2>
+  <a class="btn btn-outline-secondary mb-4" href="{% url 'privacy-overview' department.id %}">Zur Datenschutzverwaltung</a>
   <section class="mb-4">
     <h2 class="h5">Identität und Kontext</h2>
     {% if subject %}
       <dl>
         <dt>Dienstliche E-Mail-Adresse</dt><dd class="text-break">{{ subject.email|default:"Keine E-Mail-Adresse hinterlegt" }}</dd>
-        {% if privacy_enabled %}<dt>Einladung und Zugang</dt><dd>{{ row.invitation_status }}</dd>
-        {% if subject.invitation_sent_at %}<dt>Zuletzt versendet</dt><dd>{{ subject.invitation_sent_at|date:"DATETIME_FORMAT" }}</dd>{% endif %}{% endif %}
+        <dt>Einladung und Zugang</dt><dd>{{ row.invitation_status }} · {{ row.prerequisite|default:"Aufgenommen" }}</dd>
+        {% if subject.invitation_sent_at %}<dt>Zuletzt versendet</dt><dd>{{ subject.invitation_sent_at|date:"DATETIME_FORMAT" }}</dd>{% endif %}
         <dt>Wache der Datenschutzidentität</dt><dd>{{ subject.station|default:"Keine Wache zugeordnet" }}</dd>
         <dt>ID der Datenschutzidentität</dt><dd class="small text-body-secondary text-break">{{ subject.id }}</dd>
       </dl>
@@ -61,7 +61,7 @@
             </form>
           {% endfor %}
         {% endif %}
-        <a class="btn btn-outline-primary" href="{% url 'privacy-identity-action' department.id 'select' 'subject' subject.id %}">Operativen Datensatz auswählen</a>
+        <a class="btn btn-outline-primary" href="{% url 'privacy-identity-action' department.id 'select' 'subject' subject.id %}">Datensatz auswählen</a>
         <a class="btn btn-outline-secondary" href="{% url 'privacy-identity-action' department.id 'consolidate' 'subject' subject.id %}">Datenschutzidentität zum Zusammenführen suchen</a>
       {% elif row.kind == "person" %}
         <a class="btn btn-outline-primary" href="{% url 'personnel-detail' department.id row.id %}">Personaldatensatz öffnen</a>
@@ -75,7 +75,7 @@
   </section>
   {% if subject %}
     <section class="mb-4">
-      <h2 class="h5">Verknüpfte operative Datensätze</h2>
+      <h2 class="h5">Verknüpfte Datensätze</h2>
       <h3 class="h6">Personal</h3>
       <ul>
         {% for person in lists.people %}
@@ -109,7 +109,7 @@
           </a>
           <div class="small text-body-secondary">{{ case.basis|privacy_label }}{% if case.conflict %} · {{ case.conflict|privacy_label }}{% endif %}</div>
         </li>
-      {% empty %}<li>Keine offenen operativen Zuordnungen.</li>{% endfor %}
+      {% empty %}<li>Keine offenen Zuordnungen.</li>{% endfor %}
     </ul>
     {% include "privacy/_pagination.html" with page=lists.cases page_query="list=cases" %}
     {% if subject %}

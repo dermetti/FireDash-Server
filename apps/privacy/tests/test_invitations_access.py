@@ -197,7 +197,7 @@ def test_manual_admission_is_explicit_normalized_and_separate_from_delivery(clie
     assert not PrivacyAccessGrant.objects.exists()
     response = client.get(_url(department, "overview"), {"invitation": "UNSENT"})
     assert b"Datenschutz" in response.content
-    assert b"Nicht versendet" in response.content
+    assert b"Noch nicht eingeladen" in response.content
     assert b"Einladungen versenden" in response.content
     assert len(response.context["rows"]) == 1
     assert client.post(url, {"email": "member@invalid.test", "confirm": "yes"}).status_code == 200
@@ -1200,7 +1200,7 @@ def test_ordinary_operational_email_changes_cannot_bypass_identity_correction(sc
     subject = _admit(scope)
     person, _, contacts = _operational_identity(scope, subject)
     for address in ("another@example.test", ""):
-        with pytest.raises(PersonnelError, match="Datenschutzübersicht"):
+        with pytest.raises(PersonnelError, match="Datenschutzverwaltung"):
             update_person(
                 actor=actor,
                 person=person,
@@ -1209,7 +1209,7 @@ def test_ordinary_operational_email_changes_cannot_bypass_identity_correction(sc
                 last_name=person.last_name,
                 email=address,
             )
-        with pytest.raises(ValidationError, match="Datenschutzübersicht"):
+        with pytest.raises(ValidationError, match="Datenschutzverwaltung"):
             update_phonebook_entry(actor=actor, entry=contacts[0], personal_email=address)
     subject.refresh_from_db()
     person.refresh_from_db()
@@ -1230,3 +1230,44 @@ def test_settings_display_only_canonical_address_for_enabled_tenant(client, enab
     assert "legacy.example.test" not in html and "query.example.test" not in html
     settings.FIREDASH_PUBLIC_ORIGIN = "https://example.test/invalid"
     assert client.get(url).context["portal_address"] is None
+
+
+def test_inventory_selection_and_delivery_outcomes(client, enabled):
+    actor, department = enabled
+    client.force_login(actor)
+    entry = client.get(_url(department, "invitations"))
+    for source in ("manual", "csv"):
+        assert _url(department, "admit-" + source).encode() in entry.content
+    for kind in ("person", "phonebook"):
+        assert _url(department, "admit-select", kind).encode() in entry.content
+    subject = _admit(enabled)
+    url = _url(department, "overview")
+    assert b"?identity=admitted" in entry.content
+    selection = client.post(url, {"select": "1", "identity": "admitted"})
+    assert b'id="privacy-filter-form"' not in selection.content
+    assert b'form="privacy-invitation-selection"' in selection.content
+    assert str(subject.id).encode() in selection.content
+    send = _url(department, "send-invitations")
+    review = client.post(send, {"subjects": [subject.id]})
+    assert review.context["nav_privacy"][0]["active"]
+    assert (
+        client.post(send, {"batch": review.context["batch"], "confirm": "yes"}).status_code == 302
+    )
+    for state, label in (("PENDING", "Vorgemerkt"), ("SENDING", "Im Versand")):
+        PrivacyInvitation.objects.filter(subject=subject).update(delivery=state)
+        [row] = client.post(url, {"invitation": state}).context["rows"]
+        assert row.invitation_status == label and not row.can_invite
+    PrivacyInvitation.objects.filter(subject=subject).delete()
+    for state, label in (
+        ("FAILED", "Fehlgeschlagen"),
+        ("UNKNOWN", "Versand unklar"),
+        ("SENT", "Versendet"),
+    ):
+        PrivacySubject.objects.filter(pk=subject.pk).update(
+            invitation_state=state, access_revoked_at=timezone.now(), access_email_digest=None
+        )
+        [row] = client.post(url, {"invitation": state}).context["rows"]
+        assert row.invitation_status == label and row.prerequisite == "Zugang entzogen"
+        assert not row.can_invite
+        problems = client.post(url, {"status": "problem"})
+        assert len(problems.context["rows"]) == int(state != "SENT")

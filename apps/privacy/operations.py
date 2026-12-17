@@ -54,7 +54,7 @@ class OperationalConsent:
         phonebook_entries: list[PhonebookEntry] | None = None,
     ) -> None:
         from apps.privacy.decisions import _applicable_scope_state, _report_reauthorization_required
-        from apps.privacy.portal_versions import _latest_portal_versions
+        from apps.privacy.portal_versions import _latest_scope_metadata
 
         self.department = department
         targeted = report_people is not None or phonebook_entries is not None
@@ -115,17 +115,24 @@ class OperationalConsent:
             self.pending_targets.add((target_id, DataScope(pending_scope)))
         if subject_ids is not None and not subject_ids:
             return
-        portal = (
-            _latest_portal_versions(department.pk)
-            .values_list("content_snapshot", flat=True)
-            .first()
+        portal = _latest_scope_metadata(department.pk)
+        blocks = portal.overview_blocks if portal else ()
+        projections = (
+            EffectiveScopeConsent.objects.filter(
+                subject__department=department,
+                subject__merged_into__isnull=True,
+                subject__closed_at__isnull=True,
+            )
+            .select_related("event__declaration__portal_version")
+            .only(
+                "subject_id",
+                "scope",
+                "event__kind",
+                "event__definition_id",
+                "event__purpose_revision",
+                "event__declaration__portal_version__version_number",
+            )
         )
-        blocks = portal["blocks"] if portal else ()
-        projections = EffectiveScopeConsent.objects.filter(
-            subject__department=department,
-            subject__merged_into__isnull=True,
-            subject__closed_at__isnull=True,
-        ).select_related("event__declaration__portal_version")
         if subject_ids is not None:
             projections = projections.filter(
                 subject_id__in=subject_ids,

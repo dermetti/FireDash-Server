@@ -127,7 +127,7 @@ def update_phonebook_entry(*, actor, entry: PhonebookEntry, **values) -> Phonebo
         )
     ):
         raise ValidationError(
-            "Ändern oder entfernen Sie diese verknüpfte E-Mail-Adresse in der Datenschutzübersicht."
+            "Ändern oder entfernen Sie die verknüpfte E-Mail-Adresse in der Datenschutzverwaltung."
         )
     changes = [field for field, value in original.items() if getattr(entry, field) != value]
     if changes:

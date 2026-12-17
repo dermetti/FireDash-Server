@@ -1,0 +1,19 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<div id="privacy-metrics" class="d-flex flex-wrap gap-2 mb-3"{% if fragment %} hx-swap-oob="true"{% endif %}>
+  {% for key, label, count in metrics %}
+    <button class="btn btn-outline-primary" id="metric-{{ key }}" name="quick" value="{{ key }}">{{ label }} <strong>{{ count|default_if_none:"—" }}</strong></button>
+  {% endfor %}
+</div>
+{% if not fragment %}<div class="row g-2">{% endif %}
+  {% if not fragment or reset or filter_form.q.errors %}
+    <div id="privacy-search" class="col-md-4"{% if fragment %} hx-swap-oob="true"{% endif %}>
+      {% include "components/_form_field.html" with field=filter_form.q %}
+    </div>
+  {% endif %}
+  <div id="privacy-options" class="col-md-8"{% if fragment %} hx-swap-oob="true"{% endif %}>
+    <div class="row g-2">
+      <div class="col-sm-6">{% include "components/_form_field.html" with field=filter_form.station %}</div>
+      <div class="col-sm-6">{% include "components/_form_field.html" with field=filter_form.status %}</div>
+    </div>
+  </div>
+{% if not fragment %}</div>{% endif %}

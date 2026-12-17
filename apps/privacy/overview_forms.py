@@ -9,23 +9,47 @@ from typing import cast
 from django import forms
 
 from apps.organizations.models import Station
-from apps.privacy.overview import ATTENTION, INVITATION_LABELS
+from apps.privacy.overview import ATTENTION, INVITATION_LABELS, METRICS
 from apps.privacy.templatetags.privacy_display import privacy_label
-from apps.privacy.types import ConsentState, DataScope
+from apps.privacy.types import DataScope
+
+
+class StationFilter(forms.ModelChoiceField):  # type: ignore[type-arg]
+    def to_python(self, value):
+        # Model UUID errors can otherwise echo arbitrary input.
+        try:
+            return super().to_python(value)
+        except forms.ValidationError as error:
+            raise forms.ValidationError("Bitte eine gültige Wache auswählen.") from error
 
 
 class OverviewFilters(forms.Form):
     q = forms.CharField(
-        label="Name oder E-Mail-Adresse",
+        label="Suche",
         required=False,
         max_length=255,
-        widget=forms.TextInput(attrs={"type": "search"}),
+        widget=forms.TextInput(
+            attrs={
+                "type": "search",
+                "placeholder": "Name oder E-Mail-Adresse",
+                "autocomplete": "off",
+            }
+        ),
     )
-    station: forms.ModelChoiceField[Station] = forms.ModelChoiceField(
-        queryset=None, required=False, empty_label="Alle Wachen"
+    station = StationFilter(label="Wache", queryset=None, required=False, empty_label="Alle Wachen")
+    status = forms.ChoiceField(
+        required=False,
+        choices=[
+            ("", "Alle"),
+            ("unsent", INVITATION_LABELS["UNSENT"]),
+            ("open", METRICS["open"]),
+            ("declared", METRICS["declared"]),
+            ("action", "Handlungsbedarf"),
+            ("problem", METRICS["problem"]),
+        ],
     )
     scope = forms.ChoiceField(
-        label="Datenbereich",
+        label="Verarbeitungszweck",
         required=False,
         choices=[
             ("", "Alle Datenbereiche"),
@@ -33,9 +57,16 @@ class OverviewFilters(forms.Form):
         ],
     )
     state = forms.ChoiceField(
-        label="Einwilligungsstatus",
+        label="Entscheidung",
         required=False,
-        choices=[("", "Alle Status"), *((s, privacy_label(s)) for s in ConsentState)],
+        choices=[
+            ("", "Alle Entscheidungen"),
+            ("GRANTED", "Eingewilligt"),
+            ("DECLINED", "Abgelehnt"),
+            ("WITHDRAWN", "Widerrufen"),
+            ("OPEN", "Offen"),
+            ("UNDECIDED", "Keine Entscheidung"),
+        ],
     )
     identity = forms.ChoiceField(
         label="Identitätsstatus",
@@ -43,11 +74,13 @@ class OverviewFilters(forms.Form):
         choices=[
             ("", "Alle Identitäten"),
             ("linked", "Datenschutzidentität"),
+            ("admitted", "Aufgenommen mit bestätigtem Zugang"),
             ("unlinked", "Nicht verknüpfter Datensatz"),
             ("review", "Prüfung erforderlich"),
         ],
     )
     attention = forms.ChoiceField(
+        label="Hinweise",
         required=False,
         choices=[
             ("", "Alle Hinweise"),
@@ -62,32 +95,23 @@ class OverviewFilters(forms.Form):
         choices=[("", "Alle Einladungsstatus"), *INVITATION_LABELS.items()],
     )
     presence = forms.ChoiceField(
-        label="Operativer Kontext",
+        label="Datenbestand",
         required=False,
         choices=[
-            ("", "Alle Kontexte"),
-            ("present", "Operativer Datensatz vorhanden"),
+            ("", "Alle"),
+            ("present", "Datensatz vorhanden"),
             ("transfer", "Für spätere Übernahme verfügbar"),
         ],
     )
 
-    def __init__(self, data, *, department, url):
+    def __init__(self, data, *, department):
         super().__init__(data)
         station = cast("forms.ModelChoiceField[Station]", self.fields["station"])
         station.queryset = department.stations.order_by("name", "pk")
         for name, field in self.fields.items():
-            field.widget.attrs.update(
-                {
-                    "class": "form-control" if name == "q" else "form-select",
-                    "hx-get": url,
-                    "hx-trigger": "input changed delay:1s" if name == "q" else "change",
-                    "hx-target": "#privacy-results",
-                    "hx-swap": "outerHTML",
-                    "hx-include": "#privacy-filter-form",
-                    "hx-push-url": "true",
-                    "hx-sync": "#privacy-filter-form:replace",
-                }
-            )
+            field.widget.attrs["class"] = "form-control" if name == "q" else "form-select"
+            if isinstance(field, forms.ChoiceField):
+                field.error_messages["invalid_choice"] = "Bitte eine gültige Option auswählen."
 
 
 class IdentityDecisionForm(forms.Form):

@@ -1,52 +1,29 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
 <div id="privacy-results" hx-history="false">
-  {% if filter_form.errors %}
-    <div class="alert alert-danger" role="alert">
-      {% for field in filter_form %}
-        {% for error in field.errors %}<div>{{ field.label }} · {{ error }}</div>{% endfor %}
-      {% endfor %}
+  {% if fragment %}{% include "privacy/_overview_controls.html" %}{% endif %}
+  <details class="mb-3"{% if active_filters %} open{% endif %}>
+    <summary id="advanced-summary">Weitere Filter{% if active_filters %} · Aktiv: {{ active_filters|join:", " }}{% endif %}</summary>
+    <div class="row g-2 mt-1">
+      {% for field in advanced %}<div class="col-sm-6 col-lg-4">{% include "components/_form_field.html" %}</div>{% endfor %}
     </div>
-  {% endif %}
-  <p class="text-body-secondary small mb-2" role="status">Anzeige {{ page.start_index }}–{{ page.end_index }} von {{ page.paginator.count }} Datensätzen.</p>
-  {% if filter_form.cleaned_data.attention == "identity" or filter_form.cleaned_data.attention == "duplicates" %}
-    <p class="small text-body-secondary">Eine Prüfung kann mehrere Datensätze betreffen. Öffnen Sie einen Datensatz, um die zugehörigen Fälle zu prüfen.</p>
-  {% endif %}
-  {% if rows and privacy_enabled %}
-    <form method="post" action="{% url 'privacy-send-invitations' department.id %}" id="privacy-invitation-selection">
-      {% csrf_token %}
-      <button class="btn btn-outline-primary mb-3">Einladungen versenden</button>
-    </form>
-  {% endif %}
-  <div class="table-responsive">
-    <table class="table table-hover align-middle">
-      <thead>
-        <tr><th scope="col">Person</th><th scope="col">Wache</th><th scope="col">Personal</th>
-          <th scope="col">Telefonbuch</th><th scope="col">Berichte</th><th scope="col">Handlungsbedarf</th>{% if privacy_enabled %}<th scope="col">Einladung und Zugang</th>{% endif %}</tr>
-      </thead>
-      <tbody>
-        {% for row in rows %}
-          <tr>
-            <th scope="row" class="fw-normal">
-              <a href="{{ row.detail_url }}">{{ row.name }}</a>
-              {% if row.email %}<div class="small text-body-secondary text-break">{{ row.email }}</div>{% endif %}
-              {% if row.kind != "subject" %}<div class="small text-body-secondary">{% if row.kind == 'person' %}Nicht verknüpfter Personaldatensatz{% else %}Nicht verknüpfter Telefonbucheintrag{% endif %}</div>{% endif %}
-            </th>
-            <td>{{ row.stations|join:", "|default:"—" }}</td>
-            {% for status in row.scopes %}<td>{% include "privacy/_scope_status.html" %}</td>{% endfor %}
-            <td>{% for work in row.work %}<div class="small">{{ work }}</div>{% empty %}—{% endfor %}</td>
-            {% if privacy_enabled %}<td>
-              <span class="badge text-bg-secondary">{{ row.invitation_status }}</span>
-              {% if row.can_invite %}
-                <div class="form-check mt-2">
-                  <input type="checkbox" class="form-check-input" id="invite-{{ row.id }}" name="subjects" value="{{ row.id }}" form="privacy-invitation-selection">
-                  <label class="form-check-label" for="invite-{{ row.id }}"><span class="visually-hidden">{{ row.name }} für den </span>Versand auswählen</label>
-                </div>
-              {% endif %}
-            </td>{% endif %}
-          </tr>
-        {% empty %}<tr><td colspan="7" class="text-body-secondary">Keine Datensätze für die gewählten Filter.</td></tr>{% endfor %}
-      </tbody>
-    </table>
+  </details>
+  <div class="d-flex flex-wrap gap-2 mb-3">
+    <button class="btn btn-outline-primary" id="filter-apply">Filter anwenden</button>
+    <button class="btn btn-outline-secondary" id="filter-reset" name="reset" value="1" formnovalidate>Zurücksetzen</button>
   </div>
-  {% include "privacy/_pagination.html" with hx_target="#privacy-results" hx_base=overview_url hx_swap="outerHTML" %}
+  {% if filter_form.errors %}<p role="alert" class="alert alert-danger">Bitte prüfen Sie die Filter.</p>{% endif %}
+  <p role="status">Anzeige {{ page.start_index }}–{{ page.end_index }} von {{ page.paginator.count }} Datensätzen.</p>
+  {% if can_select %}
+    {% for field in filter_form %}<input type="hidden" form="privacy-pick" name="{{ field.name }}" value="{{ field.value|default_if_none:'' }}">{% endfor %}
+    <input type="hidden" form="privacy-pick" name="page" value="{{ page.number }}">
+    <button form="privacy-pick" name="select" value="1" class="btn btn-outline-primary mb-3">Einladungen versenden · Personen auswählen</button>
+  {% endif %}
+  {% include "privacy/_inventory.html" %}
+  {% if page.has_other_pages %}
+    <nav aria-label="Seitennavigation" class="d-flex gap-2 align-items-center flex-wrap">
+      {% if page.has_previous %}<button class="btn btn-outline-primary" id="previous" name="page" value="{{ page.previous_page_number }}">Zurück</button>{% endif %}
+      Seite {{ page.number }} von {{ page.paginator.num_pages }}
+      {% if page.has_next %}<button class="btn btn-outline-primary" id="next" name="page" value="{{ page.next_page_number }}">Weiter</button>{% endif %}
+    </nav>
+  {% endif %}
 </div>

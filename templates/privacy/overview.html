@@ -1,73 +1,58 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
 {% extends "privacy/admin_base.html" %}
-{% block title %}Datenschutzübersicht{% endblock %}
+{% block title %}Personen &amp; Einwilligungen · Datenschutzverwaltung{% endblock %}
 {% block content %}
 <div hx-history="false">
-  <header class="mb-4">
-    {% include "components/_page_header.html" with breadcrumb=department.name title="Datenschutzübersicht" description="Personenbezogene Daten, Einwilligungen und Identitätszuordnungen prüfen." %}
-  </header>
-  <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
-    {% if privacy_enabled %}<span class="badge text-bg-success">Datenschutzportal aktiviert</span>{% else %}
-      <span class="badge text-bg-secondary">Datenschutzportal deaktiviert</span>
-    {% endif %}
-    {% if publication %}
-      <a href="{% url 'privacy-portal-version' department.id publication.id %}">Veröffentlichtes Formular {{ publication.version_number }}</a>
-    {% else %}
-      <span class="text-body-secondary">Kein Formular veröffentlicht</span>
-    {% endif %}
-  </div>
-  {% if not privacy_enabled %}<p class="small text-body-secondary mb-4">Einladungen und Anmeldung sind bei deaktiviertem Portal nicht verfügbar.</p>{% endif %}
-
-  {% if privacy_attention %}
-    <section class="mb-4" aria-labelledby="privacy-attention-heading">
-      <h2 class="h5" id="privacy-attention-heading">Handlungsbedarf</h2>
-      <ul class="list-group">
-        {% for item in privacy_attention %}
-          <li class="list-group-item d-flex align-items-baseline gap-2 flex-wrap">
-            <span class="badge text-bg-{{ item.level }}">{{ item.count }}</span>
-            <a href="{{ item.url }}">{{ item.text }}</a>
-            <span class="small text-body-secondary">{{ item.description }}</span>
-          </li>
-        {% endfor %}
-      </ul>
-    </section>
-  {% endif %}
-
-  <section class="mb-4">
-    <h2 class="h5">Aktionen</h2>
-    <div class="d-flex gap-2 flex-wrap">
-      {% if privacy_enabled %}<details>
-        <summary class="btn btn-primary">Personen hinzufügen</summary>
-        <ul class="list-unstyled border rounded p-3 mt-2 mb-0">
-          {% url 'privacy-admit-manual' department.id as manual_url %}
-          <li><a href="{{ manual_url }}" hx-get="{{ manual_url }}" hx-target="#privacy-admission-modal">Person manuell hinzufügen</a></li>
-          <li><a href="{% url 'privacy-admit-csv' department.id %}">CSV-Datei importieren</a></li>
-          <li><a href="{% url 'privacy-admit-select' department.id 'person' %}">Personal auswählen</a></li>
-          <li><a href="{% url 'privacy-admit-select' department.id 'phonebook' %}">Telefonbucheinträge auswählen</a></li>
-        </ul>
-      </details>{% endif %}
-      <form method="post" action="{% url 'privacy-reconcile' department.id %}">
-        {% csrf_token %}
-        <button type="submit" class="btn btn-outline-primary">Identitäten abgleichen</button>
-      </form>
-    </div>
-  </section>
-
-  <section aria-labelledby="privacy-results-heading">
-    <h2 class="h5" id="privacy-results-heading">Personenbezogene Daten und Einwilligungen</h2>
-    <form id="privacy-filter-form" method="get" class="row g-2 align-items-start mb-3">
-      {% for field in filter_form %}
-        {% if privacy_enabled or field.name != "invitation" %}<div class="col-sm-6 {% if field.name == 'q' %}col-lg-4{% else %}col-lg-3{% endif %}">
-          {% include "components/_form_field.html" %}
-        </div>{% endif %}
-      {% endfor %}
-      <div class="col-12 d-flex gap-2 flex-wrap">
-        <button type="submit" class="btn btn-outline-primary">Filter anwenden</button>
-        <a class="btn btn-outline-secondary" href="{{ overview_url }}">Zurücksetzen</a>
-      </div>
+  <h2 class="h4">Personen &amp; Einwilligungen</h2>
+  {% if selecting %}
+    <p>Wählen Sie die Empfänger auf dieser Seite aus. Die nächste Seite zeigt die Versandbestätigung.</p>
+    <form method="post" action="{{ overview_url }}" class="mb-3">
+      {% csrf_token %}
+      {% include "privacy/_criteria.html" %}
+      <button class="btn btn-outline-secondary">Auswahl abbrechen und zurück zu den Filtern</button>
     </form>
-    {% include "privacy/_overview_results.html" %}
-  </section>
-  {% include "components/_htmx_action_modal.html" with modal_container_id="privacy-admission-modal" %}
+    {% if can_select %}<form method="post" action="{% url 'privacy-send-invitations' department.id %}" id="privacy-invitation-selection">
+      {% csrf_token %}
+      <button class="btn btn-primary mb-3">Versand prüfen</button>
+    </form>{% else %}<p>Auf dieser Seite ist niemand für den Versand verfügbar.</p>{% endif %}
+    {% include "privacy/_inventory.html" %}
+  {% else %}
+    <div class="mb-3">
+      {% if publication %}
+        <a href="{% url 'privacy-portal-version' department.id publication.id %}">Veröffentlichtes Formular {{ publication.version_number }}</a>
+      {% else %}
+        <span class="text-body-secondary">Kein Formular veröffentlicht</span>
+      {% endif %}
+    </div>
+    {% if not privacy_enabled %}<p class="small text-body-secondary mb-4">Einladungen und Anmeldung sind bei deaktiviertem Portal nicht verfügbar.</p>{% endif %}
+
+    {% if privacy_attention %}
+      <section class="mb-4" aria-labelledby="privacy-attention-heading">
+        <h2 class="h5" id="privacy-attention-heading">Handlungsbedarf</h2>
+        <ul class="list-group">
+          {% for item in privacy_attention %}
+            <li class="list-group-item d-flex align-items-baseline gap-2 flex-wrap">
+              <span class="badge text-bg-{{ item.level }}">{{ item.count }}</span>
+              <a href="{{ item.url }}">{{ item.text }}</a>
+              <span class="small text-body-secondary">{{ item.description }}</span>
+            </li>
+          {% endfor %}
+        </ul>
+      </section>
+    {% endif %}
+
+    <form id="privacy-filter-form" method="post" action="{{ overview_url }}"
+          hx-post="{{ overview_url }}" hx-target="#privacy-results" hx-swap="outerHTML"
+          hx-trigger="submit, input target:#id_q delay:300ms, change target:select"
+          hx-sync="this:replace" autocomplete="off">
+      {% csrf_token %}
+      <button class="visually-hidden" tabindex="-1">Filter anwenden</button>
+      {% include "privacy/_overview_controls.html" %}
+      {% include "privacy/_overview_results.html" %}
+    </form>
+    {% if privacy_enabled %}
+      <form method="post" id="privacy-pick" action="{{ overview_url }}">{% csrf_token %}</form>
+    {% endif %}
+  {% endif %}
 </div>
 {% endblock %}

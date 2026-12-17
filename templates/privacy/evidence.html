@@ -4,7 +4,7 @@
 {% block title %}Erklärungsnachweis{% endblock %}
 {% block content %}
 <div hx-history="false">
-  <header class="mb-4">{% include "components/_page_header.html" with breadcrumb=department.name title="Erklärungsnachweis" %}</header>
+  <h2 class="h4 mb-3 text-break">Erklärungsnachweis</h2>
   <div class="d-flex gap-2 flex-wrap mb-4">
     {% if subject.closed_at %}
       <a class="btn btn-outline-secondary" href="{% url 'privacy-compliance' department.id %}?view=closed&amp;subject={{ subject.id }}">Zu den Erklärungsnachweisen</a>

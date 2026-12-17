@@ -1,0 +1,15 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<header class="mb-4" hx-history="false">
+  {% include "components/_page_header.html" with breadcrumb=nav_department.name title="Datenschutzverwaltung" description="" %}
+  <div class="d-flex flex-wrap gap-3 align-items-center my-2">
+    {% if nav_department.privacy_policy.portal_enabled %}
+      <span class="badge text-bg-success">Datenschutzportal aktiviert</span>
+    {% else %}
+      <span class="badge text-bg-secondary">Datenschutzportal deaktiviert</span>
+    {% endif %}
+    <a href="{% url 'portal-department-privacy' nav_department.id %}">Datenschutzeinstellungen</a>
+  </div>
+  <nav class="nav nav-underline flex-wrap" aria-label="Datenschutzverwaltung">
+    {% include "privacy/_links.html" with links=nav_privacy %}
+  </nav>
+</header>

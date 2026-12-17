@@ -420,8 +420,8 @@ discard identity and projection meaning and is rejected.
 
 ## Administrative Portal Builder
 
-Department Administrators reach the builder from the Privacy navigation group
-or Department Privacy Settings. The page uses the shared `base.html` shell,
+Department Administrators reach the builder through System Settings
+→ Datenschutzeinstellungen. The page uses the shared `base.html` shell,
 `components/_page_header.html`, `components/_form_field.html`,
 `components/_sidebar_nav.html` and `components/_pagination.html`. The Privacy
 Settings link follows the outbound email settings pattern. Published detail
@@ -534,12 +534,28 @@ controls. Templates are stored in the form snapshot.
 
 ## PM-05 Privacy Overview and administrative identity workflows
 
-The Department Privacy navigation contains Datenschutzübersicht and Portal-Konfiguration. The
-overview uses the shared page header, form fields, pagination, Bootstrap
-management tables and the existing HTMX action modal. Search and all filter
-controls issue server-rendered result requests and retain an ordinary GET
-fallback. Filter changes return to the first page. Sensitive fragments opt out
-of HTMX history snapshots. Detail, review and evidence responses are non-cached.
+Under Administration, Datenschutzverwaltung opens Personen & Einwilligungen.
+Einladungen and Datenabgleich expose existing admission and identity workflows
+until PRIVACY-16.2 and 16.3. Configuration stays under System Settings.
+Inventory search, quick filters and pagination share a CSRF-protected POST
+with a full HTML fallback. GET supports non-personal filters and ignores search
+text. Sensitive results opt out of caching and HTMX history snapshots.
+
+The four counts use the same predicates as their filters, after search and
+station matching and before status, advanced criteria and pagination. All rows
+count independently. Declaration existence requires a departmental SUBMISSION
+on the canonical subject or a consolidated predecessor. Open responses count
+each row once across expected, applicable undecided scopes while enabled.
+Failed and unknown last attempts count as delivery problems independently of
+current admission or access. An unfinished invitation supplies the pending or
+sending state. Completed outcomes survive technical cleanup on the subject.
+A changed purpose can leave the same row in both declaration and open counts.
+Handlungsbedarf combines missing responses and records in open reviews.
+
+The effective scope event distinguishes refusal from withdrawal in display and
+filtering. Both remain DECLINED for domain evaluation. The applicability query
+projects only scopes, definition, purpose revision and applicable-since metadata.
+Consent evidence and publication text stay out of list rendering.
 
 ### Inventory and consent
 
@@ -622,7 +638,7 @@ normalization and Department-local uniqueness. An addressless identity retains
 its UUID, operational links and immutable evidence. Existing subjects start
 unadmitted and are never admitted by the schema migration.
 
-The Datenschutzübersicht offers manual admission, CSV preview and confirmation,
+Einladungen offers manual admission, CSV preview and confirmation,
 and bounded selection of active personnel and personal phonebook contacts.
 Selection uses existing canonical links first, then current normalized email
 and the established reconciliation evidence. It rejects conflicting links,
@@ -1032,9 +1048,10 @@ phonebook work, keyed to the current projected event marker. It suppresses only
 the prospective attention category. It leaves the subject searchable and does
 not change eligibility for transfer, consent evidence, identity conflicts or
 missing decisions about actual processing. Changed decisions and identity or
-operational context supersede the disposition. D-37 hides navigation,
-operational consent columns, invitations, transfer actions and dashboard
-attention while disabled. Existing authorized compliance and security actions
+operational context supersede the disposition. PRIVACY-16.1 keeps administrative navigation,
+inventory, evidence and reconciliation available while disabled. D-37 continues
+to suppress operational consent columns, admission, sending, transfer actions
+and dashboard attention. Existing authorized compliance and security actions
 remain accessible.
 
 R-34 compares both source state and the current station-personnel schema in

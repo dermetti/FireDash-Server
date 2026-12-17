@@ -6,6 +6,11 @@
       <p class="text-uppercase small fw-semibold text-body-secondary mt-3 mb-1">{{ section.label }}</p>
       {% for item in section.children %}
         <a class="nav-link {% if item.active %}active{% endif %}" {% if item.active %}aria-current="page"{% endif %} href="{{ item.url }}">{{ item.label }}</a>
+        {% if item.children %}
+          <div class="nav flex-column ms-3 border-start">
+            {% include "privacy/_links.html" with links=item.children %}
+          </div>
+        {% endif %}
       {% endfor %}
     {% endif %}
   {% empty %}

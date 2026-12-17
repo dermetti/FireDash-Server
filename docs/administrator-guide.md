@@ -176,6 +176,44 @@ already closed. Expired evidence disappears from the archive and scheduled
 maintenance permanently deletes the family. Treat prior downloads as
 separate personal records and apply the Department's handling policy.
 
+## Department privacy administration
+
+Open **Administration → Datenschutzverwaltung**. The default **Personen &
+Einwilligungen** page lists people, including unlinked personnel and personal
+phonebook records. Search by name or email, optionally choose a station, then
+use a count to narrow the results. Counts can overlap. Selecting one keeps the
+search and station, clears other criteria and returns to page one. Open a name
+for the address, current decisions, linked records, reviews and evidence.
+Search and paging use POST. Use **Filter anwenden** without JavaScript.
+
+- **Alle Personen** counts rows. Shared names and addresses can occur on
+  separate rows.
+- **Erklärung vorhanden** includes submitted declarations from merged identities.
+  A previous answer may no longer cover a revised purpose.
+- **Antwort offen** means at least one currently expected decision is missing.
+  A refusal or withdrawal answers that purpose.
+- **Versandproblem** covers a failed or uncertain last attempt. Check an
+  uncertain outcome before explicitly authorizing another send.
+
+Until PRIVACY-16.2, **Einladungen** opens the existing manual, CSV, personnel
+and phonebook admission flows. Confirming admission persists the identity and
+allows portal access under the existing rules. It sends no invitation. To send,
+open the inventory, filter first, then choose **Einladungen versenden · Personen
+auswählen**. Select up to 100 eligible people on that page, review and explicitly
+confirm. Cancel selection to change filters. **Versendet** means the provider
+accepted the message. Receipt and reading are unknown.
+
+Until PRIVACY-16.3, **Datenabgleich** lists records associated with open cases.
+Use **Daten abgleichen** to run matching explicitly. Unambiguous records can be
+linked automatically. Open a record for review or correction. Linking attaches a
+record to an identity. Consolidation combines identities and preserves historical
+evidence. Review the surviving identity and reauthenticate when requested.
+
+With the portal disabled, inventory, evidence and reconciliation remain accessible
+to authorized Department Administrators. Admission and invitation sending are
+locked. Use **Datenschutzeinstellungen** in System Settings for activation,
+publication, expectations and retention.
+
 ## Member portal for Alpha acceptance
 
 Use synthetic identities and controlled test recipients only. Under Department

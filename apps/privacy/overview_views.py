@@ -16,7 +16,8 @@ from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_POST, require_safe
+from django.views.decorators.debug import sensitive_post_parameters
+from django.views.decorators.http import require_http_methods, require_POST, require_safe
 from django.views.decorators.vary import vary_on_headers
 
 from apps.accounts.models import User
@@ -37,7 +38,7 @@ from apps.privacy.models import (
     PrivacyDeclaration,
     PrivacySubject,
 )
-from apps.privacy.overview import OVERVIEW, PAGE_SIZE, RowKind, overview_for_request
+from apps.privacy.overview import METRICS, OVERVIEW, PAGE_SIZE, RowKind, overview_for_request
 from apps.privacy.overview_forms import OverviewFilters
 from apps.privacy.reconciliation import reconcile_identities
 from apps.privacy.retention import expired_closed_roots
@@ -52,25 +53,46 @@ def is_fragment(request: HttpRequest) -> bool:
 @login_required
 @never_cache
 @vary_on_headers("HX-Request", "HX-History-Restore-Request")
-@require_safe
+@require_http_methods(["GET", "HEAD", "POST"])
+@sensitive_post_parameters()
 def overview(request: HttpRequest, department_id: UUID) -> HttpResponse:
     department = _department_or_403(request, department_id)
     inventory = overview_for_request(request, department)
-    url = reverse(OVERVIEW, args=(department.id,))
-    form = OverviewFilters(request.GET, department=department, url=url)
+    data = request.POST.copy() if request.method == "POST" else request.GET.copy()
+    if request.method != "POST":
+        data.pop("q", None)
+    if "reset" in data:
+        data.clear()
+    elif (quick := data.get("quick")) in METRICS:
+        for key in list(data):
+            if key not in ("q", "station"):
+                del data[key]
+        data["status"] = "" if quick == "all" else quick
+    form = OverviewFilters(data, department=department)
     valid = form.is_valid()
-    page = Paginator(inventory.queryset(form.cleaned_data) if valid else [], PAGE_SIZE).get_page(
-        request.GET.get("page")
-    )
-    query = request.GET.copy()
-    query.pop("page", None)
+    totals = inventory.totals(form.cleaned_data) if valid else {}
+    paginator = Paginator(inventory.queryset(form.cleaned_data) if valid else [], PAGE_SIZE)
+    # The branch aggregates already counted the filtered records.
+    paginator.count = totals.get("hits", 0)
+    page = paginator.get_page(data.get("page"))
+    rows = [inventory.row(row) for row in page]
+    advanced = list(form)[3:]
     context = {
         "department": department,
-        "overview_url": url,
+        "overview_url": reverse(OVERVIEW, args=(department.id,)),
         "page": page,
-        "rows": [inventory.row(row) for row in page],
-        "page_query": query.urlencode(),
+        "rows": rows,
+        "can_select": inventory.policy.portal_enabled and any(row.can_invite for row in rows),
+        "metrics": [(key, label, totals.get(key)) for key, label in METRICS.items()],
         "filter_form": form,
+        "advanced": advanced,
+        "active_filters": [field.label for field in advanced if field.value()],
+        "reset": "reset" in request.POST,
+        "fragment": is_fragment(request),
+        "selecting": valid
+        and inventory.policy.portal_enabled
+        and "select" in request.POST
+        and not is_fragment(request),
         "privacy_enabled": inventory.policy.portal_enabled,
     }
     if is_fragment(request):
@@ -80,14 +102,56 @@ def overview(request: HttpRequest, department_id: UUID) -> HttpResponse:
         "privacy/overview.html",
         {
             **context,
-            "privacy_attention": inventory.attention
-            if inventory.policy.portal_enabled
-            else [
+            "privacy_attention": [
                 item
                 for item in inventory.attention
-                if item.description in {"Prüffälle", "Bereinigung"}
+                if inventory.policy.portal_enabled
+                or item.description in {"Prüffälle", "Bereinigung"}
             ],
             "publication": inventory.publication,
+        },
+    )
+
+
+@login_required
+@never_cache
+@require_safe
+def invitations(request: HttpRequest, department_id: UUID) -> HttpResponse:
+    department = _department_or_403(request, department_id)
+    inventory = overview_for_request(request, department)
+    return render(
+        request,
+        "privacy/invitations.html",
+        {
+            "department": department,
+            "privacy_enabled": inventory.policy.portal_enabled,
+        },
+    )
+
+
+@login_required
+@never_cache
+@require_safe
+def matching(request: HttpRequest, department_id: UUID) -> HttpResponse:
+    department = _department_or_403(request, department_id)
+    inventory = overview_for_request(request, department)
+    attention = request.GET.get("attention")
+    filters = (
+        {"attention": attention}
+        if attention in ("identity", "duplicates")
+        else {"identity": "review"}
+    )
+    page = Paginator(inventory.queryset(filters), PAGE_SIZE).get_page(request.GET.get("page"))
+    return render(
+        request,
+        "privacy/matching.html",
+        {
+            "department": department,
+            "page": page,
+            "rows": [inventory.row(row) for row in page],
+            "identity_count": inventory.identity_cases.count(),
+            "duplicate_count": inventory.duplicate_reviews.count(),
+            "page_query": urlencode(filters) + "&",
         },
     )
 
@@ -103,10 +167,10 @@ def reconcile(request: HttpRequest, department_id: UUID) -> HttpResponse:
     duplicates = reconcile_duplicate_subjects(actor=actor, department=department)
     messages.success(
         request,
-        f"Abgleich abgeschlossen. Offene operative Zuordnungen: {len(cases)}. "
+        f"Abgleich abgeschlossen. Offene Zuordnungen: {len(cases)}. "
         f"Offene Dublettenprüfungen: {len(duplicates)}.",
     )
-    return redirect(OVERVIEW, department_id)
+    return redirect("privacy-matching", department_id)
 
 
 @login_required

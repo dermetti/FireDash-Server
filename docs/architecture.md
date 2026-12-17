@@ -332,6 +332,22 @@ privacy preparation and operator review of the interval since the selected
 backup. Repository, TLS and supplemental legal evidence recovery remain
 separate. See [Operations](operations.md#backup-and-restore).
 
+## Department privacy administration
+
+The department shell maps named routes to three subsections of
+**Administration → Datenschutzverwaltung**. Configuration remains in System Settings.
+The sidebar and horizontal links share one navigation definition. Opening an
+unrelated page requires no inventory queries. The module stays available when
+member access is disabled.
+
+The existing [PrivacyOverview](privacy-consent-domain.md#pm-05-privacy-overview-and-administrative-identity-workflows)
+serves the inventory and the interim review links. A CSRF-protected POST to
+the overview URL carries personal search criteria, filters and page numbers.
+HTMX replaces results in place with history disabled. Ordinary form submission
+returns the complete page. The request cache reuses the authorized inventory
+and the shell's same-department policy. PostgreSQL returns one aggregate per
+inventory branch and at most 100 ordered records per page.
+
 ## Department member portal
 
 `PrivacyPolicy.portal_enabled` is the single activation state. The administrator

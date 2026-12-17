@@ -726,7 +726,8 @@ rechecks ownership and the original record UUID and creation time before
 physical deletion.
 
 Department administrators can follow **Datenbereinigung nicht abgeschlossen**
-from the Privacy Overview or open **Datenschutzeinstellungen →
+from **Administration → Datenschutzverwaltung → Personen & Einwilligungen**
+or open **Datenschutzeinstellungen →
 Datenbereinigung und Nachweise** while the portal is disabled. The list shows
 the affected identity, scope, restriction and status. Resolve the linked
 identity case where required. Pending tasks disappear after completion. The

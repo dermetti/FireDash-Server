@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import QuerySet
+from django.db.models import F, Func, JSONField, QuerySet
 from django.urls import NoReverseMatch
 from django.utils import timezone
 
@@ -98,6 +98,25 @@ def _block(version: ConsentDefinitionVersion, applicable_since: int) -> PortalBl
 def _latest_portal_versions(department_id: UUID) -> QuerySet[PrivacyPortalVersion]:
     return PrivacyPortalVersion.objects.filter(department_id=department_id).order_by(
         "-version_number"
+    )
+
+
+class BlockMetadata(Func):
+    """Project only the publication fields needed for grant applicability."""
+
+    output_field = JSONField()
+    template = """(SELECT COALESCE(jsonb_agg(jsonb_build_object(
+        'definition_id', block->'definition_id', 'purpose_revision', block->'purpose_revision',
+        'applicable_since', block->'applicable_since', 'scopes', block->'scopes'
+    )), '[]'::jsonb) FROM jsonb_array_elements(%(expressions)s) AS block)"""
+
+
+def _latest_scope_metadata(department_id: UUID):
+    return (
+        _latest_portal_versions(department_id)
+        .annotate(overview_blocks=BlockMetadata(F("content_snapshot__blocks")))
+        .only("id", "version_number")
+        .first()
     )
 
 

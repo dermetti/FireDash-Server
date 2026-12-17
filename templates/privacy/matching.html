@@ -1,0 +1,24 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "privacy/admin_base.html" %}
+{% block title %}Datenabgleich · Datenschutzverwaltung{% endblock %}
+{% block content %}
+<div hx-history="false">
+  <h2 class="h4">Datenabgleich</h2>
+  <p>Der Abgleich kann eindeutige Treffer direkt verknüpfen. Unklare Zuordnungen und Dubletten erfordern eine Prüfung.</p>
+  <form method="post" action="{% url 'privacy-reconcile' department.id %}">
+    {% csrf_token %}
+    <button class="btn btn-primary">Daten abgleichen</button>
+  </form>
+  <nav class="d-flex flex-wrap gap-3 my-3" aria-label="Prüffälle">
+    <a href="{% url 'privacy-matching' department.id %}">Alle Prüfungen</a>
+    <a href="?attention=identity">Offene Zuordnungen ({{ identity_count }})</a>
+    <a href="?attention=duplicates">Dubletten ({{ duplicate_count }})</a>
+  </nav>
+  <p>Eine Prüfung kann mehrere Datensätze betreffen. Öffnen Sie einen Namen, um den Fall zu prüfen.</p>
+  <ul>{% for row in rows %}
+    <li><a href="{{ row.detail_url }}">{{ row.name }}</a> · {{ row.stations|join:", " }} {{ row.work|join:" · " }}</li>
+  {% empty %}<li>Keine offenen Prüfungen in dieser Auswahl.</li>{% endfor %}</ul>
+  {% include "privacy/_pagination.html" %}
+  <a href="{% url 'privacy-overview' department.id %}">Alle Personen zum Verknüpfen, Korrigieren oder Zusammenführen anzeigen</a>
+</div>
+{% endblock %}

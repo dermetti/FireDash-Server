@@ -77,7 +77,7 @@ class _Correction(_Authority):
 def _review_errors(error: ValidationError) -> list[str]:
     translations = {
         "This operational record is ineligible for identity linking.": (
-            "Dieser operative Datensatz kann nicht verknüpft werden."
+            "Dieser Datensatz kann nicht verknüpft werden."
         ),
         "Identity evidence changed. Review the refreshed case.": (
             "Identitätsmerkmale haben sich geändert. Prüfen Sie den aktualisierten Fall."
@@ -243,7 +243,7 @@ def review_match(request: HttpRequest, department_id: UUID, case_id: UUID) -> Ht
             "action_url": target_url,
             "fragment": fragment,
             "summaries": [
-                ("Operativer Datensatz", _identity_summary(inventory, record)),
+                ("Datensatz", _identity_summary(inventory, record)),
                 ("Datenschutzidentität", _identity_summary(inventory, case.subject)),
             ],
         },
@@ -343,7 +343,7 @@ def identity_action(
     if subject:
         summaries.append(("Aktuelle Datenschutzidentität", _identity_summary(inventory, subject)))
     if record is not None:
-        summaries.append(("Operativer Datensatz", _identity_summary(inventory, record)))
+        summaries.append(("Datensatz", _identity_summary(inventory, record)))
     if candidate_id is None and not detach:
         if request.method != "GET":
             raise Http404
@@ -382,9 +382,7 @@ def identity_action(
             )
         else:
             record = _operational_record(department, candidate_kind, candidate_id)
-            summaries.append(
-                ("Ausgewählter operativer Datensatz", _identity_summary(inventory, record))
-            )
+            summaries.append(("Ausgewählter Datensatz", _identity_summary(inventory, record)))
         if subject is None or record is None:
             raise Http404
         selection: _Selection = {**common, "subject_id": subject.id, "target": _target(record)}
@@ -409,7 +407,7 @@ def identity_action(
                         "Prüfen Sie den gespeicherten Fall.",
                     )
                 else:
-                    messages.success(request, "Operativer Datensatz verknüpft.")
+                    messages.success(request, "Datensatz verknüpft.")
                 return redirect(_subject_url(department.id, subject.id))
     elif operation == "correct" and record is not None and subject is not None:
         if candidate_id is not None:

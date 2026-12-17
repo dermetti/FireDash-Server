@@ -123,7 +123,6 @@ from apps.privacy.portal_versions import get_latest_privacy_portal_version
 from apps.privacy.services import (
     RetentionConfirmationRequired,
     get_privacy_policy,
-    portal_is_enabled,
     update_privacy_policy,
 )
 from apps.tablets import versions as tablet_versions
@@ -249,7 +248,7 @@ def _mark_active(sections: list[dict[str, object]], path: str) -> None:
         children = section.get("children")
         if isinstance(children, list):
             for item in children:
-                if isinstance(item, dict) and item.get("url") == path:
+                if isinstance(item, dict) and not item.get("children") and item.get("url") == path:
                     item["active"] = True
 
 
@@ -283,6 +282,42 @@ def _nav_context(request):
         cached = _build_nav_context(request)
         request._firedash_navigation = cached
     return cached.copy()
+
+
+PRIVACY_SECTIONS = (
+    (
+        "Einladungen",
+        "privacy-invitations",
+        {
+            "privacy-admit-manual",
+            "privacy-admit-csv",
+            "privacy-admit-select",
+            "privacy-send-invitations",
+            "privacy-access-action",
+        },
+    ),
+    (
+        "Datenabgleich",
+        "privacy-matching",
+        {
+            "privacy-identity-review",
+            "privacy-identity-action",
+            "privacy-reconcile",
+        },
+    ),
+    (
+        "Personen & Einwilligungen",
+        "privacy-overview",
+        {
+            "privacy-detail",
+            "privacy-evidence",
+            "privacy-subject-offboard",
+            "privacy-operational-need",
+            "privacy-transfer",
+            "privacy-transfer-subject",
+        },
+    ),
+)
 
 
 def _build_nav_context(request):
@@ -328,6 +363,16 @@ def _build_nav_context(request):
 
     if scope is not None and scope.department is not None and scope.station is None:
         department = scope.department
+        route = request.resolver_match.url_name if request.resolver_match else None
+        privacy_links = [
+            {
+                "label": label,
+                "url": reverse(name, args=(department.id,)),
+                "active": route == name or route in related,
+            }
+            for label, name, related in PRIVACY_SECTIONS
+        ]
+        privacy_active = any(link["active"] for link in privacy_links)
         sections = [
             {"label": "Overview", "url": reverse("dashboard")},
             {
@@ -348,19 +393,6 @@ def _build_nav_context(request):
                 ],
             },
             {
-                "label": "Datenschutz",
-                "children": [
-                    {
-                        "label": "Datenschutzübersicht",
-                        "url": reverse("privacy-overview", args=(department.id,)),
-                    },
-                    {
-                        "label": "Portal-Konfiguration",
-                        "url": reverse("privacy-portal-builder", args=(department.id,)),
-                    },
-                ],
-            },
-            {
                 "label": "Administration",
                 "children": [
                     {
@@ -370,6 +402,21 @@ def _build_nav_context(request):
                     {
                         "label": "System Settings",
                         "url": reverse("portal-department-settings", args=(department.id,)),
+                        "active": route
+                        in {
+                            "portal-department-privacy",
+                            "privacy-compliance",
+                            "privacy-portal-builder",
+                            "privacy-portal-preview",
+                            "privacy-portal-publish",
+                            "privacy-portal-version",
+                            "portal-department-outbound-email",
+                        },
+                    },
+                    {
+                        "label": "Datenschutzverwaltung",
+                        "url": reverse("privacy-overview", args=(department.id,)),
+                        "children": privacy_links if privacy_active else [],
                     },
                     {
                         "label": "Audit Logs",
@@ -384,16 +431,14 @@ def _build_nav_context(request):
         ]
         if not request.user.is_superuser:
             cast(list[dict[str, str]], sections[-1]["children"]).insert(
-                -1,  # Legal stays last.
+                -2,  # Before Audit Logs and Legal.
                 {"label": "Feedback / Tickets", "url": reverse("feedback", args=[department.pk])},
             )
-        privacy_enabled = portal_is_enabled(department)
-        if not privacy_enabled:
-            sections = [section for section in sections if section["label"] != "Datenschutz"]
         _mark_active(sections, path)
         return {
             "is_system_admin": False,
             "nav_role": "department",
+            "nav_privacy": privacy_links if privacy_active else [],
             "nav_sections": sections,
             "nav_department": department,
             "nav_scope_label": department.name,

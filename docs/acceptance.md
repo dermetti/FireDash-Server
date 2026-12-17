@@ -507,6 +507,17 @@ remaining exceptions. Run the enabled member workflows in an isolated Alpha
 test configuration with disposable contacts and routed test mail. Keep
 production activation blocked until the separate product-owner approval.
 
+- [ ] Check PRIVACY-16.1 on desktop and mobile with keyboard, rapid input,
+  history restore and JavaScript disabled. Check all three subsections, active
+  detail links, System Settings separation and direct/HTMX role denials.
+- [ ] Compare all four counts against filters on linked, unlinked and merged
+  records, including refusal, withdrawal, changed purposes and delivery issues.
+  Verify POST-only personal search and pagination, no search URLs or HTMX
+  snapshots, the 100-row limit and the 19-query fragment regression at 1 and
+  225 matching people.
+- [ ] Exercise the interim admission, selection, confirmation and reconciliation
+  workflows. Disable the portal and verify that inventory, evidence and review
+  remain available while admission and sending are blocked.
 - [ ] Verify the [Brevo controls](operations.md#brevo-privacy-checks-for-member-mail)
   on the actual Alpha account. Record plan, tracking and rewriting status,
   retention period, disabled previews and controlled mailbox/log inspection
