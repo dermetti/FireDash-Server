@@ -56,6 +56,16 @@ def field(key, label, value, kind="text"):
     return {"key": key, "label": label, "value": {"type": kind, "value": value}}
 
 
+def synthetic_jpeg(incident, number, index=0):
+    output = io.BytesIO()
+    image = Image.new("RGB", (480, 320), (40 + index * 25, 90, 120 + number * 20))
+    ImageDraw.Draw(image).text(
+        (25, 140), f"TEST / SIMULATED {incident} PHOTO {number}", fill="white"
+    )
+    image.save(output, "JPEG", quality=80)
+    return output.getvalue()
+
+
 def synthetic(index, *, day=None):
     """Return one fictional finalized document and three genuine in-memory JPEGs."""
     clock, location, situation = INCIDENTS[index]
@@ -66,13 +76,7 @@ def synthetic(index, *, day=None):
     attachments, photos = [], []
     for number in range(1, 4):
         attachment_id = str(uuid4())
-        output = io.BytesIO()
-        image = Image.new("RGB", (480, 320), (40 + index * 25, 90, 120 + number * 20))
-        ImageDraw.Draw(image).text(
-            (25, 140), f"TEST / SIMULATED {incident} PHOTO {number}", fill="white"
-        )
-        image.save(output, "JPEG", quality=80)
-        photos.append((attachment_id, output.getvalue()))
+        photos.append((attachment_id, synthetic_jpeg(incident, number, index)))
         attachments.append(
             {
                 "id": attachment_id,
@@ -158,6 +162,18 @@ def envelope(config, recipient, document, photos, submission_id):
         or 1 not in public.get("document_schema_versions", [])
     ):
         fail("Report Transfer v1 is unavailable")
+    return encrypt_package(
+        config,
+        public,
+        document,
+        photos,
+        submission_id,
+        {"typ": "firedash-report+jwe", "recipient_personnel_id": identity(recipient)},
+    )
+
+
+def encrypt_package(config, public, document, photos, submission_id, purpose):
+    """Encrypt a v1 document with the selected transport key and purpose-specific fields."""
     try:
         key = serialization.load_pem_public_key(public["public_key_pem"].encode("ascii"))
         if not isinstance(key, rsa.RSAPublicKey) or key.key_size < 3072:
@@ -204,7 +220,7 @@ def envelope(config, recipient, document, photos, submission_id):
         "attachments": attachments,
     }
     header = {
-        "typ": "firedash-report+jwe",
+        **purpose,
         "alg": "RSA-OAEP-256",
         "enc": "A256GCM",
         "kid": public["kid"],
@@ -212,8 +228,7 @@ def envelope(config, recipient, document, photos, submission_id):
         "schema_version": "transport-json-v1",
         "submission_id": identity(submission_id),
         "report_id": identity(document["report_id"]),
-        "recipient_personnel_id": identity(recipient),
-        **{k: identity(config[k]) for k in ("installation_id", "department_id", "station_id")},
+        **{k: identity(config.get(k)) for k in ("installation_id", "department_id", "station_id")},
     }
     protected = b64(canonical(header))
     cek, iv = os.urandom(32), os.urandom(12)

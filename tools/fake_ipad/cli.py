@@ -274,6 +274,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Assert the dataset's scope-local publication version increased. Repeatable.",
     )
 
+    feedback = sub.add_parser("feedback-test", help="Synthetic feedback acceptance tests")
+    commands = feedback.add_subparsers(dest="feedback_command", required=True)
+    for name in ("send", "status", "retry"):
+        command = commands.add_parser(name)
+        add_common_arguments(command)
+        if name == "send":
+            command.add_argument("--subject", required=True)
+            command.add_argument("--description", required=True)
+            command.add_argument("--images", type=int, choices=range(4), default=0)
+        else:
+            command.add_argument("--submission-id", required=True)
+
     reports = sub.add_parser("report-test", help="Explicit synthetic report-transfer tests")
     commands = reports.add_subparsers(dest="report_command", required=True)
     for name in ("send", "storm", "status", "retry", "link", "revoke"):
@@ -309,13 +321,13 @@ def build_client(
     args: argparse.Namespace, out: Output
 ) -> tuple[DeviceState, FakeIPadClient | None]:
     state = DeviceState(Path(args.state_dir))
-    if args.command == "report-test" and (
+    if args.command in ("feedback-test", "report-test") and (
         args.app_version is not None
         or args.app_build is not None
         or args.clear_app_build
         or args.save_plaintext
     ):
-        fail("report-test cannot change app identity or save plaintext")
+        fail(f"{args.command} cannot change app identity or save plaintext")
     if args.app_version is not None:
         require_app_version(args.app_version, label="--app-version")
     if args.app_build is not None:
@@ -332,6 +344,14 @@ def build_client(
     server_url = args.server or state.server_url
     if not server_url:
         return state, None
+    if args.command == "feedback-test":
+        if (
+            args.insecure
+            or not server_url.startswith("https://")
+            or server_url.rstrip("/") != state.server_url
+        ):
+            fail("Feedback requires the adopted HTTPS server with certificate verification")
+        args.verbose = out.verbose = False
     api = ApiClient(
         server_url,
         insecure=args.insecure,
@@ -416,6 +436,24 @@ def main(argv: list[str] | None = None) -> int:
                 simulate_lost_completion_response=args.simulate_lost_completion_response,
             )
             result = {"ok": True, "command": "adopt", **data}
+
+        elif args.command == "feedback-test":
+            from tools.fake_ipad.feedback import FeedbackTest
+
+            feedback = FeedbackTest(_require_client(client))
+            if args.feedback_command == "send":
+                data = feedback.send(args.subject, args.description, args.images)
+            elif args.feedback_command == "retry":
+                data = feedback.retry(args.submission_id)
+            else:
+                data = feedback.status(args.submission_id)
+            out.line(json.dumps(data, sort_keys=True))
+            result = {
+                "ok": True,
+                "command": args.command,
+                "operation": args.feedback_command,
+                **data,
+            }
 
         elif args.command == "report-test":
             from tools.fake_ipad.reports import ReportTest

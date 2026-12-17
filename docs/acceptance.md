@@ -234,6 +234,32 @@ separately approved operator validation.
 Use the [Fake iPad report commands](report-transfer.md#compatibility-and-focused-verification)
 with private adopted state and an authorized disposable mailbox.
 
+## Fake iPad feedback acceptance
+
+Use an authorized Alpha installation with a current vehicle assignment and
+private adopted state. Use synthetic text only. Command arguments can appear
+in shell history and process listings. Sending creates a real ticket and may
+notify department administrators. No recipient is needed.
+
+```bash
+.venv/bin/python -m tools.fake_ipad feedback-test send --state-dir "$STATE" \
+  --subject "TEST Plan" --description "Synthetische Rückmeldung" --images 3
+# Set SID to the returned submission_id, distinct from ticket_id.
+.venv/bin/python -m tools.fake_ipad feedback-test status --state-dir "$STATE" --submission-id "$SID"
+.venv/bin/python -m tools.fake_ipad feedback-test retry --state-dir "$STATE" --submission-id "$SID"
+```
+
+- [ ] Set `STATE` to the adopted state directory. Expect HTTP 201 and both UUIDs.
+  Verify three generated images on the ticket. Repeat with `--images 0` for text only.
+- [ ] Expect HTTP 200 and the original ticket UUID on status and replay.
+  Verify one ticket per submission. Deleted tickets may return only an acknowledgement.
+- [ ] After a timeout, check status using the reported submission UUID before
+  retrying. A new send creates a new submission. For controlled replay only,
+  this tool keeps the encrypted body even after acknowledgement. Retry is
+  limited to the original installation and HTTPS origin for less than 24 hours.
+  The next feedback command removes expired files. Local device reset also
+  clears them. See the [feedback contract](feedback.md) for production behavior.
+
 ## Document Generation v2 acceptance
 
 Review the [upgrade inventory and rollback precautions](deployment.md#publication-policy-and-document-schema-upgrades).
