@@ -229,6 +229,19 @@ def test_publication_is_authoritative_ordered_exact_and_disabled(tenant):
     ).needs_attention
 
 
+@pytest.mark.parametrize("preamble", ["", " \t\r\n"])
+def test_publication_rejects_blank_preamble_without_changing_history(tenant, preamble):
+    original = _publish(tenant)
+    with pytest.raises(ValidationError, match="preamble"):
+        _publish(tenant, content=replace(CONTENT, preamble=preamble))
+
+    remaining = PrivacyPortalVersion.objects.get(department=tenant[1])
+    assert remaining.pk == original.pk
+    assert remaining.version_number == original.version_number
+    assert remaining.content_snapshot == original.content_snapshot
+    assert remaining.content_digest == original.content_digest
+
+
 def test_publication_validates_blocks_labels_and_fingerprints(tenant):
     actor, department, _ = tenant
     version = _version(tenant, PHONEBOOK)

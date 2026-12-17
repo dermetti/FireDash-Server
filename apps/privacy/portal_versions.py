@@ -207,6 +207,7 @@ def publish_privacy_portal_version(
         raise ValidationError(errors)
     for text in (
         content.title,
+        content.preamble,
         content.privacy_information_version,
         content.privacy_information_content,
         content.confirmation,
@@ -214,7 +215,8 @@ def publish_privacy_portal_version(
     ):
         if not text.strip():
             raise ValidationError(
-                "Portal title, privacy information, confirmation and withdrawal text are required."
+                "Portal title, preamble, privacy information, confirmation and withdrawal "
+                "text are required."
             )
     versions = ConsentDefinitionVersion.objects.filter(definition__department=department).in_bulk(
         definition_version_ids
