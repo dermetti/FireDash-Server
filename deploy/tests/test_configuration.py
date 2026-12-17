@@ -424,7 +424,13 @@ export FIREDASH_OUTPUT_MODE={mode}
 log progress
 log_verbose diagnostic
 log_warn warning
+FIREDASH_PHASE=activate
 run_step bash -c '
+id=12345678-1234-1234-1234-123456789abc
+echo "RuntimeError: Review administrator $id: conflicting current authorities"
+echo "RuntimeError: Review administrator $id: conflicting current authorities undisclosed-secret"
+echo "RuntimeError: Review administrator $id: undisclosed-secret"
+echo "RuntimeError: $id: active revoked-only account"
 echo undisclosed-secret
 echo undisclosed-secret >&2
 echo "firedash error: safe-failure" >&2
@@ -439,6 +445,12 @@ exit "$rc"
     assert ("diagnostic" in result.stdout) == diagnostic
     assert "warning" in result.stderr and "safe-failure" in result.stderr
     assert "undisclosed-secret" not in result.stdout + result.stderr
+    assert (
+        result.stderr.count("12345678-1234-1234-1234-123456789abc: conflicting current authorities")
+        == 1
+    )
+    assert "12345678-1234-1234-1234-123456789abc: active revoked-only account" in result.stderr
+    assert "RuntimeError" not in result.stderr
     assert "completed" in result.stdout
 
 

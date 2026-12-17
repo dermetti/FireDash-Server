@@ -282,6 +282,7 @@ PERSONNEL_REMOVED_COLUMNS = {"anonymized_at", "anonymized_by_id", "departed_at",
 PERSONNEL_RETENTION_TABLE = "personnel_personnelretentionpolicy"
 
 APPROVED_FORWARD_MIGRATIONS = {
+    ("authorization", "0008_normalize_department_scope"),
     ("accounts", "0004_revoked_administrators"),
     ("accounts", "0005_release_revoked_administrator_emails"),
     ("accounts", "0003_administrator_lifecycle"),
@@ -493,6 +494,14 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
         | REPORT_RETENTION_COLUMNS
         | PRIVACY_POLICY_COLUMNS
         | {
+            (
+                "authorization_stationadminassignment",
+                "revocation_reason",
+                "character varying(40)",
+                True,
+                "",
+                None,
+            ),
             NEW_OFFICIAL_EMAIL,
             ("accounts_user", "security_version", "bigint", True, "", None),
             ("accounts_user", "suspended_at", "timestamp with time zone", False, "", None),
@@ -575,6 +584,41 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
             additions[category] = added - rows
         for category, rows in contract["additions"].items():
             additions[category] = additions.get(category, set()) | rows
+    provenance = (
+        "authorization_stationadminassignment",
+        "station_assignment_lifecycle_provenance",
+        "c",
+    )
+    additions["constraints"] |= {
+        (
+            *provenance,
+            "CHECK (((((revocation_reason)::text = ''::text) AND (revoked_at IS NULL) AND "
+            "(revoked_by_id IS NULL) AND ((status)::text"
+            " = ANY ((ARRAY['ACTIVE'::character varying, "
+            "'SUSPENDED'::character varying])::text[])))"
+            " OR (((revocation_reason)::text = ''::text) "
+            "AND (revoked_at IS NOT NULL) AND (revoked_by_id IS NOT NULL) AND ((status)::text = "
+            "'REVOKED'::text)) OR (((revocation_reason)::text"
+            " = 'legacy_redundant_department_scope'::text) "
+            "AND (revoked_at IS NOT NULL) AND (revoked_by_id"
+            " IS NULL) AND ((status)::text = 'REVOKED'::text))))",
+            False,
+            False,
+            True,
+        )
+    }
+    legacy_removed["constraints"].add(
+        (
+            *provenance,
+            "CHECK ((((revoked_at IS NULL) AND (revoked_by_id IS NULL) AND ((status)::text = ANY "
+            "((ARRAY['ACTIVE'::character varying, 'SUSPENDED'::character varying])::text[]))) OR "
+            "((revoked_at IS NOT NULL) AND (revoked_by_id"
+            " IS NOT NULL) AND ((status)::text = 'REVOKED'::text))))",
+            False,
+            False,
+            True,
+        )
+    )
     assert after.keys() == before.keys()
     for category, previous in before.items():
         expected = additions.get(category, set())
@@ -2075,3 +2119,228 @@ def test_legacy_suspension_and_revoked_only_upgrade():
             ).exists()
         for user in [actor, independent, incomplete, expired, *protected]:
             assert accounts.filter(pk=user.pk, email=user.email).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_redundant_station_scope_upgrade(client):
+    from django.contrib.auth import authenticate
+    from django.contrib.auth.hashers import make_password
+    from django.core.exceptions import PermissionDenied
+    from django.urls import reverse
+    from django_otp.plugins.otp_totp.models import TOTPDevice
+
+    from apps.accounts.models import User
+    from apps.accounts.services import pending_mfa_user, verify_totp
+    from apps.accounts.tests.test_authentication_integration import _current_token
+    from apps.audit.models import AuditEvent
+    from apps.authorization.models import DepartmentMembership, StationAdminAssignment
+    from apps.authorization.services import (
+        change_administrator_email,
+        grant_station_admin,
+        permanently_remove_administrator,
+        reinstate_department_admin,
+        suspend_department_admin,
+    )
+    from apps.feedback.services import admins
+    from apps.organizations.models import Station
+    from apps.organizations.services import assess_station_lifecycle
+
+    with disposable_database() as db:
+        state = migrate_all(db, historical=True)
+        users = state.get_model("accounts", "User").objects
+        departments = state.get_model("organizations", "Department").objects
+        stations = state.get_model("organizations", "Station").objects
+        assignments = state.get_model("authorization", "StationAdminAssignment").objects
+        tokens = state.get_model("accounts", "AccountSetupToken").objects
+        accesses = state.get_model("file_library", "TemporaryStationAccess").objects
+        now = timezone.now()
+        originals = [
+            users.create(
+                email=f"admin{i}@example.test",
+                display_name=f"Admin {i}",
+                password=make_password("password"),
+                mfa_enabled=True,
+            )
+            for i in range(3)
+        ]
+        actor = originals[0]
+        department = departments.create(name="One", short_code="ONE", created_by=actor)
+        other = departments.create(name="Two", short_code="TWO", created_by=actor)
+        local = [
+            stations.create(name=f"Station {i}", short_code=f"S{i}", department=department)
+            for i in range(3)
+        ]
+        remote = stations.create(name="Remote", short_code="REM", department=other)
+        rows = []
+        devices = []
+        memberships = []
+        for i, user in enumerate(originals):
+            memberships.append(
+                state.get_model("authorization", "DepartmentMembership").objects.create(
+                    user=user, department=department, created_by=actor
+                )
+            )
+            devices.append(
+                state.get_model("otp_totp", "TOTPDevice").objects.create(
+                    user=user, confirmed=True, name="default"
+                )
+            )
+            for station in local if i == 2 else [local[i]]:
+                rows.append(assignments.create(user=user, station=station, created_by=actor))
+            accesses.create(
+                user=user,
+                department=department,
+                station=local[0],
+                activated_at=now,
+                expires_at=now + timedelta(hours=1),
+            )
+        history = assignments.create(
+            user=actor,
+            station=remote,
+            created_by=actor,
+            status="REVOKED",
+            revoked_by=actor,
+            revoked_at=now,
+        )
+        # Force the invalid station beyond the two-row prefetch.
+        last = max(rows[-3:], key=lambda row: row.pk)
+        assignments.filter(pk=last.pk).update(station=remote)
+        error = f"{last.user_id}: conflicting current authorities"
+        with pytest.raises(RuntimeError, match=error):
+            MigrationExecutor(db).migrate([("accounts", "0003_administrator_lifecycle")])
+        assignments.filter(pk=last.pk).update(station=last.station)
+        # Even inactive system role history disqualifies an otherwise valid overlap.
+        role = state.get_model("authorization", "SystemRole").objects.create(
+            user=last.user, active=False
+        )
+        with pytest.raises(RuntimeError, match=error):
+            MigrationExecutor(db).migrate([("accounts", "0003_administrator_lifecycle")])
+        role.delete()
+        MigrationExecutor(db).migrate([("accounts", "0005_release_revoked_administrator_emails")])
+        # Complete the previous release before exercising runtime login hooks.
+        target = [("authorization", "0008_normalize_department_scope")]
+        executor = MigrationExecutor(db)
+        executor.migrate([key for key in executor.loader.graph.leaf_nodes() if key not in target])
+        before = User.objects.get(pk=actor.pk)
+        assert before.is_active and before.security_version == 0
+        client.force_login(before)
+        pending = dict(
+            pending_mfa_version=0,
+            pending_mfa_user_id=str(actor.pk),
+            pending_mfa_started_at=timezone.now().timestamp(),
+        )
+        assert pending_mfa_user(pending) == before
+        tokens.create(
+            user=actor,
+            created_by=actor,
+            expires_at=now + timedelta(hours=1),
+            token_hash=uuid4().hex,
+        )
+        assignments.filter(pk=last.pk).update(
+            status="SUSPENDED", suspended_at=now, suspended_by=actor
+        )
+        with pytest.raises(RuntimeError, match=error):
+            MigrationExecutor(db).migrate(target)
+        assignments.filter(pk=last.pk).update(status="ACTIVE", suspended_at=None, suspended_by=None)
+        upgraded = migrate_all(db)
+        verify_schema()
+        migration = importlib.import_module(
+            "apps.authorization.migrations.0008_normalize_department_scope"
+        )
+        with db.schema_editor() as editor:
+            migration.reconcile(upgraded, editor)
+        assert pending_mfa_user(pending) is None
+        assert client.get(
+            reverse("portal-department-manage", args=[department.pk])
+        ).wsgi_request.user.is_anonymous
+        assert (
+            User.objects.get(pk=actor.pk).get_session_auth_hash() != before.get_session_auth_hash()
+        )
+        assert not tokens.filter(used_at=None).exists()
+        assert (
+            accesses.filter(revoked_at__isnull=False, revocation_reason="authority_revoked").count()
+            == 3
+        )
+        assert StationAdminAssignment.objects.filter(
+            pk=history.pk,
+            status="REVOKED",
+            revoked_by_id=actor.pk,
+            revoked_at=now,
+            revocation_reason="",
+        ).exists()
+        reason = "legacy_redundant_department_scope"
+        for row in rows:
+            assert StationAdminAssignment.objects.filter(
+                pk=row.pk,
+                user_id=row.user_id,
+                station_id=row.station_id,
+                created_by_id=actor.pk,
+                created_at=row.created_at,
+                status="REVOKED",
+                revoked_at__gte=now,
+                revoked_by=None,
+                revocation_reason=reason,
+            ).exists()
+            event = AuditEvent.objects.get(
+                target_uuid=row.pk,
+                action="authorization.station_admin_revoked",
+                actor_user=None,
+                station_id=row.station_id,
+                department_id=department.pk,
+            )
+            assert event.metadata == {
+                "reason": reason,
+                "migration": "authorization.0008_normalize_department_scope",
+            }
+        station = Station.objects.get(pk=local[0].pk)
+        current = []
+        for old, device, member in zip(originals, devices, memberships, strict=True):
+            user = authenticate(email=old.email, password="password")
+            assert user is not None
+            assert (
+                user.pk == old.pk and user.password == old.password and user.security_version == 1
+            )
+            assert (
+                user.mfa_enabled
+                and TOTPDevice.objects.filter(
+                    pk=device.pk, user=user, confirmed=True, key=device.key
+                ).exists()
+            )
+            assert DepartmentMembership.objects.filter(
+                pk=member.pk, user=user, status="ACTIVE"
+            ).exists()
+            assert not user.station_admin_assignments.exclude(status="REVOKED").exists()
+            assert user in admins(station.department)
+            assess_station_lifecycle(actor=user, station=station, action="deactivate")
+            current.append(user)
+        first, second, third = current
+        assert verify_totp(user=second, token=_current_token(TOTPDevice.objects.get(user=second)))
+        with pytest.raises(PermissionDenied):
+            grant_station_admin(actor=first, user=second, station=station)
+        membership = DepartmentMembership.objects.get(pk=memberships[1].pk)
+        suspend_department_admin(actor=first, membership=membership)
+        second.refresh_from_db()
+        assert not second.is_active
+        reinstate_department_admin(actor=first, membership=membership)
+        second.refresh_from_db()
+        assert second.is_active
+        change_administrator_email(
+            actor=third,
+            user=second,
+            department=station.department,
+            new_email="updated@example.test",
+            confirm_email="updated@example.test",
+            password="password",
+            token=_current_token(TOTPDevice.objects.get(user=third)),
+        )
+        second.refresh_from_db()
+        assert second.email == "updated@example.test"
+        permanently_remove_administrator(
+            actor=first,
+            user=second,
+            department=station.department,
+            password="password",
+            token=_current_token(TOTPDevice.objects.get(user=first)),
+        )
+        second.refresh_from_db()
+        assert second.offboarded_at and not second.is_active

@@ -7,6 +7,8 @@ import re
 from django.db import migrations, models
 from django.utils import timezone
 
+from ._legacy_scope import redundant_department
+
 
 def reconcile(apps, schema_editor):
     db = schema_editor.connection.alias
@@ -16,7 +18,7 @@ def reconcile(apps, schema_editor):
     accesses = apps.get_model("file_library", "TemporaryStationAccess").objects.using(db)
     roles = apps.get_model("authorization", "SystemRole").objects.using(db)
 
-    # Fetch at most two rows per type and account, enough to detect conflicts.
+    # Two rows detect multiplicity. Validate the entire scope before allowing overlap.
     def current_rows(relation, model, attr):
         rows = apps.get_model("authorization", model).objects.using(db)
         return models.Prefetch(
@@ -42,7 +44,7 @@ def reconcile(apps, schema_editor):
             # Revoked-only history is reconciled in 0004, including existing installations.
             continue
         error = f"Review administrator {user.pk}"
-        if len(current) > 1:
+        if len(current) > 1 and not redundant_department(user, db):
             raise RuntimeError(f"{error}: conflicting current authorities")
         if user.is_staff or user.is_superuser or user.system:
             raise RuntimeError(f"{error}: conflicting system privileges")

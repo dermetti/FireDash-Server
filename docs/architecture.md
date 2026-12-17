@@ -87,6 +87,13 @@ creating its replacement in the same transaction. Revoked rows preserve
 provenance and confer no management rights. Internal revocation also supports
 station retirement and recovery review.
 
+Legacy active Department Administrators may also have active station grants
+in the same department. The upgrade retains the department membership and
+retires every redundant grant with reason `legacy_redundant_department_scope`.
+Only this reason permits a revoked station row with a timestamp and no human
+actor. Each retirement has a corresponding system audit event. Ordinary
+revocations still require the responsible administrator.
+
 Account transitions lock the department and account rows, recheck persisted
 actor and target authority, and serialize removal with the last effective
 administrator check. Pending setup requires an inactive account with an

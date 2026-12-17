@@ -26,6 +26,16 @@ ADMIN_CREATED_MARKER=${ADMIN_CREATED_MARKER:-/run/firedash-admin-created}
 log() { [[ ${FIREDASH_OUTPUT_MODE:-default} != quiet ]] || return 0; printf 'firedash: %s\n' "$*"; }
 log_complete() { printf 'firedash: %s\n' "$*"; }
 log_verbose() { [[ ${FIREDASH_OUTPUT_MODE:-default} == verbose ]] || return 0; log "$*"; }
+# Only relay exact UUID/category pairs from a failed activation.
+report_admin_migration_failure() {
+    local uuid='[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+    local categories='conflicting current authorities|conflicting system privileges|inconsistent anonymization|invalid suspension provenance|inconsistent suspended credentials|inconsistent suspended setup|inconsistent pending setup'
+    LC_ALL=C sed -nE \
+        -e "s/^RuntimeError: Review administrator ($uuid): ($categories)$/firedash error: review administrator \\1: \\3/p" \
+        -e "s/^RuntimeError: ($uuid): (active revoked-only account|conflicting retired account address)$/firedash error: review administrator \\1: \\3/p" \
+        "$1" >&2
+}
+
 # Child tools can emit configuration or command arguments on failure. Keep their
 # raw output private and ephemeral; relay only installer-owned diagnostics.
 run_step() (
@@ -36,6 +46,9 @@ run_step() (
     output=$(mktemp)
     chmod 0600 "$output"
     trap 'rc=$?; grep -E "^firedash (warning|error):" "$output" >&2 || true
+          if (( rc != 0 )) && [[ ${FIREDASH_PHASE:-} == activate ]]; then
+              report_admin_migration_failure "$output" || true
+          fi
           rm -f "$output"
           if (( rc != 0 )); then
               log_err "phase ${FIREDASH_PHASE:-deployment} failed (exit $rc); resolve prerequisites and rerun the installer"

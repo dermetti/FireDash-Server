@@ -242,6 +242,7 @@ class StationAdminAssignment(models.Model):
         related_name="created_station_admin_assignments",
     )
     revoked_at = models.DateTimeField(null=True, blank=True)
+    revocation_reason = models.CharField(max_length=40, blank=True, default="", editable=False)
     revoked_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
@@ -269,10 +270,22 @@ class StationAdminAssignment(models.Model):
                 condition=(
                     Q(
                         status__in=("ACTIVE", "SUSPENDED"),
+                        revocation_reason="",
                         revoked_at__isnull=True,
                         revoked_by__isnull=True,
                     )
-                    | Q(status="REVOKED", revoked_at__isnull=False, revoked_by__isnull=False)
+                    | Q(
+                        status="REVOKED",
+                        revoked_at__isnull=False,
+                        revoked_by__isnull=False,
+                        revocation_reason="",
+                    )
+                    | Q(
+                        status="REVOKED",
+                        revoked_at__isnull=False,
+                        revoked_by__isnull=True,
+                        revocation_reason="legacy_redundant_department_scope",
+                    )
                 ),
                 name="station_assignment_lifecycle_provenance",
             ),

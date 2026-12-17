@@ -37,6 +37,17 @@ account or conflicting placeholder stops the upgrade. Review the reported
 UUID and address ownership through the approved recovery process before
 retrying. Never reassign the historical account.
 
+For a legacy overlap, `accounts.0003` accepts one active department membership
+plus any number of active station grants entirely within that department.
+The account must be active with a usable password and no system role history,
+staff or superuser privileges. After `accounts.0005`,
+`authorization.0008_normalize_department_scope` rechecks the full scope and
+retires the redundant station grants. Keep services stopped through activation.
+If interrupted, rerun the installer. Affected administrators sign in again
+with their existing email, password and MFA. Prior sessions, unused setup
+links and temporary access expire.
+
+Activation reports recognized administrator conflicts by UUID and category.
 If the migration reports an administrator UUID, stop the upgrade and review
 the account's current scopes, system roles, suspension provenance, setup
 state and audit history with the owner. Resolve ambiguous data through the

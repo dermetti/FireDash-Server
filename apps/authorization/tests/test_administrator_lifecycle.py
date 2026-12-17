@@ -1005,3 +1005,23 @@ def test_conflicting_legacy_placeholder_aborts_revocation(admin_scope):
     assert user.is_active and user.email == "second@example.test"
     assert membership.status == "ACTIVE"
     assert User.objects.get(email=conflict).pk == assignment.user_id
+
+
+def test_station_revocation_requires_matching_provenance(admin_scope):
+    from django.db import IntegrityError, transaction
+
+    actor, _, _, _, _, assignment = admin_scope
+    rows = StationAdminAssignment.objects.filter(pk=assignment.pk)
+    reason = "legacy_redundant_department_scope"
+    revoked = {"status": "REVOKED", "revoked_at": timezone.now()}
+    for invalid in (
+        {"revocation_reason": reason},
+        {"status": "SUSPENDED", "revocation_reason": reason},
+        revoked,
+        {"status": "REVOKED", "revocation_reason": reason},
+        {**revoked, "revocation_reason": "unknown"},
+        {**revoked, "revoked_by": actor, "revocation_reason": reason},
+    ):
+        with pytest.raises(IntegrityError), transaction.atomic():
+            rows.update(**invalid)
+    assert rows.update(**revoked, revoked_by=actor) == 1
