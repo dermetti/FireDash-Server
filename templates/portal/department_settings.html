@@ -62,6 +62,14 @@
   <a class="btn btn-outline-primary" href="{% url 'portal-department-outbound-email' department.id %}">Configure outbound email</a>
 </div></section>
 
+{% if not is_system_admin and not request.user.is_superuser %}
+<section class="card mb-4"><div class="card-body">
+  <h2 class="h5">Feedback und Tickets</h2>
+  <p>Speicherbelegung prüfen und Löschfrist für abgeschlossene Tickets festlegen.</p>
+  <a class="btn btn-outline-primary" href="{% url 'feedback-settings' department.id %}">Feedback und Tickets konfigurieren</a>
+</div></section>
+{% endif %}
+
 <section class="card mb-4"><div class="card-body">
   <h2 class="h5">Datenschutz</h2>
   <ul class="list-unstyled">

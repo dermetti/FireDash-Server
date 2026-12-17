@@ -2,9 +2,11 @@
 {% load privacy_display %}
 <div class="text-break">
   {{ content.preamble|linebreaks }}
-  <dl class="mb-4">
-    <dt>Verantwortliche Stelle</dt><dd>{{ content.controller|linebreaksbr }}</dd>
-  </dl>
+  {% if content.controller %}
+    <dl class="mb-4">
+      <dt>Verantwortliche Stelle</dt><dd>{{ content.controller|linebreaksbr }}</dd>
+    </dl>
+  {% endif %}
   <section class="mb-4">
     <h2 class="h5">Datenschutzinformationen</h2>
     <p class="small text-body-secondary mb-2">Version {{ content.privacy_information_version }}</p>

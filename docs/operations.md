@@ -529,7 +529,18 @@ Nginx for HTTPS verification. The systemd drop-ins remain in place through
 these checks. After required units, timers and HTTPS are verified, removing
 and syncing the Nginx recovery drop-in releases the shared hold. Remaining
 drop-ins allow normal starts immediately and can be cleaned up on retry.
-Recovery keeps the member portal disabled.
+Isolated validation reads enabled policies and verifies each current published
+snapshot, digest and tenant-bound definition references offline. A missing or
+corrupt publication stops validation. Backup, validation, restarts and upgrades
+preserve activation. Only quiesced takeover runs `prepare_firedash_recovery`.
+It revokes restored credentials, cancels pending invitations, marks interrupted
+mail uncertain and turns off every enabled portal. Check the disabled count and
+the actorless `privacy.portal_disabled_by_recovery` events. A repeat reports zero
+newly disabled portals. On failure keep maintenance active. Before reactivation
+each Department administrator must reconcile post-backup changes, review the
+form, address, mail and domain policy, then explicitly confirm activation.
+The existing risk of losing later changes or restoring deleted data remains.
+No additional deletion ledger or archive format is introduced.
 
 A handled failure before that boundary revokes temporary permissions and
 quiesces affected units. Reboot clears all volatile permissions and leaves
@@ -908,3 +919,28 @@ Review the selected snapshot-to-failure interval. Later submissions and
 edits can be lost, deleted tickets can reappear and restored replay records
 cannot prevent every replay. The owner accepts this window. Existing backup
 rotation, maintenance and release controls continue unchanged.
+
+
+## Brevo privacy checks for member mail
+
+Before Alpha mail, verify the actual sending account and plan with Brevo.
+Review the impact on any other users of that account before changing settings.
+
+1. In **Settings → Transactional emails → Retention rules**, choose the shortest
+   approved log period and **Never store previews**. Save and reopen to verify.
+   Review old previews separately. Preview changes apply to future mail and
+   log retention changes can affect existing logs. See [Brevo retention rules](https://help.brevo.com/hc/en-us/articles/4415743225746).
+2. Ask Brevo to confirm whether open and click tracking and link rewriting are
+   disabled for the transactional account. In **Settings → Automations →
+   Transactional emails → Tracking**, check the anonymous tracking setting.
+   [Anonymous tracking](https://help.brevo.com/hc/en-us/articles/11643306229906)
+   still records events. If disabling tracking is required and unavailable,
+   keep member mail on hold or use an approved existing SMTP configuration.
+3. With controlled recipients inspect raw invitation and access mail for original
+   HTTPS destinations, redirects and tracking pixels. Check transactional logs,
+   previews, webhooks and exports for body or link exposure. Do not copy tokens,
+   full URLs or recipient data into review notes. Restrict log and export access.
+
+FireDash sends plain text through the existing [transactional API](https://developers.brevo.com/reference/send-transac-email). It does not rely on an
+undocumented per-message opt-out. The provider processes recipient and content
+and may retain delivery metadata. FireDash cannot guarantee provider deletion.

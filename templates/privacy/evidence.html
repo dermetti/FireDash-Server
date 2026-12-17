@@ -35,8 +35,10 @@
         <div class="card-body">
           <h2 class="h5">{{ content.title }}</h2>
           {{ content.preamble|linebreaks }}
-          <h3 class="h6">Verantwortliche Stelle</h3>
-          {{ content.controller|linebreaks }}
+          {% if content.controller %}
+            <h3 class="h6">Verantwortliche Stelle</h3>
+            {{ content.controller|linebreaks }}
+          {% endif %}
           <h3 class="h6">Datenschutzinformationen · {{ content.privacy_information_version }}</h3>
           {{ content.privacy_information_content|linebreaks }}
           <h3 class="h6">Bestätigung und Widerruf</h3>

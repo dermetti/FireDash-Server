@@ -13,6 +13,7 @@ from django.db.models.functions import Cast, Greatest, Least
 from django.utils import timezone
 
 from apps.accounts.models import AccountSetupToken
+from apps.audit.services import record_event
 from apps.file_library.models import CapacityReview
 from apps.ingestion.maintenance import PREVIEW_STATES, cleanup_expired_staging
 from apps.ingestion.models import ImportBatch
@@ -26,6 +27,7 @@ from apps.privacy.models import (
     PrivacyAccessRequest,
     PrivacyConfirmation,
     PrivacyInvitation,
+    PrivacyPolicy,
     PrivacyPortalSession,
     PrivacySubject,
 )
@@ -61,6 +63,23 @@ def invalidate_restored_credentials():
                     pk__in=attempts.values("subject_id"), closed_at__isnull=True
                 ).update(invitation_state=after)
             attempts.update(delivery=after, finished_at=Greatest(F("queued_at"), Value(now)))
+    # Resolve interrupted work first. Policy triggers then see no pending attempts.
+    disabled = 0
+    for policy in (
+        PrivacyPolicy.objects.select_for_update(of=("self",))
+        .filter(portal_enabled=True)
+        .select_related("department")
+    ):
+        policy.portal_enabled = False
+        policy.save(update_fields=["portal_enabled", "updated_at"])
+        record_event(
+            action="privacy.portal_disabled_by_recovery",
+            department=policy.department,
+            target_type="privacy_policy",
+            target_uuid=policy.department_id,
+            metadata={"source": "recovery_takeover"},
+        )
+        disabled += 1
     ReportPortalSession.objects.all().delete()
     ReportTransfer.objects.filter(revoked_at__isnull=True).update(revoked_at=now)
     ReportTransfer.objects.filter(mail_state="PROCESSING").update(
@@ -116,6 +135,7 @@ def invalidate_restored_credentials():
         status=SignedManifest.Status.PENDING
     )
     invalidate_signed_manifests(reason="Recovery requires a fresh authorized manifest.")
+    return disabled
 
 
 class Command(BaseCommand):
@@ -127,7 +147,11 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         if any(storage.root().iterdir()) or any(settings.INGESTION_STAGING_ROOT.iterdir()):
             raise CommandError("Recovery requires empty report and import staging directories.")
-        invalidate_restored_credentials()
+        disabled = invalidate_restored_credentials()
+        self.stdout.write(
+            f"Member portals disabled: {disabled}. "
+            "Department administrators must review and explicitly reactivate them."
+        )
         from apps.feedback.worker import takeover
 
         takeover()

@@ -11,7 +11,7 @@
 {% else %}
   <section class="card mb-4"><div class="card-body">
     <h2 class="h5">Version veröffentlichen {{ next_version }}</h2>
-    <p>Durch die Veröffentlichung entsteht eine unveränderliche Formularversion. Das Datenschutzportal bleibt deaktiviert.</p>
+    <p>Durch die Veröffentlichung entsteht eine unveränderliche Formularversion. Der Aktivierungsstatus bleibt unverändert.</p>
     {% if semantic_changes %}<p class="alert alert-warning">Neue oder geänderte Zwecke erfordern eine neue Einwilligung. Bestehende Ablehnungen und Widerrufe bleiben wirksam.</p>{% endif %}
     {% include "privacy/_missing_scopes.html" with scope_context="in diesem Entwurf" %}
     <form method="post" class="d-flex gap-2 flex-wrap">

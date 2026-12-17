@@ -609,6 +609,8 @@ subject = PrivacySubject.objects.create(
 tenant = actor, department, subject
 purpose = _version(tenant, PERSONNEL)
 portal = _publish(tenant, purpose)
+from apps.privacy.models import PrivacyPolicy
+PrivacyPolicy.objects.create(department=department, updated_by=actor, portal_enabled=True)
 _submit(tenant, portal, {purpose.definition_id: DECLINED})
 PrivacyInvitation.objects.create(
     department=department, subject=subject, actor=actor, requested_version=portal,
@@ -720,15 +722,25 @@ transfer.submissions.add(report)
             )
         manage(release, env, "verify_firedash_recovery", "--runtime")
         Path(env["INGESTION_STAGING_ROOT"]).mkdir(exist_ok=True)
-        for _ in range(2):
-            manage(release, env, "prepare_firedash_recovery", "--quiesced")
+        manage(
+            release,
+            env,
+            "shell",
+            "-c",
+            "from apps.privacy.models import PrivacyPolicy; "
+            "assert PrivacyPolicy.objects.filter(portal_enabled=True).count()==1",
+        )
+        for count in (1, 0):
+            summary = manage(release, env, "prepare_firedash_recovery", "--quiesced")
+            assert f"Member portals disabled: {count}." in summary
         manage(
             release,
             env,
             "shell",
             "-c",
             """
-from apps.privacy.models import PrivacyDeclaration, PrivacyInvitation, PrivacySubject
+from apps.privacy.models import PrivacyDeclaration, PrivacyInvitation, PrivacySubject, PrivacyPolicy
+assert not PrivacyPolicy.objects.filter(portal_enabled=True).exists()
 from apps.privacy.tests.test_consent_engine import DECLINED, PERSONNEL, _state
 from apps.report_transfer.models import ReportSubmission, ReportTransfer
 subject = PrivacySubject.objects.get()
@@ -847,7 +859,7 @@ def test_wizard_requires_separate_production_review_and_release(
         "restore_db": Mock(),
         "pg_postgres": Mock(),
         "recovery_environment": Mock(return_value=environment),
-        "manage": Mock(),
+        "manage": Mock(return_value="Member portals disabled: 1."),
         "verify_target_database": Mock(),
         "maintenance_pending": Mock(return_value=False),
         "enter_maintenance": Mock(),

@@ -332,6 +332,17 @@ privacy preparation and operator review of the interval since the selected
 backup. Repository, TLS and supplemental legal evidence recovery remain
 separate. See [Operations](operations.md#backup-and-restore).
 
+## Department member portal
+
+`PrivacyPolicy.portal_enabled` is the single activation state. The administrator
+reviews an explicit transition under the same locks used for publication and
+member access. Publishing alone never enables access. PostgreSQL invalidates
+sessions, grants, requests and outstanding invitations on transitions. The
+[consent evaluator](privacy-consent-domain.md#policy-evaluator) remains independent.
+Isolated validation verifies the restored current publication for each enabled
+portal without contacting a provider. Quiesced takeover disables restored portals
+before public release and audits recovery as the source.
+
 ## Department feedback
 
 The [feedback contract](feedback.md) shares ReportDocument validation, JWE

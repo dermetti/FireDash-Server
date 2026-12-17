@@ -135,6 +135,8 @@ def test_feedback(context, report_key, settings, tmp_path, count):  # noqa: F811
         assert client.post(detail, dict(action="close", version=5)).status_code == 302
         FeedbackTicket.objects.update(closed=timezone.now() - timedelta(days=2))
         page = f"/departments/{dep.pk}/feedback/"
+        assert client.post(page, dict(days=1)).status_code == 405
+        page = f"/departments/{dep.pk}/settings/feedback/"
         preview = client.post(page, dict(days=1))
         assert preview.status_code == 200 and preview.context["due"] == 1
         assert client.post(page, dict(days=1, confirm=preview.context["token"])).status_code == 302
@@ -271,6 +273,11 @@ def test_metadata_roles_and_scope(context, report_key, settings, tmp_path, caplo
     StationAdminAssignment.objects.create(
         user=station_user, station_id=t.station_id, created_by=user
     )
+    settings_url = f"/departments/{dep.pk}/settings/feedback/"
+    for outsider in (station_user, other):
+        client.force_login(outsider)
+        assert client.get(settings_url).status_code == 403
+        assert client.post(settings_url, {"days": 60}).status_code == 403
     client.force_login(station_user)
     assert client.get(f"/departments/{dep.pk}/feedback/").status_code == 403
     client.force_login(other)
@@ -279,9 +286,19 @@ def test_metadata_roles_and_scope(context, report_key, settings, tmp_path, caplo
     assert client.get(detail + ids[0] + "/").status_code == 403
     assert client.post(detail, dict(action="claim", version=1)).status_code == 403
     assert client.get(f"/departments/{foreign.pk}/feedback/{t.pk}/").status_code == 404
+    role = SystemRole.objects.create(user=other)
+    foreign_settings = f"/departments/{foreign.pk}/settings/feedback/"
+    assert client.get(foreign_settings).status_code == 404
+    assert client.post(foreign_settings, {"days": 60}).status_code == 404
+    role.active = False
+    role.save()
     other.is_superuser = True
     other.save()
     assert client.get(f"/departments/{foreign.pk}/feedback/").status_code == 404
+    assert (
+        client.post(f"/departments/{foreign.pk}/settings/feedback/", {"days": 60}).status_code
+        == 404
+    )
     client.force_login(user)
     assert client.post(detail, dict(action="assign", version=1, user=other.pk)).status_code == 404
     assert client.post(detail, dict(action="delete", version=1)).status_code == 400
@@ -456,7 +473,11 @@ def test_ticket_pages(context, report_key, settings, tmp_path):  # noqa: F811
     assert '<h1 class="mb-1">Feedback / Tickets</h1>' in empty
     assert "Noch keine Rückmeldungen vorhanden." in empty and "<table" not in empty
     assert 'hx-history="false"' in empty and "document.css" not in empty
-    assert 'min="1" max="365"' in empty and 'value="30"' in empty
+    settings_url = f"/departments/{dep.pk}/settings/feedback/"
+    assert settings_url in empty and 'name="days"' not in empty
+    assert empty.index("nach 30 Tagen") < empty.index("ticket-filter")
+    form = client.get(settings_url).content.decode()
+    assert 'min="1" max="365"' in form and 'value="30"' in form
     assert send(encrypt(report_key, h, body)).status_code == 201
     ticket = FeedbackTicket.objects.get()
     detail = f"{url}{ticket.pk}/"
@@ -492,10 +513,16 @@ def test_ticket_pages(context, report_key, settings, tmp_path):  # noqa: F811
     page = closed.content.decode()
     assert 'text-bg-success">Geschlossen' in page and "Erledigt" in page
     assert "Wiedereröffnen" in page and 'value="assign"' not in page and 'value="close"' not in page
+    url = settings_url
     assert client.post(url, dict(days=366)).status_code == 400
+    assert client.post(url, dict(days=5, confirm="invalid")).status_code == 200
     preview = client.post(url, dict(days=5)).content.decode()
     assert "Verkürzung bestätigen" in preview and "Abbrechen" in preview
     assert FeedbackPolicy.objects.get().days == 30
+    assert client.post(settings_url, {"days": 42}).status_code == 302
+    assert b"nach 42 Tagen" in client.get(f"/departments/{dep.pk}/feedback/").content
+    assert client.post(f"/departments/{dep.pk}/feedback/", {"days": 60}).status_code == 405
+    assert FeedbackPolicy.objects.get().days == 42
 
 
 def test_ticket_list_queries(context, report_key, settings, tmp_path):  # noqa: F811

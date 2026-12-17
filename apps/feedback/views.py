@@ -92,38 +92,13 @@ def portal(request, department_id, ticket_id=None, image_id=None):
     response_status = 200
     review_before = timezone.now() - timedelta(days=90)
     if request.method == "POST":
-        if image_id:
+        if image_id or not ticket_id:
             return HttpResponse(status=405)
         try:
             with transaction.atomic():
                 p, _ = s.FeedbackPolicy.objects.select_for_update().get_or_create(department=dep)
                 get_object_or_404(s.admins(dep), pk=request.user.pk)
-                if ticket_id:
-                    return change(
-                        request, p, get_object_or_404(rows.select_for_update(), pk=ticket_id)
-                    )
-                form = RetentionForm(request.POST)
-                if not form.is_valid():
-                    raise s.c.TransferError("days")
-                days = form.cleaned_data["days"]
-                due = rows.filter(closed__lte=timezone.now() - timedelta(days=days)).count()
-                token = signing.Signer(salt="feedback-retention").sign(
-                    f"{dep.pk}-{request.user.pk}-{p.days}-{days}-{due}"
-                )
-                if days < p.days and request.POST.get("confirm") != token:
-                    ctx.update(due=due, token=token, days=days)
-                else:
-                    p.days = days
-                    p.save()
-                    s.record_event(
-                        action="feedback.retention",
-                        actor_user=request.user,
-                        department=dep,
-                        target_type="feedback_policy",
-                        metadata={"days": days},
-                    )
-                    messages.success(request, "Löschfrist gespeichert.")
-                    return redirect(request.path)
+                return change(request, p, get_object_or_404(rows.select_for_update(), pk=ticket_id))
         except s.c.TransferError as error:
             response_status = error.status
             ctx["error"] = error.code
@@ -193,12 +168,64 @@ def portal(request, department_id, ticket_id=None, image_id=None):
             .exclude(state__in=["pending", "sent"])
             .exists()
         )
-        used = policy.used if policy else 0
-        ctx.update(
-            policy=policy,
-            warning=warning,
-            storage=storage_label(used),
-            full=used >= s.QUOTA,
-            percent=used * 100 // s.QUOTA,
-        )
+        ctx.update(warning=warning, **storage_context(policy))
     return render(request, "feedback.html", ctx, status=response_status)
+
+
+def storage_context(policy):
+    policy = policy or s.FeedbackPolicy()
+    used = policy.used
+    return dict(
+        policy=policy,
+        storage=storage_label(used),
+        full=used >= s.QUOTA,
+        percent=used * 100 // s.QUOTA,
+    )
+
+
+@login_required
+@never_cache
+@require_http_methods(["GET", "POST"])
+def feedback_settings(request, department_id):
+    dep = get_object_or_404(Department, pk=department_id)
+    require_department_admin(request.user, dep)
+    get_object_or_404(s.admins(dep), pk=request.user.pk)
+    ctx = {
+        **_nav_context(request),
+        "department": dep,
+        "settings_url": reverse("portal-department-settings", args=[dep.pk]),
+    }
+    response_status = 200
+    if request.method == "POST":
+        rows = s.FeedbackTicket.objects.filter(department=dep)
+        try:
+            with transaction.atomic():
+                p, _ = s.FeedbackPolicy.objects.select_for_update().get_or_create(department=dep)
+                get_object_or_404(s.admins(dep), pk=request.user.pk)
+                form = RetentionForm(request.POST)
+                if not form.is_valid():
+                    raise s.c.TransferError("days")
+                days = form.cleaned_data["days"]
+                due = rows.filter(closed__lte=timezone.now() - timedelta(days=days)).count()
+                token = signing.Signer(salt="feedback-retention").sign(
+                    f"{dep.pk}-{request.user.pk}-{p.days}-{days}-{due}"
+                )
+                if days < p.days and request.POST.get("confirm") != token:
+                    ctx.update(due=due, token=token, days=days)
+                else:
+                    p.days = days
+                    p.save()
+                    s.record_event(
+                        action="feedback.retention",
+                        actor_user=request.user,
+                        department=dep,
+                        target_type="feedback_policy",
+                        metadata={"days": days},
+                    )
+                    messages.success(request, "Löschfrist gespeichert.")
+                    return redirect(request.path)
+        except s.c.TransferError as error:
+            response_status = error.status
+            ctx["error"] = error.code
+    ctx.update(storage_context(s.FeedbackPolicy.objects.filter(pk=dep.pk).first()))
+    return render(request, "feedback/settings.html", ctx, status=response_status)

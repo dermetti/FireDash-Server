@@ -9,8 +9,29 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 PM-02.1 through PM-03.2 implement internal identity, versioned forms, the consent
 engine, operational identity reconciliation and canonical subject families
 for [Privacy Management PRD 2.1](FireDash_Privacy_Management_PRD_2.1.md).
-PM-04 adds the administrative Portal Builder. The PM-01 database constraint
-continues to keep the member portal disabled.
+The Portal Builder publishes immutable versions. Department administrators
+control access separately for Alpha acceptance.
+
+## Department activation
+
+Migration `privacy.0015_portal_activation` drops only the unconditional
+disabled constraint. Missing policies and new policies default to off. A
+dedicated POST requires the existing authenticated administration session,
+CSRF and recent reauthentication. The server takes the Department source,
+Department, administrator and policy locks, rechecks active membership and
+excludes system administrators and superusers. The ten-minute signed review
+binds the actor, Department, desired and previous states, policy timestamp,
+publication ID and digest, and the canonical address for activation.
+
+Activation checks the current v1 digest, identity, required text, templates,
+block fingerprints and Department references, HTTPS route, published Impressum,
+effective provider and recipient policy. It performs no network check.
+Publication changes the current form without changing access. Neither operation
+sends invitations or records decisions. Deactivation requires no working
+provider, address or publication. The 0007 and 0008 triggers revoke access and
+cancel pending invitations in the same transaction. Interrupted sends remain
+uncertain. Reopening requires a new review and fresh credentials. These changes
+leave decisions, evidence, expectations and retention deadlines intact.
 
 ## Schema
 
@@ -18,7 +39,7 @@ continues to keep the member portal disabled.
 | --- | --- |
 | `PrivacySubject` | UUID, department, current email, optional first and last names, optional station, optional canonical subject, creation and update timestamps. The database requires a nonempty, lowercase, space-trimmed ASCII representation and makes it unique within the department. Django validates the address, strips surrounding whitespace, lowercases the ASCII local part, and converts the domain to lowercase IDNA ASCII. |
 | `ConsentDefinition` | Stable UUID and department. PostgreSQL prevents changes to this identity and its department. |
-| `ConsentDefinitionVersion` | Internal bigint ID, definition, sequential text version number, semantic purpose revision, title, original Markdown, explicit accept and decline labels, sorted scope array, creation timestamp, responsible user, and lowercase SHA-256 fingerprint. The database checks positive revisions, uniqueness per definition and version number, canonical scope sets, fingerprint format, and append rules. |
+| `ConsentDefinitionVersion` | Internal bigint ID, definition, sequential text version number, semantic purpose revision, title, original plain text, explicit accept and decline labels, sorted scope array, creation timestamp, responsible user, and lowercase SHA-256 fingerprint. The database checks positive revisions, uniqueness per definition and version number, canonical scope sets, fingerprint format, and append rules. |
 
 The subject's optional station and department are checked together by a composite
 foreign key backed by a unique Station index on `(id, department_id)`. It covers
@@ -92,7 +113,7 @@ content hashing to the normal application insertion path.
 
 | Record | Stored fields and invariants |
 | --- | --- |
-| `PrivacyPortalVersion` | UUID, department, sequential version number, publisher, UTC publication time, complete JSON content snapshot and SHA-256 digest. The ordered blocks retain the stable definition UUID, exact definition version ID and version number, purpose revision, original Markdown, labels, scopes, fingerprint and scope applicability start. The general content includes the title, preamble, controller, version and exact content of privacy information, confirmation, withdrawal and both email templates. |
+| `PrivacyPortalVersion` | UUID, department, sequential version number, publisher, UTC publication time, complete JSON content snapshot and SHA-256 digest. The ordered blocks retain the stable definition UUID, exact definition version ID and version number, purpose revision, original plain text, labels, scopes, fingerprint and scope applicability start. The general content includes the title, preamble, controller, version and exact content of privacy information, confirmation, withdrawal and both email templates. |
 | `PrivacyDeclaration` | UUID, subject, department, per-subject sequence, kind, previous declaration, portal version for a full submission, UTC server time, authentication method, UUID idempotency key and request digest. The hashed snapshot includes the confirmed names, subject email, station ID, name and short code when assigned, exact form and privacy information for a submission, and the ordered decisions. A withdrawal retains each original granted block, the originating event and declaration identifiers, evidence and portal digests, and original withdrawal text. |
 | `ConsentEvent` | Internal ID, declaration, department, subject, exact definition version, stable definition, purpose revision, position, event kind and exact historical scopes. Submissions record a grant or decline for each block. Withdrawals use a distinct withdrawn event. |
 | `EffectiveConsent` | Unique active canonical subject, definition and purpose revision, with a pointer to an explicit event for that purpose in the same family. |
@@ -108,8 +129,7 @@ foreign keys preserve the evidence reference. Row triggers validate its
 definition and revision or its covered scope, and check that its originating
 subject and the active projection owner belong to the same canonical family
 and department. The subject UUID and department remain immutable even in
-direct SQL. PM-01's activation
-constraint still applies. These migrations create no evidence, consent decisions,
+direct SQL. These migrations create no evidence, consent decisions,
 subjects or operational records.
 
 Publication and the private decision writers are the trusted insertion paths
@@ -139,7 +159,7 @@ Portal, declaration and request objects each carry a separate format identifier
 JSON, UTF-8, direct Unicode, and no trailing newline. It rejects nonfinite
 numbers. UUIDs use lowercase hyphenated strings and timestamps use ISO 8601
 UTC with six fractional digits and a `+00:00` offset. Array order is significant.
-Markdown, labels and privacy information retain their exact whitespace and
+Plain text, labels and privacy information retain their exact whitespace and
 line endings. The resulting SHA-256 hashes are stored as lowercase hexadecimal.
 
 The portal hash covers the identifier, department, version, publisher, publication
@@ -242,7 +262,7 @@ of how many historical Person or phonebook records share the subject.
 A subject with operational links is protected from deletion. Person and
 PhonebookEntry UUIDs and all existing operational attributes are preserved.
 The migrations add nullable columns and an empty case table and create no
-subjects, links or consent decisions. PM-01's activation guard continues to apply.
+subjects, links or consent decisions.
 
 `PhonebookEntry.personal_email` is optional and stored as null when blank.
 Application writes use the same trimming, ASCII local-part lowercasing and
@@ -456,7 +476,7 @@ the latest publication. There is one shared draft and no draft history.
 
 ### Publication and evidence
 
-Preparing publication validates all general and email content, nonblank and
+Preparing publication validates required general and email content, nonblank and
 distinct answer labels, scope assignment, and the fingerprints of the current
 publication and its referenced definitions. It saves the draft and opens a
 digest-bound confirmation view. The final POST uses CSRF, explicit confirmation
@@ -479,7 +499,7 @@ preserves the sequential append constraint and avoids silently publishing an
 independent version. New versions, the immutable snapshot, the new draft base
 and the existing publication and definition audit records commit together.
 Audit metadata contains IDs, counts, versions and classifications rather
-than authored text. Publication leaves the portal disabled and performs no
+than authored text. Publication preserves the activation state and performs no
 consent writes or operational transfers.
 
 Historical detail and attachment downloads use the stored snapshot after
@@ -493,6 +513,14 @@ references alongside the existing evidence dependencies.
 
 ### Plain-text presentation
 
+Enter the responsible organization and contact details in the complete privacy
+information. The v1 `controller` key remains an empty server value in new
+documents. Legacy drafts show their separate text for manual transfer. A save
+with unchanged privacy information is blocked unless it already contains those
+details. Historical nonempty values remain visible in their original forms,
+evidence and exports. The server verifies the original bytes before reading
+legacy content and never rewrites stored hashes.
+
 The approved PM-04 decision supersedes Markdown rendering and external
 documents in PRD 2.1 §6.6. Administrators enter complete original text in
 Bootstrap inputs and textareas. Django escapes the content and renders
@@ -501,9 +529,7 @@ and external resource markup display as text. The existing `markdown_body`
 names, canonical encodings, fingerprints and historical content are preserved.
 Unchanged text retains its original line endings across browser submission.
 The preview shows example identity values and disabled answer and submission
-controls. Templates are stored in the form snapshot for future use.
-Member access, invitations, email delivery, real submissions, operational
-enforcement and retention remain deferred.
+controls. Templates are stored in the form snapshot.
 
 ## PM-05 Privacy Overview and administrative identity workflows
 
@@ -576,14 +602,9 @@ JSON attachment contains the canonical bytes used to compute the stored
 digest. Access remains department-scoped and the exports use attachment,
 no-store and nosniff headers.
 
-The member portal remains database-disabled. PM-06 adds invitation administration
-and the delivery and authentication boundary described below. Member submission,
-transfers, operational consent enforcement, automatic identity reconciliation
-triggers and retention remain separate integration work.
-
 ## PM-06 Invitations, authentication and transactional revocation
 
-The database still enforces `privacy_policy_portal_disabled`. Public pages are
+Public pages are
 reachable over HTTPS, and disabled departments cannot send invitations, issue
 grants or authenticate. There is no production enablement override. The
 administrative workflow can prepare identities and published invitation templates
@@ -671,7 +692,7 @@ are the sole source of exact domain restrictions for Report Transfer and
 portal admission, invitations and access. An absent or disabled restriction
 allows otherwise eligible addresses. An enabled empty or invalid list denies
 access. Review any discrepancy with historical privacy domains shown in
-privacy settings before a future activation. The activation gate remains closed.
+privacy settings before activation.
 
 Invitation mail never generates a Magic Link. The same outbound provider
 resolution and message boundary used by Report Transfer select the verified
@@ -825,8 +846,7 @@ grant. Each request checks the persisted Department, portal policy, canonical
 identity, admission, address binding, grant, session and inactivity deadline.
 Member mutations keep the Department source advisory lock, Department, policy,
 subject, grant and session row locks through validation and recording. They
-recheck authentication inside that transaction. The database portal-disabled
-guard and service activation restriction remain in force. The public request
+recheck authentication inside that transaction. The public request
 path still avoids identity lookup and synchronous delivery. Native member POSTs
 use the same CSRF and same-origin Fetch Metadata handling as link redemption.
 
@@ -1008,8 +1028,7 @@ missing decisions about actual processing. Changed decisions and identity or
 operational context supersede the disposition. D-37 hides navigation,
 operational consent columns, invitations, transfer actions and dashboard
 attention while disabled. Existing authorized compliance and security actions
-remain accessible. The database guard and activation service continue to keep
-the production member portal disabled.
+remain accessible.
 
 R-34 compares both source state and the current station-personnel schema in
 bounded UI and SQL projections. Legacy staged and running attempts can be
@@ -1052,8 +1071,7 @@ obsolete reviews and prospective need, releases the family's reserved email
 addresses and invalidates access and pending delivery. Closed families remain
 distinct from consolidated active families. Database guards reject reopening,
 merges into a closed family, and new operational or declaration associations
-to closed identities. The production portal activation constraint remains in
-force.
+to closed identities.
 
 Cleanup intents name a Department-scoped identity, scope, original record UUID
 and creation timestamp. Pending obligations block operational writes and
@@ -1298,18 +1316,14 @@ corrections require supported account recovery. If a necessary correction
 cannot be made safely, stop with maintenance active. The D-43/D-61
 post-backup loss limitation still applies.
 
-The database constraint, policy service, administrative POST handler and
-UI continue to forbid member portal activation. A separate, approved activation
-release must coordinate all four controls after accepted PM-13 review, complete
-hosted CI, compatible Swift acceptance, integrated Alpha testing and confirmation
-of organizational readiness. Test fixtures can exercise enabled member
-workflows in isolation. See the
+Alpha activation is approved for synthetic data and controlled recipients only.
+Production remains gated by the
 [Alpha acceptance checklist](acceptance.md#integrated-privacy-management-alpha-acceptance).
 
 ## Separate department feedback records
 
 Feedback uses installation and station attribution and is not anonymous.
-The member portal stays disabled. Before real use document purpose, lawful
+Before real use document purpose, lawful
 basis, retention, notice, rights contact and handling of sensitive submissions.
 Use the [PRD notice](FireDash-FEEDBACK-01-PRD-v1.1.md) and review open work
 monthly. Deletion removes live content, retaining minimized keyed replay

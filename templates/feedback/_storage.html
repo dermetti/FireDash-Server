@@ -1,0 +1,7 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+    <div id="storage" class="mb-2">Belegter Speicher: {{ storage }} von 1 GiB</div>
+    <div class="progress mb-3" role="progressbar" aria-labelledby="storage"
+         aria-valuenow="{{ percent }}" aria-valuemin="0" aria-valuemax="100">
+      <div class="progress-bar" style="width: {{ percent }}%"></div>
+    </div>
+    <p>Abgeschlossene Tickets werden nach {{ policy.days }} Tag{{ policy.days|pluralize:"en" }} automatisch gelöscht. Offene Tickets und Tickets in Bearbeitung bleiben erhalten.</p>

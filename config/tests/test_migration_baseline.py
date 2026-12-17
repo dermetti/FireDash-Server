@@ -281,7 +281,18 @@ RECOVERY_RETENTION_MIGRATIONS = {
 PERSONNEL_REMOVED_COLUMNS = {"anonymized_at", "anonymized_by_id", "departed_at", "retention_until"}
 PERSONNEL_RETENTION_TABLE = "personnel_personnelretentionpolicy"
 
+PORTAL_ACTIVATION = ("privacy", "0015_portal_activation")
+DISABLED_CONSTRAINT = (
+    PRIVACY_POLICY_TABLE,
+    "privacy_policy_portal_disabled",
+    "c",
+    "CHECK ((NOT portal_enabled))",
+    False,
+    False,
+    True,
+)
 APPROVED_FORWARD_MIGRATIONS = {
+    PORTAL_ACTIVATION,
     ("authorization", "0008_normalize_department_scope"),
     ("accounts", "0004_revoked_administrators"),
     ("accounts", "0005_release_revoked_administrator_emails"),
@@ -584,6 +595,8 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
             additions[category] = added - rows
         for category, rows in contract["additions"].items():
             additions[category] = additions.get(category, set()) | rows
+    assert DISABLED_CONSTRAINT in additions["constraints"]
+    additions["constraints"] -= {DISABLED_CONSTRAINT}
     provenance = (
         "authorization_stationadminassignment",
         "station_assignment_lifecycle_provenance",
@@ -1239,6 +1252,7 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
             not in {
                 ("feedback", "0001_initial"),
                 *PRIVACY_OFFBOARDING_MIGRATIONS,
+                PORTAL_ACTIVATION,
                 *RECOVERY_RETENTION_MIGRATIONS,
                 PRIVACY_RETENTION_MIGRATION,
                 OFFICIAL_EMAIL_MIGRATION,
@@ -1826,7 +1840,9 @@ def test_privacy_retention_forward_upgrade_keeps_policy_and_existing_closed_fami
     with disposable_database() as db:
         executor = MigrationExecutor(db)
         leaves = executor.loader.graph.leaf_nodes()
-        baseline = [key for key in leaves if key not in RECOVERY_RETENTION_MIGRATIONS]
+        baseline = [
+            key for key in leaves if key not in {*RECOVERY_RETENTION_MIGRATIONS, PORTAL_ACTIVATION}
+        ]
         baseline += [("privacy", "0012_operational_cleanup"), REPORT_RETENTION_MIGRATION]
         executor.migrate(baseline)
         old = executor.loader.project_state(baseline).apps
@@ -1844,7 +1860,9 @@ def test_privacy_retention_forward_upgrade_keeps_policy_and_existing_closed_fami
         subjects.filter(pk=subject.pk).update(closed_at=timezone.now() - timedelta(days=1600))
 
         before = catalog(db)
-        targets = [key for key in leaves if key not in RECOVERY_RETENTION_MIGRATIONS]
+        targets = [
+            key for key in leaves if key not in {*RECOVERY_RETENTION_MIGRATIONS, PORTAL_ACTIVATION}
+        ]
         targets += [PRIVACY_RETENTION_MIGRATION, REPORT_RETENTION_MIGRATION]
         executor = MigrationExecutor(db)
         executor.migrate(targets)
@@ -1879,11 +1897,11 @@ def test_recovery_retention_forward_upgrade():
         targets = [
             key
             for key in executor.loader.graph.leaf_nodes()
-            if key not in RECOVERY_RETENTION_MIGRATIONS
+            if key not in {*RECOVERY_RETENTION_MIGRATIONS, PORTAL_ACTIVATION}
         ]
         executor.migrate([*targets, PRIVACY_RETENTION_MIGRATION, REPORT_RETENTION_MIGRATION])
         before = catalog(db)
-        migrate_all(db)
+        MigrationExecutor(db).migrate([*targets, *RECOVERY_RETENTION_MIGRATIONS])
         after = catalog(db)
         with db.cursor() as cursor:
             cursor.execute("SELECT current_user")
@@ -2344,3 +2362,36 @@ def test_redundant_station_scope_upgrade(client):
         )
         second.refresh_from_db()
         assert second.offboarded_at and not second.is_active
+
+
+@pytest.mark.django_db(transaction=True)
+def test_portal_activation_preserves_existing_policy_and_triggers():
+    with disposable_database() as db:
+        executor = MigrationExecutor(db)
+        targets = [key for key in executor.loader.graph.leaf_nodes() if key != PORTAL_ACTIVATION]
+        targets.append(("privacy", "0014_audit_technical_metadata"))
+        old = executor.migrate(targets).apps
+        actor = old.get_model("accounts", "User").objects.create(
+            email="portal@example.test", display_name="Portal"
+        )
+        department = old.get_model("organizations", "Department").objects.create(
+            name="Portal", short_code="POR", created_by=actor
+        )
+        policy = old.get_model("privacy", "PrivacyPolicy").objects.create(
+            department=department, updated_by=actor
+        )
+        before = catalog(db)
+        migrate_all(db)
+        after = catalog(db)
+        for key in before:
+            removed = {DISABLED_CONSTRAINT} if key == "constraints" else set()
+            assert set(before[key]) - set(after[key]) == removed
+            assert not set(after[key]) - set(before[key])
+        policy.refresh_from_db()
+        assert not policy.portal_enabled
+        old.get_model("privacy", "PrivacyPolicy").objects.filter(pk=policy.pk).update(
+            portal_enabled=True
+        )
+        migrate_all(db)
+        policy.refresh_from_db()
+        assert policy.portal_enabled

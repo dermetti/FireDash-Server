@@ -64,9 +64,6 @@ class PrivacyPolicy(models.Model):
     class Meta:
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(portal_enabled=False), name="privacy_policy_portal_disabled"
-            ),
-            models.CheckConstraint(
                 condition=models.Q(closed_evidence_retention_years__gte=1),
                 name="privacy_closed_retention_positive",
             ),

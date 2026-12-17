@@ -87,7 +87,7 @@ def update_privacy_policy(
     locked_department = _lock_department_admin(actor, department)
 
     if portal_enabled is not False:
-        raise ValidationError("The privacy portal cannot be enabled yet.")
+        raise ValidationError("Verwenden Sie für die Aktivierung die separate Portalaktion.")
     changes: dict[str, bool | int] = {}
     for field, expected in (
         ("expect_personnel_consent", expect_personnel_consent),

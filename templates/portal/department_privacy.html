@@ -1,24 +1,58 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "privacy/admin_base.html" %}
+{% load department_presentation %}
 {% block title %}Datenschutzeinstellungen{% endblock %}
 {% block content %}
 {% include "portal/_settings_subpage_header.html" with back_label="Zu den Systemeinstellungen" breadcrumb=department.name title="Datenschutzeinstellungen" description="Datenschutzportal, Einwilligungen und Aufbewahrungsfristen verwalten." %}
 
 <section class="card mb-4"><div class="card-body">
   <h2 class="h5">Datenschutzportal</h2>
-  {% if portal_address %}
-    <p><span class="badge text-bg-success">Aktiviert</span> <a href="{{ portal_address }}">{{ portal_address }}</a></p>
+  {% if portal_active %}
+    <p><span class="badge text-bg-success">Aktiviert</span></p>
   {% else %}
     <p><span class="badge text-bg-secondary">Deaktiviert</span> Das Datenschutzportal ist derzeit deaktiviert.</p>
+  {% endif %}
+  {% if portal_address %}
+    <div class="mb-3" x-data="{ result: '' }">
+      <label class="form-label" for="portal-address">Portaladresse</label>
+      <input id="portal-address" class="form-control mb-2" readonly value="{{ portal_address }}" x-ref="address">
+      {% if portal_active %}
+        <a class="btn btn-outline-primary" href="{{ portal_address }}" target="_blank" rel="noopener noreferrer">Portal öffnen</a>
+        <button type="button" class="btn btn-outline-secondary" @click="$refs.address.select(); result = 'Bitte kopieren Sie die markierte Adresse.'; navigator.clipboard?.writeText($refs.address.value).then(() => result = 'Adresse kopiert.', () => $refs.address.focus())">Adresse kopieren</button>
+        <span role="status" x-text="result"></span>
+      {% endif %}
+    </div>
+  {% endif %}
+  <p>Formular: {{ portal_status.published|yesno:"geprüft,nicht bereit" }} · E-Mail-Versand: {{ portal_status.mail|yesno:"bereit,nicht bereit" }}</p>
+  {% if portal_status.problems %}
+    <ul class="alert alert-warning ps-4">{% for problem in portal_status.problems %}<li>{{ problem }}</li>{% endfor %}</ul>
   {% endif %}
   {% if domain_conflict %}
     <div class="alert alert-warning">Die früheren Domainbeschränkungen des Datenschutzportals weichen von den aktuellen E-Mail-Einstellungen ab. Prüfen Sie vor einer künftigen Freigabe die dort zulässigen Domains.</div>
   {% endif %}
   <p>Die zulässigen E-Mail-Domains werden in den <a href="{% url 'portal-department-outbound-email' department.id %}">E-Mail-Einstellungen</a> verwaltet.</p>
-  <p>Veröffentlichtes Formular: {% if privacy_publication %}Version {{ privacy_publication.version_number }}{% else %}Keine Veröffentlichung{% endif %}</p>
+  <p>Veröffentlichtes Formular: {% if privacy_publication %}Version {{ privacy_publication.version_number }} vom <time datetime="{{ privacy_publication.published_at|date:'c' }}">{{ privacy_publication.published_at|department_datetime:department }}</time>{% else %}Keine Veröffentlichung{% endif %}</p>
   <a class="btn btn-outline-primary mb-3" href="{% url 'privacy-portal-builder' department.id %}">Portal-Konfiguration öffnen</a>
   {% if privacy_has_identities %}
     <a class="btn btn-outline-secondary mb-3" href="{% url 'privacy-overview' department.id %}">Erfasste Personen prüfen</a>
   {% endif %}
+  <form method="post" action="{{ privacy_url }}">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="{{ portal_active|yesno:'portal-deactivate,portal-activate' }}">
+    {% if portal_active %}
+      <p>Die Deaktivierung beendet alle Mitgliedersitzungen, macht Zugangslinks ungültig und stoppt ausstehende Einladungen. Laufende Sendungen können noch eintreffen. Einwilligungen, Ablehnungen und Widerrufe bleiben erhalten.</p>
+    {% else %}
+      <p>Durch die Aktivierung wird das Datenschutzportal für Mitglieder erreichbar. Es werden keine Einladungen automatisch versendet.</p>
+    {% endif %}
+    {% if portal_confirmation %}
+      <input type="hidden" name="portal_confirmation" value="{{ portal_confirmation }}">
+      <button class="btn {% if portal_active %}btn-danger{% else %}btn-primary{% endif %}">{{ portal_active|yesno:"Deaktivierung,Aktivierung" }} bestätigen</button>
+      <a class="btn btn-outline-secondary" href="{{ privacy_url }}">Abbrechen</a>
+    {% elif portal_active %}
+      <button class="btn btn-outline-danger">Portal deaktivieren</button>
+    {% else %}
+      <button class="btn btn-primary" {% if portal_status.problems %}disabled{% endif %}>Portal aktivieren</button>
+    {% endif %}
+  </form>
 </div></section>
 
 <section class="card mb-4"><div class="card-body">

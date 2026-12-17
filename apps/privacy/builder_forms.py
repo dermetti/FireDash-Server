@@ -32,7 +32,13 @@ def text_field(label: str, help_text: str, *, rows: int = 0) -> forms.CharField:
     widget = forms.Textarea(attrs={**attrs, "rows": str(rows)}) if rows else forms.TextInput(attrs)
     return forms.CharField(
         label=label,
-        help_text=help_text,
+        help_text=help_text
+        + (
+            " Bitte geben Sie Klartext ein. Absätze und Zeilenumbrüche bleiben erhalten. "
+            "Markdown und HTML werden nicht unterstützt."
+            if rows
+            else ""
+        ),
         required=False,
         strip=False,
         max_length=MAX_TEXT if rows else 255,
@@ -46,19 +52,14 @@ class DraftForm(forms.Form):
     preamble = text_field(
         "Einleitung", "Erläutern Sie, warum das Department um Einwilligung bittet.", rows=3
     )
-    controller = text_field(
-        "Verantwortliche Stelle",
-        "Nennen Sie die für die Verarbeitung verantwortliche Stelle.",
-        rows=2,
-    )
     privacy_information_version = text_field(
         "Version der Datenschutzinformationen",
         "Aktualisieren Sie die Version der Datenschutzinformationen, wenn Sie deren Inhalt ändern.",
     )
     privacy_information_content = text_field(
         "Datenschutzinformationen",
-        "Geben Sie den vollständigen Text dieser Version ein, einschließlich der Kontaktangaben "
-        "für Datenschutzanfragen.",
+        "Nennen Sie im vollständigen Text die verantwortliche Organisation, "
+        "ihre Kontaktangaben und den Kontakt für Datenschutzanfragen.",
         rows=8,
     )
     confirmation = text_field(

@@ -1623,15 +1623,41 @@ def department_settings(request: HttpRequest, department_id) -> HttpResponse:
 @require_http_methods(["GET", "POST"])
 def department_privacy(request: HttpRequest, department_id) -> HttpResponse:
     department = _department_or_403(request, department_id)
+    from apps.privacy.activation import readiness, set_portal_activation
+
     return_url = reverse("portal-department-privacy", args=(department.id,))
+    portal_confirmation = None
     action = ""
     if request.method == "POST":
-        if "portal_enabled" in request.POST:
-            return HttpResponseBadRequest(
-                "Das Datenschutzportal kann derzeit nicht aktiviert werden."
-            )
+        if "portal_enabled" in request.POST or len(request.POST.getlist("action")) != 1:
+            return HttpResponseBadRequest("Ungültige Portalaktion.")
         action = request.POST.get("action", "")
-        if action not in {"consent-expectations", "retention"}:
+        if action in {"portal-activate", "portal-deactivate"}:
+            if (
+                set(request.POST) - {"csrfmiddlewaretoken", "action", "portal_confirmation"}
+                or len(request.POST.getlist("portal_confirmation")) > 1
+            ):
+                return HttpResponseBadRequest("Ungültige Portalaktion.")
+            require_recent_reauthentication(request, return_url=return_url)
+            try:
+                portal_confirmation = set_portal_activation(
+                    actor=cast(User, request.user),
+                    department=department,
+                    enabled=action == "portal-activate",
+                    confirmation=request.POST.get("portal_confirmation"),
+                )
+            except ValidationError as error:
+                messages.error(request, error.messages[0])
+                return redirect(return_url)
+            if portal_confirmation is None:
+                messages.success(
+                    request,
+                    "Datenschutzportal aktiviert."
+                    if action == "portal-activate"
+                    else "Datenschutzportal deaktiviert.",
+                )
+                return redirect(return_url)
+        elif action not in {"consent-expectations", "retention"}:
             raise PermissionDenied(
                 "Wählen Sie eine gültige Aktion in den Datenschutzeinstellungen."
             )
@@ -1674,24 +1700,20 @@ def department_privacy(request: HttpRequest, department_id) -> HttpResponse:
             messages.success(request, "Datenschutzeinstellungen gespeichert.")
             return redirect(return_url)
 
-    from apps.outbound_mail.services import get_department_recipient_policy
-    from apps.privacy.access import canonical_portal_url, portal_available
-
-    conflict = False
-    if policy.portal_email_domains:
-        recipients = get_department_recipient_policy(department=department)
-        conflict = not recipients.restriction_enabled or set(policy.portal_email_domains) != set(
-            recipients.approved_domains
-        )
+    version = get_latest_privacy_portal_version(
+        actor=cast(User, request.user), department=department
+    )
+    status = readiness(department, policy, version)
     return render(
         request,
         "portal/department_privacy.html",
         {
             "department": department,
-            "domain_conflict": conflict,
-            "portal_address": canonical_portal_url(department.id)
-            if portal_available(department, policy)
-            else None,
+            "domain_conflict": status.domain_conflict,
+            "portal_address": status.address,
+            "portal_active": policy.portal_enabled,
+            "portal_status": status,
+            "portal_confirmation": portal_confirmation,
             "preview": preview,
             "consent_form": consent_form,
             "retention_form": retention_form,
@@ -1699,9 +1721,7 @@ def department_privacy(request: HttpRequest, department_id) -> HttpResponse:
                 department=department, closed_at__isnull=True
             ).exists(),
             "privacy_url": return_url,
-            "privacy_publication": get_latest_privacy_portal_version(
-                actor=cast(User, request.user), department=department
-            ),
+            "privacy_publication": version,
             "settings_url": reverse("portal-department-settings", args=(department.id,)),
         },
     )

@@ -42,6 +42,7 @@ from apps.privacy.portal_versions import (
     canonical_portal_bytes,
 )
 from apps.privacy.tests import test_invitations_access as invitation_fixtures
+from apps.privacy.tests.portal_setup import activate, apply_state
 from apps.privacy.tests.test_consent_engine import (
     CONTENT,
     DECLINED,
@@ -63,7 +64,6 @@ from apps.privacy.tests.test_portal_builder import Markup
 from apps.privacy.types import ConsentEventKind, ConsentState
 
 scope = invitation_fixtures.scope
-enabled = invitation_fixtures.enabled
 provider = invitation_fixtures.provider
 
 pytestmark = pytest.mark.django_db
@@ -72,7 +72,6 @@ GERMAN = replace(
     CONTENT,
     title="Erklärung zum Datenschutz",
     preamble="Willkommen.\n\nZweiter Absatz.",
-    controller="Feuerwehr",
     privacy_information_content="Ursprüngliche Informationen <script>verboten</script>",
     confirmation="Bitte bestätigen Sie alle Antworten.",
     withdrawal="Sie können künftig widerrufen.",
@@ -142,10 +141,10 @@ def _withdraw(browser, department, version=None):
 
 
 @pytest.fixture
-def member(enabled, provider):
-    actor, department = enabled
+def member(scope, provider):
+    actor, department = scope
     station = Station.objects.create(department=department, name="Nord", short_code="N")
-    subject = _admit(enabled, first_name="Alter", last_name="Name", station_id=station.id)
+    subject = _admit(scope, first_name="Alter", last_name="Name", station_id=station.id)
     tenant = actor, department, subject
     versions = (
         _version(
@@ -160,6 +159,7 @@ def member(enabled, provider):
         ),
     )
     portal = _publish(tenant, *versions, content=GERMAN)
+    activate(tenant)
     return tenant, versions, portal, _browser(department, provider, subject.email), station
 
 
@@ -218,7 +218,7 @@ def test_public_and_disabled_boundaries(client, member):
         assert (
             "nicht mehr gültig" in client.get(_url(department, name), secure=True).content.decode()
         )
-    PrivacyPolicy.objects.filter(department=department).update(portal_enabled=False)
+    apply_state(member[0], False)
     assert (
         "Zugangslink anfordern"
         not in browser.get(_url(department, "public"), secure=True).content.decode()
@@ -235,6 +235,7 @@ def test_decline_repeat_replay_and_original_evidence(member, provider):
     page, url, data = _form(browser, department, versions, value=DECLINED, station=str(station.id))
     html = page.content.decode()
     assert "privacy_contact" not in html and "Datenschutzkontakt" not in html
+    assert "Verantwortliche Stelle" not in html
     assert 'lang="de"' in html and 'for="member-email"' in html and "readonly" in html
     assert "Zweiter Absatz." in html and "&lt;script&gt;" in html and "Alter" not in html
     assert "checked" not in html
@@ -356,12 +357,17 @@ def test_historical_contact_stays_in_canonical_evidence_only(member):
     old.content_snapshot = {
         **portal.content_snapshot,
         **_portal_identity(old),
-        "content": {**portal.content_snapshot["content"], "privacy_contact": old_contact},
+        "content": {
+            **portal.content_snapshot["content"],
+            "privacy_contact": old_contact,
+            "controller": "Historische Stelle",
+        },
     }
     old.content_digest = _digest(old.content_snapshot)
     old.save()
     page, url, data = _form(browser, department, versions)
     assert old_contact.encode() not in page.content
+    assert b"Historische Stelle" in page.content
     assert _post(browser, url, data).status_code == 200
     recorded = PrivacyDeclaration.objects.get()
     evidence_url = _url(department, "member-evidence", recorded.id)
@@ -369,6 +375,7 @@ def test_historical_contact_stays_in_canonical_evidence_only(member):
         page = browser.get(path, secure=True)
         assert page.status_code == 200 and old_contact.encode() not in page.content
         assert "Ursprüngliche Informationen" in page.content.decode()
+        assert b"Historische Stelle" in page.content
     exact = browser.get(evidence_url + "?download=json", secure=True)
     assert exact.status_code == 200 and old_contact.encode() in exact.content
     assert _digest(exact.json()["core"]) == recorded.evidence_digest
@@ -660,8 +667,10 @@ def test_consolidation_personal_family_quota_and_tenant_denial(member, provider)
         portal_email_domains=["example.test"],
         portal_url=access.canonical_portal_url(other_department.id),
     )
-    PrivacyPolicy.objects.filter(department=other_department).update(portal_enabled=True)
     other_subject = _admit((other_actor, other_department), subject.email)
+    other_tenant = other_actor, other_department, other_subject
+    _publish(other_tenant)
+    activate(other_tenant)
     other_browser = _browser(other_department, provider, other_subject.email)
     assert (
         other_browser.get(
@@ -683,10 +692,6 @@ def test_consolidation_personal_family_quota_and_tenant_denial(member, provider)
     fingerprint = get_subject_consolidation_fingerprint(
         actor=actor, department=department, survivor_id=survivor.id, source_id=subject.id
     )
-    # The enabled fixture makes pending DDL constraints immediate before
-    # dropping the test-only guard. Use production timing for this trigger.
-    with connection.cursor() as cursor:
-        cursor.execute("SET CONSTRAINTS privacy_canonical_change_valid DEFERRED")
     consolidate_privacy_subjects(
         actor=actor,
         department=department,
@@ -751,19 +756,18 @@ def test_identity_projection_audit_and_delivery_rollback(member, monkeypatch):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_parallel_declarations_and_confirmation_workers(scope, provider, monkeypatch):
+def test_parallel_declarations_and_confirmation_workers(scope, provider):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
     from django.db import close_old_connections
 
     actor, department = scope
-    monkeypatch.setattr(access, "portal_available", lambda tenant, _: tenant.id == department.id)
-    monkeypatch.setattr(delivery, "portal_available", lambda tenant, _: tenant.id == department.id)
     subject = _admit(scope)
     tenant = actor, department, subject
     version = _version(tenant, PERSONNEL)
     _publish(tenant, version, content=GERMAN)
+    activate(tenant)
     left = _browser(department, provider, subject.email)
     right = _browser(department, provider, subject.email)
     for _ in range(4):
@@ -993,12 +997,11 @@ def test_confirmation_provider_does_not_hold_department_lock(scope, provider, mo
     from django.db import close_old_connections
 
     actor, department = scope
-    monkeypatch.setattr(access, "portal_available", lambda tenant, _: tenant.id == department.id)
-    monkeypatch.setattr(delivery, "portal_available", lambda tenant, _: tenant.id == department.id)
     subject = _admit(scope)
     tenant = actor, department, subject
     version = _version(tenant, PERSONNEL)
     _publish(tenant, version, content=GERMAN)
+    activate(tenant)
     browser = _browser(department, provider, subject.email)
     _, url, data = _form(browser, department, (version,))
     assert _post(browser, url, data).status_code == 200

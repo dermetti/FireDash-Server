@@ -154,7 +154,7 @@
           <summary class="fw-semibold">Ursprüngliche Formular- und Datenschutzinformationen</summary>
           <div class="mt-2 text-break">
             <h2 class="h5">{{ content.title }}</h2>
-            {{ content.preamble|linebreaks }}{{ content.controller|linebreaks }}
+            {{ content.preamble|linebreaks }}{% if content.controller %}{{ content.controller|linebreaks }}{% endif %}
             <h3 class="h6">Datenschutzinformationen · {{ content.privacy_information_version }}</h3>
             {{ content.privacy_information_content|linebreaks }}{{ content.confirmation|linebreaks }}{{ content.withdrawal|linebreaks }}
             <a href="{% url 'privacy-member-historical-information' department_id declaration.id %}">Maßgebliche Datenschutzinformationen</a>

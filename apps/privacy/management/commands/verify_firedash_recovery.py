@@ -117,8 +117,17 @@ def verify_schema():
     ):
         raise ValueError("Database migrations do not match this release.")
     check_postgis(connection)
-    if PrivacyPolicy.objects.filter(portal_enabled=True).exists():
-        raise ValueError("Member portal must be disabled.")
+    from apps.privacy import portal_versions
+
+    for department_id in (
+        PrivacyPolicy.objects.filter(portal_enabled=True)
+        .values_list("department_id", flat=True)
+        .iterator()
+    ):
+        version = portal_versions._latest_portal_versions(department_id).first()
+        if version is None:
+            raise ValueError("Enabled member portal lacks a publication.")
+        portal_versions.verify_publication(version)
 
 
 def verify_keys():

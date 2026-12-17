@@ -507,6 +507,26 @@ remaining exceptions. Run the enabled member workflows in an isolated Alpha
 test configuration with disposable contacts and routed test mail. Keep
 production activation blocked until the separate product-owner approval.
 
+- [ ] Verify the [Brevo controls](operations.md#brevo-privacy-checks-for-member-mail)
+  on the actual Alpha account. Record plan, tracking and rewriting status,
+  retention period, disabled previews and controlled mailbox/log inspection
+  without storing sensitive content. Anonymous tracking still counts events.
+- [ ] Publish plain text containing organization and contacts. Check escaped
+  markup, line breaks and legacy documents. Confirm the portal stays off.
+  Check missing Impressum, invalid HTTPS, unavailable delivery and damaged
+  domains block activation. Verify unrestricted domains and explicit activation
+  send no mail. Open and copy the canonical address.
+- [ ] Deactivate with sessions and pending invitations. Verify immediate denial,
+  terminal invitations, unchanged refusals and withdrawals, and fresh links
+  required after reactivation. Check undecided ordinary eligibility and
+  grant-only portal transfers. Confirm upgrades preserve activation.
+- [ ] Restore an enabled backup in isolation and verify unchanged state.
+  Confirm takeover reports disabled portals, rerunning reports zero and
+  Department review and explicit reactivation are required.
+- [ ] Use **Feedback und Tickets** in Department System Settings to review
+  storage and confirm shorter retention. Check reopening, filters, pagination
+  and read-only overview on mobile and desktop.
+
 - [ ] Verify Department administration, station and cross-Department denial,
   recent reauthentication, evidence downloads and closed-family archive access.
 - [ ] Exercise admission, actual magic-link and confirmation delivery, duplicate
@@ -548,9 +568,11 @@ production activation blocked until the separate product-owner approval.
   mismatch blocks rollback creation and a credential overlap blocks takeover.
   Restore a validated rollback point, review restored access and loss of
   post-backup changes, and verify controlled public release and HTTPS health.
-- [ ] Record accepted source review, all hosted CI checks, Swift and integrated
-  Alpha acceptance, organizational readiness and explicit owner approval before
-  preparing the separate member-portal activation release.
+- [ ] Before production require independent source and security review, green
+  hosted CI, compatible Swift acceptance and deployment, personnel schemas 1
+  and 2, removal of legacy email data, verified empty dataset replacement,
+  integrated Alpha acceptance, organizational and privacy readiness and explicit
+  owner approval. Alpha implementation grants no production approval.
 
 ## Deferred milestone traceability
 

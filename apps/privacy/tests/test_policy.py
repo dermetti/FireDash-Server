@@ -93,13 +93,12 @@ def test_defaults_for_existing_and_new_departments_are_read_only(client, scope):
     assert not AuditEvent.objects.filter(action=AUDIT_ACTION).exists()
 
 
-def test_policy_uniqueness_and_activation_are_database_constraints(scope):
+def test_policy_uniqueness_and_disabled_default(scope):
     actor, department = scope
     policy = PrivacyPolicy.objects.create(department=department, updated_by=actor)
     with pytest.raises(IntegrityError), transaction.atomic():
         PrivacyPolicy.objects.create(department=department, updated_by=actor)
-    with pytest.raises(IntegrityError), transaction.atomic():
-        PrivacyPolicy.objects.filter(pk=policy.pk).update(portal_enabled=True)
+    assert not policy.portal_enabled
 
 
 def test_retired_portal_settings_cannot_change_consent_or_mail(client, scope):
@@ -261,6 +260,12 @@ def test_persisted_department_scope_is_required_for_get_post_and_service(
     update_privacy_policy(actor=owner, department=department, expect_personnel_consent=True)
     assert client.get(_url(department)).status_code == status
     assert client.post(_url(department), PORTAL_VALUES).status_code == status
+    assert client.post(_url(department), {"action": "portal-activate"}).status_code == status
+    from apps.privacy.activation import set_portal_activation
+
+    if isinstance(actor, User):
+        with pytest.raises(PermissionDenied):
+            set_portal_activation(actor=actor, department=department, enabled=True)
     with pytest.raises(PermissionDenied):
         get_privacy_policy(actor=actor, department=department)
     with pytest.raises(PermissionDenied):
@@ -486,7 +491,8 @@ def test_legacy_warning_and_authoritative_domains(client, scope, django_assert_n
     page = client.get(_url(department))
     assert page.context["domain_conflict"]
     assert "früheren Domainbeschränkungen" in page.content.decode()
-    assert canonical_portal_url(department.id) not in page.content.decode()
+    assert canonical_portal_url(department.id) in page.content.decode()
+    assert "https://old.example.test" not in page.content.decode()
     assert not DepartmentRecipientPolicy.objects.exists()
     other = Department.objects.create(name="Other", short_code="OTH", created_by=actor)
     assert canonical_portal_url(other.id) != canonical_portal_url(department.id)

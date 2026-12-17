@@ -176,6 +176,29 @@ already closed. Expired evidence disappears from the archive and scheduled
 maintenance permanently deletes the family. Treat prior downloads as
 separate personal records and apply the Department's handling policy.
 
+## Member portal for Alpha acceptance
+
+Use synthetic identities and controlled test recipients only. Under Department
+System Settings → **Datenschutzeinstellungen**, open **Portal-Konfiguration**.
+Write the complete privacy information in plain text, including the responsible
+organization and contact details. Review any older separate entry and transfer
+it manually. Paragraphs and Unicode are preserved. HTML and Markdown stay literal.
+Publish the form and check the version, date and address. Publishing a later
+version updates the form for an active portal immediately.
+
+The active Department needs a complete verified publication, a published
+Impressum, valid HTTPS origin and usable delivery under **E-Mail-Einstellungen**.
+An intentionally unrestricted list allows all otherwise eligible domains.
+Repair a damaged enabled restriction before proceeding. Choose **Portal aktivieren**,
+reauthenticate if requested and confirm. Use **Portal öffnen** or copy the general
+address. Send invitations separately to selected identities.
+
+**Portal deaktivieren** ends sessions, invalidates links and stops waiting
+invitations. Mail already in transit may arrive. Review and explicitly reactivate
+after recovery. Refusals and withdrawals continue to block affected processing.
+Undecided members retain ordinary eligibility subject to other authorization.
+An expected decision flags follow-up. Portal transfers require an applicable grant.
+
 ## Reference data
 
 Manage hydrants in the appropriate department and import them through the
@@ -555,7 +578,8 @@ the note and previous deadline. Review open work monthly, especially the
 
 The list shows encrypted storage against 1 GiB. Free space by confirming
 deletion against a reference. Manage downloaded copies separately. Closing
-starts a 30-day default period. Select 1–365 days on the list. A shorter
+starts a 30-day default period. Choose 1–365 days in Department System Settings →
+**Feedback und Tickets**. A shorter
 period requires confirmation after reviewing the immediate deletion count.
 The current period applies to all closed tickets from their last closure.
 See [recovery limitations](operations.md#feedback-operations).

@@ -5,7 +5,7 @@
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any, TypedDict, cast
 from uuid import UUID, uuid4
@@ -35,7 +35,7 @@ class PortalEmailTemplate:
 class PortalContent:
     title: str
     preamble: str
-    controller: str
+    controller: str = field(default="", kw_only=True)
     privacy_information_version: str
     privacy_information_content: str
     confirmation: str
@@ -174,10 +174,12 @@ def publish_privacy_portal_version(
     content: PortalContent,
     definition_version_ids: tuple[int, ...],
 ) -> PrivacyPortalVersion:
-    """Publish internally while the member portal is disabled."""
+    """Publish without changing portal activation."""
     require_department_admin(actor, department)
     lock_department_sources(department.id)
     department = _lock_department_admin(actor, department)
+    if content.controller:
+        raise ValidationError("Die verantwortliche Stelle gehört in die Datenschutzinformationen.")
     fields = asdict(content)
     for text in (
         content.title,
@@ -256,3 +258,30 @@ def publish_privacy_portal_version(
         metadata={"version_number": number, "block_count": len(blocks)},
     )
     return portal
+
+
+def verify_publication(portal: PrivacyPortalVersion) -> None:
+    """Verify durable v1 content and tenant-bound references, even during offline recovery."""
+    try:
+        blocks = _verified_blocks(portal)
+        validate_report_scope_assignment({scope for block in blocks for scope in block["scopes"]})
+        raw = portal.content_snapshot["content"]
+        if not isinstance(raw, dict) or "controller" not in raw:
+            raise ValueError
+        data = raw.copy()
+        data.pop("privacy_contact", None)
+        PortalContent(**data)
+        values: tuple[str, ...]
+        for name, value in data.items():
+            if name in ("invitation_email", "confirmation_email"):
+                template = PortalEmailTemplate(**value)
+                if "\r" in template.subject or "\n" in template.subject:
+                    raise ValueError
+                values = (template.subject, template.markdown_body)
+            else:
+                values = (value,)
+            for text in values:
+                if not isinstance(text, str) or (name != "controller" and not text.strip()):
+                    raise ValueError
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        raise ValidationError("Ungültige Formularversion.") from error

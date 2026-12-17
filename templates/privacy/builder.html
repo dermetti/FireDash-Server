@@ -8,7 +8,7 @@
 </header>
 
 <ul class="list-unstyled d-flex gap-2 flex-wrap mb-3" aria-label="Status des Datenschutzformulars">
-  <li><span class="badge text-bg-secondary">Portal deaktiviert</span></li>
+  <li><span class="badge text-bg-secondary">Portal {{ portal_active|yesno:"aktiviert,deaktiviert" }}</span></li>
   <li>{% if draft.latest %}<span class="badge text-bg-success">Veröffentlichte Version {{ draft.latest.version_number }}</span>{% else %}<span class="badge text-bg-secondary">Keine Veröffentlichung</span>{% endif %}</li>
   <li>
     {% if draft.stale_base %}<span class="badge text-bg-warning">Entwurf prüfen</span>
@@ -19,6 +19,11 @@
 </ul>
 {% include "privacy/_missing_scopes.html" with scope_context="in der aktuellen Veröffentlichung" %}
 
+{% if draft.content.controller %}
+<div class="alert alert-warning">Übernehmen Sie die bisherigen Angaben zur verantwortlichen Stelle vor dem Speichern in die Datenschutzinformationen. Das separate Feld entfällt.
+  <div class="mt-2">{{ draft.content.controller|linebreaksbr }}</div>
+</div>
+{% endif %}
 <form method="post" action="{{ builder_url }}" id="portal-builder-form" novalidate>
   {% csrf_token %}
   {{ draft_form.expected_digest }}

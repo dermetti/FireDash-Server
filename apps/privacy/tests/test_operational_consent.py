@@ -24,6 +24,7 @@ from apps.privacy.decisions import ConsentPurpose
 from apps.privacy.models import IdentityReconciliation, PrivacyPolicy
 from apps.privacy.operational_need import set_no_operational_need
 from apps.privacy.overview import PrivacyOverview, RowKind
+from apps.privacy.tests.portal_setup import activate
 from apps.privacy.tests.test_consent_engine import (
     DECLINED,
     GRANTED,
@@ -36,7 +37,6 @@ from apps.privacy.tests.test_consent_engine import (
     _withdraw,
     tenant,  # noqa: F401
 )
-from apps.privacy.tests.test_overview import _enable_test_portal
 from apps.privacy.types import ConsentState
 from apps.publications.models import DatasetScopeState
 from apps.reference_data.models import PhonebookEntry
@@ -188,7 +188,7 @@ def test_portal_transfer_and_no_need_disposition(tenant, client):
     assert client.get(url).status_code == 403
     with pytest.raises(PermissionDenied):
         _person(tenant, portal_subject_id=subject.id)
-    _enable_test_portal(department)
+    activate(tenant)
     assert not client.get(url).context["page"].object_list
     _submit(tenant, portal, {grant.definition_id: GRANTED})
     assert [row.pk for row in client.get(url).context["page"]] == [subject.pk]
@@ -479,10 +479,9 @@ def test_concurrent_personnel_transfer_creates_one_link(tenant):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
-    from django.db import close_old_connections, connection
+    from django.db import close_old_connections
 
     actor, department, subject = tenant
-    privacy = PrivacyPolicy.objects.create(department=department, updated_by=actor)
     purpose = _version(tenant, PERSONNEL)
     portal = _publish(tenant, purpose)
     _submit(tenant, portal, {purpose.definition_id: GRANTED})
@@ -499,26 +498,12 @@ def test_concurrent_personnel_transfer_creates_one_link(tenant):
         finally:
             close_old_connections()
 
-    # Transactional workers need to see the test-only setting on both
-    # connections. Restore the exact production guard before test teardown.
-    with connection.cursor() as cursor:
-        cursor.execute(
-            "ALTER TABLE privacy_privacypolicy DROP CONSTRAINT privacy_policy_portal_disabled"
-        )
-    try:
-        PrivacyPolicy.objects.filter(pk=privacy.pk).update(portal_enabled=True)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            outcomes = list(pool.map(lambda _: transfer(), range(2)))
-        assert [outcome for outcome in outcomes if outcome] == [
-            Person.objects.get(privacy_subject=subject).pk
-        ]
-    finally:
-        PrivacyPolicy.objects.filter(pk=privacy.pk).update(portal_enabled=False)
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "ALTER TABLE privacy_privacypolicy ADD CONSTRAINT privacy_policy_portal_disabled "
-                "CHECK (NOT portal_enabled)"
-            )
+    activate(tenant)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda _: transfer(), range(2)))
+    assert [outcome for outcome in outcomes if outcome] == [
+        Person.objects.get(privacy_subject=subject).pk
+    ]
 
 
 @pytest.mark.parametrize("record_email", [None, "different@example.test"])

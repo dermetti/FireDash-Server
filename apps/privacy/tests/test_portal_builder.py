@@ -50,7 +50,6 @@ pytestmark = pytest.mark.django_db
 VALUES = {
     "title": "Member privacy form",
     "preamble": "Welcome.\nPlease read.\n\nSecond paragraph.",
-    "controller": "Example Fire Department",
     "privacy_information_version": "Example-1",
     "privacy_information_content": "  Complete privacy information.\r\n\r\nGrüße\r\n",
     "confirmation": "Confirm your decisions.",
@@ -175,6 +174,9 @@ def test_read_only_builder_navigation_and_sections(client, scope):
     )
     assert markup.find("label", **{"for": "id_privacy_information_content"})
     assert not markup.find("textarea", name="privacy_contact")
+    assert not markup.find("textarea", name="controller")
+    assert b"Klartext" in response.content
+    assert _post(client, scope, {"controller": "injected"}, action="save").status_code == 400
     assert markup.find(
         "textarea",
         **{
@@ -273,11 +275,14 @@ def test_publication_classifies_real_changes_and_reuses_unchanged_versions(clien
         "Neue oder geänderte Zwecke erfordern eine neue Einwilligung.".encode() in response.content
     )
     assert "Berichtsempfänger".encode() in response.content
-    assert b"Das Datenschutzportal bleibt deaktiviert." in response.content
+    assert b"Der Aktivierungsstatus bleibt" in response.content
     assert not PrivacyPortalVersion.objects.exists()
     _reauth(client)
     assert _confirm(client, scope, url).status_code == 302
     first = PrivacyPortalVersion.objects.get()
+    assert first.content_snapshot["content"]["controller"] == ""
+    history = _url(department, "version", first.pk)
+    assert b"Verantwortliche Stelle" not in client.get(history + "?download=txt").content
     first_blocks = first.content_snapshot["blocks"]
     assert first_blocks[1]["scopes"] == []
     assert (
@@ -662,3 +667,25 @@ def test_non_department_roles_and_persisted_inactive_accounts_are_denied(client,
     client.force_login(actor)
     assert client.get(_url(department)).status_code == 302
     assert not PrivacyPortalDraft.objects.exists()
+
+
+def test_legacy_draft_requires_review_and_plain_text_transfer(client, scope):
+    assert _post(client, scope, VALUES, action="save").status_code == 302
+    draft = PrivacyPortalDraft.objects.get()
+    draft.document["content"]["controller"] = "Ältere Stelle"
+    draft.save()
+    assert "Ältere Stelle" in client.get(_url(scope[1])).content.decode()
+    assert _post(client, scope, action="save").status_code == 400
+    draft.refresh_from_db()
+    assert draft.document["content"]["controller"] == "Ältere Stelle"
+    text = "Ältere Stelle\n\n**Kontakt** <script>test</script>"
+    assert (
+        _post(client, scope, {"privacy_information_content": text}, action="save").status_code
+        == 302
+    )
+    preview = client.get(_url(scope[1], "preview")).content.decode()
+    assert "Verantwortliche Stelle" not in preview
+    assert "**Kontakt** &lt;script&gt;test&lt;/script&gt;" in preview
+    draft.refresh_from_db()
+    assert draft.document["content"]["controller"] == ""
+    assert draft.document["content"]["privacy_information_content"] == text

@@ -36,6 +36,7 @@ from apps.privacy.models import (
     SubjectDuplicateReview,
 )
 from apps.privacy.overview import PrivacyOverview, RowKind
+from apps.privacy.tests.portal_setup import activate
 from apps.privacy.tests.test_consent_engine import _publish, _state, _submit, _version, _withdraw
 from apps.privacy.tests.test_consent_engine import tenant as consent_tenant  # noqa: F401
 from apps.privacy.types import ConsentAuthenticationMethod, ConsentState, DataScope, DeclarationKind
@@ -47,22 +48,6 @@ pytestmark = pytest.mark.django_db
 @pytest.fixture
 def tenant(request):
     return request.getfixturevalue("consent_tenant")
-
-
-def _enable_test_portal(department):
-    from apps.privacy.models import PrivacyPolicy
-
-    assert connection.in_atomic_block
-    with connection.cursor() as cursor:
-        cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
-        cursor.execute(
-            "ALTER TABLE privacy_privacypolicy DROP CONSTRAINT privacy_policy_portal_disabled"
-        )
-        cursor.execute(
-            "SET CONSTRAINTS privacy_declaration_supplement_required, "
-            "privacy_closure_complete DEFERRED"
-        )
-    PrivacyPolicy.objects.filter(department=department).update(portal_enabled=True)
 
 
 def test_inventory_read_only_and_rendered_filters(client, tenant):
@@ -566,7 +551,8 @@ def test_roles_tenant_and_csrf(client, tenant):
 def test_review_and_configuration_attention_in_department_navigation(client, tenant):
     actor, department, subject = tenant
     _expected(department, actor)
-    _enable_test_portal(department)
+    _publish(tenant)
+    activate(tenant)
     other = PrivacySubject.objects.create(
         department=department,
         email="duplicate@example.test",

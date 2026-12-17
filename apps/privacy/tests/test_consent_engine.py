@@ -91,7 +91,6 @@ AUTH = ConsentAuthenticationMethod.MAGIC_LINK
 CONTENT = PortalContent(
     title="Membership privacy",
     preamble="  **Welcome**\r\n",
-    controller="Responsible department",
     privacy_information_version="2026-01",
     privacy_information_content="  **Exact information**\r\nGrüße\n",
     confirmation="Confirm choices",
@@ -217,11 +216,10 @@ def test_publication_is_authoritative_ordered_exact_and_disabled(tenant):
     assert _state(tenant, PHONEBOOK) == UNDECIDED
     assert _purpose_state(tenant, purpose) == UNDECIDED
     assert not EffectiveConsent.objects.exists() and not EffectiveScopeConsent.objects.exists()
-    with pytest.raises(ValidationError, match="cannot be enabled"):
+    with pytest.raises(ValidationError, match="separate Portalaktion"):
         update_privacy_policy(actor=actor, department=department, portal_enabled=True)
     update_privacy_policy(actor=actor, department=department, expect_phonebook_consent=True)
-    with pytest.raises(IntegrityError), transaction.atomic():
-        PrivacyPolicy.objects.filter(department=department).update(portal_enabled=True)
+    assert not PrivacyPolicy.objects.get(department=department).portal_enabled
     assert evaluate_subject_consent(
         actor=actor,
         department=department,

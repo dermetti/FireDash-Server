@@ -6,9 +6,15 @@ from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
 from apps.accounts.views import public_impressum
+from apps.feedback.views import feedback_settings
 from apps.feedback.views import portal as feedback_portal
 
 urlpatterns = [
+    path(
+        "departments/<uuid:department_id>/settings/feedback/",
+        feedback_settings,
+        name="feedback-settings",
+    ),
     path("departments/<uuid:department_id>/feedback/", feedback_portal, name="feedback"),
     path(
         "departments/<uuid:department_id>/feedback/<uuid:ticket_id>/",

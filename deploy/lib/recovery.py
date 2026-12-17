@@ -1207,7 +1207,15 @@ def wizard(backup):
         print(
             "Step 7 of 10. Invalidate restored credentials and reconcile excluded temporary data."
         )
-        manage(release, live_env, "prepare_firedash_recovery", "--quiesced")
+        summary = manage(release, live_env, "prepare_firedash_recovery", "--quiesced")
+        # Never echo arbitrary management command output.
+        disabled = re.search(r"^Member portals disabled: ([0-9]+)\.", summary, re.MULTILINE)
+        if not disabled:
+            raise BackupError("Missing recovery portal reconciliation summary.")
+        print(
+            f"Member portals disabled: {disabled[1]}. "
+            "Department administrators must review and explicitly reactivate them."
+        )
         manage(release, live_env, "cleanup_orphan_artifacts")
         manage(release, live_env, "cleanup_signed_manifests")
         manage(release, live_env, "reconcile_library_storage")

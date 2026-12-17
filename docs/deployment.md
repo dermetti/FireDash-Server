@@ -518,8 +518,11 @@ verification to the supplementary read/append table and closed-family
 reduction function.
 
 The installed privacy delivery timer also performs refusal cleanup. Confirm it
-is enabled and check pending cleanup through Department settings. The member
-portal continues to be disabled by the database and activation service.
+is enabled and check pending cleanup through Department settings. Migration
+`privacy.0015_portal_activation` only removes the disabled check. Deployments
+and restarts preserve the stored state. Never enable a Department as an install
+step. Reinstating the old constraint would fail with enabled rows. Follow the
+[recovery procedure](operations.md#backup-and-restore) for disaster takeover.
 Practical acceptance remains scheduled for the Proxmox test server after the
 remaining development packages.
 

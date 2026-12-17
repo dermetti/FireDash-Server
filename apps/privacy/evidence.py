@@ -263,7 +263,8 @@ def _evidence_text(
             ("confirmation", "Bestätigung"),
             ("withdrawal", "Widerruf"),
         ):
-            parts.extend(("", label, content[key]))
+            if key != "controller" or content[key]:
+                parts.extend(("", label, content[key]))
     for decision in decisions:
         block = decision["block"]
         parts.extend(

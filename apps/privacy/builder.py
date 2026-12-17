@@ -140,7 +140,7 @@ def _initial(
         blank = PortalEmailTemplate("", "")
         return BuilderDraft(
             department_id,
-            PortalContent("", "", "", "", "", "", "", blank, blank),
+            PortalContent("", "", "", "", "", "", blank, blank),
             (),
             None,
             None,
@@ -292,7 +292,16 @@ def save_builder_draft(
         b.block_id for b in current.blocks
     ]:
         raise ValidationError("Die Einwilligungsblöcke wurden geändert. Laden Sie die Seite neu.")
-    content = _preserve_content(content, current.content)
+    content = _preserve_content(replace(content, controller=""), current.content)
+    if (
+        current.content.controller
+        and content.privacy_information_content == current.content.privacy_information_content
+        and current.content.controller not in content.privacy_information_content
+    ):
+        raise ValidationError(
+            "Übertragen Sie die bisherigen Angaben zur verantwortlichen Stelle "
+            "in die Datenschutzinformationen."
+        )
     for name, value in asdict(content).items():
         if isinstance(value, dict):
             _check_text(value["subject"], 255)
@@ -370,7 +379,13 @@ def _publication_plan(draft: BuilderDraft) -> tuple[PlannedBlock, ...]:
     previous = {block["definition_id"]: block for block in prior_blocks}
     errors: dict[str, str] = {}
     content = asdict(draft.content)
+    if draft.content.controller:
+        raise ValidationError(
+            "Prüfen und speichern Sie die Datenschutzinformationen vor der Veröffentlichung."
+        )
     for field, value in content.items():
+        if field == "controller":
+            continue
         if isinstance(value, dict):
             for name, text in value.items():
                 if not text.strip():

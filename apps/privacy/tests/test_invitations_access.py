@@ -50,7 +50,8 @@ from apps.privacy.portal_versions import (
     publish_privacy_portal_version,
 )
 from apps.privacy.services import create_privacy_subject
-from apps.privacy.tests.test_consent_engine import _publish, _submit, _version
+from apps.privacy.tests.portal_setup import activate, apply_state
+from apps.privacy.tests.test_consent_engine import CONTENT, _publish, _submit, _version
 from apps.privacy.types import ConsentState
 from apps.publications.builders import build_source_payload
 from apps.publications.models import DatasetScopeState, PublicationJob
@@ -85,19 +86,10 @@ def scope():
 
 @pytest.fixture
 def enabled(scope):
-    # This fixture runs only in the rollback-isolated PostgreSQL test database.
-    # No settings, URL or process path can enable the production policy.
-    assert connection.in_atomic_block
-    with connection.cursor() as cursor:
-        cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
-        cursor.execute(
-            "ALTER TABLE privacy_privacypolicy DROP CONSTRAINT privacy_policy_portal_disabled"
-        )
-        cursor.execute(
-            "SET CONSTRAINTS privacy_declaration_supplement_required, "
-            "privacy_closure_complete DEFERRED"
-        )
-    PrivacyPolicy.objects.filter(department=scope[1]).update(portal_enabled=True)
+    publish_privacy_portal_version(
+        actor=scope[0], department=scope[1], content=CONTENT, definition_version_ids=()
+    )
+    activate(scope)
     return scope
 
 
@@ -173,13 +165,12 @@ def _publish_invitation(scope, *, body="Bitte besuchen Sie das Datenschutzportal
         content=PortalContent(
             title="Datenschutz",
             preamble="Willkommen",
-            controller="Beispiel",
             privacy_information_version="1",
             privacy_information_content="Datenschutzhinweise",
             confirmation="Bestätigen",
             withdrawal="Widerruf",
             invitation_email=PortalEmailTemplate("Ihre Einladung", body),
-            confirmation_email=PortalEmailTemplate("", ""),
+            confirmation_email=CONTENT.confirmation_email,
         ),
     )
 
@@ -427,7 +418,7 @@ def test_authority_csrf_and_cross_department_selection(enabled):
     assert not PrivacySubject.objects.exists()
 
 
-def test_disabled_portal_and_db_guard(client, scope, provider):
+def test_disabled_portal_and_publication(client, scope, provider):
     actor, department = scope
     subject = _admit(scope)
     client.force_login(actor)
@@ -446,11 +437,7 @@ def test_disabled_portal_and_db_guard(client, scope, provider):
     assert not PrivacyInvitation.objects.exists()
     delivery.run_delivery_batch()
     assert provider.messages == []
-    with (
-        pytest.raises(IntegrityError, match="privacy_policy_portal_disabled"),
-        transaction.atomic(),
-    ):
-        PrivacyPolicy.objects.filter(department=department).update(portal_enabled=True)
+    assert not PrivacyPolicy.objects.get(department=department).portal_enabled
 
 
 def test_invitation_uses_published_content_and_canonical_address_once(client, enabled, provider):
@@ -543,7 +530,9 @@ def test_get_head_csrf_redemption_rotation_expiry_and_logout(enabled, provider):
         issued_at=now - timedelta(hours=2), expires_at=now - timedelta(minutes=1)
     )
     member_url = _url(department, "member")
-    assert b"angemeldet" in browser.get(member_url, secure=True).content
+    overview = browser.get(member_url, secure=True)
+    assert b"Meine Datenschutzentscheidungen" in overview.content
+    assert _url(department, "member-declaration") in overview.content.decode()
     assert (
         b"nicht mehr"
         in browser.post(
@@ -882,13 +871,9 @@ def test_privacy_logging_and_shared_impressum(scope, client):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_concurrent_rate_limits_and_single_use(scope, provider, monkeypatch):
-    _, department = scope
-    _admit(scope)
-    # Threads require committed data. Override only the policy predicate in
-    # this test to exercise real locks without DDL or a production bypass.
-    monkeypatch.setattr(access, "portal_available", lambda *_: True)
-    monkeypatch.setattr(delivery, "portal_available", lambda *_: True)
+def test_concurrent_rate_limits_and_single_use(enabled, provider):
+    _, department = enabled
+    _admit(enabled)
 
     def call(function):
         close_old_connections()
@@ -955,8 +940,8 @@ def test_pending_work_does_not_survive_portal_disable_or_address_correction(
     actor, department = enabled
     subject = _admit(enabled)
     queued = _request(department)
-    PrivacyPolicy.objects.filter(department=department).update(portal_enabled=False)
-    PrivacyPolicy.objects.filter(department=department).update(portal_enabled=True)
+    apply_state(enabled, False)
+    apply_state(enabled, True)
     delivery.deliver_magic(queued.id, department.id)
     assert not provider.messages
     newer = _request(department)

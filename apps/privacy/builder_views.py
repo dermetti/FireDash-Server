@@ -42,7 +42,7 @@ BUILDER = "privacy-portal-builder"
 CONFIRM = "privacy-portal-publish"
 STRUCTURE_ACTIONS = {"add_block", "move_up", "move_down", "remove_block"}
 SECTIONS = (
-    ("general", "Allgemeine Informationen", ("title", "preamble", "controller")),
+    ("general", "Allgemeine Informationen", ("title", "preamble")),
     (
         "information",
         "Datenschutzinformationen",
@@ -69,7 +69,7 @@ def _post_action(request: HttpRequest) -> tuple[str, str] | None:
         for key in STRUCTURE_ACTIONS | {"action"}
         for value in request.POST.getlist(key)
     ]
-    if len(actions) == 1 and "portal_enabled" not in request.POST:
+    if len(actions) == 1 and not {"portal_enabled", "controller"}.intersection(request.POST):
         return actions[0]
     return None
 
@@ -91,8 +91,7 @@ def _apply_errors(
             draft_form.add_error(None, errors)
 
 
-def _warning_scopes(request: HttpRequest, department, mapped: set[str]):
-    policy = get_privacy_policy(actor=cast(User, request.user), department=department)
+def _warning_scopes(policy, mapped: set[str]):
     return [privacy_label(scope) for scope in policy.expected_consent_scopes if scope not in mapped]
 
 
@@ -217,6 +216,7 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
         }
         for key, title, names in SECTIONS
     ]
+    policy = get_privacy_policy(actor=actor, department=department)
     versions = list_portal_publications(actor=actor, department=department)
     latest_blocks = draft.latest.content_snapshot["blocks"] if draft.latest else []
     return render(
@@ -225,6 +225,7 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
         {
             "department": department,
             "draft": draft,
+            "portal_active": policy.portal_enabled,
             "draft_form": draft_form,
             "block_formset": formset,
             "block_rows": block_rows,
@@ -234,7 +235,7 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
             "max_blocks": MAX_BLOCKS,
             "builder_url": builder_url,
             "missing_scopes": _warning_scopes(
-                request, department, {s for b in latest_blocks for s in b["scopes"]}
+                policy, {s for b in latest_blocks for s in b["scopes"]}
             ),
         },
         status=400 if data is not None else 200,
@@ -290,7 +291,8 @@ def confirm_publication(request: HttpRequest, department_id: UUID) -> HttpRespon
             "next_version": (draft.latest.version_number if draft.latest else 0) + 1,
             "semantic_changes": any(item.change == ConsentVersionChange.SEMANTIC for item in plan),
             "missing_scopes": _warning_scopes(
-                request, department, {s for item in plan for s in item.block.scopes}
+                get_privacy_policy(actor=actor, department=department),
+                {s for item in plan for s in item.block.scopes},
             ),
         },
     )
@@ -365,7 +367,7 @@ def _publication_text(snapshot: dict[str, Any], digest: str) -> str:
         "",
         f"Formulartitel\n{content['title']}",
         f"Einleitung\n{content['preamble']}",
-        f"Verantwortliche Stelle\n{content['controller']}",
+        *([f"Verantwortliche Stelle\n{content['controller']}"] if content["controller"] else []),
         f"Datenschutzinformationen ({content['privacy_information_version']})\n"
         f"{content['privacy_information_content']}",
     ]
