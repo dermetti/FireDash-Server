@@ -1292,3 +1292,14 @@ hosted CI, compatible Swift acceptance, integrated Alpha testing and confirmatio
 of organizational readiness. Test fixtures can exercise enabled member
 workflows in isolation. See the
 [Alpha acceptance checklist](acceptance.md#integrated-privacy-management-alpha-acceptance).
+
+## Separate department feedback records
+
+Feedback uses installation and station attribution and is not anonymous.
+The member portal stays disabled. Before real use document purpose, lawful
+basis, retention, notice, rights contact and handling of sensitive submissions.
+Use the [PRD notice](FireDash-FEEDBACK-01-PRD-v1.1.md) and review open work
+monthly. Deletion removes live content, retaining minimized keyed replay
+evidence for 30 days and existing content-free audit records. PostgreSQL
+pages, WAL and encrypted snapshots can retain earlier data. A restore can
+bring deleted tickets back within the [recovery window](operations.md#feedback-operations).

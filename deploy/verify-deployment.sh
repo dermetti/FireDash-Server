@@ -686,6 +686,14 @@ else
     fail "privacy delivery timer or worker unexpected"
 fi
 
+if systemctl is-enabled --quiet fire-feedback.timer \
+    && systemctl is-active --quiet fire-feedback.timer \
+    && systemctl cat fire-feedback.service 2>/dev/null \
+        | grep -qx 'ExecStart=/srv/firedash/current/venv/bin/python manage.py process_feedback'; then
+    ok "feedback timer and bounded worker configured"
+else
+    fail "feedback timer or worker unexpected"
+fi
 # -------- summary --------
 echo
 if [[ $FAIL -eq 0 ]]; then

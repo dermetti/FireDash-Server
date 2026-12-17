@@ -98,9 +98,14 @@ def identifier(value):
 
 @sensitive_variables()
 def private_keys():
+    return load_keys(settings.REPORT_TRANSFER_KEYRING_PATH, settings.REPORT_TRANSFER_ACTIVE_KEY)
+
+
+@sensitive_variables()
+def load_keys(path, active):
     """Dedicated deployment credential; never use publication/application keys."""
     try:
-        document = parse_json(Path(settings.REPORT_TRANSFER_KEYRING_PATH).read_bytes())
+        document = parse_json(Path(path).read_bytes())
         require(isinstance(document, dict) and set(document) == {"keys"})
         keys = {}
         for version, pem in document["keys"].items():
@@ -108,7 +113,7 @@ def private_keys():
             key = serialization.load_pem_private_key(pem.encode("ascii"), password=None)
             require(isinstance(key, rsa.RSAPrivateKey) and key.key_size >= 3072)
             keys[version] = key
-        require(settings.REPORT_TRANSFER_ACTIVE_KEY in keys)
+        require(active in keys)
         return keys
     except (
         OSError,
@@ -130,15 +135,21 @@ def public_key_pem(key: rsa.RSAPublicKey) -> str:
 
 @sensitive_variables()
 def active_public_key_pem() -> str:
+    return load_public(
+        settings.REPORT_TRANSFER_PUBLIC_KEY_PATH, settings.REPORT_TRANSFER_ACTIVE_KEY
+    )
+
+
+def load_public(path, active) -> str:
     """Load the protected public credential shared by web and manifest workers."""
     try:
-        document = parse_json(Path(settings.REPORT_TRANSFER_PUBLIC_KEY_PATH).read_bytes())
+        document = parse_json(Path(path).read_bytes())
         require(isinstance(document, dict) and set(document) == {"kid", "public_key_pem"})
         kid, pem = document["kid"], document["public_key_pem"]
         require(
             isinstance(kid, str)
             and bool(re.fullmatch(r"[A-Za-z0-9._-]{1,64}", kid))
-            and kid == settings.REPORT_TRANSFER_ACTIVE_KEY
+            and kid == active
         )
         if not isinstance(pem, str):
             raise TransferError()
@@ -191,14 +202,22 @@ HEADER_FIELDS = {
 JWE_FIELDS = {"protected", "encrypted_key", "iv", "ciphertext", "tag"}
 
 
-def inspect_envelope(envelope):
+def inspect_envelope(envelope, *, feedback=False):
     require(isinstance(envelope, dict) and set(envelope) == JWE_FIELDS)
     require(all(isinstance(v, str) for v in envelope.values()))
     require(len(envelope["protected"]) <= 4096)
     header = parse_json(decode(envelope["protected"]))
-    require(isinstance(header, dict) and set(header) == HEADER_FIELDS)
     require(
-        header["typ"] == "firedash-report+jwe"
+        isinstance(header, dict)
+        and set(header)
+        == (
+            (HEADER_FIELDS - {"recipient_personnel_id"}) | {"submitted_at"}
+            if feedback
+            else HEADER_FIELDS
+        )
+    )
+    require(
+        header["typ"] == ("firedash-feedback+jwe" if feedback else "firedash-report+jwe")
         and header["alg"] == "RSA-OAEP-256"
         and header["enc"] == "A256GCM"
     )
@@ -216,7 +235,8 @@ def inspect_envelope(envelope):
         "department_id",
         "station_id",
     ):
-        identifier(header[field])
+        if not feedback or field != "recipient_personnel_id":
+            identifier(header[field])
     return header
 
 
@@ -229,6 +249,13 @@ def decrypt_and_validate(envelope, header):
     key = keys.get(header["kid"])
     if key is None:
         raise TransferError("unknown_report_key", 400)
+    result = validate_package(open_jwe(envelope, key), header)
+    require(result[0]["report_type"] != "feedback")
+    return result
+
+
+@sensitive_variables()
+def open_jwe(envelope, key):
     wrapped, iv, ciphertext, tag = (
         decode(envelope[f]) for f in ("encrypted_key", "iv", "ciphertext", "tag")
     )
@@ -242,6 +269,11 @@ def decrypt_and_validate(envelope, header):
         plaintext = AESGCM(cek).decrypt(iv, ciphertext + tag, envelope["protected"].encode("ascii"))
     except (ValueError, InvalidTag):
         raise TransferError() from None
+    return plaintext
+
+
+@sensitive_variables()
+def validate_package(plaintext, header, *, feedback=False):
     package = parse_json(plaintext)
     require(isinstance(package, dict) and set(package) == {"report", "attachments"})
     report = _content(
@@ -254,7 +286,7 @@ def decrypt_and_validate(envelope, header):
     attachments = package["attachments"]
     require(
         isinstance(attachments, list)
-        and len(attachments) <= settings.REPORT_TRANSFER_MAX_ATTACHMENTS
+        and len(attachments) <= (3 if feedback else settings.REPORT_TRANSFER_MAX_ATTACHMENTS)
     )
     references = package["report"]["attachment_ids"]
     require(isinstance(references, list) and len(references) == len(attachments))
@@ -262,7 +294,7 @@ def decrypt_and_validate(envelope, header):
     for item in attachments:
         raw = _content(
             item,
-            settings.REPORT_TRANSFER_MAX_JPEG_BYTES,
+            2097152 if feedback else settings.REPORT_TRANSFER_MAX_JPEG_BYTES,
             {"id", "report_id", "media_type", "size", "sha256", "data"},
         )
         identity = identifier(item["id"])
@@ -273,6 +305,11 @@ def decrypt_and_validate(envelope, header):
         )
         seen.add(identity)
         _jpeg(raw)
+        if feedback:
+            require(not any(b"\xff" + bytes([i]) in raw for i in [*range(225, 240), 254]))
+            require(raw.count(b"\xff\xd9") == 1 and raw.count(b"\xff\xe0") <= 1)
+            if b"\xff\xe0" in raw:
+                require(raw[2:11] == b"\xff\xe0\x00\x10JFIF\x00" and raw[18:20] == b"\x00\x00")
     require(len(set(identifier(v) for v in references)) == len(references))
     require(set(identifier(v) for v in references) == seen)
     from apps.report_transfer.documents import document_digest

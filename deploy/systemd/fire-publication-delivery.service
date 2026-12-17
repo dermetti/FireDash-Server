@@ -18,6 +18,7 @@ LoadCredential=publication-kek:/etc/fire-backend/credentials/publication-kek
 LoadCredential=publication-signing-key:/etc/fire-backend/credentials/publication-signing-key
 LoadCredential=publication-signing-public-key-ring:/etc/fire-backend/credentials/publication-signing-public-key-ring.json
 LoadCredential=report-transfer-public-key:/etc/fire-backend/credentials/report-transfer-public-key.json
+LoadCredential=feedback-public-key:/etc/fire-backend/credentials/feedback-public-key.json
 ExecStart=/srv/firedash/current/venv/bin/python manage.py process_publication_jobs --delivery --forever --poll-seconds 2
 TimeoutStopSec=30s
 Restart=on-failure

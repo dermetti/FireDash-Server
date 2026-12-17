@@ -4,6 +4,7 @@
 
 from django.urls import path
 
+from apps.feedback.api import Status, Submission
 from apps.report_transfer.api import (
     SubmissionStatusView,
     SubmissionView,
@@ -13,6 +14,12 @@ from apps.report_transfer.api import (
 from apps.tablets import api
 
 urlpatterns = [
+    path("tablet/feedback-submissions", Submission.as_view(), name="feedback-submit"),
+    path(
+        "tablet/feedback-submissions/<uuid:submission_id>/status",
+        Status.as_view(),
+        name="feedback-status",
+    ),
     path("tablet/report-transfers", TransferView.as_view(), name="api-report-transfers"),
     path(
         "tablet/report-transfers/<uuid:transfer_id>/revoke",

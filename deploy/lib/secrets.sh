@@ -447,4 +447,31 @@ secrets_ensure() {
         generate_and_commit_secrets "$release" "$host"
     fi
     ensure_report_transfer_keyring "$release"
+    ensure_feedback_keyring "$release"
+}
+
+ensure_feedback_keyring() {
+    local release=$1 ring="$SECRET_DIR/feedback-keyring.json" public="$SECRET_DIR/feedback-public-key.json"
+    local helper="$release/deploy/scripts/report-transfer-credential.py" stage version
+    version=$(env_value "$ENV_FILE" FEEDBACK_ACTIVE_KEY)
+    version=${version:-feedback-1}
+    [[ $version =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "FEEDBACK_ACTIVE_KEY is invalid"
+    [[ ! -L $ring ]] || die "Invalid feedback credential path"
+    if [[ ! -e $ring ]]; then
+        [[ ! -L $ring && ! -e $public && ! -L $public && ! -e $FIREDASH_ETC/feedback-initialized ]] \
+            || die "Restore missing feedback keyring"
+        stage=$(mktemp "$SECRET_DIR/.feedback.XXXXXX") || return 1
+        PYTHONPATH="$release" "$release/venv/bin/python" "$helper" generate "$stage" "$version" \
+            && install_file_atomic "$stage" "$ring" 0600 root:root || die "Feedback key generation failed"
+        rm -f "$stage"
+    fi
+    validate_report_transfer_keyring "$release" "$ring" "$version" || die "Invalid feedback keyring"
+    write_string_atomic '1' "$FIREDASH_ETC/feedback-initialized" 0600 root:root || return 1
+    if [[ ! -e $public && ! -L $public ]]; then
+        stage=$(mktemp "$SECRET_DIR/.feedback-public.XXXXXX") || return 1
+        PYTHONPATH="$release" "$release/venv/bin/python" "$helper" derive-public "$ring" "$version" "$stage" \
+            && install_file_atomic "$stage" "$public" 0600 root:root || die "Feedback public key generation failed"
+        rm -f "$stage"
+    fi
+    validate_report_transfer_public_key "$release" "$ring" "$version" "$public" >/dev/null || die "Invalid feedback public key"
 }

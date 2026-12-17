@@ -832,3 +832,31 @@ Monitor failed `fire-tls-renew.service` runs and expiration warnings. Use
 diagnosis, retry, durable rollback and hostname migration. If configured,
 monitor the [independent TLS backup](tls-management.md#backup-ownership-and-repository)
 service and its coverage freshness separately.
+
+## Feedback operations
+
+Check fire-feedback.timer and fire-feedback.service every deployment.
+The five-minute timer runs process_feedback with at most 25 deliveries,
+50 expired closed tickets and 50 replay expirations per invocation.
+Investigate failed units, overdue cleanup or running jobs left after a
+crash. Never blindly reset running or uncertain sends. Only explicit
+transient negative responses allow up to three attempts. A provider can
+accept mail before the server observes the result.
+
+The encrypted backup includes the database, environment, application KEKs,
+feedback-keyring.json and feedback-public-key.json. Keep SECRET_KEY stable
+while any replay record exists. Changing it loses installation lookup and
+invalidates recovery binding checks. Retain all historical KEKs needed by
+restorable snapshots. The outbound mail rotation command also inventories
+and re-encrypts feedback. For transport rotation add a distinct RSA key
+under a fresh feedback kid, derive the matching public credential, update
+FEEDBACK_ACTIVE_KEY and refresh web and manifest workers together. Keep
+prior decryption keys for outstanding uploads. Accepted content uses KEKs.
+
+During recovery, verify the isolated database read-only. Confirmed quiesced
+takeover retires restored pending, running and uncertain mail and removes
+tickets due under restored policy before normal controlled release.
+Review the selected snapshot-to-failure interval. Later submissions and
+edits can be lost, deleted tickets can reappear and restored replay records
+cannot prevent every replay. The owner accepts this window. Existing backup
+rotation, maintenance and release controls continue unchanged.

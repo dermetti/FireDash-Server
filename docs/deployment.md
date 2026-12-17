@@ -679,3 +679,13 @@ major of the selected snapshot, its own database role credentials, matching
 public origin and functioning local deployment configuration. Mount custom storage at the parent of the configured durable
 roots so the assistant can replace those directories while services are
 quiesced. Use the [guided recovery procedure](operations.md#guided-application-recovery).
+
+## Feedback deployment
+
+The installer provisions separate feedback transport credentials under
+/etc/fire-backend/credentials. Only the web service receives the private
+ring. Manifest workers receive the public credential. Check the 12 MiB
+Nginx submission limit and the five-minute fire-feedback.timer after
+upgrade. Include that timer in quiescing and controlled activation.
+Restore matching release, database and credential inventory on rollback.
+See [feedback operations](operations.md#feedback-operations).

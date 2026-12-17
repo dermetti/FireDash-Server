@@ -1289,3 +1289,9 @@ additive and optional; a breaking wire or lifecycle change requires a future
 `/api/v2`. Exact-version historical signing-key retrieval is part of this v1
 compatibility contract: clients may cache a retained key by version, but must
 never substitute another active or historical key.
+
+## Department feedback
+
+See the [feedback v1 wire contract and fixtures](feedback.md) for the optional
+configuration, authenticated submission and transmission-only status routes.
+The report endpoint reserves the feedback document type.

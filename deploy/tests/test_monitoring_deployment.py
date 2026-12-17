@@ -74,6 +74,8 @@ def test_backup_selects_only_explicit_sources_and_no_static_alias_matches():
         "publication-signing-public-key",
         "publication-signing-public-key-ring.json",
         "report-transfer-keyring.json",
+        "feedback-keyring.json",
+        "feedback-public-key.json",
         "report-transfer-public-key.json",
     }
     root = Path("/var/lib/fire-backend/fire-plans")

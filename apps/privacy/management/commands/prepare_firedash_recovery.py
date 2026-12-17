@@ -128,6 +128,9 @@ class Command(BaseCommand):
         if any(storage.root().iterdir()) or any(settings.INGESTION_STAGING_ROOT.iterdir()):
             raise CommandError("Recovery requires empty report and import staging directories.")
         invalidate_restored_credentials()
+        from apps.feedback.worker import takeover
+
+        takeover()
         counts = cleanup_reports()
         cleanup_expired_staging()
         cleanup_transient()

@@ -25,6 +25,7 @@ SELECTORS = {
     "PUBLICATION_SIGNING_KEY_VERSION",
     "APPLICATION_SECRET_KEK_VERSION",
     "REPORT_TRANSFER_ACTIVE_KEY",
+    "FEEDBACK_ACTIVE_KEY",
 }
 MANAGED = {
     "POSTGRES_DB",
@@ -92,7 +93,9 @@ CREDENTIAL_FILES = {
     "publication-signing-public-key-ring.json",
     "application-secret-kek-ring.json",
     "report-transfer-keyring.json",
+    "feedback-keyring.json",
     "report-transfer-public-key.json",
+    "feedback-public-key.json",
     "backup-pgpass",
     "restic-password",
 }
@@ -406,14 +409,18 @@ def prepare(old, install, overrides, *, host=None, proxy=None, password="", secr
         "FIREDASH_PUBLIC_ORIGIN": configured[0],
     }
     legacy = "MAX_PDF_INPUT_BYTES" in old
-    expected_keys = set(BASELINE) if legacy else MANAGED
+    expected_keys = set(BASELINE) if legacy else MANAGED - {"FEEDBACK_ACTIVE_KEY"}
     if old:
         for key in expected_keys - old.keys():
             fail(key, "missing managed setting; restore configuration before retrying")
     validate_overrides({key: value for key, value in old.items() if key in OVERRIDES})
     for key, value in old.items():
         if key in SELECTORS:
-            pattern = r"[A-Za-z0-9._-]{1,64}" if key == "REPORT_TRANSFER_ACTIVE_KEY" else VERSION
+            pattern = (
+                r"[A-Za-z0-9._-]{1,64}"
+                if key in {"REPORT_TRANSFER_ACTIVE_KEY", "FEEDBACK_ACTIVE_KEY"}
+                else VERSION
+            )
             if not re.fullmatch(pattern, value):
                 fail(key, "invalid protected selector")
         elif key in {"POSTGRES_PASSWORD", "DJANGO_SECRET_KEY"}:
@@ -445,7 +452,7 @@ def prepare(old, install, overrides, *, host=None, proxy=None, password="", secr
             FIREDASH_PUBLIC_ORIGIN="https://" + host,
         )
     for key in SELECTORS:
-        result[key] = old.get(key, "1")
+        result[key] = old.get(key, "feedback-1" if key == "FEEDBACK_ACTIVE_KEY" else "1")
     result.update(overrides)
     # Re-parse the complete candidate to validate CLI/environment inputs as data too.
     parse("\n".join(f"{k}={v}" for k, v in result.items()))

@@ -73,6 +73,7 @@ INSTALLED_APPS = [
     "apps.health",
     "apps.outbound_mail",
     "apps.report_transfer",
+    "apps.feedback",
     "apps.file_library",
 ]
 
@@ -431,3 +432,11 @@ SPECTACULAR_SETTINGS = {
     "SWAGGER_UI_DIST": "SIDECAR",
     "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
 }
+
+FEEDBACK_KEYRING_PATH = credential_path(
+    override_name="FEEDBACK_KEYRING_PATH", credential_name="feedback-keyring"
+)
+FEEDBACK_ACTIVE_KEY = get_env("FEEDBACK_ACTIVE_KEY", default="feedback-1")
+FEEDBACK_PUBLIC_KEY_PATH = credential_path(
+    override_name="FEEDBACK_PUBLIC_KEY_PATH", credential_name="feedback-public-key"
+)

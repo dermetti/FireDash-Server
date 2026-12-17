@@ -226,6 +226,18 @@ class StatusResponseSerializer(serializers.Serializer[dict[str, object]]):
     server_time = serializers.DateTimeField()
 
 
+class FeedbackConfigurationSerializer(serializers.Serializer[dict[str, object]]):
+    kid = serializers.CharField()
+    public_key_pem = serializers.CharField()
+    max_request_bytes = serializers.IntegerField()
+    max_jpeg_bytes = serializers.IntegerField()
+    max_attachments = serializers.IntegerField()
+    max_image_pixels = serializers.IntegerField()
+    max_subject = serializers.IntegerField()
+    max_description = serializers.IntegerField()
+    retention_days = serializers.IntegerField(min_value=1, max_value=365)
+
+
 class ConfigurationResponseSerializer(serializers.Serializer[dict[str, object]]):
     installation_id = serializers.UUIDField()
     tablet_id = serializers.UUIDField()
@@ -233,6 +245,7 @@ class ConfigurationResponseSerializer(serializers.Serializer[dict[str, object]])
     station_id = serializers.UUIDField(allow_null=True)
     vehicle_id = serializers.UUIDField(allow_null=True)
     report_transfer = serializers.JSONField()
+    feedback = FeedbackConfigurationSerializer(required=False)
 
 
 class ManifestPendingResponseSerializer(serializers.Serializer[dict[str, object]]):

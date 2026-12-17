@@ -92,7 +92,8 @@ def test_fresh_is_minimal_and_matches_previous_effective_defaults(monkeypatch):
 def test_schema1_preserves_secrets_and_every_selector_idempotently(legacy, install):
     legacy["PUBLICATION_KEK_VERSION"] = "kek-previous"
     runtime = c.prepare(legacy, install, {})
-    for key in c.SELECTORS | {
+    assert runtime["FEEDBACK_ACTIVE_KEY"] == "feedback-1"
+    for key in (c.SELECTORS - {"FEEDBACK_ACTIVE_KEY"}) | {
         "POSTGRES_PASSWORD",
         "DJANGO_SECRET_KEY",
         "OUTBOUND_MAIL_HTTPS_PROXY",
@@ -1392,3 +1393,12 @@ activate_timers
     assert result.returncode == 0, result.stderr
     assert ("enable --now fire-tls-backup.timer" in result.stdout) == configured
     assert ("optional TLS backup timer could not be enabled" in result.stderr) == failed
+
+
+def test_feedback_upgrade_and_rotation(install):
+    prior = c.prepare({}, install, {}, host="firedash.test", password="fixture", secret="fixture")
+    prior.pop("FEEDBACK_ACTIVE_KEY")
+    upgraded = c.prepare(prior, install, {})
+    assert upgraded["FEEDBACK_ACTIVE_KEY"] == "feedback-1"
+    upgraded["FEEDBACK_ACTIVE_KEY"] = "feedback-2"
+    assert c.prepare(upgraded, install, {}) == upgraded

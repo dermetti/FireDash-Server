@@ -22,6 +22,7 @@ from apps.outbound_mail.runtime import (
     OutboundMessage,
     ProviderConfigurationError,
     ProviderUnavailableError,
+    TransientRejectionError,
 )
 from apps.outbound_mail.services import BREVO_API_KEY_CONTEXT
 
@@ -108,7 +109,9 @@ class BrevoProvider:
             if not isinstance(message_id, str) or not message_id:
                 raise ProviderUnavailableError()
             return MailSendResult(provider=self.provider_id, provider_message_id=message_id)
-        if response.status_code in {429} or response.status_code >= 500:
+        if response.status_code == 429:
+            raise TransientRejectionError()
+        if response.status_code >= 500:
             raise ProviderUnavailableError()
         if response.status_code in {401, 402, 403}:
             raise ProviderConfigurationError()

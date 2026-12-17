@@ -28,6 +28,7 @@ from apps.outbound_mail.runtime import (
     OutboundMessage,
     ProviderConfigurationError,
     ProviderUnavailableError,
+    TransientRejectionError,
 )
 from apps.outbound_mail.services import SMTP_PASSWORD_CONTEXT
 
@@ -61,7 +62,7 @@ def _map_smtp_failure(error: Exception):
         return MessageRejectedError()
     if isinstance(error, smtplib.SMTPResponseException):
         if 400 <= error.smtp_code < 500:
-            return ProviderUnavailableError()
+            return TransientRejectionError()
         return MessageRejectedError()
     if isinstance(error, TimeoutError | OSError | smtplib.SMTPServerDisconnected):
         return ProviderUnavailableError()

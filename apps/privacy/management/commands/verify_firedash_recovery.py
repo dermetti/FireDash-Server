@@ -122,6 +122,9 @@ def verify_schema():
 
 
 def verify_keys():
+    from apps.feedback.maintenance import verify
+
+    verify()
     signer = Ed25519PrivateKey.from_private_bytes(
         _credential(settings.PUBLICATION_SIGNING_KEY_CREDENTIAL_PATH, "signing")
     )

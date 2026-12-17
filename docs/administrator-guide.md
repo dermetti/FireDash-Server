@@ -519,3 +519,19 @@ their existing semantics.
 Tablets manage device storage locally. Source-library quotas are
 administered separately in System Settings. See
 [File libraries](file-libraries.md#device-storage-is-managed-locally).
+
+## Administration → Feedback / Tickets
+
+Active department administrators can review all tickets in their department.
+System administrators (including dual roles) and superusers are excluded.
+Filter by status, open a reference, claim or assign a ticket, release it or
+close it with an optional note. Reload after a conflict. Reopening clears
+the note and previous deadline. Review open work monthly, especially the
+90-day flags. Investigate delivery warnings even if the ticket is visible.
+
+The list shows encrypted storage against 1 GiB. Free space by confirming
+deletion against a reference. Manage downloaded copies separately. Closing
+starts a 30-day default period. Select 1–365 days on the list. A shorter
+period requires confirmation after reviewing the immediate deletion count.
+The current period applies to all closed tickets from their last closure.
+See [recovery limitations](operations.md#feedback-operations).

@@ -526,6 +526,25 @@ def test_restored_application_schema_privileges_and_active_file(
     (credentials / "report-transfer-public-key.json").write_text(
         json.dumps({"kid": "1", "public_key_pem": public_key_pem(recipient_key.public_key())})
     )
+    recipient_key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    (credentials / "feedback-keyring.json").write_text(
+        json.dumps(
+            {
+                "keys": {
+                    "feedback-1": recipient_key.private_bytes(
+                        serialization.Encoding.PEM,
+                        serialization.PrivateFormat.PKCS8,
+                        serialization.NoEncryption(),
+                    ).decode("ascii"),
+                }
+            }
+        )
+    )
+    (credentials / "feedback-public-key.json").write_text(
+        json.dumps(
+            {"kid": "feedback-1", "public_key_pem": public_key_pem(recipient_key.public_key())}
+        )
+    )
     isolation = tmp_path / "work"
     isolation.mkdir()
     app_env = recovery.recovery_environment(
@@ -600,6 +619,21 @@ station = Station.objects.create(
     department=person.department, name="Report location", short_code="REP",
 )
 now = timezone.now()
+from apps.feedback import services as feedback
+import json
+vector=json.loads((settings.BASE_DIR/"apps/feedback/vector.json").read_bytes())
+ticket=feedback.FeedbackTicket(department=person.department, station_id=station.pk,
+    installation_id=installation.pk, count=0)
+ticket.subject=feedback.seal(ticket,"subject","Plan")
+payload=feedback.seal(ticket,"payload",json.dumps(vector["package"]))
+ticket.size=len(ticket.subject)+len(payload)
+ticket.save()
+feedback.FeedbackPolicy.objects.create(department=ticket.department,used=ticket.size)
+feedback.FeedbackPayload.objects.create(ticket=ticket,ciphertext=payload)
+digest=feedback.fingerprint("submission",installation.pk,uuid4())
+feedback.FeedbackReplay.objects.create(ticket=ticket,digest=digest,upload="b"*64,
+    scope=feedback.scope_digest(ticket.department_id,station.pk,digest,"b"*64))
+feedback.FeedbackNotification.objects.create(ticket=ticket,recipient=actor,due=now)
 report = ReportSubmission.objects.create(
     installation=installation, recipient=person, department=person.department,
     station=station, submission_id=uuid4(), report_id=uuid4(),
@@ -702,6 +736,9 @@ invitation = PrivacyInvitation.objects.get()
 assert _state((invitation.actor, subject.department, subject), PERSONNEL) == DECLINED
 assert PrivacyDeclaration.objects.count() == 1
 assert invitation.delivery == "UNKNOWN"
+from apps.feedback import services as feedback
+assert feedback.FeedbackNotification.objects.get().state=="retired"
+assert feedback.read(feedback.FeedbackTicket.objects.get(),"subject")==b"Plan"
 report = ReportSubmission.objects.get()
 assert (report.state, report.payload_key, report.deletion_reason) == ("EXPIRED", "", "")
 assert report.payload_digest == "a" * 64

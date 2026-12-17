@@ -93,6 +93,7 @@ def verify():
     identities = {
         "fire-backend.service": "fire_backend",
         "fire-privacy-delivery.service": "fire_backend",
+        "fire-feedback.service": "fire_backend",
         "fire-publication-build.service": "fire_publication",
         "fire-publication-delivery.service": "fire_publication",
         "fire-publication-worker.service": "fire_publication",
@@ -104,6 +105,10 @@ def verify():
     public = (
         "publication-signing-public-key-ring",
         "/etc/fire-backend/credentials/publication-signing-public-key-ring.json",
+    )
+    feedback_public = (
+        "feedback-public-key",
+        "/etc/fire-backend/credentials/feedback-public-key.json",
     )
     report_public = (
         "report-transfer-public-key",
@@ -128,13 +133,15 @@ def verify():
             expected = [
                 public,
                 report_public,
+                feedback_public,
+                ("feedback-keyring", "/etc/fire-backend/credentials/feedback-keyring.json"),
                 application_secret,
                 (
                     "report-transfer-keyring",
                     "/etc/fire-backend/credentials/report-transfer-keyring.json",
                 ),
             ]
-        elif unit == "fire-privacy-delivery.service":
+        elif unit in ("fire-privacy-delivery.service", "fire-feedback.service"):
             expected = [application_secret]
             expect(unit, "ProtectSystem", "strict")
             expect(unit, "Type", "oneshot")
@@ -142,9 +149,9 @@ def verify():
         elif unit == "fire-publication-build.service":
             expected = [*publication_private, public]
         elif unit == "fire-publication-delivery.service":
-            expected = [*publication_private, public, report_public]
+            expected = [*publication_private, public, report_public, feedback_public]
         elif unit == "fire-publication-worker.service":
-            expected = [*publication_private, report_public]
+            expected = [*publication_private, report_public, feedback_public]
         credentials(unit, expected, no_environment=unit in (worker, broker))
     for unit in (worker, broker):
         expect(unit, "PrivateNetwork", "yes")

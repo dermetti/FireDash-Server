@@ -70,6 +70,7 @@ REQUIRED_TIMERS = (
     "fire-stale-installation.timer",
     "fire-report-expiry.timer",
     "fire-privacy-delivery.timer",
+    "fire-feedback.timer",
 )
 PRODUCTION_DB = "fire_backend"
 CANDIDATE_DB = "firedash_recovery_candidate"
@@ -80,6 +81,7 @@ KEY_SELECTORS = (
     "PUBLICATION_SIGNING_KEY_VERSION",
     "APPLICATION_SECRET_KEK_VERSION",
     "REPORT_TRANSFER_ACTIVE_KEY",
+    "FEEDBACK_ACTIVE_KEY",
 )
 KEY_PATHS = {
     "APPLICATION_SECRET_KEK_CREDENTIAL_PATH": "application-secret-kek-ring.json",
@@ -89,7 +91,9 @@ KEY_PATHS = {
         "publication-signing-public-key-ring.json"
     ),
     "REPORT_TRANSFER_KEYRING_PATH": "report-transfer-keyring.json",
+    "FEEDBACK_KEYRING_PATH": "feedback-keyring.json",
     "REPORT_TRANSFER_PUBLIC_KEY_PATH": "report-transfer-public-key.json",
+    "FEEDBACK_PUBLIC_KEY_PATH": "feedback-public-key.json",
 }
 UNITS = (
     "nginx.service",
@@ -116,7 +120,9 @@ UNITS = (
     "fire-report-expiry.timer",
     "fire-report-expiry.service",
     "fire-privacy-delivery.timer",
+    "fire-feedback.timer",
     "fire-privacy-delivery.service",
+    "fire-feedback.service",
 )
 OWNERSHIP = {
     "REFERENCE_DATA_ACCEPTED_ROOT": ("fire_backend", "fire_document_readers"),
@@ -300,7 +306,12 @@ def recovery_environment(runtime, source, paths, credentials, *, socket=None, wo
     env = runtime.copy()
     # Tablet credential hashes require the original Django secret. Preserve
     # the prepared target's DB password, hostname, mail proxy and other settings.
-    env.update({key: source.get(key, "1") for key in KEY_SELECTORS})
+    env.update(
+        {
+            key: source.get(key, "feedback-1" if key == "FEEDBACK_ACTIVE_KEY" else "1")
+            for key in KEY_SELECTORS
+        }
+    )
     env["DJANGO_SECRET_KEY"] = source["DJANGO_SECRET_KEY"]
     env.update({key: str(paths[key]) for key in ROOTS})
     env.update({key: str(credentials / filename) for key, filename in KEY_PATHS.items()})

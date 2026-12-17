@@ -121,6 +121,10 @@ class ProviderUnavailableError(MailProviderError):
     detail = "Mail provider is temporarily unavailable."
 
 
+class TransientRejectionError(ProviderUnavailableError):
+    """Explicit negative response, safe to retry."""
+
+
 class MessageRejectedError(MailProviderError):
     code = "message_rejected"
     detail = "Mail message was rejected."

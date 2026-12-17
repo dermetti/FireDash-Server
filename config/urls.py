@@ -6,8 +6,20 @@ from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
 from apps.accounts.views import public_impressum
+from apps.feedback.views import portal as feedback_portal
 
 urlpatterns = [
+    path("departments/<uuid:department_id>/feedback/", feedback_portal, name="feedback"),
+    path(
+        "departments/<uuid:department_id>/feedback/<uuid:ticket_id>/",
+        feedback_portal,
+        name="feedback-detail",
+    ),
+    path(
+        "departments/<uuid:department_id>/feedback/<uuid:ticket_id>/<uuid:image_id>/",
+        feedback_portal,
+        name="feedback-image",
+    ),
     path("privacy/", include("apps.privacy.public_urls")),
     path("reports/", include("apps.report_transfer.urls")),
     path("api/v1/", include("apps.tablets.api_urls")),

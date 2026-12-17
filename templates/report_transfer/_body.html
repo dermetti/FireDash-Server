@@ -1,0 +1,15 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+  {% for section in sections %}
+  <section class="card"><h2>{{ section.title }}</h2>
+    {% for block in section.blocks %}
+      {% if block.kind == "text" %}<p class="report-text">{{ block.text|linebreaksbr }}</p>
+      {% elif block.kind == "fields" %}<dl class="key-values">{% for field in block.display_fields %}<div><dt>{{ field.label }}</dt><dd>{{ field.display_value }}</dd></div>{% endfor %}</dl>
+      {% elif block.kind == "table" %}<div class="table-scroll"><table><thead><tr>{% for col in block.columns %}<th scope="col">{{ col.label }}</th>{% endfor %}</tr></thead><tbody>{% for row in block.display_rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+      {% endif %}
+    {% endfor %}
+  </section>
+  {% endfor %}
+  <section class="card photo-card"><h2>Bilder ({{ photos|length }})</h2><div class="photo-grid">
+    {% for photo in photos %}<article class="photo"><img src="{{ photo.preview_url }}" alt="{{ photo.title }}" loading="lazy"><div class="photo-info"><h3>{{ photo.title }}</h3><p class="muted">{{ photo.caption }}</p><a href="{{ photo.download_url }}">JPEG herunterladen</a></div></article>
+    {% empty %}<p class="muted">Keine Bilder vorhanden.</p>{% endfor %}
+  </div></section>

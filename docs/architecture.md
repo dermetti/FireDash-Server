@@ -288,3 +288,17 @@ a reboot after interrupted takeover. A separately confirmed release follows
 privacy preparation and operator review of the interval since the selected
 backup. Repository, TLS and supplemental legal evidence recovery remain
 separate. See [Operations](operations.md#backup-and-restore).
+
+## Department feedback
+
+The [feedback contract](feedback.md) shares ReportDocument validation, JWE
+primitives and report presentation. PostgreSQL holds separately authenticated
+application-secret envelopes for title, original package and closing note.
+Associated data uses feedback:v1, department UUID, ticket UUID and field
+(subject, payload or note), joined with colons. The immutable package retains
+exact finalized bytes. Only encryption rotation replaces its envelope.
+A department policy lock serializes envelope byte accounting and deletion.
+The installation lock serializes submissions before policy locking.
+Ticket mutations lock policy then ticket and check version. The mail worker
+commits a claim before taking ticket and job locks for provider handoff.
+See [operational limits](operations.md#feedback-operations).

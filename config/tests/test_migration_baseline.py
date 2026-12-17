@@ -282,6 +282,7 @@ PERSONNEL_REMOVED_COLUMNS = {"anonymized_at", "anonymized_by_id", "departed_at",
 PERSONNEL_RETENTION_TABLE = "personnel_personnelretentionpolicy"
 
 APPROVED_FORWARD_MIGRATIONS = {
+    ("feedback", "0001_initial"),
     *RECOVERY_RETENTION_MIGRATIONS,
     PRIVACY_RETENTION_MIGRATION,
     *PRIVACY_OFFBOARDING_MIGRATIONS,
@@ -514,6 +515,7 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
     departmental = departmental_forward_additions(department_owner, pg_version=pg_version)
     for contract in (
         departmental,
+        forward_contract("feedback-forward-contract.json", department_owner),
         privacy_consent_forward_additions(department_owner),
         privacy_engine_forward_additions(department_owner, pg_version=pg_version),
         privacy_identity_forward_additions(department_owner),
@@ -735,6 +737,11 @@ def assert_unassigned_upgrade_fingerprints(db, before):
         assert table not in before
         assert after.pop(table) == (0, None)
     for table in (
+        "feedback_feedbackticket",
+        "feedback_feedbackpolicy",
+        "feedback_feedbackpayload",
+        "feedback_feedbackreplay",
+        "feedback_feedbacknotification",
         PRIVACY_POLICY_TABLE,
         *PRIVACY_CONSENT_TABLES,
         *PRIVACY_ENGINE_TABLES,
@@ -1174,6 +1181,7 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
             for key in executor.loader.graph.leaf_nodes()
             if key
             not in {
+                ("feedback", "0001_initial"),
                 *PRIVACY_OFFBOARDING_MIGRATIONS,
                 *RECOVERY_RETENTION_MIGRATIONS,
                 PRIVACY_RETENTION_MIGRATION,
@@ -1548,6 +1556,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
                 | offboarding["additions"]["indexes"]
                 | privacy_retention_forward_contract("")["additions"]["indexes"]
                 | recovery_retention_forward_contract("")["additions"]["indexes"]
+                | forward_contract("feedback-forward-contract.json", "")["indexes"]
             )
             - offboarding["removals"]["indexes"]
         }
@@ -1585,6 +1594,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
             | offboarding["additions"]["indexes"]
             | privacy_retention_forward_contract("")["additions"]["indexes"]
             | recovery_retention_forward_contract("")["additions"]["indexes"]
+            | forward_contract("feedback-forward-contract.json", "")["indexes"]
         ):
             owner = next(owner for name, _, owner, _ in upgraded["ownership"] if name == table)
             assert current_owners[index] == (owner, None)

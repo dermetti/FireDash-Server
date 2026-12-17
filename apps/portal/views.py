@@ -350,6 +350,12 @@ def _build_nav_context(request):
                 ],
             },
         ]
+        from apps.feedback.services import admins
+
+        if admins(department).filter(pk=request.user.pk).exists():
+            cast(list[dict[str, str]], sections[-1]["children"]).append(
+                {"label": "Feedback / Tickets", "url": reverse("feedback", args=[department.pk])}
+            )
         privacy_enabled = portal_is_enabled(department)
         if not privacy_enabled:
             sections = [section for section in sections if section["label"] != "Datenschutz"]

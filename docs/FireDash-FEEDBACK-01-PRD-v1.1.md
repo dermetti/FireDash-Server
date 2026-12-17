@@ -115,9 +115,7 @@ Die Löschung aus PostgreSQL bewirkt keine garantierte sofortige physische Über
 
 Datenbankdump und verschlüsselte Sicherung der notwendigen dauerhaften Schlüssel verwenden. Schlüsselbestand, Rotation und Wiederherstellung einschließlich Feedback-Kontexten prüfen. Keine zusätzliche Validierung bei jeder stündlichen Sicherung. Isolierter Restore prüft Entschlüsselbarkeit, Bindungen und Integrität lesend, unabhängig von aktuellen Formularregeln.
 
-**Löschungen nach dem Sicherungszeitpunkt:** Eine ältere Datenbank kann bereits gelöschte Tickets und frühere Mailaufträge enthalten. Die darin gespeicherte Replay-Sperre allein genügt nicht. Vor öffentlicher Freigabe im bestehenden Wartungsmodus fällige Tickets bereinigen, spätere Löschungen anhand eines unabhängig verfügbaren, geschützten Löschprotokolls nachziehen und wiederhergestellte offene oder ungewisse Mailaufträge stilllegen. Nur die zum Abgleich erforderlichen Ticketkennungen und Löschzeitpunkte getrennt für das tatsächlich wiederherstellbare Zeitfenster vorhalten. Keine Inhalte exportieren.
-
-Für v1 genügt ein dokumentierter manueller Abgleich aus vorhandener unabhängiger Evidenz. Fehlt diese, bleibt Feedback einschließlich Mailversand gesperrt, bis der Verantwortliche den Bestand geklärt oder die betroffenen Daten zur Löschung freigegeben hat. Kein automatisches Wiedererscheinen im Portal. Die isolierte Prüfung verändert keine Daten. Bereinigung erst nach bestätigter Übernahme.
+**Akzeptiertes Restrisiko:** Zwischen Sicherungszeitpunkt und Ausfall können Änderungen und neue Tickets verloren gehen und gelöschte Tickets wieder erscheinen. Replay-Daten entsprechen dem Sicherungszeitpunkt und verhindern daher nicht jede erneute Annahme. Bestehende verschlüsselte Rotation und allgemeine Wartungs- und Freigabekontrollen bleiben bestehen. Isoliert nur lesen. Nach bestätigter Übernahme vor Freigabe nach wiederhergestellter Richtlinie fällige Tickets löschen und wiederhergestellte offene, laufende und ungewisse Mailaufträge endgültig stilllegen.
 
 Ein Management-Command process_feedback mit systemd-Timer alle fünf Minuten. Mail in begrenzten Gruppen, tägliche Fristbereinigung und Entfernung abgelaufener Sperren. In Installation, Recovery-Wartungssperre, kontrollierte Freigabe und Betriebsprüfung integrieren. Keine neuen externen Dienste.
 
@@ -132,7 +130,7 @@ Gezielte Abnahme mit synthetischen Daten:
 - Gleichzeitige Wiederholungen erzeugen genau ein Ticket und einen Auftrag je Empfänger. Wiederholung nach Löschung erzeugt kein neues Ticket. Speicherlimit auch unter Konkurrenz prüfen.
 - Übernahme, Wechsel, Freigabe, Rechteentzug und Konfliktfälle prüfen. Mailausfall verliert kein Ticket. Keine sensiblen Inhalte in Mail, Logs oder Audit.
 - Friständerung, Grenzzeitpunkt, Wiedereröffnung, manuelle Löschung, Fehler und Wiederholung prüfen. Nach Löschung Datenbank, Portal, Bildrouten, lokale Kopien und Mailaufträge kontrollieren.
-- Verschlüsseltes Backup vor einer Löschung wiederherstellen. Nachweisen, dass gelöschte Inhalte und alte Mailaufträge nicht wieder freigegeben werden. Schlüsselrotation und fehlende Löschevidenz testen.
+- Verschlüsseltes Backup vor einer Löschung wiederherstellen. Nachweisen, dass fällige Inhalte und alte Mailaufträge nicht wieder freigegeben werden. Schlüsselrotation und mögliche Wiederkehr gelöschter Tickets testen.
 - Bestehenden Report Transfer visuell und funktional prüfen. Gezielte lokale Tests, vollständige Hosted CI, unabhängiges Security Review und praktische Alpha-Abnahme vor Freigabe.
 
 ## 12. Umsetzung und Freigabe
@@ -140,7 +138,5 @@ Gezielte Abnahme mit synthetischen Daten:
 FEEDBACK-01 liefert Server, API-Vertrag, Adminportal, Speicher, Mail und Löschlogik. FEEDBACK-02 liefert parallel die iPad-Integration nach gemeinsam festgelegtem Transportvertrag und Testvektor. FEEDBACK-03 umfasst unabhängiges Review und praktische Abnahme.
 
 Zeitbox für Tag 1: einreichbares, lesbares, bearbeitbares und löschbares Ticket auf Alpha. Bei Zeitüberschreitung bleibt die Funktion für Echtdaten deaktiviert. Sicherheits- und Löschanforderungen bleiben bestehen. Keine neue allgemeine Ticketplattform.
-
-Vor Umsetzung bestätigen: Ersatz des alten Mailformulars, automatische Löschung nach 30 Tagen mit Bereich 1–365, organisatorische Prüfung offener Tickets und Verfahren zum Löschabgleich nach Restore. Vor Echtbetrieb zusätzlich die unabhängige Verfügbarkeit der Löschevidenz oder das beschriebene Sperrverfahren nachweisen.
 
 Rechtsgrundlage für die Datenschutzprüfung: [DSGVO, insbesondere Art. 5, 6, 13, 17, 25 und 32](https://eur-lex.europa.eu/eli/reg/2016/679/oj?locale=de).

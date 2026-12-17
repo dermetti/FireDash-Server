@@ -112,6 +112,9 @@ def outbound_mail_secret_rotation_status() -> OutboundMailSecretRotationStatus:
     """Inspect only envelope metadata; this never decrypts or writes credentials."""
     cipher = configured_application_secret_cipher()
     counts: Counter[str] = Counter()
+    from apps.feedback.maintenance import versions
+
+    counts.update(versions())
     for reference in _live_secret_references():
         if not (value := _secret_value(reference)):
             continue
@@ -176,6 +179,9 @@ def rotate_outbound_mail_secrets() -> OutboundMailSecretRotationResult:
             # audit credential-replacement semantics: plaintext is unchanged.
             configuration.save(update_fields=(reference.field,))
             rotated += 1
+    from apps.feedback.maintenance import rotate
+
+    rotated += rotate()
     return OutboundMailSecretRotationResult(
         active_version=cipher.active_version,
         rotated_count=rotated,

@@ -1,0 +1,46 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "base.html" %}
+{% load static %}
+{% block head %}<link rel="stylesheet" href="{% static 'report_transfer/document.css' %}">{% endblock %}
+{% block content %}
+<h1><a href="{% url 'feedback' department.pk %}">Feedback / Tickets</a></h1>
+{% if ticket %}
+<h2>{{ document.title }}</h2>
+<p>{{ ticket.pk }} · {{ ticket.received }} · {{ origin }}</p>
+<div class="report-detail">{% include "report_transfer/_body.html" %}</div>
+<form method="post" class="card p-3 gap-2">{% csrf_token %}
+<h3>{{ ticket.status }} · {{ ticket.assignee.display_name }}</h3>
+<input type="hidden" name="version" value="{{ ticket.version }}">
+{% if ticket.closed %}
+<p>{{ note|linebreaksbr }}</p><button class="btn btn-primary" name="action" value="reopen">Wiedereröffnen</button>
+{% else %}
+{% if ticket.assignee_id %}<button class="btn btn-secondary" name="action" value="release">Freigeben</button>
+{% else %}<button class="btn btn-primary" name="action" value="claim">Übernehmen</button>{% endif %}
+<select class="form-select" name="user" aria-label="Bearbeiter">{% for u in admins %}<option value="{{ u.pk }}">{{ u.display_name }}</option>{% endfor %}</select>
+<button class="btn btn-outline-primary" name="action" value="assign">Zuweisen</button>
+<textarea class="form-control" name="note" maxlength="2000" placeholder="Optionaler Abschlussvermerk"></textarea>
+<button class="btn btn-primary" name="action" value="close">Abschließen</button>
+{% endif %}
+<details><summary>Ticket löschen</summary>
+<label><input type="checkbox" name="confirm" value="{{ ticket.pk }}"> Ticket {{ ticket.pk }} einschließlich aller Bilder löschen</label>
+<button class="btn btn-danger" name="action" value="delete">Löschen bestätigen</button></details>
+</form>
+{% else %}
+{% if policy.used >= 1073741824 %}<p class="alert alert-warning">Speicher voll. Neue Meldungen werden abgelehnt.</p>{% endif %}
+{% if warning %}<p class="alert alert-warning">Mailzustellung unvollständig oder ungewiss.</p>{% endif %}
+<nav><a href="?status=OPEN">Offen</a> · <a href="?status=IN_PROGRESS">In Bearbeitung</a> · <a href="?status=CLOSED">Geschlossen</a></nav>
+<table class="table"><thead><tr><th>Ticket</th><th>Eingang</th><th>Station</th><th>Status</th><th>Bearbeiter</th><th>Bilder</th></tr></thead><tbody>
+{% for t in page %}<tr><td><a href="{% url 'feedback-detail' department.pk t.pk %}">{{ t.title }}<br>{{ t.pk }}</a></td><td>{{ t.received }}</td><td>{{ t.origin }}</td><td>{{ t.status }} {% if t.review %}Bitte prüfen{% endif %}</td><td>{{ t.assignee.display_name }}</td><td>{{ t.count }}</td></tr>{% endfor %}
+</tbody></table>
+{% if page.has_previous %}<a href="{% querystring page=page.previous_page_number %}">Zurück</a>{% endif %}
+{% if page.has_next %}<a href="{% querystring page=page.next_page_number %}">Weiter</a>{% endif %}
+<p>{{ policy.used|default:0|filesizeformat }} / 1 GiB</p>
+<form method="post">{% csrf_token %}
+{% if token %}{{ due }} Tickets sind sofort zur Löschung fällig.
+<input type="hidden" name="days" value="{{ days }}"><button class="btn btn-danger" name="confirm" value="{{ token }}">Auf {{ days }} Tage verkürzen</button>
+{% else %}
+<label>Löschung nach Abschluss in Tagen <input type="number" min="1" max="365" name="days" value="{{ policy.days|default:30 }}" required></label>
+<button class="btn btn-primary">Frist ändern</button>{% endif %}
+</form>
+{% endif %}
+{% endblock %}

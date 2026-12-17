@@ -52,7 +52,9 @@ CREDENTIALS = (
     "publication-signing-public-key",
     "publication-signing-public-key-ring.json",
     "report-transfer-keyring.json",
+    "feedback-keyring.json",
     "report-transfer-public-key.json",
+    "feedback-public-key.json",
 )
 ROOTS = {
     "REFERENCE_DATA_ACCEPTED_ROOT": "/var/lib/fire-backend/fire-plans",
