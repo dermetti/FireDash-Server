@@ -16,6 +16,7 @@ from django.utils import timezone
 from apps.accounts.services import (
     DuplicateEmailError,
     create_setup_token,
+    has_only_revoked_tenant_history,
     permanently_deactivate_and_anonymize_user,
     validate_new_account_email,
     verify_sensitive_action,
@@ -701,6 +702,19 @@ def _prevent_last_effective_admin_removal(
         )
 
 
+def _finish_revocation(user, actor, now, *, department_access=False):
+    from apps.file_library.services import revoke_temporary_access_for_user
+
+    orphaned = not user.offboarded_at and has_only_revoked_tenant_history(user)
+    if orphaned:
+        user.is_active = False
+        user.security_version += 1
+        user.save(update_fields=("is_active", "security_version"))
+        user.setup_tokens.filter(used_at=None).update(used_at=now)
+    if orphaned or department_access:
+        revoke_temporary_access_for_user(user=user, actor=actor)
+
+
 @transaction.atomic
 def revoke_department_admin(*, actor, membership: DepartmentMembership) -> None:
     department = _locked_department(membership.department_id)
@@ -721,10 +735,7 @@ def revoke_department_admin(*, actor, membership: DepartmentMembership) -> None:
     membership.revoked_at = timezone.now()
     membership.revoked_by = actor
     membership.save(update_fields=("status", "revoked_at", "revoked_by"))
-    user.setup_tokens.filter(used_at=None).update(used_at=membership.revoked_at)
-    from apps.file_library.services import revoke_temporary_access_for_user
-
-    revoke_temporary_access_for_user(user=membership.user, actor=actor)
+    _finish_revocation(user, actor, membership.revoked_at, department_access=True)
     record_event(
         action="authorization.department_admin_revoked",
         actor_user=actor,
@@ -760,7 +771,7 @@ def revoke_station_admin(
     assignment.revoked_at = timezone.now()
     assignment.revoked_by = actor
     assignment.save(update_fields=("status", "revoked_at", "revoked_by"))
-    user.setup_tokens.filter(used_at=None).update(used_at=assignment.revoked_at)
+    _finish_revocation(user, actor, assignment.revoked_at)
     record_event(
         action="authorization.station_admin_revoked",
         actor_user=actor,
@@ -910,6 +921,10 @@ def _transition(actor, user, department, action, *, expected=None, destination=N
         row.save(update_fields=("status", "suspended_at", "suspended_by"))
         event = f"authorization.{kind}_admin_suspended"
     elif action == "reinstate":
+        if user.suspended_at and not user.has_usable_password():
+            raise ValueError(
+                "Initial setup was never completed. Offboard this account and provision a new one."
+            )
         if not user.suspended_at or (station and (not station.active or station.retired_at)):
             raise ValueError("Reinstatement requires suspension and an operational scope.")
         user.suspended_at = None
@@ -955,7 +970,7 @@ def _transition(actor, user, department, action, *, expected=None, destination=N
             }
             event = "authorization.administrator_permanently_removed"
     elif action == "email":
-        if not user.is_active and not user.suspended_at:
+        if not user.is_active and (not user.suspended_at or not user.has_usable_password()):
             raise ValueError("Offboard the pending account and provision a new account.")
         if email == user.email:
             return False

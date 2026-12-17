@@ -205,6 +205,9 @@ the list by station name or short code.
 - **Suspend** signs the administrator out and stops access immediately.
   **Reinstate** requires a new login and MFA using the existing credentials.
   Temporary File Library access must be requested again.
+  Older installations may show **Suspended** accounts whose initial setup
+  never finished. Their setup links are invalid and there is no password
+  to restore. Use **Offboard** and provision a new account.
 - **Change scope** replaces a station assignment with another active station
   in this department. If the original station is unavailable, change scope
   before reinstating. Changing scope preserves suspension.

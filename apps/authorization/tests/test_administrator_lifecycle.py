@@ -611,6 +611,10 @@ def test_account_changes_deny_unrelated_authority(admin_scope, actor_kind):
         other = Department.objects.create(name="Elsewhere", short_code="E", created_by=actor)
         DepartmentMembership.objects.create(user=actor, department=other, created_by=actor)
     else:
+        # The former department must not control an identity still in use elsewhere.
+        other = Department.objects.create(name="Elsewhere", short_code="E", created_by=actor)
+        station = Station.objects.create(department=other, name="Other", short_code="O")
+        StationAdminAssignment.objects.create(user=user, station=station, created_by=actor)
         revoke_department_admin(actor=actor, membership=membership)
     with pytest.raises(PermissionDenied):
         permanently_remove_administrator(
@@ -762,3 +766,92 @@ def test_email_confirmation_and_normalized_noop(admin_scope, confirmation):
     assert not AuditEvent.objects.filter(
         action="authorization.administrator_email_changed"
     ).exists()
+
+
+@pytest.mark.parametrize("station", [False, True])
+def test_incomplete_suspension_requires_offboarding(admin_scope, station):
+    actor, user, department, _, membership, assignment = admin_scope
+    row = assignment if station else membership
+    user = row.user
+    user.set_unusable_password()
+    user.is_active = False
+    user.suspended_at = timezone.now()
+    user.save()
+    row.status = "SUSPENDED"
+    row.suspended_at = user.suspended_at
+    row.suspended_by = actor
+    row.save()
+    with pytest.raises(ValueError, match="Initial setup"):
+        if station:
+            reinstate_station_admin(actor=actor, assignment=row)
+        else:
+            reinstate_department_admin(actor=actor, membership=row)
+    user.refresh_from_db()
+    assert not user.is_active and user.suspended_at
+    permanently_remove_administrator(
+        actor=actor,
+        user=user,
+        department=department,
+        password="password",
+        token=_current_token(_confirmed_device(actor)),
+    )
+    user.refresh_from_db()
+    row.refresh_from_db()
+    assert user.offboarded_at and row.status == "REVOKED"
+
+
+@pytest.mark.parametrize("station", [False, True])
+def test_final_revocation_invalidates_authentication(admin_scope, client, station):
+    from django.contrib.auth import authenticate
+    from django.test import Client
+
+    from apps.accounts.services import pending_mfa_user
+    from apps.accounts.tests.test_authentication_integration import _set_pending_mfa
+
+    actor, user, department, _, membership, assignment = admin_scope
+    if station:
+        user = assignment.user
+    _confirmed_device(user)
+    client.force_login(user)
+    pending = Client()
+    _set_pending_mfa(pending, user)
+    assert pending_mfa_user(pending.session) == user
+    old_hash = user.get_session_auth_hash()
+    if station:
+        revoke_station_admin(actor=actor, assignment=assignment)
+    else:
+        revoke_department_admin(actor=actor, membership=membership)
+    user.refresh_from_db()
+    assert not user.is_active and not user.offboarded_at
+    with pytest.raises(PermissionDenied):
+        permanently_remove_administrator(
+            actor=actor,
+            user=user,
+            department=department,
+            password="password",
+            token=_current_token(_confirmed_device(actor)),
+        )
+    user.refresh_from_db()
+    assert not user.is_active and not user.offboarded_at
+    assert user.check_password("password") and user.get_session_auth_hash() != old_hash
+    assert authenticate(username=user.email, password="password") is None
+    assert pending_mfa_user(pending.session) is None
+    assert client.get(
+        reverse("portal-department-manage", args=[department.pk])
+    ).wsgi_request.user.is_anonymous
+
+
+def test_revoked_pending_setup_cannot_be_reissued_or_consumed(admin_scope):
+    from apps.accounts.services import consume_setup_token, create_setup_token_for_user
+
+    actor, _, department, *_ = admin_scope
+    raw = provision_department_admin(
+        actor=actor, department=department, email="new@example.test", display_name="New"
+    )
+    user = User.objects.get(email="new@example.test")
+    revoke_department_admin(actor=actor, membership=user.department_memberships.get())
+    assert not user.setup_tokens.filter(used_at=None).exists()
+    with pytest.raises(ValueError):
+        create_setup_token_for_user(user=user, actor=actor)
+    user.setup_tokens.update(used_at=None)
+    assert consume_setup_token(raw_token=raw, password="other") is None

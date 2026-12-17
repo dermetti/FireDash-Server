@@ -95,6 +95,14 @@ the current scope. Offboarding is terminal. Its timestamp identifies the
 authority revoked at termination for the read-only historical view.
 Neither operation links records by email.
 
+A legacy suspension before setup retains its authority and suspension
+provenance. It cannot be reinstated because setup credentials are invalidated.
+Internal final revocation disables login and invalidates sessions, setup links
+and temporary access for tenant-only identities. It preserves personal data
+and audit references without recording an offboarding. Revoked history alone
+never makes an identity visible in administrator management. Atomic scope
+replacement does not invoke final revocation.
+
 Django session hashes include the account security version after the first
 transition. Version zero retains Django's original hash. The same version
 binds pending MFA to password authentication. Changes invalidate sessions

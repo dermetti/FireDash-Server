@@ -282,6 +282,7 @@ PERSONNEL_REMOVED_COLUMNS = {"anonymized_at", "anonymized_by_id", "departed_at",
 PERSONNEL_RETENTION_TABLE = "personnel_personnelretentionpolicy"
 
 APPROVED_FORWARD_MIGRATIONS = {
+    ("accounts", "0004_revoked_administrators"),
     ("accounts", "0003_administrator_lifecycle"),
     ("feedback", "0001_initial"),
     *RECOVERY_RETENTION_MIGRATIONS,
@@ -1909,3 +1910,142 @@ def test_administrator_forward_reconciliation():
         assert accounts.filter(
             pk=suspended.pk, is_active=False, suspended_at=now, password=suspended.password
         ).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_legacy_suspension_and_revoked_only_upgrade():
+    from django.contrib.auth.hashers import make_password
+
+    with disposable_database() as db:
+        state = migrate_all(db, historical=True)
+        users = state.get_model("accounts", "User").objects
+        tokens = state.get_model("accounts", "AccountSetupToken").objects
+        memberships = state.get_model("authorization", "DepartmentMembership").objects
+        assignments = state.get_model("authorization", "StationAdminAssignment").objects
+        accesses = state.get_model("file_library", "TemporaryStationAccess").objects
+        actor = users.create(email="actor@example.test", display_name="Actor")
+        department = state.get_model("organizations", "Department").objects.create(
+            name="One", short_code="ONE", created_by=actor
+        )
+        memberships.create(user=actor, department=department, created_by=actor)
+        station = state.get_model("organizations", "Station").objects.create(
+            department=department, name="Station", short_code="STA"
+        )
+        now = timezone.now()
+
+        def account(name, *, pending=False, **fields):
+            return users.create(
+                email=f"{name}@example.test",
+                display_name=name,
+                password=make_password(None if pending else "password"),
+                is_active=not pending,
+                **fields,
+            )
+
+        def credentials(user, hours):
+            tokens.create(
+                user=user,
+                created_by=actor,
+                token_hash=uuid4().hex,
+                expires_at=now + timedelta(hours=hours),
+            )
+            accesses.create(
+                user=user,
+                department=department,
+                station=station,
+                activated_at=now,
+                expires_at=now + timedelta(hours=1),
+            )
+
+        incomplete = account("incomplete", pending=True)
+        expired = account("expired", pending=True)
+        credentials(incomplete, 1)
+        credentials(expired, -1)
+        membership = memberships.create(
+            user=incomplete,
+            department=department,
+            created_by=actor,
+            status="SUSPENDED",
+            suspended_at=now,
+        )
+        assignment = assignments.create(
+            user=expired,
+            station=station,
+            created_by=actor,
+            status="SUSPENDED",
+            suspended_at=now,
+            suspended_by=actor,
+        )
+        target = [("accounts", "0003_administrator_lifecycle")]
+        with pytest.raises(RuntimeError, match=f"{incomplete.pk}: invalid suspension provenance"):
+            MigrationExecutor(db).migrate(target)
+        memberships.filter(pk=membership.pk).update(suspended_by=actor)
+        extra = assignments.create(user=incomplete, station=station, created_by=actor)
+        with pytest.raises(RuntimeError, match=f"{incomplete.pk}: conflicting current authorities"):
+            MigrationExecutor(db).migrate(target)
+        revoked = dict(status="REVOKED", revoked_at=now, revoked_by=actor)
+        assignments.filter(pk=extra.pk).update(**revoked)
+        users.filter(pk=incomplete.pk).update(mfa_enabled=True)
+        with pytest.raises(RuntimeError, match=f"{incomplete.pk}: inconsistent suspended setup"):
+            MigrationExecutor(db).migrate(target)
+        users.filter(pk=incomplete.pk).update(mfa_enabled=False)
+        role = state.get_model("authorization", "SystemRole").objects.create(user=incomplete)
+        with pytest.raises(RuntimeError, match=f"{incomplete.pk}: conflicting system privileges"):
+            MigrationExecutor(db).migrate(target)
+        role.delete()
+
+        former = account("former")
+        local = account("local")
+        multiple = account("multiple")
+        pending = account("pending", pending=True)
+        independent = account("independent")
+        system = account("system")
+        state.get_model("authorization", "SystemRole").objects.create(user=system)
+        protected = [system, account("staff", is_staff=True), account("super", is_superuser=True)]
+        for user in [former, multiple, pending, *protected]:
+            memberships.create(user=user, department=department, created_by=actor, **revoked)
+        for user in [local, multiple, actor]:
+            assignments.create(user=user, station=station, created_by=actor, **revoked)
+        credentials(pending, 1)
+        credentials(former, 1)
+        upgraded = MigrationExecutor(db).migrate(target)
+        accounts = upgraded.apps.get_model("accounts", "User").objects
+        for user, row in [(incomplete, membership), (expired, assignment)]:
+            assert accounts.filter(
+                pk=user.pk,
+                suspended_at=now,
+                security_version=1,
+                password=user.password,
+                is_active=False,
+                offboarded_at=None,
+            ).exists()
+            row.refresh_from_db()
+            assert (
+                row.status == "SUSPENDED"
+                and row.suspended_at == now
+                and row.suspended_by_id == actor.pk
+            )
+            assert not tokens.filter(user=user, used_at=None).exists()
+            assert not accesses.filter(user=user, revoked_at=None).exists()
+
+        # The original 0003 left revoked-only accounts enabled with version zero.
+        assert accounts.filter(pk=former.pk, is_active=True, security_version=0).exists()
+        tokens.filter(user=pending).update(used_at=now)
+        MigrationExecutor(db).migrate([("accounts", "0004_revoked_administrators")])
+        for user in [former, local, multiple, pending]:
+            assert accounts.filter(
+                pk=user.pk,
+                is_active=False,
+                security_version=1,
+                email=user.email,
+                display_name=user.display_name,
+                password=user.password,
+                offboarded_at=None,
+                suspended_at=None,
+            ).exists()
+        for user in [actor, independent, *protected]:
+            assert accounts.filter(pk=user.pk, is_active=True, security_version=0).exists()
+        assert not tokens.filter(used_at=None).exists()
+        assert not accesses.filter(revoked_at=None).exists()
+        assert memberships.filter(user=multiple, **revoked).exists()
+        assert assignments.filter(user=multiple, **revoked).exists()

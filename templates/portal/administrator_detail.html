@@ -21,7 +21,9 @@
   </dl>
   {% if row.protected %}{% include "portal/_only_active_department_admin.html" %}{% endif %}
   {% if not administrator.offboarded_at %}
-    {% if row.lifecycle == "PENDING_SETUP" %}
+    {% if administrator.suspended_at and not administrator.has_usable_password %}
+      <p>Initial setup was never completed. Offboard this account and provision a new one.</p>
+    {% elif row.lifecycle == "PENDING_SETUP" %}
       <p>To replace a setup link or correct the email, offboard this pending account and provision a new one.</p>
     {% else %}
       {% include "portal/_administrator_action.html" with action="email" label="Change email" form=email_form description="Changing the email signs this account out on all devices." %}
@@ -29,7 +31,7 @@
     {% if administrator != request.user and not row.protected %}
       {% if administrator.is_active %}
         {% include "portal/_administrator_action.html" with action="suspend" label="Suspend" description="Sign this administrator out and block access until reinstatement." %}
-      {% elif administrator.suspended_at %}
+      {% elif administrator.suspended_at and administrator.has_usable_password %}
         {% if row.membership or row.station_assignment.station.active %}
           {% include "portal/_administrator_action.html" with action="reinstate" label="Reinstate" description="Restore this administrator’s access to the displayed scope. A new login and MFA are required." %}
         {% else %}<p>Change scope to an active station before reinstating this administrator.</p>{% endif %}

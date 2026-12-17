@@ -416,3 +416,17 @@ def test_historical_only_account_in_another_department_is_private(client, admini
     url = reverse("portal-administrator-detail", args=[department.pk, former.pk])
     assert client.get(url).status_code == 404
     assert client.post(url, {"action": "offboard"}).status_code == 404
+
+
+def test_suspended_incomplete_setup_guidance(client, administrator_list_scope):
+    actor, _, user, department, _ = administrator_list_scope
+    user.is_active = False
+    user.suspended_at = timezone.now()
+    user.set_unusable_password()
+    user.save()
+    assertContains(_list_response(client, actor, department, status="suspended"), user.email)
+    response = client.get(reverse("portal-administrator-detail", args=[department.pk, user.pk]))
+    assertContains(response, "Initial setup was never completed")
+    assertContains(response, 'name="action" value="offboard"')
+    assertNotContains(response, 'name="action" value="reinstate"')
+    assertNotContains(response, 'name="action" value="email"')

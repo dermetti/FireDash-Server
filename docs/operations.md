@@ -20,6 +20,18 @@ the generated address format, deleted name, disabled login, unusable password
 and revoked history. Its latest revocation supplies the historical date.
 Revoked history alone never marks an account as offboarded.
 
+A suspended incomplete setup requires an inactive account, an unusable
+password, an unused setup link (even if expired), no prior login or MFA
+enrollment and documented suspension. The upgrade invalidates all its links.
+Offboard the account and provision a fresh one if access is needed.
+
+The data migration `accounts.0004_revoked_administrators` also covers
+installations already on 0003. It disables accounts with tenant history
+only when every authority was revoked and there is no system role, staff
+flag, superuser privilege or offboarding marker. It invalidates sessions,
+setup links and temporary access while retaining the identity and audit
+history. The original email remains reserved.
+
 If the migration reports an administrator UUID, stop the upgrade and review
 the account's current scopes, system roles, suspension provenance, setup
 state and audit history with the owner. Resolve ambiguous data through the

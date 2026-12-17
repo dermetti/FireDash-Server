@@ -93,10 +93,30 @@ def _hash(value: str) -> str:
     return salted_hmac("fire-backend-auth", value).hexdigest()
 
 
+def has_only_revoked_tenant_history(user):
+    """Called under the account lock. First provisioning precedes authority creation."""
+    if user.is_staff or user.is_superuser or user.system_roles.exists():
+        return False
+    authorities = (user.department_memberships, user.station_admin_assignments)
+    return not any(rows.exclude(status="REVOKED").exists() for rows in authorities) and any(
+        rows.exists() for rows in authorities
+    )
+
+
+def _setup_blocked(user):
+    return (
+        user.is_active
+        or user.suspended_at
+        or user.offboarded_at
+        or user.has_usable_password()
+        or has_only_revoked_tenant_history(user)
+    )
+
+
 @transaction.atomic
 def create_setup_token_for_user(*, user, actor) -> tuple[AccountSetupToken, str]:
     user = get_user_model().objects.select_for_update().get(pk=user.pk)
-    if user.is_active or user.suspended_at or user.offboarded_at or user.has_usable_password():
+    if _setup_blocked(user):
         raise ValueError("Account is ineligible for setup.")
     raw_token = secrets.token_urlsafe(32)
     token = AccountSetupToken.objects.create(
@@ -140,7 +160,7 @@ def consume_setup_token(*, raw_token: str, password: str):
         if user_id is None:
             return None
         user = get_user_model().objects.select_for_update().get(pk=user_id)
-        if user.is_active or user.suspended_at or user.offboarded_at or user.has_usable_password():
+        if _setup_blocked(user):
             return None
         token = (
             AccountSetupToken.objects.select_for_update()
