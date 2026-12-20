@@ -26,7 +26,13 @@ from apps.privacy.models import (
     PrivacySubject,
 )
 from apps.privacy.operations import OperationalConsent, Record, invalidate_publication_targets
-from apps.privacy.reconciliation import IdentityTarget, _unchanged_rejection
+from apps.privacy.reconciliation import (
+    IdentityTarget,
+    _Inventory,
+    _open_identity_cases,
+    _target,
+    _unchanged_rejection,
+)
 from apps.privacy.types import ConsentEventKind, ConsentState, DataScope
 from apps.reference_data.models import PhonebookEntry
 from apps.reference_data.services import _mark_phonebook_scope_dirty
@@ -81,6 +87,17 @@ def queue_refusal_cleanup(
     retry_pending: bool = True,
 ) -> None:
     """Persist exact UUIDs in the declaration or identity-resolution transaction."""
+    _queue_refusal_cleanup(department, subject_id, scopes, retry_pending=retry_pending)
+
+
+def _queue_refusal_cleanup(
+    department: Department,
+    subject_id: UUID,
+    scopes: Iterable[DataScope] = DataScope,
+    *,
+    retry_pending: bool = True,
+    linked_inventory: _Inventory | None = None,
+) -> None:
     from apps.report_transfer.models import ReportTransfer
     from apps.report_transfer.transfers import revoke_transfers
 
@@ -99,8 +116,16 @@ def queue_refusal_cleanup(
             installation__tablet__department=department, revoked_at__isnull=True
         ).exists()
     )
-    gate = OperationalConsent(department, prepare_reviews=True)
-    targets = gate.related_targets(subject_id)
+    if linked_inventory is not None and not refused and not report_check:
+        # Only publication targets are needed. Include unresolved cases whose
+        # evidence disappeared, just as OperationalConsent.related_targets does.
+        cases = _open_identity_cases(
+            IdentityReconciliation.objects.filter(department=department, subject_id=subject_id)
+        )
+        targets = set(linked_inventory.by_subject[subject_id]) | {_target(case) for case in cases}
+    else:
+        gate = OperationalConsent(department, prepare_reviews=True)
+        targets = gate.related_targets(subject_id)
     if refused or report_check:
         work: list[OperationalCleanup] = []
         report_targets: list[UUID] = []

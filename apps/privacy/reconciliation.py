@@ -2,7 +2,9 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
-from collections import defaultdict
+from collections import ChainMap, defaultdict
+from collections.abc import MutableMapping
+from copy import copy
 from dataclasses import asdict, dataclass, replace
 from uuid import UUID
 
@@ -143,15 +145,17 @@ class _Inventory:
         contacts: list[PhonebookEntry] | None = None,
     ) -> None:
         self.department = department
-        self.subjects = {
+        self.subjects: MutableMapping[UUID, _Identity] = {
             subject.id: _subject_identity(subject)
             for subject in PrivacySubject.objects.filter(
                 department=department, merged_into__isnull=True, closed_at__isnull=True
             ).only("id", "email", "first_name", "last_name", "station")
         }
         self.records: dict[IdentityTarget, _Identity] = {}
-        self.by_record: dict[IdentityTarget, dict[UUID, Basis]] = defaultdict(dict)
-        self.by_subject: dict[UUID, dict[IdentityTarget, Basis]] = defaultdict(dict)
+        self.by_record: MutableMapping[IdentityTarget, dict[UUID, Basis]] = defaultdict(dict)
+        self.by_subject: MutableMapping[UUID, dict[IdentityTarget, Basis]] = defaultdict(dict)
+        self.by_address: dict[str, set[IdentityTarget]] = defaultdict(set)
+        self.by_name: dict[tuple[str, str], set[IdentityTarget]] = defaultdict(set)
         self.active_links: dict[str, UUID] = {}
         targeted = people is not None or contacts is not None
         if targeted and not self.subjects:
@@ -171,9 +175,19 @@ class _Inventory:
             homes[person_id].append(str(station_id))
 
         personnel = (
-            Person.objects.filter(department=department).filter(
+            Person.objects.filter(department=department)
+            .filter(
                 ~Q(lifecycle_status=Person.LifecycleStatus.REMOVED)
                 | Q(privacy_subject__isnull=False)
+            )
+            .only(
+                "pk",
+                "email",
+                "first_name",
+                "last_name",
+                "lifecycle_status",
+                "privacy_subject_id",
+                "active",
             )
             if not targeted
             else people or ()
@@ -193,7 +207,17 @@ class _Inventory:
                 self.active_links[str(person.privacy_subject_id)] = person.id
 
         entries = (
-            PhonebookEntry.objects.filter(department=department).select_related("station")
+            PhonebookEntry.objects.filter(department=department)
+            .select_related("station")
+            .only(
+                "pk",
+                "first_name",
+                "last_name",
+                "station__department_id",
+                "personal_email",
+                "organization_unit",
+                "privacy_subject_id",
+            )
             if not targeted
             else contacts or ()
         )
@@ -257,11 +281,31 @@ class _Inventory:
             self.emails[identity.email] = subject.pk
         if identity.name:
             self.names[identity.name].add(subject.pk)
-        for target, record in self.records.items():
-            if (identity.email and record.email == identity.email) or (
-                identity.name and record.name == identity.name
-            ):
-                self._index_record(target, record)
+        for target in self.matching_records(identity):
+            self._index_record(target, self.records[target])
+
+    def matching_records(self, identity: _Identity) -> set[IdentityTarget]:
+        targets = set(self.by_address.get(identity.email, ()))
+        if identity.name:
+            targets.update(self.by_name.get(identity.name, ()))
+        return targets
+
+    def prospective(self, subject: PrivacySubject) -> "_Inventory":
+        """Overlay only the new subject's edges. Never mutate the shared indexes."""
+        identity = _subject_identity(subject)
+        view = copy(self)
+        view.subjects = ChainMap({subject.pk: identity}, self.subjects)
+        edges: dict[IdentityTarget, Basis] = {}
+        records = {}
+        for target in self.matching_records(identity):
+            record = self.records[target]
+            basis = _basis(identity, record, subject.pk)
+            if record.eligible and basis:
+                edges[target] = basis
+                records[target] = {**self.by_record.get(target, {}), subject.pk: basis}
+        view.by_record = ChainMap(records, self.by_record)
+        view.by_subject = ChainMap({subject.pk: edges}, self.by_subject)
+        return view
 
     def candidates(self, record: _Identity) -> set[UUID]:
         matching = (
@@ -276,6 +320,10 @@ class _Inventory:
         return matching
 
     def _index_record(self, target: IdentityTarget, record: _Identity) -> None:
+        if record.email:
+            self.by_address[record.email].add(target)
+        if record.name:
+            self.by_name[record.name].add(target)
         for subject_id in self.candidates(record):
             basis = _basis(self.subjects[subject_id], record, subject_id)
             historical = self.retired_emails.get(record.email)
@@ -288,6 +336,10 @@ class _Inventory:
 
     def remove_record(self, target: IdentityTarget) -> None:
         old = self.records.pop(target, None)
+        if old and old.email:
+            self.by_address[old.email].discard(target)
+        if old and old.name:
+            self.by_name[old.name].discard(target)
         if old and self.active_links.get(old.linked_subject) == target.id:
             self.active_links.pop(old.linked_subject)
         for subject_id in self.by_record.pop(target, {}):
@@ -303,7 +355,7 @@ class _Inventory:
     def assess(self, subject_id: UUID, target: IdentityTarget) -> _Assessment:
         subject = self.subjects[subject_id]
         record = self.records.get(target, _Identity("", "", "", (), eligible=False))
-        basis = self.by_record[target].get(subject_id, Basis.SELECTED)
+        basis = self.by_record.get(target, {}).get(subject_id, Basis.SELECTED)
         occupying_person = (
             self.active_links.get(str(subject_id))
             if record.lifecycle == Person.LifecycleStatus.ACTIVE
@@ -542,6 +594,27 @@ def review_confirmed_identity(subject: PrivacySubject) -> None:
     )
 
 
+def _can_auto_link(
+    inventory: _Inventory,
+    candidate_id: UUID,
+    record: IdentityTarget,
+    assessment: _Assessment,
+    contested: bool,
+) -> bool:
+    return (
+        assessment.basis == Basis.EMAIL
+        and not assessment.conflict
+        and not contested
+        and inventory.subjects[candidate_id].name is not None
+        and inventory.subjects[candidate_id].name == inventory.records[record].name
+        and not any(
+            inventory.assess(other_id, record).conflict
+            for other_id in inventory.by_record[record]
+            if other_id != candidate_id
+        )
+    )
+
+
 def _refresh_identity_cases(
     *,
     actor: User | None,
@@ -601,18 +674,8 @@ def _refresh_identity_cases(
         assessment = _review_assessment(inventory.assess(candidate_id, record), case)
         if _unchanged_rejection(case, assessment):
             continue
-        if (
-            allow_automatic
-            and assessment.basis == Basis.EMAIL
-            and not assessment.conflict
-            and record not in conflicts_by_record
-            and inventory.subjects[candidate_id].name is not None
-            and inventory.subjects[candidate_id].name == inventory.records[record].name
-            and not any(
-                inventory.assess(other_id, record).conflict
-                for other_id in inventory.by_record[record]
-                if other_id != candidate_id
-            )
+        if allow_automatic and _can_auto_link(
+            inventory, candidate_id, record, assessment, record in conflicts_by_record
         ):
             _require_subject(department, candidate_id, lock=True)
             _require_target(department, record, lock=True)
@@ -735,10 +798,12 @@ def _resolve(
     _set_case(case, assessment, status)
     case.save()
     if linked or reject:
-        from apps.privacy.cleanup import queue_refusal_cleanup
+        from apps.privacy.cleanup import _queue_refusal_cleanup
         from apps.privacy.operations import invalidate_publication_targets
 
-        queue_refusal_cleanup(department, subject_id)
+        _queue_refusal_cleanup(
+            department, subject_id, linked_inventory=inventory if linked else None
+        )
         if reject:
             invalidate_publication_targets(department, (target,), actor=actor, existing_only=True)
     if status != Status.CONFLICT:

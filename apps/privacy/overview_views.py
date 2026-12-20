@@ -32,6 +32,7 @@ from apps.privacy.evidence import (
     verified_evidence,
 )
 from apps.privacy.identities import reconcile_duplicate_subjects
+from apps.privacy.invitation_planning import subject_token
 from apps.privacy.models import (
     EffectiveConsent,
     OperationalCleanup,
@@ -243,6 +244,12 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
         {
             "department": department,
             "row": inventory.row(data),
+            "subject_token": subject_token(request, subject)
+            if subject
+            and inventory.policy.portal_enabled
+            and subject.email
+            and not subject.access_revoked_at
+            else "",
             "subject": subject,
             "lists": lists,
             "purposes": purposes,

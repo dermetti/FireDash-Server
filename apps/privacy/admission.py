@@ -41,7 +41,7 @@ from apps.privacy.reconciliation import (
     reconcile_identities,
     select_identity_record,
 )
-from apps.privacy.services import create_privacy_subject
+from apps.privacy.services import _insert_subject_locked
 from apps.privacy.validators import normalize_identity_name, normalize_subject_email
 from apps.reference_data.models import PhonebookEntry
 from apps.reference_data.services import update_phonebook_official_email
@@ -276,7 +276,6 @@ def admit_one(
     )
 
 
-@transaction.atomic
 def _admit_locked(
     *,
     actor: User,
@@ -285,7 +284,8 @@ def _admit_locked(
     policy: DepartmentRecipientPolicyState,
     batch_inventory: _Inventory | None = None,
 ) -> PrivacySubject:
-    candidate = candidate_for(department, row.target) if row.target else None
+    # Both callers already hold the source and lifecycle locks inside atomic().
+    candidate = candidate_for(department, row.target, lock=True) if row.target else None
     row = checked_admission(row, policy, candidate)
     email = row.email
     station = None
@@ -304,7 +304,7 @@ def _admit_locked(
         department, row, email, candidate, existing=existing, inventory=batch_inventory
     )
     if subject is None:
-        subject = create_privacy_subject(
+        subject = _insert_subject_locked(
             actor=actor,
             department=department,
             email=email,
@@ -312,14 +312,10 @@ def _admit_locked(
             last_name=row.last_name,
             station=station,
         )
+        if batch_inventory is not None:
+            batch_inventory.include_created_subject(subject)
     if candidate is not None:
-        if candidate_for(department, candidate.target, lock=True) != candidate:
-            raise ValidationError(
-                "Die ausgewählten Angaben wurden geändert. Prüfen Sie die Auswahl erneut."
-            )
         inventory = batch_inventory or _Inventory(department)
-        if batch_inventory is not None and existing is None:
-            inventory.include_created_subject(subject)
         assessment = inventory.assess(subject.id, candidate.target)
         fields = {candidate.target.field: candidate.target.id}
         case = (

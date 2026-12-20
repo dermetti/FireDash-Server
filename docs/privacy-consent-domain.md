@@ -655,6 +655,20 @@ people. Conflicts block sending. The list distinguishes unlinked records from
 linked identities without a submitted declaration and includes submissions
 from consolidated predecessors.
 
+For an unregistered recipient, planning overlays an unsaved subject on the
+current identity inventory. It assesses the selected target with the same
+evidence and conflict rules as admission. For a named manual admission it
+also checks whether reconciliation would leave a proposal or conflict.
+The overlay is private to one candidate. A matching name can contribute
+evidence but never replaces a UUID or a reviewed assignment. Known conflicts
+stay in the list for review. A change to the reviewed group invalidates the
+entire confirmation.
+
+The detail action carries a signed subject UUID and identity fingerprint
+bound to the department, actor and login. The intermediate form also binds
+the current draft revision. Both steps check current ownership and access.
+Address changes require a fresh selection.
+
 CSV accepts UTF-8 with optional BOM, comma or semicolon, at most 64 KiB and
 100 data rows. Resolve optional station names and codes against active local
 stations. Only validated fields and fingerprints survive parsing. Recheck

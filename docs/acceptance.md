@@ -530,6 +530,16 @@ production activation blocked until the separate product-owner approval.
 - [ ] Add 146 filtered people and confirm 100 then 46 separately. Check a
   501-person addition leaves the draft unchanged. Confirm that only deliberate
   per-person resends are included and unknown results carry a warning.
+- [ ] Select one of two unlinked active personnel records with equal full
+  names and different addresses. Repeat the preview with an unrelated ready
+  recipient. Confirm only the ready recipient and verify the conflict remains.
+  Repeat with a conflict introduced after preview and verify full rollback.
+- [ ] Plan from a subject detail page without JavaScript. Change or release
+  and reassign the address in another tab. Verify stale submission cannot
+  switch identities or admit a replacement. Check explicit resends.
+- [ ] Delay a draft filter response. Verify an unrelated department source
+  edit can finish and the delayed response cannot undo clear, confirmation,
+  expiry or logout.
 - [ ] Exercise competing tabs, expired reviews, logout, session replacement,
   changed publication, address and authority, queue failure and replay. Verify
   whole-group rollback and preservation of draft entries. Disable the portal

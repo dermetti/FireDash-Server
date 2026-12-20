@@ -204,6 +204,9 @@ without activity, and never outlives the login. Reload if another tab changed it
    in **Personen & Einwilligungen**. Checkboxes survive filter and page changes.
    Adding all filtered results takes a fixed selection across pages. Narrow
    the filter if the entire selection will not fit.
+   From a person's detail page, choose **Einladung planen**, check the
+   displayed identity and choose **Zur Liste hinzufügen**. If the address
+   or access has changed, reopen the detail page and verify the person.
 2. Download the CSV template and replace the example. Use UTF-8, semicolons
    or commas, up to 64 KiB and 100 data rows. Include `email` and optionally
    `station` (active station name or code). Review skipped rows and choose
@@ -215,7 +218,9 @@ without activity, and never outlives the login. Reload if another tab changed it
    explicitly choose **Erneut einladen** for that person. An uncertain outcome
    means another message could arrive twice.
 4. Choose **Versand prüfen**. This reviews the first 100 ready entries across
-   the whole list, including any hidden by filters. Check recipients, sender,
+   the whole list, including any hidden by filters. Review excluded entries
+   in **Datenabgleich**. They remain in the list when the ready group is
+   confirmed. Check recipients, sender,
    version, subject, text and general portal address. Confirm the personal
    assignment of the addresses once and submit within 15 minutes. A stale
    group requires a new review. Review remaining groups separately.

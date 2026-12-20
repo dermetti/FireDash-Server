@@ -48,8 +48,11 @@
           <a class="btn btn-outline-danger" href="{% url 'privacy-access-action' department.id subject.id 'revoke' %}">Zugang entziehen</a>
         {% endif %}
         {% if subject.email and not subject.access_revoked_at %}
-          {% url 'privacy-admit-manual' department.id as manual_url %}
-          <a class="btn btn-outline-primary" href="{{ manual_url }}?subject={{ subject.id }}">Einladung planen</a>
+          <form method="post" action="{% url 'privacy-invitations' department.id %}">
+            {% csrf_token %}
+            <input type="hidden" name="reference" value="{{ subject_token }}">
+            <button class="btn btn-outline-primary" name="action" value="prepare_subject">Einladung planen</button>
+          </form>
         {% endif %}{% endif %}
         {% if privacy_enabled %}
           {% for scope, dismissed in transfer_dispositions %}

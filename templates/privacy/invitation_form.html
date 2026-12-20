@@ -3,9 +3,16 @@
 {% block title %}Einladungen vorbereiten · Datenschutzverwaltung{% endblock %}
 {% block content %}
 <div hx-history="false">
-<h2 class="h4">{% if csv %}CSV importieren{% else %}Manuell hinzufügen{% endif %}</h2>
+<h2 class="h4">{% if subject_token %}Einladung planen{% elif csv %}CSV importieren{% else %}Manuell hinzufügen{% endif %}</h2>
   <p>Die Angaben bleiben bis zur Versandbestätigung im Entwurf.</p>
-  {% if csv %}
+  {% if subject_token %}
+    <p class="text-break">{{ subject.first_name }} {{ subject.last_name }} · {{ subject.email }}</p>
+    <form method="post">
+      {% csrf_token %}{% include "privacy/_draft_fields.html" %}
+      <input type="hidden" name="reference" value="{{ subject_token }}">
+      <button class="btn btn-primary" name="action" value="add_subject">Zur Liste hinzufügen</button>
+    </form>
+  {% elif csv %}
     <p>UTF-8, Semikolon oder Komma, bis 64 KiB und 100 Zeilen. Spalten: email und optional station (Name oder Kürzel).</p>
     <form method="post" enctype="multipart/form-data" class="mb-3">
       {% csrf_token %}{% include "privacy/_draft_fields.html" %}

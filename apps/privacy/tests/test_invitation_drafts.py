@@ -13,23 +13,36 @@ from django.contrib.sessions.backends.db import SessionStore
 from django.contrib.sessions.models import Session
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import close_old_connections, connection
+from django.db import close_old_connections, connection, transaction
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership
-from apps.organizations.models import Station
+from apps.file_library.locking import lock_department_sources
+from apps.organizations.models import Department, Station
 from apps.outbound_mail.runtime import MailAddress
 from apps.personnel.models import Person
-from apps.privacy import delivery, invitation_confirmation, invitation_drafts
+from apps.privacy import delivery, invitation_confirmation, invitation_drafts, invitation_views
 from apps.privacy.admission import parse_csv
-from apps.privacy.models import InvitationState, PrivacyInvitation, PrivacySubject
+from apps.privacy.invitation_planning import subject_token
+from apps.privacy.models import (
+    IdentityReconciliation,
+    InvitationState,
+    OperationalCleanup,
+    PrivacyInvitation,
+    PrivacySubject,
+)
+from apps.privacy.reconciliation import reconcile_identities
 from apps.privacy.tests.portal_setup import apply_state
+from apps.privacy.tests.test_consent_engine import _merge
 from apps.privacy.tests.test_invitations_access import (
     _admit,
+    _change,
     _confirmation,
     _publish_invitation,
+    _reauth,
     _review,
     _revision,
     _url,
@@ -41,6 +54,7 @@ from apps.privacy.tests.test_invitations_access import (
 from apps.privacy.tests.test_invitations_access import (
     provider as mail_provider,  # noqa: F401
 )
+from apps.privacy.tests.test_reconciliation import _resolve
 from apps.reference_data.models import PhonebookEntry
 
 
@@ -69,12 +83,16 @@ def measured(label, size):
     counts = []
 
     def count(execute, sql, params, many, context):
-        counts.append(1)
+        counts.append(sql.split()[0])
         return execute(sql, params, many, context)
 
     start = perf_counter()
     with connection.execute_wrapper(count):
         yield counts
+    if label == "confirm":
+        from collections import Counter
+
+        print(Counter(counts))
     print(label, size, len(counts), round((perf_counter() - start) * 1000, 1))
 
 
@@ -575,3 +593,434 @@ def test_logout_prevents_inflight_stale_write(client, enabled, settings, monkeyp
         assert future.result(timeout=15) == 403
     assert not Session.objects.filter(session_key__startswith="iv:").exists()
     assert not PrivacySubject.objects.exists()
+
+
+@pytest.mark.parametrize("size", [1, 1000])
+def test_large_selection_and_filter(client, enabled, provider, size):
+    actor, department = enabled
+    client.force_login(actor)
+    home = _url(department, "invitations")
+    PhonebookEntry.objects.bulk_create(
+        [
+            PhonebookEntry(
+                department=department,
+                first_name=f"Contact{i}",
+                last_name="Test",
+                personal_email=f"contact{i}@example.test",
+            )
+            for i in range(size)
+        ]
+    )
+    Person.objects.bulk_create(
+        [
+            Person(
+                department=department,
+                first_name=f"Name{i}",
+                last_name="Selected" if i < 500 else "Other",
+                email=f"name{i}@example.test",
+            )
+            for i in range(size)
+        ]
+    )
+    for kind in ("phonebook", "person"):
+        url = _url(department, "admit-select", kind)
+        with measured(kind, size):
+            page = client.get(url)
+        assert page.context["page"].paginator.count == size
+    count = min(size, 500)
+    with measured("bulk", count):
+        client.post(url, {"revision": page.context["revision"], "action": "all", "q": "Selected"})
+    with measured("filter", count):
+        result = client.post(home, {"q": "Selected"}, HTTP_HX_REQUEST="true")
+    assert result.context["counts"]["ready"] == count
+    with measured("large preview", count):
+        preview = client.post(home, {"revision": result.context["revision"], "action": "preview"})
+    assert len(preview.context["group"]) == min(count, 100)
+    if size == 1000:
+        with measured("large confirm", 100):
+            client.post(_url(department, "send-invitations"), _confirmation(preview))
+        assert PrivacyInvitation.objects.count() == 100
+        assert client.get(home).context["total"] == 400
+
+
+def test_existing_group_cost(client, enabled, provider):
+    actor, department = enabled
+    client.force_login(actor)
+    subjects = [_admit(enabled, f"member{i}@example.test") for i in range(100)]
+    home = _url(department, "invitations")
+    revision = _revision(client, department)
+    with measured("existing plan", 100):
+        client.post(
+            home, {"revision": revision, "action": "subjects", "subjects": [s.pk for s in subjects]}
+        )
+    revision = _revision(client, department)
+    with measured("existing preview", 100):
+        preview = client.post(home, {"revision": revision, "action": "preview"})
+    with measured("existing confirm", 100):
+        client.post(_url(department, "send-invitations"), _confirmation(preview))
+    assert PrivacyInvitation.objects.count() == 100
+
+
+def select_source(client, department, kind="person", query=""):
+    return client.post(
+        _url(department, "admit-select", kind),
+        {"revision": _revision(client, department), "action": "all", "q": query},
+    )
+
+
+@pytest.mark.parametrize("kind", ["person", "both", "manual", "phonebook", "phonebook_both"])
+def test_prospective_assessment_and_ready_subset(client, enabled, provider, kind):
+    actor, department = enabled
+    client.force_login(actor)
+    home = _url(department, "invitations")
+    for i, first in enumerate(("Max", "MAX")):
+        values = dict(department=department, first_name=first, last_name="Mueller")
+        if kind.startswith("phonebook"):
+            PhonebookEntry.objects.create(**values, personal_email=f"max{i}@example.test")
+        else:
+            Person.objects.create(**values, email=f"max{i}@example.test")
+    before = AuditEvent.objects.count()
+    if kind == "manual":
+        client.post(
+            _url(department, "admit-manual"),
+            {
+                "revision": _revision(client, department),
+                "email": "max0@example.test",
+                "first_name": "Max",
+                "last_name": "Mueller",
+            },
+        )
+    else:
+        select_source(
+            client,
+            department,
+            "phonebook" if kind.startswith("phonebook") else "person",
+            "" if kind.endswith("both") else "max0@",
+        )
+    manual(client, department, "safe@example.test")
+    for _ in range(2):
+        preview = _review(client, department)
+        assert [r.admission.email for r in preview.context["group"]] == (
+            ["max0@example.test", "safe@example.test"]
+            if kind == "phonebook"
+            else ["safe@example.test"]
+        )
+        assert len(preview.context["excluded"]) == {
+            "phonebook": 0,
+            "both": 2,
+            "phonebook_both": 2,
+        }.get(kind, 1)
+        if kind != "phonebook":
+            assert _url(department, "matching").encode() in preview.content
+        assert not PrivacySubject.objects.exists() and not PrivacyInvitation.objects.exists()
+        assert (
+            not IdentityReconciliation.objects.exists() and not OperationalCleanup.objects.exists()
+        )
+        assert AuditEvent.objects.count() == before
+    client.post(_url(department, "send-invitations"), _confirmation(preview))
+    assert PrivacyInvitation.objects.count() == len(preview.context["group"])
+    assert client.get(home).context["total"] == len(preview.context["excluded"])
+
+
+def test_manual_auto_link_and_concurrent_conflict(client, enabled, provider):
+    actor, department = enabled
+    client.force_login(actor)
+    home = _url(department, "invitations")
+    person = Person.objects.create(
+        department=department, first_name="Ada", last_name="Test", email="ada@example.test"
+    )
+    manual(client, department)
+    client.post(
+        _url(department, "admit-manual"),
+        {
+            "revision": _revision(client, department),
+            "first_name": "Ada",
+            "last_name": "Test",
+            "email": person.email,
+        },
+    )
+    preview = _review(client, department)
+    assert len(preview.context["group"]) == 2 and not PrivacySubject.objects.exists()
+    other = Person.objects.create(
+        department=department, first_name="Ada", last_name="Test", email="other@example.test"
+    )
+    send = _url(department, "send-invitations")
+    client.post(send, _confirmation(preview))
+    assert not PrivacyInvitation.objects.exists() and not PrivacySubject.objects.exists()
+    assert client.get(home).context["total"] == 2
+    other.last_name = "Another"
+    other.save()
+    client.post(send, _confirmation(preview))
+    assert not PrivacySubject.objects.exists()
+    client.post(send, _confirmation(_review(client, department)))
+    person.refresh_from_db()
+    assert person.privacy_subject_id and PrivacyInvitation.objects.count() == 2
+
+
+def test_pending_and_reviewed_assignment(client, enabled, provider):
+    actor, department = enabled
+    client.force_login(actor)
+    subject = _admit(enabled, first_name="Alex", last_name="Test")
+    person = Person.objects.create(department=department, first_name="Alex", last_name="Test")
+    [case] = reconcile_identities(actor=actor, department=department)
+    select_source(client, department)
+    home = _url(department, "invitations")
+    page = client.get(home)
+    [row] = page.context["page"]
+    client.post(
+        home,
+        {
+            "action": "complete",
+            "revision": page.context["revision"],
+            "entry": row.entry["id"],
+            "email": subject.email,
+        },
+    )
+    assert client.get(home).context["counts"]["check"] == 1
+    _resolve(actor, department, case)
+    person.refresh_from_db()
+    assert person.privacy_subject_id == subject.pk
+    PrivacySubject.objects.create(
+        department=department, first_name="Alex", last_name="Test", email="different@example.test"
+    )
+    client.post(
+        home, {"action": "clear", "clear": "yes", "revision": _revision(client, department)}
+    )
+    select_source(client, department)
+    preview = _review(client, department)
+    assert preview.context["group"][0].subject.pk == subject.pk
+    client.post(_url(department, "send-invitations"), _confirmation(preview))
+    assert PrivacyInvitation.objects.get().subject_id == subject.pk
+
+
+def detail_plan(client, department, subject):
+    detail = client.get(_url(department, "detail", "subject", subject.pk))
+    assert b"Einladung planen" in detail.content and b"?subject=" not in detail.content
+    assert detail.context["subject_token"].encode() in detail.content
+    assert not Session.objects.filter(session_key__startswith="iv:").exists()
+    page = client.post(
+        _url(department, "invitations"),
+        {"action": "prepare_subject", "reference": detail.context["subject_token"]},
+    )
+    assert page.context["subject_token"].encode() in page.content
+    assert b'name="email"' not in page.content
+    return {
+        "action": "add_subject",
+        "revision": page.context["revision"],
+        "reference": page.context["subject_token"],
+    }
+
+
+@pytest.mark.parametrize("state", ["new", "admitted", "resend"])
+def test_detail_reference(client, enabled, provider, state):
+    actor, department = enabled
+    client.force_login(actor)
+    home = _url(department, "invitations")
+    subject = (
+        PrivacySubject.objects.create(department=department, email="new@example.test")
+        if state == "new"
+        else _admit(enabled)
+    )
+    if state == "resend":
+        PrivacySubject.objects.filter(pk=subject.pk).update(invitation_state=InvitationState.SENT)
+    payload = detail_plan(client, department, subject)
+    client.post(home, payload)
+    page = client.get(home)
+    [row] = page.context["page"]
+    assert row.entry["kind"] == "subject" and row.entry["pk"] == str(subject.pk)
+    if state == "resend":
+        assert row.intent and not row.ready
+        client.post(
+            home,
+            {
+                "action": "resend",
+                "revision": page.context["revision"],
+                "intent": row.intent,
+                "entry": row.entry["id"],
+            },
+        )
+    preview = _review(client, department)
+    subject.refresh_from_db()
+    assert bool(subject.admitted_at) == (state != "new")
+    assert not PrivacyInvitation.objects.exists()
+    client.post(_url(department, "send-invitations"), _confirmation(preview))
+    assert PrivacyInvitation.objects.get().subject_id == subject.pk
+    assert PrivacySubject.objects.count() == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["correct", "release", "revoke", "close", "merge", "stale", "tamper", "disabled", "foreign"],
+)
+def test_detail_rejects_changed_reference(client, enabled, change):
+    actor, department = enabled
+    client.force_login(actor)
+    _reauth(client)
+    home = _url(department, "invitations")
+    subject = _admit(enabled)
+    payload = detail_plan(client, department, subject)
+    if change in ("correct", "release", "revoke"):
+        _change(client, department, subject, change, email="other@example.test")
+        subject.refresh_from_db()
+        if change == "release":
+            assert subject.email is None
+            _admit(enabled)
+        elif change == "correct":
+            assert subject.email == "other@example.test"
+        else:
+            assert subject.access_revoked_at
+    elif change == "close":
+        url = _url(department, "subject-offboard", subject.pk)
+        page = client.get(url)
+        client.post(url, {"confirmed": "on", "confirmation": page.context["token"]})
+        subject.refresh_from_db()
+        assert subject.closed_at
+    elif change == "merge":
+        _merge((actor, department, _admit(enabled, "other@example.test")), subject)
+    elif change == "stale":
+        client.post(home, {"action": "clear", "clear": "yes", "revision": payload["revision"]})
+    elif change == "tamper":
+        payload["reference"] += "x"
+    elif change == "foreign":
+        foreign = Department.objects.create(name="Foreign", short_code="FOR", created_by=actor)
+        other = PrivacySubject.objects.create(department=foreign, email=subject.email)
+        payload["reference"] = subject_token(
+            client.get(home).wsgi_request, other, payload["revision"]
+        )
+    else:
+        apply_state(enabled, False)
+        assert client.post(home, payload).status_code == 403
+        assert (
+            b"Einladung planen"
+            not in client.get(_url(department, "detail", "subject", subject.pk)).content
+        )
+        return
+    before = PrivacySubject.objects.count()
+    client.post(home, payload)
+    assert client.get(home).context["total"] == 0
+    assert PrivacySubject.objects.count() == before and not PrivacyInvitation.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("change", ["clear", "expire", "logout", "confirm"])
+def test_delayed_filter_cannot_restore_draft(
+    client, enabled, provider, settings, monkeypatch, change
+):
+    actor, department = enabled
+    client.force_login(actor)
+    home = _url(department, "invitations")
+    key = client.session.session_key
+    manual(client, department)
+    payload = _confirmation(_review(client, department))
+    entered, go = Event(), Event()
+    original = invitation_views.Plan
+
+    def pause(*args, **kwargs):
+        assert not connection.in_atomic_block
+        entered.set()
+        assert go.wait(15)
+        return original(*args, **kwargs)
+
+    def read():
+        try:
+            browser = Client()
+            browser.cookies[settings.SESSION_COOKIE_NAME] = key
+            return browser.post(home, {"q": "first"}, HTTP_HX_REQUEST="true").status_code
+        finally:
+            close_old_connections()
+
+    drafts = Session.objects.filter(session_key__startswith="iv:")
+    monkeypatch.setattr(invitation_views, "Plan", pause)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(read)
+        try:
+            assert entered.wait(10)
+            with measured("concurrent source", 1), transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute("SET LOCAL lock_timeout = '2s'")
+                lock_department_sources(department.pk)
+                Person.objects.create(department=department, first_name="Other")
+            if change == "clear":
+                client.post(
+                    home, {"revision": payload["revision"], "action": "clear", "clear": "yes"}
+                )
+            elif change == "expire":
+                drafts.update(expire_date=timezone.now() - timedelta(seconds=1))
+            elif change == "logout":
+                client.post(reverse("accounts-logout"))
+            else:
+                client.post(_url(department, "send-invitations"), payload)
+                assert PrivacyInvitation.objects.count() == 1
+            state = list(drafts.values_list("session_data", "expire_date"))
+        finally:
+            go.set()
+        assert future.result(timeout=15) == 200
+    assert list(drafts.values_list("session_data", "expire_date")) == state
+    if change == "logout":
+        assert not state
+    else:
+        assert client.get(home).context["total"] == 0
+
+
+@pytest.mark.django_db(transaction=True)
+def test_preview_racing_clear(client, enabled, provider, settings):
+    actor, department = enabled
+    client.force_login(actor)
+    home = _url(department, "invitations")
+    manual(client, department)
+    key = client.session.session_key
+    revision = _revision(client, department)
+    barrier = Barrier(2)
+
+    def run(action):
+        try:
+            browser = Client()
+            browser.cookies[settings.SESSION_COOKIE_NAME] = key
+            barrier.wait(timeout=10)
+            return browser.post(home, {"revision": revision, "action": action, "clear": "yes"})
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        preview, clear = pool.map(run, ["preview", "clear"])
+    page = client.get(home)
+    assert clear.status_code == 302 and page.context["revision"] != revision
+    assert page.context["total"] == int(preview.status_code == 200)
+    if preview.status_code == 200:
+        assert preview.context["revision"] == page.context["revision"]
+    assert not PrivacySubject.objects.exists() and not PrivacyInvitation.objects.exists()
+
+
+def test_download_and_reads_do_not_lock_sources(client, enabled):
+    actor, department = enabled
+    client.force_login(actor)
+
+    def check(execute, sql, params, many, context):
+        assert "pg_advisory_xact_lock" not in sql
+        return execute(sql, params, many, context)
+
+    with connection.execute_wrapper(check):
+        assert client.get(_url(department, "csv-template")).status_code == 200
+        assert not Session.objects.filter(session_key__startswith="iv:").exists()
+        url = _url(department, "admit-select", "person")
+        revision = client.get(url).context["revision"]
+        assert client.post(url, {"revision": revision, "q": "Test", "page": 2}).status_code == 200
+        assert client.get(_url(department, "invitations")).status_code == 200
+
+
+def test_detail_first_post_rejects_reassigned_address(client, enabled):
+    actor, department = enabled
+    client.force_login(actor)
+    _reauth(client)
+    subject = _admit(enabled)
+    detail = client.get(_url(department, "detail", "subject", subject.pk))
+    payload = {"action": "prepare_subject", "reference": detail.context["subject_token"]}
+    home = _url(department, "invitations")
+    csrf = Client(enforce_csrf_checks=True)
+    csrf.cookies = client.cookies.copy()
+    assert csrf.post(home, payload).status_code == 403
+    _change(client, department, subject, "release")
+    assert _admit(enabled).pk != subject.pk
+    assert client.post(home, payload).status_code == 302
+    assert not Session.objects.filter(session_key__startswith="iv:").exists()
+    assert not PrivacyInvitation.objects.exists()

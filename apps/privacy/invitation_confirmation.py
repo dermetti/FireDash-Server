@@ -108,13 +108,16 @@ def _commit(actor, department, policy, draft, staged):
     repeats = set()
     consumed = set()
     inventory = plan.inventory
+    # Lock the reviewed owners in stable order. Admission still resolves the
+    # address and locks its current operational target after earlier group edits.
+    owners = {
+        subject.email: subject
+        for subject in PrivacySubject.objects.select_for_update()
+        .filter(department=department, email__in=[r.admission.email for r in details["group"]])
+        .order_by("pk")
+    }
     for row in details["group"]:
-        # A previous admission may have linked another source. Never switch identities.
-        current = (
-            PrivacySubject.objects.select_for_update()
-            .filter(department=department, email=row.admission.email)
-            .first()
-        )
+        current = owners.get(row.admission.email)
         if identity_stamp(current) != identity_stamp(row.subject):
             raise ValidationError(REVIEW)
         if (
@@ -134,10 +137,10 @@ def _commit(actor, department, policy, draft, staged):
                 department=department,
                 row=row.admission,
                 policy=plan.recipients,
-                batch_inventory=inventory if row.admission.target else None,
+                batch_inventory=inventory,
             )
-            if not row.admission.target:
-                # A manual admission may have reconciled other records.
+            if not row.admission.target and row.admission.first_name and row.admission.last_name:
+                # A named manual admission may have reconciled other records.
                 inventory = None
         if (
             subject.pk in addresses

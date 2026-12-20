@@ -181,6 +181,26 @@ def create_privacy_subject(
         if existing.merged_into_id is not None:
             raise ValidationError({"email": "This email belongs to a retired privacy subject."})
         return existing
+    return _insert_subject_locked(
+        actor=actor,
+        department=department,
+        email=email,
+        first_name=first_name,
+        last_name=last_name,
+        station=station,
+    )
+
+
+def _insert_subject_locked(
+    *,
+    actor: User,
+    department: Department,
+    email: str,
+    first_name: str,
+    last_name: str,
+    station: Station | None,
+) -> PrivacySubject:
+    """Insert after authorization, source locking, station and ownership checks."""
     subject = PrivacySubject.objects.create(
         department=department,
         email=email,

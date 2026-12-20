@@ -365,7 +365,13 @@ The key is derived on the server and the signature also binds the full owner.
 A draft cannot authenticate a browser. Each operation checks current authority,
 activation, the persisted login and its authentication hash.
 
-Transactions take the department source lock, department and actor lifecycle
+List and selection reads check persisted authority and activation, then briefly
+lock the live login and draft for first creation or an expiry-only update.
+They release both locks before planning, filtering or rendering. A delayed
+response cannot write back its snapshot. The CSV template download checks
+the login without opening a draft.
+
+Mutations take the department source lock, department and actor lifecycle
 locks, policy, live login and draft row in that order. The login lock serializes
 even the first insert. Logout locks the login before discarding its drafts and
 flushing the session, without acquiring department locks. Every draft edit

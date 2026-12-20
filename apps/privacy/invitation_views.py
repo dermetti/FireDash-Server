@@ -17,6 +17,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
@@ -38,7 +39,7 @@ from apps.privacy.admission import (
 )
 from apps.privacy.delivery import MAX_SELECTION
 from apps.privacy.invitation_confirmation import confirm, preview
-from apps.privacy.invitation_drafts import STALE, advance, locked_draft
+from apps.privacy.invitation_drafts import STALE, advance, check_download, locked_draft
 from apps.privacy.invitation_planning import (
     LIMIT,
     MISSING,
@@ -46,9 +47,12 @@ from apps.privacy.invitation_planning import (
     add,
     candidate,
     capacity,
+    identity_stamp,
     item,
     reference,
     selection_rows,
+    subject_salt,
+    subject_token,
 )
 from apps.privacy.models import PrivacySubject
 from apps.privacy.overview import (
@@ -233,7 +237,7 @@ def _error(request, department, error):
 
 
 def _screen(request, department, template, draft, **context):
-    return render(
+    return TemplateResponse(
         request,
         "privacy/" + template + ".html",
         {
@@ -251,23 +255,7 @@ def _screen(request, department, template, draft, **context):
 @sensitive_post_parameters()
 def manual(request, department_id):
     department = _invitation_department(request, department_id)
-    initial = {}
-    if pk := request.GET.get("subject"):
-        try:
-            subject = get_object_or_404(
-                PrivacySubject, department=department, pk=UUID(pk), closed_at=None, merged_into=None
-            )
-        except ValueError:
-            raise Http404 from None
-        initial = {
-            "email": subject.email,
-            "first_name": subject.first_name,
-            "last_name": subject.last_name,
-            "station": subject.station_id,
-        }
-    form = AdmissionForm(
-        request.POST if request.method == "POST" else None, department, initial=initial
-    )
+    form = AdmissionForm(request.POST if request.method == "POST" else None, department)
     try:
         with locked_draft(request, department, mutate=request.method == "POST") as (
             draft,
@@ -309,12 +297,12 @@ def manual(request, department_id):
 @require_http_methods(["GET", "HEAD"])
 def csv_template(request, department_id):
     department = _invitation_department(request, department_id)
-    with locked_draft(request, department):
-        return HttpResponse(
-            "email;station\r\nalex@example.org;\r\n".encode("utf-8-sig"),
-            content_type="text/csv; charset=utf-8",
-            headers={"Content-Disposition": 'attachment; filename="einladungen.csv"'},
-        )
+    check_download(request, department)
+    return HttpResponse(
+        "email;station\r\nalex@example.org;\r\n".encode("utf-8-sig"),
+        content_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="einladungen.csv"'},
+    )
 
 
 def _csv_rows(department, policy, parsed):
@@ -470,11 +458,13 @@ def select_records(request, department_id, kind):
     action = request.POST.get("action")
     form = SelectionFilters(request.POST, department)
     try:
-        with locked_draft(request, department, mutate=request.method == "POST") as (
+        with locked_draft(request, department, mutate=action in ("all", "add")) as (
             draft,
             department,
             policy,
         ):
+            if request.method == "POST" and request.POST.get("revision") != draft["revision"]:
+                raise ValidationError(STALE)
             salt = "privacy.selection." + kind + draft["revision"]
             selected = {} if action == "clear" else _selected(request, salt)
             if not form.is_valid():
@@ -526,11 +516,38 @@ def select_records(request, department_id, kind):
         return _error(request, department, error)
 
 
+def _detail_subject(request, department, revision):
+    try:
+        pk, stamp = signing.loads(
+            request.POST.get("reference", ""),
+            salt=subject_salt(request, department.pk, revision),
+            max_age=7200,
+        )
+    except signing.BadSignature:
+        raise ValidationError(STALE) from None
+    subject = PrivacySubject.objects.filter(
+        pk=pk, department=department, closed_at=None, merged_into=None, access_revoked_at=None
+    ).first()
+    if not subject or not subject.email or identity_stamp(subject) != stamp:
+        raise ValidationError(
+            "Die Person oder ihr Zugang hat sich geändert. Bitte laden Sie die Detailseite neu."
+        )
+    return subject
+
+
 def _edit(request, draft, department, policy, action):
     if action == "clear":
         if request.POST.get("clear") != "yes":
             raise ValidationError("Bitte bestätigen Sie das Leeren der Liste.")
         draft["items"] = []
+    elif action == "add_subject":
+        subject = _detail_subject(request, department, draft["revision"])
+        add(
+            draft,
+            department,
+            policy,
+            [item("subject", pk=str(subject.pk), identity=identity_stamp(subject))],
+        )
     elif action == "subjects":
         try:
             ids = {UUID(pk) for pk in request.POST.getlist("subjects")}
@@ -556,7 +573,12 @@ def _edit(request, draft, department, policy, action):
             row = next(row for row in plan.rows if row.entry == entry)
             if action == "complete" and row.reason == MISSING:
                 entry["email"] = official_email(request.POST.get("email", ""), plan.recipients)
-                entry["owner"] = str(getattr(plan.addresses.get(entry["email"]), "pk", ""))
+                entry["owner"] = str(
+                    PrivacySubject.objects.filter(department=department, email=entry["email"])
+                    .values_list("pk", flat=True)
+                    .first()
+                    or ""
+                )
             elif action == "resend" and row.intent and row.intent == request.POST.get("intent"):
                 entry["resend"] = row.intent
             else:
@@ -579,6 +601,17 @@ def invitations(request, department_id):
         )
     action = request.POST.get("action")
     try:
+        if action == "prepare_subject":
+            subject = _detail_subject(request, department, "")
+            with locked_draft(request, department) as (draft, department, policy):
+                return _screen(
+                    request,
+                    department,
+                    "invitation_form",
+                    draft,
+                    subject=subject,
+                    subject_token=subject_token(request, subject, draft["revision"]),
+                )
         with locked_draft(request, department, mutate=bool(action)) as (draft, department, policy):
             if action == "preview":
                 details = preview(department, policy, draft)
