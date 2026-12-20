@@ -34,6 +34,7 @@ from apps.privacy.tests.test_consent_engine import (
     _publish,
     _submit,
     _version,
+    _withdraw,
     tenant,  # noqa: F401
 )
 from apps.privacy.tests.test_operational_consent import _entry, _person
@@ -325,7 +326,10 @@ def test_fail_forward_and_immediate_retention(
     assert scope.current_published_publication_id == current.id
 
 
-def test_known_good_downloads_grants_and_empty_successors(pub_fixture, artifact_settings, client):
+@pytest.mark.parametrize("withdraw", [False, True])
+def test_known_good_downloads_grants_and_empty_successors(
+    pub_fixture, artifact_settings, client, withdraw
+):
     actor, department, installation, _, _, _, _ = pub_fixture
     credential = generate_credential()
     installation.credential_hash = _secret_digest(credential)
@@ -344,6 +348,8 @@ def test_known_good_downloads_grants_and_empty_successors(pub_fixture, artifact_
     _entry(context, station=None)
     block = _version(context, PERSONNEL, PHONEBOOK)
     portal = _publish(context, block)
+    if withdraw:
+        _submit(context, portal, {block.definition_id: GRANTED})
     scopes = {
         scope.dataset_type_code: scope
         for scope in department.dataset_scopes.filter(dataset_type_code__in=FAIL_FORWARD_DATASETS)
@@ -360,6 +366,7 @@ def test_known_good_downloads_grants_and_empty_successors(pub_fixture, artifact_
             pass
         claimed = claim_next_signed_manifest()
         assert claimed is not None
+        start = perf_counter()
         with CaptureQueriesContext(connection) as worker_queries:
             build_claimed_signed_manifest(manifest_id=claimed.pk)
         installation_reads = sum(
@@ -370,7 +377,8 @@ def test_known_good_downloads_grants_and_empty_successors(pub_fixture, artifact_
         )
         assert installation_reads == inventory_reads == 1
         print(
-            f"Manifest worker: {len(worker_queries)} SQL queries, "
+            f"Manifest worker {1000 * (perf_counter() - start):.1f} ms: "
+            f"{len(worker_queries)} SQL queries, "
             f"{installation_reads} installation and {inventory_reads} inventory reads."
         )
         result = request_manifest(installation=installation)
@@ -381,21 +389,36 @@ def test_known_good_downloads_grants_and_empty_successors(pub_fixture, artifact_
 
     def download(publication):
         url = reverse("api-dataset-download", args=(publication.pk,))
-        return client.get(url, HTTP_AUTHORIZATION=f"Bearer {credential}")
+        start = perf_counter()
+        with CaptureQueriesContext(connection) as reads:
+            response = client.get(url, HTTP_AUTHORIZATION=f"Bearer {credential}")
+        print(
+            "download",
+            publication.dataset_type_code,
+            response.status_code,
+            len(reads),
+            round(1000 * (perf_counter() - start), 1),
+        )
+        return response
 
     old = {code: build(scope) for code, scope in scopes.items()}
+    start = perf_counter()
     with CaptureQueriesContext(connection) as queries:
         request_manifest(installation=installation)
     authorization_reads = sum('FROM "tablets_appinstallation"' in query["sql"] for query in queries)
     assert authorization_reads == 1
     print(
-        f"Manifest request with {len(old)} personal datasets: {len(queries)} SQL queries, "
+        f"Manifest request {1000 * (perf_counter() - start):.1f} ms with "
+        f"{len(old)} personal datasets: {len(queries)} SQL queries, "
         f"{authorization_reads} installation authorization read."
     )
     original_manifest = signed_manifest()
     assert {original_manifest[code] for code in old} == {str(pub.pk) for pub in old.values()}
 
-    _submit(context, portal, {block.definition_id: DECLINED})
+    if withdraw:
+        _withdraw(context)
+    else:
+        _submit(context, portal, {block.definition_id: DECLINED})
     for publication in old.values():
         assert download(publication).status_code == 200
         assert (
@@ -422,6 +445,8 @@ def test_known_good_downloads_grants_and_empty_successors(pub_fixture, artifact_
         assert publication.version_number > old[code].version_number
         assert publication.source_snapshot is not None
         collection = "people" if code == "station_personnel" else "entries"
+        initial = old[code].source_snapshot
+        assert initial and len(initial[collection]) == 1
         assert publication.source_snapshot[collection] == []
         assert download(publication).status_code == 200
         assert download(old[code]).status_code == 404

@@ -35,9 +35,11 @@ from apps.privacy.models import (
     EffectiveConsent,
     PrivacyConfirmation,
     PrivacyDeclaration,
+    PrivacyInvitation,
     PrivacyPolicy,
     PrivacyPortalSession,
     PrivacyPortalVersion,
+    PrivacySubject,
 )
 from apps.privacy.portal_versions import (
     PortalEmailTemplate,
@@ -46,6 +48,7 @@ from apps.privacy.portal_versions import (
     _utc_timestamp,
     canonical_portal_bytes,
 )
+from apps.privacy.services import update_privacy_policy
 from apps.privacy.tests import test_invitations_access as invitation_fixtures
 from apps.privacy.tests.portal_setup import activate, apply_state
 from apps.privacy.tests.test_consent_engine import (
@@ -1243,3 +1246,76 @@ def test_report_rechecks_changed_personnel_requirement(member):
     page, _, _ = _form(browser, department, [replacement, report])
     assert not _checked_answers(page)
     assert PrivacyDeclaration.objects.count() == 1
+
+
+def test_invitation_through_member_withdrawal_in_inventory(scope, provider, client):
+    """Follow one operational UUID through the admin and member HTTP boundaries."""
+    actor, department = scope
+
+    update_privacy_policy(actor=actor, department=department, expect_personnel_consent=True)
+    setup = actor, department, None
+    block = _version(setup, PERSONNEL)
+    _publish(setup, block)
+    activate(scope)
+    person = Person.objects.create(
+        department=department, first_name="Ada", last_name="Muster", email="ada@example.test"
+    )
+    client.force_login(actor)
+    select = _url(department, "admit-select", "person")
+    revision = client.get(select).context["revision"]
+    assert client.post(select, {"action": "all", "revision": revision}).status_code == 302
+    preview = invitation_fixtures._review(client, department)
+    person.refresh_from_db()
+    assert person.privacy_subject_id is None
+    assert not PrivacySubject.objects.exists() and not PrivacyInvitation.objects.exists()
+    assert (
+        client.post(
+            _url(department, "send-invitations"), invitation_fixtures._confirmation(preview)
+        ).status_code
+        == 302
+    )
+    person.refresh_from_db()
+    subject = person.privacy_subject
+    assert subject is not None
+    attempt = PrivacyInvitation.objects.get(subject=subject)
+    assert not provider.messages and not PrivacyDeclaration.objects.exists()
+    delivery.deliver_invitation(attempt.pk, department.pk)
+    assert len(provider.messages) == 1
+    assert access.canonical_portal_url(department.pk) in provider.messages[0].body
+    assert (
+        client.post(_url(department, "overview"), {"status": "open"}).context["rows"][0].id
+        == subject.pk
+    )
+    browser = Client(enforce_csrf_checks=True)
+    entry = _url(department, "public")
+    assert browser.get(entry, secure=True).status_code == 200
+    assert _post(browser, entry, {"email": person.email}).status_code == 200
+    delivery.run_delivery_batch()
+    assert len(provider.messages) == 2
+    link = _link(provider)
+    assert browser.get(link, secure=True).status_code == 200
+    assert _post(browser, link, {}).status_code == 302
+    _, url, data = _form(browser, department, [block])
+    assert _post(browser, url, data).status_code == 200
+    declaration = PrivacyDeclaration.objects.get(subject=subject)
+    confirmation = PrivacyConfirmation.objects.get(declaration=declaration)
+    delivery.deliver_confirmation(confirmation.pk, department.pk)
+    confirmation.refresh_from_db()
+    assert confirmation.delivery == DeliveryState.SENT and len(provider.messages) == 3
+
+    def check_inventory(label):
+        response = client.post(_url(department, "overview"), {"status": "declared"})
+        rows = response.context["rows"]
+        assert [row.id for row in rows] == [subject.pk]
+        assert rows[0].scopes[0].label == label
+        assert {key: count for key, _, count in response.context["metrics"]}["open"] == 0
+
+    check_inventory("Eingewilligt")
+    _withdraw(browser, department)
+    check_inventory("Widerrufen")
+    original = PrivacyDeclaration.objects.get(pk=declaration.pk)
+    assert (
+        original.subject_id == subject.pk
+        and original.evidence_digest == declaration.evidence_digest
+    )
+    verified_evidence(original)

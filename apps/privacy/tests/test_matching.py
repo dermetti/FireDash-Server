@@ -348,6 +348,7 @@ def test_reviewed_family_merge(client, tenant, reverse_direction):
     stage = client.post(url, data)
     assert b"old@example.test" in stage.content and b"Entzogen" in stage.content
     assert b"Einwilligung abgelehnt" in stage.content
+    reviewed = dict(stage.context["outcomes"])[DataScope.PERSONNEL]
     assert PrivacySubject.objects.filter(merged_into=None).count() == 2
     post = {
         **data,
@@ -358,6 +359,8 @@ def test_reviewed_family_merge(client, tenant, reverse_direction):
     assert client.post(url, post).status_code == 302
     assert client.post(url, post).status_code == 404
     assert PrivacySubject.objects.filter(merged_into=survivor).count() == 2
+    event = EffectiveScopeConsent.objects.get(subject=survivor, scope=DataScope.PERSONNEL).event
+    assert event.kind == reviewed and event.declaration_id == declaration.pk
     declaration.refresh_from_db()
     assert declaration.subject_id == subject.pk
     other.refresh_from_db()
