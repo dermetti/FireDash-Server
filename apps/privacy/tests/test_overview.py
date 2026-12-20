@@ -385,7 +385,7 @@ def test_reconcile_match_review_modal_reject_and_confirm(client, tenant):
         },
         HTTP_HX_REQUEST="true",
     )
-    assert rejected["HX-Redirect"] == _url(department, "detail", "subject", subject.id)
+    assert rejected["HX-Redirect"] == _url(department, "matching-detail", "subject", subject.id)
     case.refresh_from_db()
     assert case.status == IdentityReconciliation.Status.REJECTED
     record.email = "different@example.test"
@@ -422,7 +422,7 @@ def test_select_correct_and_detach_use_scoped_confirmation(client, tenant):
     entry = PhonebookEntry.objects.create(department=department, first_name="Needs linking")
     client.force_login(actor)
     select = _url(department, "identity-action", "select", "subject", subject.id)
-    results = client.get(select, {"q": "Needs", "kind": "phonebook"})
+    results = client.post(select, {"q": "Needs", "kind": "phonebook"})
     assert b"Needs linking" in results.content
     select += f"?kind=phonebook&candidate={entry.id}"
     data = _confirmation(client, select)
@@ -451,7 +451,30 @@ def test_select_correct_and_detach_use_scoped_confirmation(client, tenant):
         IdentityReconciliation.Status.REJECTED
     )
     link = _url(department, "identity-action", "link", "phonebook", entry.id)
-    assert b"choice@example.test" in client.get(link, {"q": "choice"}).content
+    assert b"choice@example.test" in client.post(link, {"q": "choice"}).content
+
+
+def _compare(client, url, survivor):
+    page = client.get(url)
+    assert page.status_code == 200
+    return {
+        "action": "review",
+        "survivor": str(survivor.pk),
+        "expected_fingerprint": page.context["form"].initial["expected_fingerprint"],
+        "review_token": page.context["review_token"],
+    }
+
+
+def _merge_confirmation(client, url, survivor):
+    data = _compare(client, url, survivor)
+    page = client.post(url, data)
+    assert page.context["kept"]["subject"] == survivor
+    return {
+        **data,
+        "action": "consolidate",
+        "confirm": "on",
+        "review_token": page.context["review_token"],
+    }
 
 
 def test_duplicate_review_stale_checks_and_consolidation(client, tenant):
@@ -466,25 +489,24 @@ def test_duplicate_review_stale_checks_and_consolidation(client, tenant):
     client.post(_url(department, "reconcile"))
     review = SubjectDuplicateReview.objects.get()
     url = _url(department, "identity-action", "duplicate", "subject", review.id)
-    data = _confirmation(client, url, action="consolidate", survivor=str(subject.id))
+    data = _compare(client, url, subject)
     assert client.post(url, data)["Location"].startswith(reverse("accounts-reauthenticate"))
     _reauth(client)
+    data = _merge_confirmation(client, url, subject)
     person = Person.objects.create(department=department, privacy_subject=duplicate)
-    assert "Merkmale der Dublette haben sich geändert".encode() in client.post(url, data).content
+    assert (
+        "Merkmale der Dublette haben sich geändert".encode()
+        in client.post(url, data, follow=True).content
+    )
     client.post(_url(department, "reconcile"))
     other_person = Person.objects.create(department=department, privacy_subject=subject)
     client.post(_url(department, "reconcile"))
-    assert (
-        "Konflikt der beiden aktiven Personaldatensätze".encode()
-        in client.post(
-            url, _confirmation(client, url, action="consolidate", survivor=str(subject.id))
-        ).content
-    )
+    assert "Konflikt der beiden aktiven Personaldatensätze".encode() in client.get(url).content
     other_person.delete()
     client.post(_url(department, "reconcile"))
-    assert client.post(
-        url, _confirmation(client, url, action="consolidate", survivor=str(subject.id))
-    )["Location"] == (_url(department, "detail", "subject", subject.id))
+    assert client.post(url, _merge_confirmation(client, url, subject))["Location"] == (
+        _url(department, "matching-detail", "subject", subject.id)
+    )
     duplicate.refresh_from_db()
     person.refresh_from_db()
     assert duplicate.merged_into_id == subject.id
@@ -508,7 +530,7 @@ def test_evidence_from_original_family_snapshot_and_plain_text_export(client, te
     assert (
         client.post(
             consolidation,
-            _confirmation(client, consolidation, action="consolidate", survivor=str(survivor.id)),
+            _merge_confirmation(client, consolidation, survivor),
         ).status_code
         == 302
     )
@@ -576,6 +598,15 @@ def test_roles_tenant_and_csrf(client, tenant, enabled):
             assert client.get(_url(department, route)).status_code == 403
         assert client.post(overview, HTTP_HX_REQUEST="true").status_code == 403
         assert client.get(detail).status_code == 403
+        for path in (
+            _url(department, "matching"),
+            _url(department, "matching-detail", "subject", subject.pk),
+            _url(department, "identity-action", "select", "subject", subject.pk),
+            _url(department, "identity-action", "consolidate", "subject", subject.pk),
+        ):
+            assert client.get(path, HTTP_HX_REQUEST="true").status_code == 403
+            if path != _url(department, "matching-detail", "subject", subject.pk):
+                assert client.post(path, {"q": "secret"}, HTTP_HX_REQUEST="true").status_code == 403
         assert client.post(reconcile).status_code == 403
         with pytest.raises(PermissionDenied):
             PrivacyOverview(actor=user, department=department)
@@ -588,6 +619,22 @@ def test_roles_tenant_and_csrf(client, tenant, enabled):
     assert csrf.post(reconcile).status_code == 403
     assert csrf.post(reconcile, HTTP_X_CSRFTOKEN=csrf.cookies["csrftoken"].value).status_code == 302
     assert csrf.get(_url(department, "detail", "subject", foreign_subject.id)).status_code == 404
+    assert (
+        csrf.get(_url(department, "matching-detail", "subject", foreign_subject.id)).status_code
+        == 404
+    )
+    foreign_record = Person.objects.create(department=foreign, first_name="Foreign")
+    assert (
+        csrf.get(_url(department, "matching-detail", "person", foreign_record.id)).status_code
+        == 404
+    )
+    assert (
+        csrf.get(
+            _url(department, "identity-action", "select", "subject", subject.pk),
+            {"candidate": str(foreign_record.pk), "kind": "person"},
+        ).status_code
+        == 404
+    )
     assert (
         csrf.get(
             _url(department, "identity-action", "consolidate", "subject", subject.id),

@@ -347,12 +347,37 @@ separate **Datenschutz** section for visible privacy items. Their counts
 can overlap and stay outside the badge.
 
 The existing [PrivacyOverview](privacy-consent-domain.md#pm-05-privacy-overview-and-administrative-identity-workflows)
-serves the inventory and the interim review links. A CSRF-protected POST to
+serves the inventory and the reconciliation worklist. A CSRF-protected POST to
 the overview URL carries personal search criteria, filters and page numbers.
 HTMX replaces results in place with history disabled. Ordinary form submission
 returns the complete page. The request cache reuses the authorized inventory
 and the shell's same-department policy. PostgreSQL returns one aggregate per
 inventory branch and at most 100 ordered records per page.
+
+### Administrative identity reconciliation
+
+**Datenabgleich** projects the same three disjoint branches as Personen &
+Einwilligungen. It filters open cases, proposals, conflicts, duplicates and
+link presence in PostgreSQL. Worklist and candidate filters use CSRF-protected
+POST, including pagination. HTMX replaces only the results. Full-page review
+is available without scripting. The explicit reconciliation POST remains the
+only way to start a department-wide scan from the worklist.
+
+A dedicated detail route reuses the authorized inventory context. When the
+portal is enabled, opening an unlinked operational detail can initialize or
+touch the temporary invitation draft. Only a separate POST submits the signed
+source reference to the existing selection service.
+
+Duplicate comparison and consequence review are read-only. Django signatures
+expire after 15 minutes and bind the actor, login, department, ordered pair,
+review, current evidence and displayed state. Only the consequence review
+issues a signature for the selected survivor. The final POST checks recent
+reauthentication, takes the existing department source and lifecycle locks,
+locks the families and their records in domain order, then locks the live
+login. It rebuilds the review under those locks before calling the existing
+consolidation service in the same transaction. The original domain fingerprint
+still protects the normalized pair. The source ceases to be a canonical
+identity on success, preventing replay.
 
 ### Administrative invitation drafts
 

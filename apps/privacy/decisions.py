@@ -791,19 +791,18 @@ def _scope_state(subject: PrivacySubject, scope: DataScope) -> ConsentState:
     )
 
 
-def _merge_family_projections(*, survivor: PrivacySubject, source: PrivacySubject) -> None:
-    """Combine the two current projections while the caller holds the department lock."""
-    roots = (survivor.id, source.id)
-    portal = _latest_portal_versions(survivor.department_id).first()
-    blocks = portal.content_snapshot["blocks"] if portal else ()
+def _family_projection_events(roots, blocks):
+    """Select the same event winners for consequence review and consolidation."""
     priority = {ConsentState.UNDECIDED: 0, ConsentState.GRANTED: 1, ConsentState.DECLINED: 2}
 
     def rank(event: ConsentEvent, state: ConsentState) -> tuple[int, datetime, int]:
         return priority[state], event.declaration.recorded_at, event.id
 
     purposes: dict[tuple[UUID, int], ConsentEvent] = {}
-    for row in EffectiveConsent.objects.filter(subject_id__in=roots).select_related(
-        "event__declaration"
+    for row in (
+        EffectiveConsent.objects.filter(subject_id__in=roots)
+        .select_related("event__declaration")
+        .defer("event__declaration__evidence_snapshot")
     ):
         key = (row.definition_id, row.purpose_revision)
         old = purposes.get(key)
@@ -811,8 +810,13 @@ def _merge_family_projections(*, survivor: PrivacySubject, source: PrivacySubjec
             purposes[key] = row.event
 
     scopes: dict[DataScope, ConsentEvent] = {}
-    for scope_row in EffectiveScopeConsent.objects.filter(subject_id__in=roots).select_related(
-        "event__declaration__portal_version"
+    for scope_row in (
+        EffectiveScopeConsent.objects.filter(subject_id__in=roots)
+        .select_related("event__declaration__portal_version")
+        .defer(
+            "event__declaration__evidence_snapshot",
+            "event__declaration__portal_version__content_snapshot",
+        )
     ):
         scope = DataScope(scope_row.scope)
         old = scopes.get(scope)
@@ -822,6 +826,14 @@ def _merge_family_projections(*, survivor: PrivacySubject, source: PrivacySubjec
         ):
             scopes[scope] = event
 
+    return purposes, scopes
+
+
+def _merge_family_projections(*, survivor: PrivacySubject, source: PrivacySubject) -> None:
+    """Combine the two current projections while the caller holds the department lock."""
+    portal = _latest_portal_versions(survivor.department_id).first()
+    blocks = portal.content_snapshot["blocks"] if portal else ()
+    purposes, scopes = _family_projection_events((survivor.id, source.id), blocks)
     EffectiveConsent.objects.filter(subject=source).delete()
     EffectiveScopeConsent.objects.filter(subject=source).delete()
     for (definition_id, purpose_revision), event in purposes.items():

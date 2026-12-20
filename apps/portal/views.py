@@ -302,6 +302,7 @@ PRIVACY_SECTIONS = (
         "Datenabgleich",
         "privacy-matching",
         {
+            "privacy-matching-detail",
             "privacy-identity-review",
             "privacy-identity-action",
             "privacy-reconcile",

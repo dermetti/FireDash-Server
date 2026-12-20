@@ -164,8 +164,26 @@ def get_subject_consolidation_fingerprint(
     *, actor: User, department: Department, survivor_id: UUID, source_id: UUID
 ) -> str:
     """Read the identity attributes and linked records that an administrator will confirm."""
+    return consolidation_evidence(
+        actor=actor, department=department, first_id=survivor_id, second_id=source_id
+    )[0]
+
+
+def consolidation_evidence(
+    *, actor: User, department: Department, first_id: UUID, second_id: UUID
+) -> tuple[str, bool, int]:
+    """Describe the exact evidence used for a proposed or manually chosen pair."""
     require_department_admin(actor, department)
-    return _DuplicateEvidence(_Inventory(department)).fingerprint(_pair(survivor_id, source_id))
+    pair = _pair(first_id, second_id)
+    inventory = _Inventory(department)
+    evidence = _DuplicateEvidence(inventory)
+    digest = evidence.fingerprint(pair)
+    name = inventory.subjects[first_id].name
+    return (
+        digest,
+        bool(name and name == inventory.subjects[second_id].name),
+        len(evidence.shared.get(pair, ())),
+    )
 
 
 @transaction.atomic
@@ -231,6 +249,39 @@ def _carry_open_cases(
         case.save()
 
 
+def _lock_consolidation_family(
+    department: Department, pair: tuple[UUID, UUID]
+) -> tuple[
+    tuple[PrivacySubject, ...],
+    dict[UUID, PrivacySubject],
+    tuple[tuple[UUID, UUID, bool], ...],
+    tuple[tuple[UUID, UUID], ...],
+]:
+    family = tuple(
+        PrivacySubject.objects.select_for_update()
+        .filter(department=department)
+        .filter(Q(pk__in=pair) | Q(merged_into_id__in=pair))
+        .order_by("pk")
+    )
+    roots = {subject.id: subject for subject in family if subject.merged_into_id is None}
+    if roots.keys() != set(pair) or any(subject.closed_at is not None for subject in family):
+        raise PermissionDenied("Select active privacy subjects in this department.")
+    family_ids = [subject.id for subject in family]
+    people = tuple(
+        Person.objects.select_for_update()
+        .filter(department=department, privacy_subject_id__in=family_ids)
+        .order_by("pk")
+        .values_list("id", "privacy_subject_id", "active")
+    )
+    entries = tuple(
+        PhonebookEntry.objects.select_for_update()
+        .filter(department=department, privacy_subject_id__in=family_ids)
+        .order_by("pk")
+        .values_list("id", "privacy_subject_id")
+    )
+    return family, roots, people, entries
+
+
 @transaction.atomic
 def consolidate_privacy_subjects(
     *,
@@ -246,29 +297,9 @@ def consolidate_privacy_subjects(
     pair = _pair(survivor_id, source_id)
     if confirm is not True:
         raise ValidationError("Confirm the survivor and source privacy subjects.")
-    family = tuple(
-        PrivacySubject.objects.select_for_update()
-        .filter(department=department)
-        .filter(Q(pk__in=pair) | Q(merged_into_id__in=pair))
-        .order_by("pk")
-    )
-    roots = {subject.id: subject for subject in family if subject.merged_into_id is None}
-    if roots.keys() != set(pair) or any(subject.closed_at is not None for subject in family):
-        raise PermissionDenied("Select active privacy subjects in this department.")
+    family, roots, people, entries = _lock_consolidation_family(department, pair)
     survivor, source = roots[survivor_id], roots[source_id]
     family_ids = [subject.id for subject in family]
-    people = tuple(
-        Person.objects.select_for_update()
-        .filter(department=department, privacy_subject_id__in=family_ids)
-        .order_by("pk")
-        .values_list("id", "privacy_subject_id", "active")
-    )
-    entries = tuple(
-        PhonebookEntry.objects.select_for_update()
-        .filter(department=department, privacy_subject_id__in=family_ids)
-        .order_by("pk")
-        .values_list("id", "privacy_subject_id")
-    )
     before = _Inventory(department)
     if _DuplicateEvidence(before).fingerprint(pair) != expected_fingerprint:
         raise ReconciliationChanged("Duplicate identity evidence changed. Review it again.")

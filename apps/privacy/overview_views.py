@@ -2,6 +2,7 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
+from types import SimpleNamespace
 from typing import Any, cast
 from urllib.parse import urlencode
 from uuid import UUID
@@ -24,6 +25,7 @@ from apps.accounts.models import User
 from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department
 from apps.portal.views import _department_or_403
+from apps.privacy.access import eligible
 from apps.privacy.evidence import (
     applicable_information,
     display_identity,
@@ -32,7 +34,13 @@ from apps.privacy.evidence import (
     verified_evidence,
 )
 from apps.privacy.identities import reconcile_duplicate_subjects
-from apps.privacy.invitation_planning import subject_token
+from apps.privacy.invitation_drafts import locked_draft
+from apps.privacy.invitation_planning import (
+    candidate,
+    selection_rows,
+    selection_token,
+    subject_token,
+)
 from apps.privacy.models import (
     EffectiveConsent,
     OperationalCleanup,
@@ -40,7 +48,7 @@ from apps.privacy.models import (
     PrivacySubject,
 )
 from apps.privacy.overview import METRICS, OVERVIEW, PAGE_SIZE, RowKind, overview_for_request
-from apps.privacy.overview_forms import OverviewFilters
+from apps.privacy.overview_forms import MatchingFilters, OverviewFilters
 from apps.privacy.reconciliation import reconcile_identities
 from apps.privacy.retention import expired_closed_roots
 
@@ -120,27 +128,33 @@ def overview(request: HttpRequest, department_id: UUID) -> HttpResponse:
 
 @login_required
 @never_cache
-@require_safe
+@vary_on_headers("HX-Request", "HX-History-Restore-Request")
+@require_http_methods(["GET", "HEAD", "POST"])
+@sensitive_post_parameters()
 def matching(request: HttpRequest, department_id: UUID) -> HttpResponse:
     department = _department_or_403(request, department_id)
     inventory = overview_for_request(request, department)
-    attention = request.GET.get("attention")
-    filters = (
-        {"attention": attention}
-        if attention in ("identity", "duplicates")
-        else {"identity": "review"}
+    data = (
+        request.POST
+        if request.method == "POST"
+        else {"status": request.GET.get("attention", "open")}
     )
-    page = Paginator(inventory.queryset(filters), PAGE_SIZE).get_page(request.GET.get("page"))
+    form = MatchingFilters(data, department)
+    records = inventory.matching(form.cleaned_data) if form.is_valid() else []
+    page = Paginator(records, PAGE_SIZE).get_page(request.POST.get("page"))
+    for entry in page:
+        entry["name"], entry["stations"] = inventory.row_heading(entry)
     return render(
         request,
-        "privacy/matching.html",
+        "privacy/_matching_results.html" if is_fragment(request) else "privacy/matching.html",
         {
             "department": department,
+            "filter_form": form,
             "page": page,
-            "rows": [inventory.row(row) for row in page],
+            "rows": [SimpleNamespace(**entry) for entry in page],
             "identity_count": inventory.identity_cases.count(),
             "duplicate_count": inventory.duplicate_reviews.count(),
-            "page_query": urlencode(filters) + "&",
+            "unlinked_count": inventory.matching({"status": "unlinked"}).count(),
         },
     )
 
@@ -172,6 +186,10 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
         row_kind = RowKind(kind)
     except ValueError as error:
         raise Http404 from error
+    matching_detail = (
+        request.resolver_match is not None
+        and request.resolver_match.url_name == "privacy-matching-detail"
+    )
     data = get_object_or_404(inventory.branch(row_kind).values(), pk=record_id)
     cases = inventory.identity_cases.select_related("subject", "person", "phonebook_entry")
     related: dict[str, QuerySet[Any]] = {}
@@ -238,14 +256,33 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
         for purpose in lists.get("purposes", ())
     ]
 
+    selection = None
+    revision = None
+    if matching_detail and not subject and inventory.policy.portal_enabled:
+        source = candidate(
+            get_object_or_404(
+                selection_rows(department, kind, {}), pk=record_id, privacy_subject=None
+            )
+        )
+        with locked_draft(request, department) as (draft, _, _):
+            revision = draft["revision"]
+        selection = selection_token(kind, revision, source)
     return render(
         request,
-        "privacy/detail.html",
+        "privacy/matching_detail.html" if matching_detail else "privacy/detail.html",
         {
             "department": department,
             "row": inventory.row(data),
+            "matching_detail": matching_detail,
+            "can_access": matching_detail
+            and subject
+            and eligible(subject, department, inventory.policy),
+            "selection": selection,
+            "revision": revision,
+            "in_personnel": data["in_personnel"],
             "subject_token": subject_token(request, subject)
-            if subject
+            if not matching_detail
+            and subject
             and inventory.policy.portal_enabled
             and subject.email
             and not subject.access_revoked_at

@@ -15,6 +15,7 @@ from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.cache import never_cache
+from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_http_methods
 from django.views.decorators.vary import vary_on_headers
 
@@ -23,23 +24,19 @@ from apps.accounts.reauth import require_recent_reauthentication
 from apps.organizations.models import Department
 from apps.personnel.models import Person
 from apps.portal.views import _department_or_403
-from apps.privacy.identities import (
-    consolidate_privacy_subjects,
-    get_subject_consolidation_fingerprint,
-    reject_subject_duplicate,
-)
+from apps.privacy.consolidation_review import compare_identities
 from apps.privacy.models import IdentityReconciliation, PrivacySubject
 from apps.privacy.overview import (
     RowKind,
     home_assignments,
     normalized_search,
+    operational_people,
     overview_for_request,
     personal_contacts,
     record_name,
     search_identity,
 )
 from apps.privacy.overview_forms import (
-    DuplicateConfirmation,
     IdentityDecisionForm,
     OperationConfirmation,
 )
@@ -115,7 +112,7 @@ def _review_errors(error: ValidationError) -> list[str]:
 
 
 def _subject_url(department_id: UUID, subject_id: UUID) -> str:
-    return reverse("privacy-detail", args=(department_id, RowKind.SUBJECT, subject_id))
+    return reverse("privacy-matching-detail", args=(department_id, RowKind.SUBJECT, subject_id))
 
 
 def _return(request: HttpRequest, url: str) -> HttpResponse:
@@ -179,6 +176,7 @@ def _target(record) -> IdentityTarget:
 @never_cache
 @vary_on_headers("HX-Request", "HX-History-Restore-Request")
 @require_http_methods(["GET", "POST"])
+@sensitive_post_parameters()
 def review_match(request: HttpRequest, department_id: UUID, case_id: UUID) -> HttpResponse:
     department = _department_or_403(request, department_id)
     inventory = overview_for_request(request, department)
@@ -191,6 +189,11 @@ def review_match(request: HttpRequest, department_id: UUID, case_id: UUID) -> Ht
     record = case.person or case.phonebook_entry
     if record is None:
         raise Http404
+    eligible_record = (
+        (operational_people(department) if case.person_id else personal_contacts(department))
+        .filter(pk=record.pk)
+        .exists()
+    )
     target_url = reverse("privacy-identity-review", args=(department.id, case.id))
     back = _subject_url(department.id, case.subject_id)
     fragment = is_fragment(request)
@@ -238,6 +241,9 @@ def review_match(request: HttpRequest, department_id: UUID, case_id: UUID) -> Ht
             "department": department,
             "back": back,
             "case": case,
+            "eligible_record": eligible_record,
+            "record": record,
+            "record_kind": "person" if case.person_id else "phonebook",
             "form": form,
             "subject_scopes": subject_row.scopes,
             "action_url": target_url,
@@ -257,9 +263,13 @@ def _uuid(value: str) -> UUID:
         raise Http404 from error
 
 
-def _candidate_page(request: HttpRequest, department, operation: str, anchor_id: UUID | None):
-    query = normalized_search(request.GET.get("q", "")[:255])
-    kind = request.GET.get("kind", RowKind.PERSON)
+def _candidate_page(
+    request: HttpRequest, department, operation: str, anchor_id: UUID | None, record
+):
+    query = normalized_search(request.POST.get("q", "")[:255])
+    if "\x00" in query:
+        raise Http404
+    kind = request.POST.get("kind", request.GET.get("kind", RowKind.PERSON))
     records: QuerySet[Any]
     if operation in {"correct", "consolidate", "link"}:
         records = PrivacySubject.objects.filter(
@@ -269,15 +279,21 @@ def _candidate_page(request: HttpRequest, department, operation: str, anchor_id:
             records = records.exclude(pk=anchor_id)
         kind, email = RowKind.SUBJECT, "email"
     elif kind == RowKind.PERSON:
-        records = Person.objects.filter(department=department).exclude(
-            lifecycle_status=Person.LifecycleStatus.REMOVED
-        )
+        records = operational_people(department).filter(privacy_subject=None)
+        if operational_people(department).filter(privacy_subject_id=anchor_id).exists():
+            records = records.none()
         email = "email"
     elif kind == RowKind.PHONEBOOK:
-        records = personal_contacts(department)
+        records = personal_contacts(department).filter(privacy_subject=None)
         email = "personal_email"
     else:
         raise Http404
+    if isinstance(record, Person) and record.active:
+        records = records.exclude(
+            pk__in=operational_people(department)
+            .exclude(privacy_subject=None)
+            .values("privacy_subject_id")
+        )
     if query:
         records = search_identity(records, query, email)
     page: Page[dict[str, Any]] = Paginator(
@@ -287,11 +303,13 @@ def _candidate_page(request: HttpRequest, department, operation: str, anchor_id:
         if query
         else [],
         20,
-    ).get_page(request.GET.get("page"))
+    ).get_page(request.POST.get("page"))
     for entry in page:
         entry.update(
             candidate_email=entry[email],
-            candidate_query=urlencode({"candidate": entry["pk"], "kind": kind}),
+            candidate_query=urlencode(
+                {"candidate": entry["pk"], **({"kind": kind} if operation == "select" else {})}
+            ),
         )
     return page, query, kind
 
@@ -299,6 +317,8 @@ def _candidate_page(request: HttpRequest, department, operation: str, anchor_id:
 @login_required
 @never_cache
 @require_http_methods(["GET", "POST"])
+@vary_on_headers("HX-Request", "HX-History-Restore-Request")
+@sensitive_post_parameters()
 def identity_action(
     request: HttpRequest, department_id: UUID, operation: str, kind: str, record_id: UUID
 ) -> HttpResponse:
@@ -326,6 +346,8 @@ def identity_action(
     elif operation == "duplicate" and kind == RowKind.SUBJECT:
         review = get_object_or_404(inventory.duplicate_reviews, pk=record_id)
         subject = get_object_or_404(active_subjects, pk=review.first_id)
+        if candidate_id and candidate_id != review.second_id:
+            raise Http404
         candidate_id = review.second_id
     elif operation in {"select", "consolidate"} and kind == RowKind.SUBJECT:
         subject = get_object_or_404(active_subjects, pk=record_id)
@@ -336,7 +358,7 @@ def identity_action(
     back = (
         _subject_url(department.id, subject.id)
         if subject
-        else reverse("privacy-detail", args=(department.id, kind, record_id))
+        else reverse("privacy-matching-detail", args=(department.id, kind, record_id))
     )
     url = reverse(IDENTITY_ACTION, args=(department.id, operation, kind, record_id))
     summaries = []
@@ -345,14 +367,14 @@ def identity_action(
     if record is not None:
         summaries.append(("Datensatz", _identity_summary(inventory, record)))
     if candidate_id is None and not detach:
-        if request.method != "GET":
-            raise Http404
         page, query, search_kind = _candidate_page(
-            request, department, operation, subject.id if subject else None
+            request, department, operation, subject.id if subject else None, record
         )
         return render(
             request,
-            "privacy/identity_search.html",
+            "privacy/_candidate_results.html"
+            if is_fragment(request)
+            else "privacy/identity_search.html",
             {
                 "department": department,
                 "back": back,
@@ -362,18 +384,20 @@ def identity_action(
                 "page": page,
                 "q": query,
                 "kind": search_kind,
-                "page_query": urlencode({"q": query, "kind": search_kind}),
             },
         )
     if detach:
         action_url = url + "?detach=1"
     elif review:
         action_url = url
+    elif operation != "select":
+        action_url = url + "?" + urlencode({"candidate": candidate_id})
     else:
+        if candidate_kind not in (RowKind.PERSON, RowKind.PHONEBOOK):
+            raise Http404
         action_url = url + "?" + urlencode({"candidate": candidate_id, "kind": candidate_kind})
     common: _Authority = {"actor": actor, "department": department}
     post = request.POST if request.method == "POST" else None
-    consent_comparison = []
     if operation in {"link", "select"} and candidate_id is not None:
         if operation == "link":
             subject = get_object_or_404(active_subjects, pk=candidate_id)
@@ -383,8 +407,15 @@ def identity_action(
         else:
             record = _operational_record(department, candidate_kind, candidate_id)
             summaries.append(("Ausgewählter Datensatz", _identity_summary(inventory, record)))
-        if subject is None or record is None:
+        if subject is None or record is None or record.privacy_subject_id is not None:
             raise Http404
+        if (
+            isinstance(record, Person)
+            and record.active
+            and operational_people(department).filter(privacy_subject=subject).exists()
+        ):
+            messages.error(request, "Prüfen Sie zuerst die bestehende Personalverknüpfung.")
+            return redirect(_subject_url(department.pk, subject.pk))
         selection: _Selection = {**common, "subject_id": subject.id, "target": _target(record)}
         try:
             fingerprint = get_identity_selection_fingerprint(**selection)
@@ -411,6 +442,12 @@ def identity_action(
                 return redirect(_subject_url(department.id, subject.id))
     elif operation == "correct" and record is not None and subject is not None:
         if candidate_id is not None:
+            if isinstance(record, Person) and record.active:
+                active_subjects = active_subjects.exclude(
+                    pk__in=operational_people(department)
+                    .exclude(privacy_subject=None)
+                    .values("privacy_subject_id")
+                )
             candidate = get_object_or_404(active_subjects.exclude(pk=subject.id), pk=candidate_id)
             summaries.append(("Neue Datenschutzidentität", _identity_summary(inventory, candidate)))
         correction: _Correction = {
@@ -440,54 +477,9 @@ def identity_action(
                 return redirect(back)
     elif subject is not None:
         candidate = get_object_or_404(active_subjects.exclude(pk=subject.id), pk=candidate_id)
-        summaries.append(("Weitere Datenschutzidentität", _identity_summary(inventory, candidate)))
-        consent_comparison = [
-            inventory.row(data)
-            for data in inventory.branch(RowKind.SUBJECT)
-            .filter(pk__in=[subject.id, candidate.id])
-            .values()
-        ]
-        fingerprint = (
-            review.identity_fingerprint
-            if review
-            else get_subject_consolidation_fingerprint(
-                **common, survivor_id=subject.id, source_id=candidate.id
-            )
+        return compare_identities(
+            request, department, subject.id, candidate.id, review, action_url, back
         )
-        form = DuplicateConfirmation(
-            post,
-            choices=[
-                (str(item.id), f"{item.first_name} {item.last_name} · {item.email}")
-                for item in (subject, candidate)
-            ],
-            initial={"expected_fingerprint": fingerprint},
-        )
-        if post is not None and form.is_valid():
-            try:
-                if form.cleaned_data["action"] == "reject" and review is not None:
-                    reject_subject_duplicate(
-                        **common,
-                        review_id=review.id,
-                        expected_fingerprint=form.cleaned_data["expected_fingerprint"],
-                    )
-                    messages.success(request, "Dublettenprüfung abgelehnt.")
-                    return redirect(back)
-                if form.cleaned_data["action"] != "consolidate":
-                    raise ValidationError("Wählen Sie eine verfügbare Identitätsaktion.")
-                require_recent_reauthentication(request, return_url=action_url)
-                survivor = UUID(form.cleaned_data["survivor"])
-                result = consolidate_privacy_subjects(
-                    **common,
-                    survivor_id=survivor,
-                    source_id=candidate.id if survivor == subject.id else subject.id,
-                    expected_fingerprint=form.cleaned_data["expected_fingerprint"],
-                    confirm=True,
-                )
-            except ValidationError as error:
-                form.add_error(None, ValidationError(_review_errors(error)))
-            else:
-                messages.success(request, "Datenschutzidentitäten zusammengeführt.")
-                return redirect(_subject_url(department.id, result.id))
     else:
         raise Http404
     return render(
@@ -499,10 +491,7 @@ def identity_action(
             "form": form,
             "operation": operation,
             "action_url": action_url,
-            "consent_comparison": consent_comparison,
             "summaries": summaries,
             "detach": detach,
-            "review": review,
-            "consolidation": operation in {"duplicate", "consolidate"},
         },
     )

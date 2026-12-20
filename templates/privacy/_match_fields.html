@@ -5,13 +5,26 @@
   {% for status in subject_scopes %}<dt>{{ status.scope|privacy_label }}</dt><dd>{% include "privacy/_scope_status.html" %}</dd>{% endfor %}
 </dl>
 <p>{{ case.basis|privacy_label }}{% if case.conflict %} · {{ case.conflict|privacy_label }}{% endif %}</p>
+{% if case.conflict == "AMBIGUOUS" %}
+  <p>Mehrere Datensätze kommen infrage. Prüfen Sie vor der Bestätigung auch die anderen Zuordnungen.</p>
+{% elif case.conflict == "IDENTITY_CHANGED" or case.conflict == "CONTRADICTORY" %}
+  <p>Prüfen Sie die abweichenden Angaben und frühere Adressen. Bestätigen Sie nur bei geklärter Identität. Eine falsche bestehende Verbindung muss separat gelöst werden.</p>
+{% endif %}
 <form action="{{ action_url }}" method="post" {% if fragment %}hx-post="{{ action_url }}" hx-target="#privacy-action-modal"{% endif %}>
   {% csrf_token %}
   {{ form.expected_fingerprint }}{{ form.expected_conflict }}
   {% for field in form %}{% for error in field.errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}{% endfor %}
   {% for error in form.non_field_errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
   <div class="d-flex gap-2 flex-wrap">
-    <button class="btn btn-primary" type="submit" name="action" value="confirm">Dieselbe Person bestätigen</button>
+    {% if not eligible_record %}
+      <p>Dieser Datensatz ist nicht mehr für eine Verknüpfung verfügbar. Prüfen Sie die Stammdaten und starten Sie den Abgleich erneut.</p>
+    {% elif case.conflict == "OTHER_SUBJECT" %}
+      <a class="btn btn-outline-primary" href="{% url 'privacy-identity-action' department.id 'correct' record_kind record.pk %}">Bestehende Verknüpfung prüfen und korrigieren</a>
+    {% elif case.conflict == "ACTIVE_PERSON" %}
+      <a class="btn btn-outline-primary" href="{{ back }}">Zuerst die bestehende Personalverknüpfung prüfen</a>
+    {% else %}
+      <button class="btn btn-primary" type="submit" name="action" value="confirm">Dieselbe Person bestätigen</button>
+    {% endif %}
     <a class="btn btn-outline-primary" href="{% url 'privacy-identity-action' department.id 'select' 'subject' case.subject_id %}">Anderen Datensatz auswählen</a>
     <button class="btn btn-outline-secondary" type="submit" name="action" value="reject">Als verschiedene Personen markieren</button>
     {% if fragment %}<button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Abbrechen</button>{% endif %}

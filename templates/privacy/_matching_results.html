@@ -1,0 +1,30 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<div id="matching-results">
+  <nav class="d-flex flex-wrap gap-2 my-3" aria-label="Gesamter Bestand">
+    <a class="btn btn-outline-primary" href="?attention=identity">Zuordnungen prüfen · {{ identity_count }}</a>
+    <a class="btn btn-outline-primary" href="?attention=duplicates">Duplikate · {{ duplicate_count }}</a>
+    <a class="btn btn-outline-primary" href="?attention=unlinked">Ohne Zuordnung · {{ unlinked_count }}</a>
+  </nav>
+  <p class="small text-body-secondary">Gesamter Bestand · Zuordnungen und Duplikate zählen offene Fälle, „Ohne Zuordnung“ zählt Datensätze. Ein Fall kann mehrere Zeilen betreffen und eine Person mehrere Fälle. Die Auswahl setzt die Filter zurück.</p>
+  {% if filter_form.errors %}<div role="alert" class="alert alert-danger">{{ filter_form.errors }}</div>{% endif %}
+  <p role="status">{{ page.paginator.count }} Treffer</p>
+  <div class="table-responsive">
+    <table class="table table-hover align-middle">
+      <thead><tr><th>Person</th><th>Wache</th><th>Datenschutz</th><th>Personal</th><th>Telefonbuch</th><th>Prüfstatus</th></tr></thead>
+      <tbody>{% for row in rows %}
+        <tr><th scope="row"><a href="{% url 'privacy-matching-detail' department.id row.row_kind row.id %}">{{ row.name }}</a></th>
+          <td>{{ row.stations|join:", "|default:"—" }}</td>
+          <td>{% if row.row_kind == "subject" %}Vorhanden{% else %}—{% endif %}</td>
+          <td>{{ row.in_personnel|yesno:"Vorhanden,—" }}</td><td>{{ row.phones|default:"—" }}</td>
+          <td>
+            {% if row.conflict %}<span class="badge text-bg-danger">Konflikt</span>{% endif %}
+            {% if row.proposal %}<span class="badge text-bg-warning">Vorschlag</span>{% endif %}
+            {% if row.has_duplicate %}<span class="badge text-bg-warning">Duplikat prüfen</span>{% endif %}
+            {% if row.row_kind == "subject" and row.in_personnel or row.row_kind == "subject" and row.phones %}Verknüpft{% else %}Ohne Zuordnung{% endif %}
+          </td>
+        </tr>
+      {% empty %}<tr><td colspan="6">Keine passenden Datensätze. Wählen Sie „Alle“, um auch Personen ohne offene Prüfung zu sehen.</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  {% include "privacy/_identity_pages.html" %}
+</div>

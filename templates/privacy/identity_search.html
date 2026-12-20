@@ -7,8 +7,8 @@
   <a class="btn btn-outline-secondary mb-4" href="{{ back }}">Zur Datenschutzidentität</a>
   {% include "privacy/_identity_comparison.html" %}
   {% if operation == "correct" %}<p><a class="btn btn-outline-primary" href="{{ action_url }}?detach=1">Lösen der Verknüpfung prüfen</a></p>{% endif %}
-  <form method="get" action="{{ action_url }}" class="row g-2 align-items-end mb-3">
-    <div class="col-sm-5"><label class="form-label" for="candidate-q">Name oder E-Mail-Adresse</label><input id="candidate-q" class="form-control" type="search" name="q" value="{{ q }}" maxlength="255"></div>
+  <form method="post" hx-post="{{ action_url }}" hx-target="#candidates" hx-swap="outerHTML" hx-trigger="submit, input target:#candidate-q delay:300ms, change target:select" hx-sync="this:replace" autocomplete="off" action="{{ action_url }}" class="row g-2 align-items-end mb-3">
+    {% csrf_token %}<div class="col-sm-5"><label class="form-label" for="candidate-q">Name oder E-Mail-Adresse</label><input id="candidate-q" class="form-control" type="search" name="q" value="{{ q }}" maxlength="255"></div>
     {% if operation == "select" %}
       <div class="col-sm-4"><label class="form-label" for="candidate-kind">Datensatztyp</label>
         <select id="candidate-kind" class="form-select" name="kind">
@@ -18,17 +18,8 @@
       </div>
     {% endif %}
     <div class="col-sm-auto"><button type="submit" class="btn btn-outline-primary">Suchen</button></div>
+    <a href="{{ action_url }}" class="col-auto btn btn-outline-secondary">Zurücksetzen</a>
+    {% include "privacy/_candidate_results.html" %}
   </form>
-  {% if q %}
-    <p class="small text-body-secondary">Anzeige {{ page.start_index }}–{{ page.end_index }} von {{ page.paginator.count }} Datensätzen.</p>
-    <ul>
-      {% for row in page %}
-        <li><a href="{{ action_url }}?{{ row.candidate_query }}">{{ row.candidate_name|default:row.candidate_email|default:"Datensatz ohne Namen" }}</a>
-          {% if row.candidate_email %}<span class="small text-body-secondary text-break">· {{ row.candidate_email }}</span>{% endif %}
-        </li>
-      {% empty %}<li>Keine passenden Datensätze.</li>{% endfor %}
-    </ul>
-    {% include "privacy/_pagination.html" %}
-  {% endif %}
 </div>
 {% endblock %}

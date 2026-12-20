@@ -535,8 +535,8 @@ controls. Templates are stored in the form snapshot.
 ## PM-05 Privacy Overview and administrative identity workflows
 
 Under Administration, Datenschutzverwaltung opens Personen & Einwilligungen.
-Einladungen owns the shared invitation draft. Datenabgleich retains existing
-identity workflows until PRIVACY-16.3. Configuration stays under System Settings.
+Einladungen owns the shared invitation draft. Datenabgleich owns the
+identity worklist and the full-page review workflows. Configuration stays under System Settings.
 Inventory search, quick filters and pagination share a CSRF-protected POST
 with a full HTML fallback. GET supports non-personal filters and ignores search
 text. Sensitive results opt out of caching and HTMX history snapshots.
@@ -600,6 +600,27 @@ only. Shared navigation never computes privacy aggregates. Publication
 query and payload budgets remain unchanged.
 
 ### Identity review and evidence
+
+The default Datenabgleich worklist shows the union of rows affected by open
+identity cases and duplicate proposals. The three metrics cover the entire
+authorized department. Selecting one clears search and station filters.
+**Zuordnungen prüfen** counts open PROPOSED and CONFLICT cases once each.
+**Duplikate** counts open subject pairs once each. Their filters show each
+affected inventory row once, including a linked record's current owner.
+Several cases can affect one row. A case can affect several rows.
+**Ohne Zuordnung** counts canonical active subjects with neither active
+personnel nor eligible personal phonebook links, plus each eligible unlinked
+operational record. This condition is neutral and contributes no attention
+item. Multiple phonebook links are counted on their owner's row.
+
+The two-stage consolidation review uses the same event selection and current
+scope applicability as the write path. Both proposed and manually selected
+pairs require an explicit direction. The review binds family membership,
+links, access state, current publication, declaration identities and digests,
+decision projections, relevant reviews and cleanup state. Stale state requires
+comparison again. The survivor retains its own access eligibility, the other
+root retires, and existing family credentials are invalidated. Historical
+evidence remains on its original UUID.
 
 An explicit CSRF-protected POST runs existing operational and duplicate
 reconciliation under the department source lock in one transaction. Ordinary

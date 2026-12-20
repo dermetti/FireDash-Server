@@ -4,21 +4,23 @@
 {% block content %}
 <div hx-history="false">
   <h2 class="h4">Datenabgleich</h2>
-  <p>Der Abgleich kann eindeutige Treffer direkt verknüpfen. Unklare Zuordnungen und Dubletten erfordern eine Prüfung.</p>
   <form method="post" action="{% url 'privacy-reconcile' department.id %}">
     {% csrf_token %}
+    <p>Der Abgleich kann eindeutige Treffer automatisch verknüpfen. Unklare Zuordnungen und Duplikate erfordern eine Prüfung.</p>
     <button class="btn btn-primary">Daten abgleichen</button>
   </form>
-  <nav class="d-flex flex-wrap gap-3 my-3" aria-label="Prüffälle">
-    <a href="{% url 'privacy-matching' department.id %}">Alle Prüfungen</a>
-    <a href="?attention=identity">Offene Zuordnungen ({{ identity_count }})</a>
-    <a href="?attention=duplicates">Dubletten ({{ duplicate_count }})</a>
-  </nav>
-  <p>Eine Prüfung kann mehrere Datensätze betreffen. Öffnen Sie einen Namen, um den Fall zu prüfen.</p>
-  <ul>{% for row in rows %}
-    <li><a href="{{ row.detail_url }}">{{ row.name }}</a> · {{ row.stations|join:", " }} {{ row.work|join:" · " }}</li>
-  {% empty %}<li>Keine offenen Prüfungen in dieser Auswahl.</li>{% endfor %}</ul>
-  {% include "privacy/_pagination.html" %}
-  <a href="{% url 'privacy-overview' department.id %}">Alle Personen zum Verknüpfen, Korrigieren oder Zusammenführen anzeigen</a>
+  <form method="post" action="{% url 'privacy-matching' department.id %}"
+        hx-post="{% url 'privacy-matching' department.id %}" hx-target="#matching-results" hx-swap="outerHTML"
+        hx-trigger="submit, input target:#id_q delay:300ms, change target:select" hx-sync="this:replace">
+    {% csrf_token %}
+    <div class="row g-2 align-items-end my-3">
+      {% for field in filter_form %}<div class="col-md">{{ field.label_tag }}{{ field }}</div>{% endfor %}
+      <div class="col-md-auto">
+        <button class="btn btn-outline-primary">Filtern</button>
+        <a class="btn btn-outline-secondary" href="{% url 'privacy-matching' department.id %}">Zurücksetzen</a>
+      </div>
+    </div>
+    {% include "privacy/_matching_results.html" %}
+  </form>
 </div>
 {% endblock %}

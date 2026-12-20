@@ -1,0 +1,14 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<div id="candidates" aria-live="polite">
+  {% if q %}
+    <p class="small text-body-secondary">Anzeige {{ page.start_index }}–{{ page.end_index }} von {{ page.paginator.count }} Datensätzen.</p>
+    <ul>
+      {% for row in page %}
+        <li><a href="{{ action_url }}?{{ row.candidate_query }}">{{ row.candidate_name|default:row.candidate_email|default:"Datensatz ohne Namen" }}</a>
+          {% if row.candidate_email %}<span class="small text-body-secondary text-break">· {{ row.candidate_email }}</span>{% endif %}
+        </li>
+      {% empty %}<li>Keine passenden Datensätze.</li>{% endfor %}
+    </ul>
+    {% include "privacy/_identity_pages.html" %}
+  {% else %}<p class="text-body-secondary">Geben Sie einen Namen oder eine E-Mail-Adresse ein.</p>{% endif %}
+</div>

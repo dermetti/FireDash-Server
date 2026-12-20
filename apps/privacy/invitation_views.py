@@ -51,6 +51,7 @@ from apps.privacy.invitation_planning import (
     item,
     reference,
     selection_rows,
+    selection_token,
     subject_salt,
     subject_token,
 )
@@ -491,7 +492,7 @@ def select_records(request, department_id, kind):
                 previous = selected.pop(str(record.pk), None)
                 if previous and previous[0] != source.fingerprint:
                     raise ValidationError(STALE)
-                token = signing.dumps([str(record.pk), source.fingerprint], salt=salt)
+                token = selection_token(kind, draft["revision"], source)
                 visible.append(
                     {
                         "candidate": source,

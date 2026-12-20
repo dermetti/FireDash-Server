@@ -578,6 +578,20 @@ production activation blocked until the separate product-owner approval.
 - [ ] Publish a consent revision and verify historical applicability, stale
   form rejection, exact replay, withdrawal and immutable original evidence.
   Confirm expected-consent indicators leave authorization unchanged.
+- [ ] In Datenabgleich verify the default open reviews, case counts versus
+  affected rows, and both directions of **Ohne Zuordnung**. Check that
+  searching and paging never link records. Test rapid changes, keyboard
+  focus, narrow screens and ordinary POST without JavaScript.
+- [ ] Link one identity to one personnel and two phonebook records. Check one
+  row, replace one link and detach another. Verify audit, evidence and
+  unrelated links. Add an unlinked record to the invitation draft without
+  admitting or sending. Disable the portal and verify only planning is locked
+  within this workspace.
+- [ ] Compare a proposed pair and a manual pair in both directions. Check
+  two active personnel links block consolidation. Verify no preselection,
+  a separate consequence review, reauthentication and a deliberate final
+  confirmation. Change a decision in another session and verify rejection.
+  Confirm refusal precedence, original evidence ownership and replay denial.
 - [ ] Review an unresolved identity conflict, block operational processing
   without deleting the wrong record, then resolve it with explicit ownership.
   Exercise manual and CSV processing and authorized portal transfers.

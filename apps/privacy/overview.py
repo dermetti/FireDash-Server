@@ -224,12 +224,21 @@ class PrivacyOverview:
     def report_recipients(self):
         return report_recipient_inventory(self.department)
 
+    def _row_cases(self, kind: RowKind):
+        if kind == RowKind.SUBJECT:
+            return self.identity_cases.filter(
+                Q(subject_id=OuterRef("pk"))
+                | Q(person__privacy_subject_id=OuterRef("pk"))
+                | Q(phonebook_entry__privacy_subject_id=OuterRef("pk"))
+            )
+        field = "person_id" if kind == RowKind.PERSON else "phonebook_entry_id"
+        return self.identity_cases.filter(**{field: OuterRef("pk")})
+
     def branch(self, kind: RowKind):
         department = self.department
         people = operational_people(department).filter(privacy_subject_id=OuterRef("pk"))
         contacts = personal_contacts(department).filter(privacy_subject_id=OuterRef("pk"))
         home = home_assignments(department, self.at)
-        cases = self.identity_cases
         reviews = self.duplicate_reviews
         annotations: dict[str, Any] = {
             "row_kind": Value(kind.value),
@@ -238,6 +247,7 @@ class PrivacyOverview:
             "in_reports": Value(False),
             "report_candidate": Value(False),
             "report_blocked": Value(False),
+            "has_case": Exists(self._row_cases(kind)),
             "has_duplicate": Value(False),
             "has_submission": Value(False),
             "delivery_status": Value("UNSENT"),
@@ -306,13 +316,6 @@ class PrivacyOverview:
                     .values("station__short_code")
                     .distinct()
                 ),
-                has_case=Exists(
-                    cases.filter(
-                        Q(subject_id=OuterRef("pk"))
-                        | Q(person__privacy_subject_id=OuterRef("pk"))
-                        | Q(phonebook_entry__privacy_subject_id=OuterRef("pk"))
-                    )
-                ),
                 has_duplicate=Exists(
                     reviews.filter(Q(first_id=OuterRef("pk")) | Q(second_id=OuterRef("pk")))
                 ),
@@ -335,7 +338,6 @@ class PrivacyOverview:
                     .order_by("-valid_from", "id")
                     .values("station__short_code")[:1]
                 ),
-                has_case=Exists(cases.filter(person_id=OuterRef("pk"))),
             )
         else:
             base = personal_contacts(department).filter(privacy_subject__isnull=True)
@@ -343,7 +345,6 @@ class PrivacyOverview:
             annotations.update(
                 in_phonebook=Value(True),
                 own_station=F("station__short_code"),
-                has_case=Exists(cases.filter(phonebook_entry_id=OuterRef("pk"))),
             )
         if kind != RowKind.SUBJECT:
             # Give UNION the same array types as the canonical branch.
@@ -558,6 +559,63 @@ class PrivacyOverview:
             totals["hits"] = totals[matching_metric]
         return totals
 
+    def matching(self, filters):
+        """One row per inventory identity, including both ends of open cases."""
+        linked = Q(row_kind="subject") & (Q(in_personnel=True) | Q(in_phonebook=True))
+        criteria = {
+            "open": Q(has_case=True) | Q(has_duplicate=True),
+            "identity": Q(has_case=True),
+            "duplicates": Q(has_duplicate=True),
+            "proposal": Q(proposal=True),
+            "conflict": Q(conflict=True),
+            "linked": linked,
+            "unlinked": ~linked,
+            "all": Q(),
+        }
+        branches = []
+        for kind in RowKind:
+            cases = self._row_cases(kind)
+            if kind == RowKind.SUBJECT:
+                contacts = personal_contacts(self.department).filter(
+                    privacy_subject_id=OuterRef("pk")
+                )
+                phones: Any = Coalesce(
+                    Subquery(
+                        contacts.order_by()
+                        .values("privacy_subject_id")
+                        .annotate(n=Count("pk"))
+                        .values("n")
+                    ),
+                    Value(0),
+                )
+            else:
+                phones = Value(int(kind == RowKind.PHONEBOOK))
+            branches.append(
+                self._population(kind, filters)
+                .annotate(
+                    proposal=Exists(cases.filter(status="PROPOSED")),
+                    conflict=Exists(cases.filter(status="CONFLICT")),
+                    phones=phones,
+                )
+                .filter(criteria[filters.get("status") or "open"])
+                .order_by()
+                .values(
+                    "id",
+                    "row_kind",
+                    "sort_name",
+                    "row_name",
+                    "own_station",
+                    "home_stations",
+                    "phone_stations",
+                    "in_personnel",
+                    "phones",
+                    "proposal",
+                    "conflict",
+                    "has_duplicate",
+                )
+            )
+        return branches[0].union(*branches[1:], all=True).order_by("sort_name", "row_kind", "id")
+
     def queryset(self, filters: dict[str, Any]):
         fields = (
             "id",
@@ -664,6 +722,30 @@ class PrivacyOverview:
             )
         return items
 
+    @staticmethod
+    def row_heading(data):
+        kind = RowKind(data["row_kind"])
+        name = data["row_name"]
+        if not name or "@" in name:
+            prefix = {
+                RowKind.SUBJECT: "Person",
+                RowKind.PERSON: "Personal",
+                RowKind.PHONEBOOK: "Telefonbuch",
+            }[kind]
+            name = f"{prefix} · {data['id'].hex[:8]}"
+        return name, tuple(
+            dict.fromkeys(
+                filter(
+                    None,
+                    (
+                        data["own_station"],
+                        *(data["home_stations"] or ()),
+                        *(data["phone_stations"] or ()),
+                    ),
+                )
+            )
+        )
+
     def row(self, data: dict[str, Any]) -> OverviewRow:
         scopes = []
         work = []
@@ -716,32 +798,14 @@ class PrivacyOverview:
         if data["has_duplicate"]:
             work.append("Dublettenprüfung")
         kind = RowKind(data["row_kind"])
-        name = data["row_name"]
-        if not name or "@" in name:
-            prefix = {
-                RowKind.SUBJECT: "Person",
-                RowKind.PERSON: "Personal",
-                RowKind.PHONEBOOK: "Telefonbuch",
-            }[kind]
-            name = f"{prefix} · {data['id'].hex[:8]}"
+        name, stations = self.row_heading(data)
         return OverviewRow(
             kind,
             data["id"],
             reverse("privacy-detail", args=(self.department.id, kind, data["id"])),
             name,
             data["row_email"] or "",
-            tuple(
-                dict.fromkeys(
-                    filter(
-                        None,
-                        (
-                            data["own_station"],
-                            *(data["home_stations"] or ()),
-                            *(data["phone_stations"] or ()),
-                        ),
-                    )
-                )
-            ),
+            stations,
             tuple(scopes),
             tuple(work),
             INVITATION_LABELS[data["delivery_status"]],

@@ -7,20 +7,7 @@
   <h2 class="h4 mb-3 text-break">Identitätsänderung bestätigen</h2>
   <a class="btn btn-outline-secondary mb-4" href="{{ back }}">Zur Datenschutzidentität</a>
   {% include "privacy/_identity_comparison.html" %}
-  {% if consolidation %}
-    <section class="mb-4">
-      <h2 class="h5">Aktuelle Entscheidungen je Identität</h2>
-      <div class="row g-3">
-        {% for identity in consent_comparison %}
-          <div class="col-md-6"><h3 class="h6 text-break">{{ identity.email }}</h3>
-            <dl>{% for status in identity.scopes %}<dt>{{ status.scope|privacy_label }}</dt><dd>{% include "privacy/_scope_status.html" %}</dd>{% endfor %}</dl>
-          </div>
-        {% endfor %}
-      </div>
-    </section>
-    <p>Wählen Sie die Datenschutzidentität, die bestehen bleibt. Die andere Identität wird stillgelegt. Historische Nachweise behalten ihre ursprüngliche Zuordnung.</p>
-    <div class="alert alert-warning">Ablehnungen und Widerrufe haben Vorrang. Sind mit beiden Identitäten aktive Personaldatensätze verknüpft, lösen Sie den Konflikt vor dem Zusammenführen in der Personalverwaltung.</div>
-  {% elif detach %}
+  {% if detach %}
     <p>Lösen Sie die Identitätsverknüpfung. Der Datensatz und historische Nachweise bleiben verfügbar.</p>
   {% elif operation == "correct" %}
     <p>Verknüpfen Sie den Datensatz mit der ausgewählten Datenschutzidentität.</p>
@@ -32,28 +19,13 @@
     {{ form.expected_fingerprint }}
     {% for error in form.expected_fingerprint.errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
     {% for error in form.non_field_errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
-    {% if consolidation %}
-      <fieldset class="mb-3">
-        <legend class="h6">Datenschutzidentität, die bestehen bleibt</legend>
-        {% for choice in form.survivor %}
-          <div class="form-check">{{ choice.tag }} <label class="form-check-label" for="{{ choice.id_for_label }}">{{ choice.choice_label }}</label></div>
-        {% endfor %}
-        {% for error in form.survivor.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
-      </fieldset>
-    {% endif %}
     <div class="form-check mb-3">
       {{ form.confirm }}
       <label class="form-check-label" for="{{ form.confirm.id_for_label }}">{{ form.confirm.label }}</label>
       {% for error in form.confirm.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
     </div>
-    {% for error in form.action.errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
     <div class="d-flex gap-2 flex-wrap">
-      {% if consolidation %}
-        <button type="submit" class="btn btn-primary" name="action" value="consolidate">Identitäten zusammenführen</button>
-        {% if review %}<button type="submit" class="btn btn-outline-secondary" name="action" value="reject">Als verschiedene Personen markieren</button>{% endif %}
-      {% else %}
         <button type="submit" class="btn btn-primary">{% if detach %}Verknüpfung lösen{% elif operation == "correct" %}Verknüpfung ersetzen{% else %}Dieselbe Person bestätigen{% endif %}</button>
-      {% endif %}
       <a href="{{ back }}" class="btn btn-outline-secondary">Abbrechen</a>
     </div>
   </form>

@@ -48,7 +48,17 @@ def advance(draft):
 
 
 def _login(request, department, policy):
-    if not policy.portal_enabled or type(request.session) is not SessionStore:
+    if not policy.portal_enabled:
+        raise PermissionDenied
+    login, actor = lock_live_login(request)
+    key = login.session_key
+    owner = fingerprint("invitation-owner", key, str(actor.pk), str(department.pk))
+    storage = _prefix(key) + owner[:19]
+    return login, owner, storage
+
+
+def lock_live_login(request):
+    if type(request.session) is not SessionStore:
         raise PermissionDenied
     key = request.session.session_key
     if not key or len(key) != 32 or not key.isalnum():
@@ -67,9 +77,7 @@ def _login(request, department, policy):
         )
     ):
         raise PermissionDenied
-    owner = fingerprint("invitation-owner", key, str(actor.pk), str(department.pk))
-    storage = _prefix(key) + owner[:19]
-    return login, owner, storage
+    return login, actor
 
 
 @transaction.atomic

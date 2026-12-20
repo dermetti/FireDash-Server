@@ -1,12 +1,12 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
 <div class="row g-3 mb-4">
   {% for heading, identity in summaries %}
-    <section class="col-md">
+    <section class="col-md text-break">
       <h2 class="h6">{{ heading }}</h2>
       <dl class="mb-0">
-        <dt>Name</dt><dd>{{ identity.name|default:"Datensatz ohne Namen" }}</dd>
-        <dt>E-Mail-Adresse</dt><dd class="text-break">{{ identity.email|default:"Nicht verfügbar" }}</dd>
-        <dt>Wache</dt><dd>{{ identity.station|default:"Nicht zugeordnet" }}</dd>
+        <dt>Name {% if summaries|length == 2 and summaries.0.1.name != summaries.1.1.name %}· Unterschied{% endif %}</dt><dd>{{ identity.name|default:"Datensatz ohne Namen" }}</dd>
+        <dt>E-Mail-Adresse {% if summaries|length == 2 and summaries.0.1.email != summaries.1.1.email %}· Unterschied{% endif %}</dt><dd class="text-break">{{ identity.email|default:"Nicht verfügbar" }}</dd>
+        <dt>Wache {% if summaries|length == 2 and summaries.0.1.station != summaries.1.1.station %}· Unterschied{% endif %}</dt><dd>{{ identity.station|default:"Nicht zugeordnet" }}</dd>
         <dt>Kontext</dt><dd>{{ identity.function }}</dd>
         <dt>Datensatz-ID</dt><dd class="small text-body-secondary text-break">{{ identity.identifier }}</dd>
       </dl>

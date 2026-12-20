@@ -234,11 +234,29 @@ access. The worker sends later. **Versendet** means provider acceptance.
 Receipt and reading are unknown. Members request their own login links.
 An invitation does not submit a declaration or grant consent.
 
-Until PRIVACY-16.3, **Datenabgleich** lists records associated with open cases.
-Use **Daten abgleichen** to run matching explicitly. Unambiguous records can be
-linked automatically. Open a record for review or correction. Linking attaches a
-record to an identity. Consolidation combines identities and preserves historical
-evidence. Review the surviving identity and reauthenticate when requested.
+### Review identities in Datenabgleich
+
+Open **Datenabgleich** to see outstanding reviews. Choose **Alle** to browse
+the full inventory. The first two metrics count open assignment cases and
+duplicate pairs across the department. The result count shows affected rows.
+**Ohne Zuordnung** includes identities without operational data and personnel
+or personal phonebook records without identities. An absent link can be correct.
+
+Use **Daten abgleichen** to run matching explicitly. Unambiguous records can
+be linked automatically. Open a name to compare evidence, confirm or reject a
+proposal, search for a link or correct an existing one. You can link one active
+personnel record and several individual phonebook entries. Check the specific
+entry before detaching or replacing it. **Zur Einladung vormerken** adds an
+unlinked record to the invitation draft. Review and send separately.
+
+For a proposed duplicate or a manually selected second identity, compare
+addresses, stations, access, records, earlier identities and decisions. Choose
+the identity to keep and select **Folgen prüfen**. Reauthenticate if prompted,
+then repeat the selection. Resolve competing active personnel links first.
+Check which links move and which refusals or withdrawals apply. Confirm only
+if both identities belong to the same person. Existing credentials become
+invalid. Historical evidence retains its original ownership. If the review
+expires or the underlying state changes, start again.
 
 With the portal disabled, inventory, evidence and reconciliation remain accessible
 to authorized Department Administrators. Admission and invitation sending are

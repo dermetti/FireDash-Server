@@ -117,6 +117,46 @@ class OverviewFilters(forms.Form):
                 field.error_messages["invalid_choice"] = "Bitte eine gültige Option auswählen."
 
 
+class MatchingFilters(forms.Form):
+    q = forms.CharField(
+        label="Name oder E-Mail-Adresse",
+        required=False,
+        max_length=255,
+        widget=forms.TextInput(
+            attrs={"type": "search", "class": "form-control", "autocomplete": "off"}
+        ),
+    )
+    station = StationFilter(
+        label="Wache",
+        queryset=None,
+        required=False,
+        empty_label="Alle Wachen",
+        widget=forms.Select(attrs={"class": "form-select"}),
+    )
+    status = forms.ChoiceField(
+        label="Prüfstatus",
+        required=False,
+        widget=forms.Select(attrs={"class": "form-select"}),
+        choices=[
+            ("open", "Offene Prüfungen"),
+            ("identity", "Zuordnungen prüfen"),
+            ("proposal", "Vorschläge"),
+            ("conflict", "Konflikte"),
+            ("duplicates", "Duplikate"),
+            ("unlinked", "Ohne Zuordnung"),
+            ("linked", "Verknüpft"),
+            ("all", "Alle"),
+        ],
+        error_messages={"invalid_choice": "Bitte einen gültigen Prüfstatus wählen."},
+    )
+
+    def __init__(self, data, department):
+        super().__init__(data)
+        cast(
+            "forms.ModelChoiceField[Station]", self.fields["station"]
+        ).queryset = department.stations.order_by("name", "pk")
+
+
 class IdentityDecisionForm(forms.Form):
     expected_fingerprint = forms.RegexField(r"^[0-9a-f]{64}$", widget=forms.HiddenInput)
     expected_conflict = forms.CharField(required=False, widget=forms.HiddenInput, max_length=24)
@@ -139,6 +179,7 @@ class OperationConfirmation(forms.Form):
 class DuplicateConfirmation(OperationConfirmation):
     action = forms.ChoiceField(
         choices=[
+            ("review", "Folgen prüfen"),
             ("consolidate", "Zusammenführen"),
             ("reject", "Als verschiedene Personen markieren"),
         ]
@@ -155,9 +196,9 @@ class DuplicateConfirmation(OperationConfirmation):
 
     def clean(self):
         data = super().clean() or {}
-        if data.get("action") == "consolidate":
+        if data.get("action") in ("review", "consolidate"):
             if not data.get("survivor"):
                 self.add_error("survivor", "Wählen Sie die Identität, die bestehen bleibt.")
-            if not data.get("confirm"):
+            if data.get("action") == "consolidate" and not data.get("confirm"):
                 self.add_error("confirm", "Bestätigen Sie das Zusammenführen der Identitäten.")
         return data

@@ -131,6 +131,11 @@ urlpatterns = [
         name="privacy-matching",
     ),
     path(
+        "departments/<uuid:department_id>/privacy/matching/<str:kind>/<uuid:record_id>/",
+        overview_views.detail,
+        name="privacy-matching-detail",
+    ),
+    path(
         "departments/<uuid:department_id>/settings/privacy/compliance/",
         overview_views.compliance,
         name="privacy-compliance",
