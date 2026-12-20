@@ -258,6 +258,13 @@ if both identities belong to the same person. Existing credentials become
 invalid. Historical evidence retains its original ownership. If the review
 expires or the underlying state changes, start again.
 
+**Einzelzwecke im aktuellen Formular** shows the form position, title and
+purpose revision on each side and the expected result under **Folgen prüfen**.
+Check the revision even when titles match. Earlier decisions outside the
+current publication period appear as a count. Open **Nachweise öffnen** to
+inspect them. Each signed step expires after 15 minutes. Reauthentication
+does not extend a review.
+
 With the portal disabled, inventory, evidence and reconciliation remain accessible
 to authorized Department Administrators. Admission and invitation sending are
 locked. Use **Datenschutzeinstellungen** in System Settings for activation,

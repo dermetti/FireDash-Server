@@ -4,7 +4,8 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
-from time import perf_counter
+from time import perf_counter, time
+from types import SimpleNamespace
 
 import pytest
 from django.db import close_old_connections, connection
@@ -17,13 +18,17 @@ from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership
 from apps.personnel.models import Person
 from apps.privacy.models import (
+    EffectiveConsent,
+    EffectiveScopeConsent,
     IdentityReconciliation,
+    OperationalCleanup,
+    PrivacyDeclaration,
     PrivacyInvitation,
     PrivacySubject,
     SubjectDuplicateReview,
 )
 from apps.privacy.tests.portal_setup import activate, apply_state
-from apps.privacy.tests.test_consent_engine import _merge, _publish, _submit, _version
+from apps.privacy.tests.test_consent_engine import _merge, _publish, _submit, _version, _withdraw
 from apps.privacy.tests.test_consent_engine import tenant as consent_tenant  # noqa: F401
 from apps.privacy.tests.test_overview import (
     _compare,
@@ -272,7 +277,7 @@ def test_search_privacy_and_bounds(client, tenant):
         "access",
         "decision",
         "permission",
-        "expired",
+        "reauthentication_expired",
     ],
 )
 def test_direction_and_consequences_are_bound(client, tenant, change):
@@ -312,8 +317,10 @@ def test_direction_and_consequences_are_bound(client, tenant, change):
         session = client.session
         session["recent_reauthentication_at"] = 1
         session.save()
+    before = _business_state()
     result = client.post(url, data)
-    if change == "expired":
+    assert _business_state() == before
+    if change == "reauthentication_expired":
         assert result["Location"].startswith(reverse("accounts-reauthenticate"))
     elif change == "permission":
         assert result.status_code in (403, 404)
@@ -385,3 +392,190 @@ def test_racing_final_reviews(client, tenant):
     assert sorted(results)[0] == 302 and max(results) in (403, 404)
     assert PrivacySubject.objects.filter(merged_into=None).count() == 1
     assert AuditEvent.objects.filter(action="privacy.subjects_consolidated").count() == 1
+
+
+def _business_state():
+    return (
+        list(PrivacySubject.objects.order_by("pk").values()),
+        list(Person.objects.order_by("pk").values_list("pk", "privacy_subject_id")),
+        list(
+            PrivacyDeclaration.objects.order_by("pk").values_list(
+                "pk", "subject_id", "evidence_digest"
+            )
+        ),
+        list(EffectiveConsent.objects.order_by("pk").values()),
+        list(EffectiveScopeConsent.objects.order_by("pk").values()),
+        list(OperationalCleanup.objects.order_by("pk").values()),
+        AuditEvent.objects.filter(action="privacy.subjects_consolidated").count(),
+    )
+
+
+@pytest.mark.parametrize("stage", ["comparison", "consequences"])
+@pytest.mark.parametrize("age", [900, 901])
+def test_signed_review_expiry(client, tenant, monkeypatch, stage, age):
+    actor, department, subject = tenant
+    other = PrivacySubject.objects.create(department=department, email="other@example.test")
+    purpose = _version(tenant)
+    _submit(tenant, _publish(tenant, purpose), {purpose.definition_id: ConsentState.GRANTED})
+    Person.objects.create(department=department, privacy_subject=other)
+    client.force_login(actor)
+    _reauth(client)
+    url = pair_url(department, subject, other)
+    now = int(time())
+    monkeypatch.setattr("django.core.signing.time", SimpleNamespace(time=lambda: now))
+    comparison = stage == "comparison"
+    data = (_compare if comparison else _merge_confirmation)(client, url, subject)
+    before = _business_state()
+    now += age
+    _reauth(client)
+    response = client.post(url, data)
+    if age > 900:
+        assert response.status_code == 302 and response["Location"] == url
+        assert _business_state() == before
+        # A fresh comparison and review succeed under the same live login.
+        response = client.post(url, _merge_confirmation(client, url, subject))
+    elif comparison:
+        assert response.context["kept"]["subject"] == subject
+        response = client.post(
+            url,
+            {
+                **data,
+                "action": "consolidate",
+                "confirm": "on",
+                "review_token": response.context["review_token"],
+            },
+        )
+    assert response.status_code == 302
+    other.refresh_from_db()
+    assert other.merged_into_id == subject.pk
+
+
+@pytest.mark.parametrize("withdraw", [False, True])
+@pytest.mark.parametrize("reverse_direction", [False, True])
+def test_individual_purpose_winner(client, tenant, withdraw, reverse_direction):
+    actor, department, subject = tenant
+    other = PrivacySubject.objects.create(
+        department=department,
+        first_name=subject.first_name,
+        last_name=subject.last_name,
+        email="other@example.test",
+    )
+    second = actor, department, other
+    purpose = _version(tenant, title="Vereinsfotos")
+    portal = _publish(tenant, purpose)
+    _submit(tenant, portal, {purpose.definition_id: ConsentState.GRANTED})
+    _submit(
+        second,
+        portal,
+        {purpose.definition_id: ConsentState.GRANTED if withdraw else ConsentState.DECLINED},
+    )
+    if withdraw:
+        _withdraw(second)
+    winner = EffectiveConsent.objects.get(subject=other).event
+    client.force_login(actor)
+    _reauth(client)
+    url = pair_url(department, subject, other)
+    if reverse_direction:
+        client.post(_url(department, "reconcile"))
+        review = SubjectDuplicateReview.objects.get()
+        url = _url(department, "identity-action", "duplicate", "subject", review.pk)
+    survivor = other if reverse_direction else subject
+    before = _business_state()
+    comparison = client.get(url).content.decode()
+    label = "Vereinsfotos · Zweckrevision 1 · Einwilligung "
+    negative = label + ("widerrufen" if withdraw else "abgelehnt")
+    assert label + "erteilt" in comparison and negative + " <strong>· Unterschied" in comparison
+    data = _compare(client, url, survivor)
+    stage = client.post(url, data)
+    assert negative in stage.content.decode().split("</section>")[0]
+    assert _business_state() == before
+    client.post(
+        url,
+        {
+            **data,
+            "action": "consolidate",
+            "confirm": "on",
+            "review_token": stage.context["review_token"],
+        },
+    )
+    assert EffectiveConsent.objects.get(subject=survivor).event == winner
+    assert PrivacySubject.objects.filter(merged_into=survivor).exists()
+
+
+def test_individual_history_and_query_counts(client, tenant):
+    actor, department, subject = tenant
+    other = PrivacySubject.objects.create(department=department, email="other@example.test")
+    client.force_login(actor)
+    _reauth(client)
+    url = pair_url(department, subject, other)
+    scoped = _version(tenant, *DataScope, title="Dienst")
+    previous = None
+    versions = [scoped]
+    counts: dict[str, int] = {}
+    for count in (0, 1, 6):
+        while len(versions) < count + 1:
+            versions.append(_version(tenant, title="Fotos"))
+        portal = _publish(tenant, *versions)
+        previous = _submit(
+            tenant,
+            portal,
+            {v.definition_id: ConsentState.GRANTED for v in versions},
+            previous=previous,
+        )
+        if count == 6:
+            versions[1] = _version(
+                tenant, previous=versions[1], title="Fotos", markdown_body="Neue Nutzung"
+            )
+            _publish(tenant, *versions)
+        for label, data in (("compare", None), ("consequences", _compare(client, url, subject))):
+            with CaptureQueriesContext(connection) as queries:
+                page = client.post(url, data) if data else client.get(url)
+            print(label, "individual", count, len(queries))
+            assert counts.setdefault(label, len(queries)) == len(queries)
+            assert page.status_code == 200
+            assert b"Dienst" not in page.content
+        assert [scope for scope, _ in page.context["outcomes"]] == list(DataScope)
+        results = page.context["individual"]
+        assert len(results) == count
+        if count:
+            assert results[-1][1] == "CONSENT_GRANTED"
+            assert page.context["cards"][1]["individual"][-1][1] is None
+    assert results[0] == ("2. Fotos · Zweckrevision 2", None)
+    assert "Für das aktuelle Formular nicht mehr anwendbar" in page.content.decode()
+    assert "Zweckrevision 2 · Keine aktuelle Entscheidung" in page.content.decode()
+    assert PrivacyDeclaration.objects.filter(subject=subject).count() == 3
+
+
+def test_stale_individual_consequence(client, tenant):
+    actor, department, subject = tenant
+    other = PrivacySubject.objects.create(department=department, email="other@example.test")
+    purpose = _version(tenant)
+    _submit(tenant, _publish(tenant, purpose), {purpose.definition_id: ConsentState.GRANTED})
+    client.force_login(actor)
+    _reauth(client)
+    url = pair_url(department, subject, other)
+    data = _merge_confirmation(client, url, subject)
+    _withdraw(tenant)
+    before = _business_state()
+    assert client.post(url, data)["Location"] == url
+    assert _business_state() == before
+
+
+def test_reintroduced_individual_purpose_requires_fresh_answer(client, tenant):
+    actor, department, subject = tenant
+    other = PrivacySubject.objects.create(department=department, email="other@example.test")
+    purpose = _version(tenant, title="Fotos")
+    scoped = _version(tenant, DataScope.PERSONNEL)
+    _submit(tenant, _publish(tenant, purpose), {purpose.definition_id: ConsentState.GRANTED})
+    _publish(tenant, scoped)
+    _publish(tenant, scoped, purpose)
+    client.force_login(actor)
+    _reauth(client)
+    url = pair_url(department, subject, other)
+    for withdrawn in (False, True):
+        if withdrawn:
+            _withdraw(tenant)
+        stage = client.post(url, _compare(client, url, other))
+        assert stage.context["individual"] == [("2. Fotos · Zweckrevision 1", None)]
+        assert stage.context["cards"][0]["historical"] == 1
+        assert stage.context["cards"][0]["individual"][0][1] is None

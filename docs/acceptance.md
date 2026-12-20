@@ -592,6 +592,11 @@ production activation blocked until the separate product-owner approval.
   a separate consequence review, reauthentication and a deliberate final
   confirmation. Change a decision in another session and verify rejection.
   Confirm refusal precedence, original evidence ownership and replay denial.
+- [ ] Compare an individual-purpose grant with a refusal and then a withdrawal.
+  Check the winning decision in both survivor directions and after merging.
+  Publish a changed purpose and verify the old grant appears only as history.
+  Let each signed step expire separately (over 15 minutes), renew authentication
+  and verify that the expired step still requires a fresh comparison.
 - [ ] Review an unresolved identity conflict, block operational processing
   without deleting the wrong record, then resolve it with explicit ownership.
   Exercise manual and CSV processing and authorized portal transfers.

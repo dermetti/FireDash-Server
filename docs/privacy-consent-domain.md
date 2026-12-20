@@ -614,7 +614,12 @@ operational record. This condition is neutral and contributes no attention
 item. Multiple phonebook links are counted on their owner's row.
 
 The two-stage consolidation review uses the same event selection and current
-scope applicability as the write path. Both proposed and manually selected
+scope applicability as the write path. For scope-free purposes the comparison
+aligns current blocks by definition UUID and purpose revision. The published
+applicability start must match the recorded block, including the original
+grant block retained by a standalone withdrawal. The consequence view checks
+the winning projection against that same window. Superseded projections
+remain historical and cannot authorize a new revision. Both proposed and manually selected
 pairs require an explicit direction. The review binds family membership,
 links, access state, current publication, declaration identities and digests,
 decision projections, relevant reviews and cleanup state. Stale state requires

@@ -16,6 +16,12 @@
       <p>Der eigene Zugang entfällt. Alle unten mit „Wechselt“ gekennzeichneten Verknüpfungen und früheren Identitäten gehen an die verbleibende Identität. Erklärungen und Nachweise behalten ihre ursprüngliche Zuordnung.</p>
       <h3 class="h5">Entscheidungen nach der Zusammenführung</h3>
       <ul>{% for scope, outcome in outcomes %}<li>{{ scope|privacy_label }} · {{ outcome|privacy_label }}</li>{% endfor %}</ul>
+      {% if individual %}
+        <h4 class="h6">Einzelzwecke im aktuellen Formular</h4>
+        <ul class="text-break">{% for label, decision in individual %}
+          <li>{{ label }} · {% if decision %}{{ decision|privacy_label }}{% else %}Keine aktuelle Entscheidung{% endif %}</li>
+        {% endfor %}</ul>
+      {% endif %}
       {% if cleanup %}<p class="alert alert-warning">Offene Datenbereinigungen · {{ cleanup|length }}. Die Aufträge bleiben der gemeinsamen Identität zugeordnet.</p>{% endif %}
       {% if dismissals %}<p>Frühere Angaben „Kein Bedarf“ werden entfernt. Prüfen Sie danach den Bedarf für Personal und Telefonbuch erneut.</p>{% endif %}
       <p>Die Berechtigung für die Einsatzleitung wird erneut geprüft und kann entfallen. Für den Berichtsempfang kann eine neue Einwilligung erforderlich sein.</p>
@@ -39,6 +45,16 @@
           <dt>Frühere Identitäten</dt><dd>{% for member in card.retired %}{{ member.first_name }} {{ member.last_name }} · {{ member.email|default:"Adresse freigegeben" }}<br>{% empty %}—{% endfor %}</dd>
           <dt>Abgegebene Erklärungen {% if cards.0.submitted != cards.1.submitted %}· Unterschied{% endif %}</dt><dd><a href="{{ card.row.detail_url }}">{{ card.submitted }} · Nachweise öffnen</a></dd>
           {% for status in card.row.scopes %}<dt>{{ status.scope|privacy_label }}</dt><dd>{% include "privacy/_scope_status.html" %}</dd>{% endfor %}
+          {% if card.individual %}
+            <dt>Einzelzwecke im aktuellen Formular</dt>
+            {% for label, decision, differs in card.individual %}
+              <dd>{{ label }} · {% if decision %}{{ decision|privacy_label }}{% else %}Keine aktuelle Entscheidung{% endif %}{% if differs %} <strong>· Unterschied</strong>{% endif %}</dd>
+            {% endfor %}
+          {% endif %}
+          {% if card.historical %}
+            <dt>Frühere Einzelentscheidungen</dt>
+            <dd>{{ card.historical }} · Für das aktuelle Formular nicht mehr anwendbar. Einzelheiten unter „Nachweise öffnen“.</dd>
+          {% endif %}
         </dl>
       </section>
     {% endfor %}

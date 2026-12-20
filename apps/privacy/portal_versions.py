@@ -107,14 +107,19 @@ class BlockMetadata(Func):
     output_field = JSONField()
     template = """(SELECT COALESCE(jsonb_agg(jsonb_build_object(
         'definition_id', block->'definition_id', 'purpose_revision', block->'purpose_revision',
-        'applicable_since', block->'applicable_since', 'scopes', block->'scopes'
+        'applicable_since', block->'applicable_since', 'scopes', block->'scopes' %(titles)s
     )), '[]'::jsonb) FROM jsonb_array_elements(%(expressions)s) AS block)"""
 
 
-def _latest_scope_metadata(department_id: UUID):
+def _latest_scope_metadata(department_id: UUID, *, include_titles: bool = False):
     return (
         _latest_portal_versions(department_id)
-        .annotate(overview_blocks=BlockMetadata(F("content_snapshot__blocks")))
+        .annotate(
+            overview_blocks=BlockMetadata(
+                F("content_snapshot__blocks"),
+                titles=", 'title', block->'title'" if include_titles else "",
+            )
+        )
         .only("id", "version_number")
         .first()
     )

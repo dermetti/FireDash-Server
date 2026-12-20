@@ -5,13 +5,15 @@
 """Read-only comparison and direction-bound review of a canonical pair."""
 
 import json
+from uuid import UUID
 
 from django.contrib import messages
 from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Case, F, Func, JSONField, Q, TextField, Value, When
+from django.db.models.functions import Cast
 from django.http import HttpResponse
 from django.shortcuts import redirect, render
 
@@ -39,6 +41,7 @@ from apps.privacy.models import (
 )
 from apps.privacy.overview import PrivacyOverview, RowKind
 from apps.privacy.overview_forms import DuplicateConfirmation
+from apps.privacy.portal_versions import _latest_scope_metadata
 from apps.privacy.reconciliation import _lock_inventory_department
 from apps.privacy.types import ConsentState, DataScope, DeclarationKind
 from apps.reference_data.models import PhonebookEntry
@@ -47,10 +50,67 @@ STALE = "Merkmale der Dublette haben sich geändert – bitte erneut vergleichen
 BLOCKED = "Klären Sie den Konflikt der beiden aktiven Personaldatensätze vor dem Zusammenführen."
 
 
+def _individual_purposes(pair, blocks, winners, cards):
+    # A submission records the published block. A standalone withdrawal
+    # records the original grant block at the withdrawal event's position.
+    # Only continuous publication preserves the same applicability start.
+    start = Func(
+        F("event__declaration__evidence_snapshot"),
+        Value("decisions"),
+        Cast(F("event__position") - 1, TextField()),
+        Value("block"),
+        Value("applicable_since"),
+        function="jsonb_extract_path",
+        output_field=JSONField(),
+    )
+    projections = list(
+        EffectiveConsent.objects.filter(subject_id__in=pair)
+        .order_by("pk")
+        .annotate(window=Case(When(event__scopes=[], then=start)))
+        .values_list(
+            "subject_id", "event_id", "event__kind", "window", "definition_id", "purpose_revision"
+        )
+    )
+    current = {
+        (UUID(block["definition_id"]), block["purpose_revision"]): (position, block)
+        for position, block in enumerate(blocks, 1)
+        if not block["scopes"]
+    }
+    by_subject = {}
+    historical = dict.fromkeys(pair, 0)
+    for owner, event_id, event_kind, window, definition, revision in projections:
+        if window is not None:
+            by_subject[owner, definition, revision, window] = (event_id, event_kind)
+            historical[owner] += 1
+    outcomes = []
+    for key, (position, block) in current.items():
+        winner = winners.get(key)
+        decisions = []
+        result = None
+        for owner in pair:
+            decision = by_subject.get((owner, *key, block["applicable_since"]))
+            kind = None
+            if decision:
+                event_id, kind = decision
+                historical[owner] -= 1
+                if winner and event_id == winner.pk:
+                    result = kind
+            decisions.append(kind)
+        label = f"{position}. {block['title']} · Zweckrevision {key[1]}"
+        outcomes.append((label, result))
+        for card, kind in zip(cards, decisions, strict=True):
+            card.setdefault("individual", []).append((label, kind, decisions[0] != decisions[1]))
+    for card in cards:
+        card["historical"] = historical[card["subject"].pk]
+    # Keep the existing binding to immutable events and the published form.
+    return [(owner, event_id) for owner, event_id, *_ in projections], outcomes
+
+
 def _comparison(request, department, pair, review):
     # Final validation needs a fresh policy and publication after acquiring
     # the source lock, independent of the request-local navigation snapshot.
     inventory = PrivacyOverview(actor=request.user, department=department)
+    inventory.publication = _latest_scope_metadata(department.pk, include_titles=True)
     evidence, same_name, shared = consolidation_evidence(
         actor=request.user, department=department, first_id=pair[0], second_id=pair[1]
     )
@@ -124,6 +184,7 @@ def _comparison(request, department, pair, review):
             )
         )
     purposes, scopes = _family_projection_events(pair, inventory.blocks)
+    projections, individual = _individual_purposes(pair, inventory.blocks, purposes, cards)
     outcomes = []
     for scope in DataScope:
         event = scopes.get(scope)
@@ -170,11 +231,7 @@ def _comparison(request, department, pair, review):
         outcomes,
         inventory.publication.pk if inventory.publication else None,
         sorted(e.pk for e in purposes.values()),
-        list(
-            EffectiveConsent.objects.filter(subject_id__in=pair)
-            .order_by("pk")
-            .values_list("subject_id", "event_id")
-        ),
+        projections,
         list(
             EffectiveScopeConsent.objects.filter(subject_id__in=pair)
             .order_by("pk")
@@ -206,6 +263,7 @@ def _comparison(request, department, pair, review):
         cleanup=cleanup,
         dismissals=dismissals,
         outcomes=outcomes,
+        individual=individual,
         blocked=sum(p["active"] for p in people) > 1,
         evidence=evidence,
     ), salt
