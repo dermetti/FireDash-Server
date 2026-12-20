@@ -1181,3 +1181,95 @@ def test_detail_refresh_at_capacity(client, enabled):
     revision = _revision(client, department)
     manual(client, department, "overflow@example.test")
     assert _revision(client, department) == revision and client.get(home).context["total"] == 500
+
+
+@pytest.mark.parametrize(
+    ("kind", "model", "address"),
+    [("person", Person, "email"), ("phonebook", PhonebookEntry, "personal_email")],
+)
+def test_selection_filter_reset(client, enabled, kind, model, address):
+    actor, department = enabled
+    client.force_login(actor)
+    manual(client, department)
+    home = _url(department, "invitations")
+    url = _url(department, "admit-select", kind)
+    model.objects.bulk_create(
+        [
+            model(
+                department=department,
+                first_name=f"Demo{i:03}",
+                last_name="Test",
+                **{address: f"demo{i}@example.test"},
+            )
+            for i in range(102)
+        ]
+    )
+    first = client.get(url)
+    assert "Filter zurücksetzen" in first.content.decode()
+    assert b"$dispatch('selection-reset')" in first.content
+    assert first.content.count(b"x-on:selection-reset.window=") == 4
+    assert b'hx-sync="this:replace"' in first.content
+    revision = first.context["revision"]
+    a, b = first.context["records"][:2]
+    second = client.post(
+        url, {"revision": revision, "selection": [a["token"], b["token"]], "page": 2}
+    )
+    c, d = second.context["records"]
+    narrowed = client.post(
+        url,
+        {
+            "revision": revision,
+            "q": b["candidate"].email,
+            "selection": [*second.context["carried"], c["token"]],
+        },
+    )
+    [visible] = narrowed.context["records"]
+    assert visible["checked"]
+    # Uncheck b, then check d on the last page. Only a and c are carried.
+    last = client.post(
+        url, {"revision": revision, "page": 2, "selection": narrowed.context["carried"]}
+    )
+    assert [r["checked"] for r in last.context["records"]] == [True, False]
+    payload = {
+        "action": "reset",
+        "revision": revision,
+        "page": 2,
+        "current_page": 2,
+        "station": "obsolete",
+        "declared": "yes",
+        "address": "no",
+        "q": "obsolete",
+        "selection": [*last.context["carried"], *(r["token"] for r in last.context["records"])],
+    }
+    for fragment in (False, True):
+        with measured("reset", kind):
+            reset = client.post(url, payload, HTTP_HX_REQUEST="true" if fragment else "false")
+        assert reset.status_code == 200 and reset.context["revision"] == revision
+        assert reset.context["page"].number == 1 and b"102 Treffer" in reset.content
+        assert not any(reset.context["filter_form"].cleaned_data.values())
+        assert (b'id="id_q"' in reset.content) is not fragment
+        checked = [r["token"] for r in reset.context["records"] if r["checked"]]
+        assert checked == [reset.context["records"][0]["token"]]
+        assert reset.context["carried"] == payload["selection"][1:]
+    for invalid in ({"revision": "stale"}, {"selection": "tampered"}):
+        assert client.post(url, {**payload, **invalid}).status_code == 302
+    selected = checked + reset.context["carried"]
+    clear = client.post(
+        url, {"action": "clear", "revision": revision, "selection": selected, "q": "Demo000"}
+    )
+    assert not clear.context["carried"] and len(clear.context["records"]) == 1
+    assert not clear.context["records"][0]["checked"]
+    draft = client.get(home)
+    assert draft.context["total"] == 1 and draft.context["revision"] == revision
+    assert not PrivacySubject.objects.exists() and not PrivacyInvitation.objects.exists()
+    assert model.objects.filter(privacy_subject=None).count() == 102
+    assert (
+        client.post(url, {"action": "add", "selection": selected, "revision": revision}).status_code
+        == 302
+    )
+    assert {row.admission.email for row in client.get(home).context["page"]} == {
+        "first@example.test",
+        a["candidate"].email,
+        c["candidate"].email,
+        d["candidate"].email,
+    }

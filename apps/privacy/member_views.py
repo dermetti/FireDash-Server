@@ -470,6 +470,22 @@ class DeclarationForm(forms.Form):
             )
             row["answer_field"] = self[key]
 
+    def error_summary(self) -> list[tuple[str, str, str]]:
+        """Follow display order and target the manually rendered purpose fieldsets."""
+        errors = [("", "", message) for message in dict.fromkeys(map(str, self.non_field_errors()))]
+        targets = [
+            (self[name], self[name].id_for_label, str(self[name].label))
+            for name in ("first_name", "last_name", "station")
+        ]
+        for position, block in enumerate(self.blocks, 1):
+            field = self["answer-" + block["definition_id"]]
+            targets.append((field, f"purpose-{position}", f"{position}. {field.label}"))
+        targets.append((self["confirm"], self["confirm"].id_for_label, "Erklärung bestätigen"))
+        for field, target, label in targets:
+            for message in dict.fromkeys(map(str, field.errors)):
+                errors.append((target, label, message))
+        return errors
+
     def clean(self) -> dict[str, Any] | None:
         cleaned = super().clean()
         if isinstance(self.data, QueryDict):

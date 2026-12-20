@@ -832,6 +832,7 @@ def test_preview_scope_interactions_without_publication(client, scope, combined)
     else:
         assert grant["x-bind:disabled"] == "a2 != 'GRANTED'"
     assert markup.find("progress")[0]["max"] == ("1" if combined else "2")
+    assert b"declaration-errors" not in response.content
     assert not markup.find("input", name="presentation")
     assert get_builder_draft(actor=actor, department=department).digest == before
     assert AuditEvent.objects.count() == events

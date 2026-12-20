@@ -95,7 +95,16 @@
     <form method="post">
       {% csrf_token %}
       <input type="hidden" name="presentation" value="{{ presentation }}">
-      {% for error in form.non_field_errors %}<p class="alert alert-danger" role="alert">{{ error }}</p>{% endfor %}
+      {% if form.errors %}
+        <section class="alert alert-danger text-break" role="alert" aria-labelledby="declaration-errors">
+          <h2 class="h5" id="declaration-errors">Bitte überprüfen Sie Ihre Angaben.</h2>
+          <ul class="mb-0">
+            {% for target, label, error in form.error_summary %}
+              <li>{% if target %}<a class="alert-link" href="#{{ target }}">{{ label }}</a> – {% endif %}{{ error }}</li>
+            {% endfor %}
+          </ul>
+        </section>
+      {% endif %}
       {% include "privacy/_member_form.html" %}
     </form>
 

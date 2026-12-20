@@ -1161,6 +1161,62 @@ def test_member_navigation_and_declaration_script_boundary(member):
         assert anonymous["Content-Security-Policy"] == base and not Markup(anonymous).find("script")
 
 
+def _error_summary(response):
+    html = response.content.decode()
+    assert html.count('aria-labelledby="declaration-errors"') == 1
+    summary = html.split('aria-labelledby="declaration-errors"', 1)[1].split("</section>", 1)[0]
+    assert "Bitte überprüfen Sie Ihre Angaben." in summary
+    return summary
+
+
+def test_declaration_error_summary(member):
+    tenant, _, _, browser, _ = member
+    _, department, _ = tenant
+    title = "Kontakt & <Daten>"
+    versions = [_version(tenant, PERSONNEL, REPORT, title=title), _version(tenant, title=title)]
+    _publish(tenant, *versions, content=GERMAN)
+    page, url, data = _form(browser, department, versions)
+    assert b"declaration-errors" not in page.content
+    response = _post(
+        browser,
+        url,
+        {
+            "presentation": data["presentation"],
+            "station": "invalid",
+            "unexpected": "extra",
+            f"answer-{versions[1].definition_id}": "invalid",
+        },
+    )
+    assert response.status_code == 400
+    summary = _error_summary(response)
+    assert summary.count("<li>") == 7
+    assert summary.count("Bestätigen Sie Ihre Erklärung.") == 1
+    assert response.content.decode().count("Die Erklärung enthält unerwartete Angaben") == 1
+    assert "Die Erklärung enthält unerwartete Angaben" in summary
+    targets = [
+        "id_first_name",
+        "id_last_name",
+        "id_station",
+        "purpose-1",
+        "purpose-2",
+        "id_confirm",
+    ]
+    assert [part.split('"')[0] for part in summary.split('href="#')[1:]] == targets
+    markup = Markup(response)
+    for tag, target in zip(
+        ["input", "input", "select", "fieldset", "fieldset", "input"], targets, strict=True
+    ):
+        assert len(markup.find(tag, id=target)) == 1
+    for position in (1, 2):
+        assert f'#purpose-{position}">{position}. Kontakt &amp; &lt;Daten&gt;</a>' in summary
+        assert markup.find("div", id=f"error-{position}")
+    assert markup.find("div", id="id_first_name_error")
+    assert not PrivacyDeclaration.objects.exists() and not PrivacyConfirmation.objects.exists()
+    corrected = _post(browser, url, data)
+    assert corrected.status_code == 200 and b"declaration-errors" not in corrected.content
+    assert PrivacyDeclaration.objects.count() == PrivacyConfirmation.objects.count() == 1
+
+
 def test_report_first_separate_and_combined(member):
     tenant, versions, _, browser, _ = member
     _, department, subject = tenant
@@ -1180,7 +1236,11 @@ def test_report_first_separate_and_combined(member):
         assert not PrivacyDeclaration.objects.exists()
         assert not EffectiveConsent.objects.filter(subject=subject).exists()
         if not isinstance(answer, list):
-            assert b"Berichtsfunktion" in response.content
+            summary = _error_summary(response)
+            assert 'href="#purpose-1">1. Unabhängiger Titel</a>' in summary
+            assert "Berichtsfunktion" in summary
+            assert b"Berichtsfunktion" in response.content.split(b'id="error-1"', 1)[1]
+            assert not PrivacyConfirmation.objects.exists()
     assert (
         _post(
             browser, url, {**data, key: DECLINED, f"answer-{report.definition_id}": DECLINED}

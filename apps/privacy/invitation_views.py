@@ -133,6 +133,7 @@ class SelectionFilters(forms.Form):
         field.queryset = department.stations.filter(active=True).order_by("name", "pk")
         for name, filter_field in self.fields.items():
             filter_field.widget.attrs["class"] = "form-control" if name == "q" else "form-select"
+            filter_field.widget.attrs["x-on:selection-reset.window"] = "$el.value = ''"
             filter_field.error_messages["invalid_choice"] = "Bitte wählen Sie eine gültige Option."
 
 
@@ -457,7 +458,9 @@ def select_records(request, department_id, kind):
     if kind not in ("person", "phonebook"):
         raise Http404
     action = request.POST.get("action")
-    form = SelectionFilters(request.POST, department)
+    # Keep signed choices and revision on the original request, even on reset.
+    filters = {} if action == "reset" else request.POST
+    form = SelectionFilters(filters, department)
     try:
         with locked_draft(request, department, mutate=action in ("all", "add")) as (
             draft,
@@ -483,7 +486,7 @@ def select_records(request, department_id, kind):
                 add(draft, department, policy, entries)
                 advance(draft)
                 return _home(request, department)
-            number = request.POST.get("current_page" if action in ("page", "clear") else "page")
+            number = filters.get("current_page" if action in ("page", "clear") else "page")
             page = Paginator(records, 100).get_page(number)
             stations = dict(department.stations.values_list("pk", "name"))
             visible = []
