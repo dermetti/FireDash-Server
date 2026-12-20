@@ -9,7 +9,7 @@
   </details>
   <div class="d-flex flex-wrap gap-2 mb-3">
     <button class="btn btn-outline-primary" id="filter-apply">Filter anwenden</button>
-    <button class="btn btn-outline-secondary" id="filter-reset" name="reset" value="1" formnovalidate>Zurücksetzen</button>
+    <button class="btn btn-outline-secondary" id="filter-reset" name="reset" value="1" x-on:click="$dispatch('privacy-reset')" formnovalidate>Zurücksetzen</button>
   </div>
   {% if filter_form.errors %}<p role="alert" class="alert alert-danger">Bitte prüfen Sie die Filter.</p>{% endif %}
   <p role="status">Anzeige {{ page.start_index }}–{{ page.end_index }} von {{ page.paginator.count }} Datensätzen.</p>

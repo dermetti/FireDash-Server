@@ -87,7 +87,6 @@ def overview(request: HttpRequest, department_id: UUID) -> HttpResponse:
         "filter_form": form,
         "advanced": advanced,
         "active_filters": [field.label for field in advanced if field.value()],
-        "reset": "reset" in request.POST,
         "fragment": is_fragment(request),
         "selecting": valid
         and inventory.policy.portal_enabled

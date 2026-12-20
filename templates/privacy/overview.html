@@ -44,7 +44,7 @@
     <form id="privacy-filter-form" method="post" action="{{ overview_url }}"
           hx-post="{{ overview_url }}" hx-target="#privacy-results" hx-swap="outerHTML"
           hx-trigger="submit, input target:#id_q delay:300ms, change target:select"
-          hx-sync="this:replace" autocomplete="off">
+          x-data="{ searchInvalid: false }" hx-sync="this:replace" autocomplete="off">
       {% csrf_token %}
       <button class="visually-hidden" tabindex="-1">Filter anwenden</button>
       {% include "privacy/_overview_controls.html" %}

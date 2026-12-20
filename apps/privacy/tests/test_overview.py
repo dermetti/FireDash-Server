@@ -31,15 +31,18 @@ from apps.personnel.models import Person
 from apps.privacy.models import (
     ConsentEvent,
     IdentityReconciliation,
+    OperationalCleanup,
     PrivacyDeclaration,
     PrivacyPolicy,
     PrivacySubject,
     SubjectDuplicateReview,
 )
+from apps.privacy.operational_need import set_no_operational_need
 from apps.privacy.overview import PrivacyOverview, RowKind
 from apps.privacy.tests.portal_setup import activate
 from apps.privacy.tests.test_consent_engine import _publish, _state, _submit, _version, _withdraw
 from apps.privacy.tests.test_consent_engine import tenant as consent_tenant  # noqa: F401
+from apps.privacy.transfers import transfer_candidates
 from apps.privacy.types import ConsentAuthenticationMethod, ConsentState, DataScope, DeclarationKind
 from apps.reference_data.models import PhonebookEntry
 
@@ -637,27 +640,74 @@ def test_review_and_configuration_attention_in_department_navigation(client, ten
     assert Person.objects.get(pk=person.pk).privacy_subject_id is None
 
 
-def test_available_transfer_is_informational_and_blocked_by_real_operational_presence(
-    client, tenant
-):
+@pytest.mark.parametrize(
+    "case", ["available", "disabled", "cleanup", "duplicate", "present", "dismissed"]
+)
+def test_prospective_records_are_distinct_from_attention_and_authorization(client, tenant, case):
     actor, department, subject = tenant
+    scope = DataScope.PERSONNEL
     _expected(department, actor)
-    block = _version(tenant, DataScope.PERSONNEL, DataScope.PHONEBOOK)
+    block = _version(tenant, scope, DataScope.PHONEBOOK)
     portal = _publish(tenant, block)
     _submit(tenant, portal, {block.definition_id: ConsentState.GRANTED})
     client.force_login(actor)
-    response = client.get(_url(department), {"presence": "transfer", "scope": DataScope.PERSONNEL})
-    assert [row.id for row in response.context["rows"]] == [subject.id]
-    assert "Übernahme möglich".encode() in response.content
-    assert not any(
-        "transfer" in item.text.lower() for item in response.context["privacy_attention"]
-    )
-    Person.objects.create(department=department, privacy_subject=subject)
-    response = client.get(_url(department), {"presence": "transfer", "scope": DataScope.PERSONNEL})
-    assert not response.context["rows"]
-    assert client.get(
-        _url(department), {"presence": "transfer", "scope": DataScope.PHONEBOOK}
-    ).context["rows"]
+    if case != "disabled":
+        activate(tenant)
+    if case == "cleanup":
+        OperationalCleanup.objects.create(
+            subject=subject,
+            scope=scope,
+            target_id=uuid4(),
+            target_created_at=timezone.now(),
+            retry_at=timezone.now(),
+        )
+    elif case == "duplicate":
+        subject.refresh_from_db()
+        PrivacySubject.objects.create(
+            department=department,
+            email="duplicate@example.test",
+            first_name=subject.first_name,
+            last_name=subject.last_name,
+        )
+        client.post(_url(department, "reconcile"))
+        assert SubjectDuplicateReview.objects.filter(status="PROPOSED").exists()
+    elif case == "present":
+        Person.objects.create(department=department, privacy_subject=subject)
+    elif case == "dismissed":
+        set_no_operational_need(
+            actor=actor,
+            department=department,
+            subject_id=subject.id,
+            scope=scope,
+            dismiss=True,
+        )
+
+    url = _url(department)
+    response = client.get(url)
+    assert "Übernahme möglich".encode() not in response.content
+    row = next(row for row in response.context["rows"] if row.id == subject.id)
+    status = next(item for item in row.scopes if item.scope == scope)
+    assert status.state == ConsentState.GRANTED
+    assert status.context == ("Datensatz vorhanden" if case == "present" else "Kein Datensatz")
+    links = [
+        item
+        for item in response.context["privacy_attention"]
+        if "attention=transfer_PERSONNEL" in item.url
+    ]
+    assert bool(links) == (case == "available")
+    if links:
+        assert links[0].level == "info" and "Übernahmebedarf prüfen" in links[0].text
+        assert [r.id for r in client.get(links[0].url).context["rows"]] == [subject.id]
+    for purpose in (scope, DataScope.PHONEBOOK):
+        filtered = client.get(url, {"presence": "transfer", "scope": purpose})
+        excluded = purpose == scope and case in {"cleanup", "present"}
+        assert [r.id for r in filtered.context["rows"]] == ([] if excluded else [subject.id])
+    if case == "disabled":
+        with pytest.raises(PermissionDenied):
+            transfer_candidates(actor=actor, department=department, scope=scope)
+    else:
+        candidates = transfer_candidates(actor=actor, department=department, scope=scope)
+        assert candidates.filter(pk=subject.id).exists() == (case in {"available", "dismissed"})
 
 
 def test_evidence_digest_failure_and_foreign_reference_are_closed(client, tenant):
@@ -841,6 +891,53 @@ def test_post_filter_privacy_and_anonymous_references(client, tenant):
     assert b"invalid-feedback" in invalid.content and subject.email.encode() not in invalid.content
     reset = client.post(url, {"reset": "1", "q": "none", "status": "bad"}, HTTP_HX_REQUEST="true")
     assert len(reset.context["rows"]) == 3 and b'hx-swap-oob="true"' in reset.content
+
+
+def test_only_full_pages_render_the_search_input(client, tenant):
+    actor, department, subject = tenant
+    client.force_login(actor)
+    url = _url(department)
+    full = client.post(url, {"q": subject.email})
+    assert full.content.count(b'id="id_q"') == 1
+    assert b'aria-describedby="id_q_error"' in full.content
+    assert b"input target:#id_q delay:300ms, change target:select" in full.content
+    assert b"$dispatch('privacy-reset')" in full.content
+    assert full.content.count(b"x-on:privacy-reset.window=") == len(
+        full.context["filter_form"].fields
+    )
+    for data in (
+        {"reset": "1", "q": subject.email, "status": "open", "page": 2},
+        {"q": "x" * 256},
+        {"q": subject.email},
+        {"q": subject.email, "quick": "all", "status": "open", "state": "GRANTED"},
+        {"q": subject.email, "station": subject.station_id, "status": "unsent"},
+        {"q": subject.email, "page": 1},
+        {"reset": "1"},
+    ):
+        response = client.post(url, data, HTTP_HX_REQUEST="true")
+        assert (
+            b'id="id_q"' not in response.content and b'id="privacy-search"' not in response.content
+        )
+        feedback = response.content.split(b'id="id_q_error"', 1)[1]
+        attributes, body = feedback.split(b">", 1)
+        assert b'role="alert"' in attributes and b'hx-swap-oob="true"' in attributes
+        form = response.context["filter_form"]
+        assert bool(form.errors) == (len(data.get("q", "")) > 255)
+        assert (b"searchInvalid = true" in attributes) == bool(form.errors)
+        if form.errors:
+            assert b"255" in body.split(b"</div>", 1)[0]
+        elif "reset" in data:
+            assert not form.data and response.context["page"].number == 1
+        else:
+            assert form.cleaned_data["q"] == subject.email
+            assert form.cleaned_data["status"] == (
+                "" if "quick" in data else data.get("status", "")
+            )
+            assert not form.cleaned_data["state"]
+            if "station" in data:
+                assert form.cleaned_data["station"] == subject.station
+    fallback = client.post(url, {"reset": "1", "q": subject.email, "status": "open"})
+    assert not fallback.context["filter_form"].data and b'id="id_q"' in fallback.content
 
 
 def test_overlapping_metrics_and_advanced_decisions(client, tenant):

@@ -33,6 +33,8 @@ class OverviewFilters(forms.Form):
                 "type": "search",
                 "placeholder": "Name oder E-Mail-Adresse",
                 "autocomplete": "off",
+                "aria-describedby": "id_q_error",
+                "x-bind:aria-invalid": "searchInvalid",
             }
         ),
     )
@@ -85,8 +87,8 @@ class OverviewFilters(forms.Form):
         choices=[
             ("", "Alle Hinweise"),
             *ATTENTION.items(),
-            ("transfer_PERSONNEL", "Übernahme möglich · Personal"),
-            ("transfer_PHONEBOOK", "Übernahme möglich · Telefonbuch"),
+            ("transfer_PERSONNEL", "Übernahmebedarf prüfen · Personal"),
+            ("transfer_PHONEBOOK", "Übernahmebedarf prüfen · Telefonbuch"),
         ],
     )
     invitation = forms.ChoiceField(
@@ -100,7 +102,7 @@ class OverviewFilters(forms.Form):
         choices=[
             ("", "Alle"),
             ("present", "Datensatz vorhanden"),
-            ("transfer", "Für spätere Übernahme verfügbar"),
+            ("transfer", "Einwilligung ohne Datensatz und ohne ausstehende Bereinigung"),
         ],
     )
 
@@ -109,6 +111,7 @@ class OverviewFilters(forms.Form):
         station = cast("forms.ModelChoiceField[Station]", self.fields["station"])
         station.queryset = department.stations.order_by("name", "pk")
         for name, field in self.fields.items():
+            field.widget.attrs["x-on:privacy-reset.window"] = "$el.value = ''"
             field.widget.attrs["class"] = "form-control" if name == "q" else "form-select"
             if isinstance(field, forms.ChoiceField):
                 field.error_messages["invalid_choice"] = "Bitte eine gültige Option auswählen."

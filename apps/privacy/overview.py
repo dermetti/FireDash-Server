@@ -648,7 +648,7 @@ class PrivacyOverview:
                         AttentionItem(
                             "info",
                             count,
-                            f"Übernahme möglich · {privacy_label(scope)}",
+                            f"Übernahmebedarf prüfen · {privacy_label(scope)}",
                             f"{url}?{urlencode({'attention': f'transfer_{scope}'})}",
                         )
                     )
@@ -694,12 +694,6 @@ class PrivacyOverview:
                 context = "Kein Datensatz"
             if missing:
                 work.append(f"{privacy_label(scope)} · Erwartete Einwilligung fehlt")
-            if (
-                state == ConsentState.GRANTED
-                and not present
-                and scope != DataScope.REPORT_RECIPIENT
-            ):
-                context += " · Übernahme möglich"
             color = {
                 ConsentState.GRANTED: "success",
                 ConsentState.DECLINED: "danger",

@@ -4,12 +4,17 @@
     <button class="btn btn-outline-primary" id="metric-{{ key }}" name="quick" value="{{ key }}">{{ label }} <strong>{{ count|default_if_none:"—" }}</strong></button>
   {% endfor %}
 </div>
-{% if not fragment %}<div class="row g-2">{% endif %}
-  {% if not fragment or reset or filter_form.q.errors %}
-    <div id="privacy-search" class="col-md-4"{% if fragment %} hx-swap-oob="true"{% endif %}>
-      {% include "components/_form_field.html" with field=filter_form.q %}
+{% if not fragment %}
+<div class="row g-2">
+  <div id="privacy-search" class="col-md-4 mb-3">
+    <label class="form-label" for="{{ filter_form.q.id_for_label }}">{{ filter_form.q.label }}</label>
+    {{ filter_form.q }}
+{% endif %}
+    <div id="id_q_error" class="invalid-feedback d-block" role="alert"
+         x-init="searchInvalid = {{ filter_form.q.errors|yesno:'true,false' }}"{% if fragment %} hx-swap-oob="true"{% endif %}>
+      {% for error in filter_form.q.errors %}<div>{{ error }}</div>{% endfor %}
     </div>
-  {% endif %}
+{% if not fragment %}</div>{% endif %}
   <div id="privacy-options" class="col-md-8"{% if fragment %} hx-swap-oob="true"{% endif %}>
     <div class="row g-2">
       <div class="col-sm-6">{% include "components/_form_field.html" with field=filter_form.station %}</div>
