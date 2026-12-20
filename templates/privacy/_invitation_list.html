@@ -24,7 +24,7 @@
           </td>
           <td>{{ row.origin }}</td>
           <td>{% if row.ready %}<span class="badge text-bg-success">Bereit</span>{% if row.repeat %} Erneute Einladung{% if row.subject.invitation_state == 'UNKNOWN' %} · Früherer Versand unklar{% endif %}{% endif %}
-              {% else %}{{ row.reason }}{% if not row.intent and row.reason != 'E-Mail fehlt' %} <a href="{% url 'privacy-matching' department.id %}">Datenabgleich</a>{% endif %}{% endif %}</td>
+              {% else %}{{ row.display_reason }}{% if not row.intent and row.reason != 'E-Mail fehlt' %} <a href="{% url 'privacy-matching' department.id %}">Datenabgleich</a>{% endif %}{% endif %}</td>
           <td>
             <form method="post" class="d-flex flex-wrap gap-2">{% csrf_token %}{% include "privacy/_draft_fields.html" %}
               <input type="hidden" name="entry" value="{{ row.entry.id }}">

@@ -26,7 +26,7 @@ from apps.outbound_mail.runtime import MailAddress
 from apps.personnel.models import Person
 from apps.privacy import delivery, invitation_confirmation, invitation_drafts, invitation_views
 from apps.privacy.admission import parse_csv
-from apps.privacy.invitation_planning import subject_token
+from apps.privacy.invitation_planning import CHANGED, identity_stamp, subject_token
 from apps.privacy.models import (
     IdentityReconciliation,
     InvitationState,
@@ -794,10 +794,12 @@ def test_pending_and_reviewed_assignment(client, enabled, provider):
 
 
 def detail_plan(client, department, subject):
+    drafts = Session.objects.filter(session_key__startswith="iv:")
+    before = list(drafts.values_list("pk", "session_data", "expire_date"))
     detail = client.get(_url(department, "detail", "subject", subject.pk))
     assert b"Einladung planen" in detail.content and b"?subject=" not in detail.content
     assert detail.context["subject_token"].encode() in detail.content
-    assert not Session.objects.filter(session_key__startswith="iv:").exists()
+    assert list(drafts.values_list("pk", "session_data", "expire_date")) == before
     page = client.post(
         _url(department, "invitations"),
         {"action": "prepare_subject", "reference": detail.context["subject_token"]},
@@ -850,15 +852,34 @@ def test_detail_reference(client, enabled, provider, state):
 
 @pytest.mark.parametrize(
     "change",
-    ["correct", "release", "revoke", "close", "merge", "stale", "tamper", "disabled", "foreign"],
+    [
+        "correct",
+        "release",
+        "revoke",
+        "close",
+        "merge",
+        "stale",
+        "tamper",
+        "disabled",
+        "foreign",
+        "login",
+    ],
 )
-def test_detail_rejects_changed_reference(client, enabled, change):
+@pytest.mark.parametrize("existing", [False, True])
+def test_detail_rejects_changed_reference(client, enabled, change, existing):
     actor, department = enabled
     client.force_login(actor)
     _reauth(client)
     home = _url(department, "invitations")
     subject = _admit(enabled)
+    if existing:
+        client.post(home, detail_plan(client, department, subject))
     payload = detail_plan(client, department, subject)
+
+    def stored():
+        return Session.objects.get(session_key__startswith="iv:").session_data
+
+    original = stored()
     if change in ("correct", "release", "revoke"):
         _change(client, department, subject, change, email="other@example.test")
         subject.refresh_from_db()
@@ -878,7 +899,23 @@ def test_detail_rejects_changed_reference(client, enabled, change):
     elif change == "merge":
         _merge((actor, department, _admit(enabled, "other@example.test")), subject)
     elif change == "stale":
-        client.post(home, {"action": "clear", "clear": "yes", "revision": payload["revision"]})
+        edit = (
+            {"action": "subjects", "subjects": [subject.pk]}
+            if existing
+            else {"action": "clear", "clear": "yes"}
+        )
+        client.post(home, {**edit, "revision": payload["revision"]})
+        assert stored() != original
+        original = stored()
+    elif change == "login":
+        subject.refresh_from_db()
+        other_client = Client()
+        other_client.force_login(actor)
+        payload["reference"] = subject_token(
+            other_client.get(_url(department, "detail", "subject", subject.pk)).wsgi_request,
+            subject,
+            payload["revision"],
+        )
     elif change == "tamper":
         payload["reference"] += "x"
     elif change == "foreign":
@@ -890,6 +927,7 @@ def test_detail_rejects_changed_reference(client, enabled, change):
     else:
         apply_state(enabled, False)
         assert client.post(home, payload).status_code == 403
+        assert stored() == original
         assert (
             b"Einladung planen"
             not in client.get(_url(department, "detail", "subject", subject.pk)).content
@@ -897,7 +935,8 @@ def test_detail_rejects_changed_reference(client, enabled, change):
         return
     before = PrivacySubject.objects.count()
     client.post(home, payload)
-    assert client.get(home).context["total"] == 0
+    assert stored() == original
+    assert client.get(home).context["total"] == int(existing)
     assert PrivacySubject.objects.count() == before and not PrivacyInvitation.objects.exists()
 
 
@@ -1024,3 +1063,121 @@ def test_detail_first_post_rejects_reassigned_address(client, enabled):
     assert client.post(home, payload).status_code == 302
     assert not Session.objects.filter(session_key__startswith="iv:").exists()
     assert not PrivacyInvitation.objects.exists()
+
+
+def test_refresh_corrected_detail_and_review(client, enabled, provider):
+    actor, department = enabled
+    client.force_login(actor)
+    _reauth(client)
+    subject = _admit(enabled)
+    home = _url(department, "invitations")
+    send = _url(department, "send-invitations")
+    client.post(home, detail_plan(client, department, subject))
+    _change(client, department, subject, "correct", email="current@example.test")
+    subject.refresh_from_db()
+    listing = client.get(home)
+    [stale] = listing.context["page"]
+    assert stale.reason == CHANGED and b"Einladung planen" in listing.content
+    client.post(home, detail_plan(client, department, subject))
+    [fresh] = client.get(home).context["page"]
+    assert fresh.ready and fresh.entry["identity"] == identity_stamp(subject)
+    assert fresh.entry["owner"] == fresh.entry["pk"] == str(subject.pk)
+    assert fresh.admission.email == "current@example.test"
+    old = _confirmation(_review(client, department))
+    client.post(home, detail_plan(client, department, subject))
+    assert _revision(client, department) != old["revision"]
+    client.post(send, old)
+    assert not PrivacyInvitation.objects.exists()
+    client.post(send, _confirmation(_review(client, department)))
+    queued = PrivacyInvitation.objects.get().subject
+    assert queued.pk == subject.pk and queued.email == "current@example.test"
+
+
+def test_bulk_cannot_downgrade_detail(client, enabled):
+    actor, department = enabled
+    client.force_login(actor)
+    _reauth(client)
+    subject = _admit(enabled)
+    home = _url(department, "invitations")
+
+    def bulk():
+        client.post(
+            home,
+            {
+                "action": "subjects",
+                "subjects": [subject.pk],
+                "revision": _revision(client, department),
+            },
+        )
+        [row] = client.get(home).context["page"]
+        return row
+
+    assert "identity" not in bulk().entry
+    client.post(home, detail_plan(client, department, subject))
+    [bound] = client.get(home).context["page"]
+    subject.refresh_from_db()
+    assert bound.entry["identity"] == identity_stamp(subject)
+    assert bulk().entry == bound.entry
+    _change(client, department, subject, "correct", email="current@example.test")
+    stale = bulk()
+    assert stale.reason == CHANGED and stale.entry == bound.entry
+
+
+def test_detail_resend_requires_current_identity(client, enabled):
+    actor, department = enabled
+    client.force_login(actor)
+    subject = _admit(enabled)
+    PrivacySubject.objects.filter(pk=subject.pk).update(invitation_state=InvitationState.SENT)
+    home = _url(department, "invitations")
+    client.post(home, detail_plan(client, department, subject))
+    [row] = client.get(home).context["page"]
+    client.post(
+        home,
+        {
+            "action": "resend",
+            "revision": _revision(client, department),
+            "entry": row.entry["id"],
+            "intent": row.intent,
+        },
+    )
+    client.post(home, detail_plan(client, department, subject))
+    [duplicate] = client.get(home).context["page"]
+    assert duplicate.repeat and duplicate.ready
+    PrivacySubject.objects.filter(pk=subject.pk).update(first_name="Updated")
+    client.post(home, detail_plan(client, department, subject))
+    [changed] = client.get(home).context["page"]
+    assert changed.intent and changed.intent != row.intent and not changed.ready
+    assert "resend" not in changed.entry and not PrivacyInvitation.objects.exists()
+
+
+def test_detail_refresh_at_capacity(client, enabled):
+    actor, department = enabled
+    client.force_login(actor)
+    subject = _admit(enabled)
+    home = _url(department, "invitations")
+    manual(client, department)
+    client.post(home, detail_plan(client, department, subject))
+    Person.objects.bulk_create(
+        [Person(department=department, email=f"p{i}@example.test") for i in range(498)]
+    )
+    select_source(client, department)
+
+    def entries():
+        return [
+            r.entry for n in range(1, 6) for r in client.post(home, {"page": n}).context["page"]
+        ]
+
+    before = entries()
+    assert len(before) == 500 and before[1]["pk"] == str(subject.pk)
+    PrivacySubject.objects.filter(pk=subject.pk).update(first_name="Updated")
+    subject.refresh_from_db()
+    for _ in range(2):
+        payload = detail_plan(client, department, subject)
+        client.post(home, payload)
+        assert _revision(client, department) != payload["revision"]
+    after = entries()
+    assert after[1]["identity"] == identity_stamp(subject)
+    assert after[:1] + after[2:] == before[:1] + before[2:]
+    revision = _revision(client, department)
+    manual(client, department, "overflow@example.test")
+    assert _revision(client, department) == revision and client.get(home).context["total"] == 500

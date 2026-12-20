@@ -13,7 +13,7 @@
   <ol>{% for row in group %}<li class="text-break">{{ row.name }} · {{ row.admission.email }}{% if row.repeat %} · Erneute Einladung{% if row.subject.invitation_state == 'UNKNOWN' %} (früherer Versand unklar, doppelte Nachricht möglich){% endif %}{% endif %}</li>{% endfor %}</ol>
   <details class="mb-3"><summary>Zurückgestellt ({{ excluded|length }})</summary>
     <a href="{% url 'privacy-matching' department.id %}">Zuordnungen im Datenabgleich prüfen</a>
-    <ul>{% for row in excluded %}<li>{{ row.name }} · {{ row.reason }}</li>{% endfor %}</ul>
+    <ul>{% for row in excluded %}<li>{{ row.name }} · {{ row.display_reason }}</li>{% endfor %}</ul>
   </details>
   <form method="post" action="{% url 'privacy-send-invitations' department.id %}">
     {% csrf_token %}{% include "privacy/_draft_fields.html" %}

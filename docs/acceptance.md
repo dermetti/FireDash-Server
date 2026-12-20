@@ -537,6 +537,10 @@ production activation blocked until the separate product-owner approval.
 - [ ] Plan from a subject detail page without JavaScript. Change or release
   and reassign the address in another tab. Verify stale submission cannot
   switch identities or admit a replacement. Check explicit resends.
+- [ ] Correct a planned person's address. Verify bulk selection leaves the
+  old reference stale. Add the person from the updated detail page and check
+  that one entry remains in its original position with the new address.
+  Verify the previous preview and any obsolete resend approval cannot be used.
 - [ ] Delay a draft filter response. Verify an unrelated department source
   edit can finish and the delayed response cannot undo clear, confirmation,
   expiry or logout.

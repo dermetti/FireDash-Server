@@ -207,6 +207,9 @@ without activity, and never outlives the login. Reload if another tab changed it
    From a person's detail page, choose **Einladung planen**, check the
    displayed identity and choose **Zur Liste hinzufügen**. If the address
    or access has changed, reopen the detail page and verify the person.
+   Adding the same person again from the current detail page refreshes
+   their entry in place. Bulk selection keeps the existing detail binding.
+   After an identity change, approve any required resend again.
 2. Download the CSV template and replace the example. Use UTF-8, semicolons
    or commas, up to 64 KiB and 100 data rows. Include `email` and optionally
    `station` (active station name or code). Review skipped rows and choose

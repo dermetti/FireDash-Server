@@ -204,6 +204,23 @@ class Recipient:
     intent: str = ""
 
     @property
+    def display_reason(self):
+        if (
+            self.reason == CHANGED
+            and "identity" in self.entry
+            and self.subject
+            and self.subject.email
+            and not self.subject.access_revoked_at
+            and not self.subject.closed_at
+            and not self.subject.merged_into_id
+        ):
+            return (
+                "Zuordnung geändert. Prüfen Sie die Person auf der Detailseite "
+                "und wählen Sie erneut „Einladung planen“."
+            )
+        return self.reason
+
+    @property
     def origin(self):
         return ORIGINS[self.entry["kind"]]
 
@@ -518,7 +535,15 @@ def add(draft, department, policy, entries):
                 entry.get("last", ""),
                 entry.get("station", ""),
             )
-        unique.setdefault(key, entry)
+        prior_entry = unique.get(key)
+        if prior_entry is None:
+            unique[key] = entry
+        elif entry["kind"] == "subject" and "identity" in entry:
+            # Only the verified detail action supplies an identity stamp. Replace
+            # in place and let Plan resolve ownership again for this UUID.
+            if prior_entry.get("resend") == entry["identity"]:
+                entry["resend"] = prior_entry["resend"]
+            unique[key] = entry
     # Resolve individually before evaluating collisions across different sources.
     additions = {entry["id"] for entry in entries}
     plan = Plan(department, policy, list(unique.values()), collisions_enabled=False)
