@@ -143,9 +143,17 @@ separately approved operator validation.
 ## Administration, publication and imports
 
 - [ ] Verify Department, Station and System Administrator navigation/scope,
-  Overview attention and count of distinct actionable items, and the quiet
-  empty state. Test suspend/reinstate/revoke for department and station roles,
+  consistent general Attention totals across pages and the quiet empty state.
+  Test suspend/reinstate/revoke for department and station roles,
   unauthorized and cross-tenant access, and last-effective-admin protection.
+- [ ] With the member portal enabled, verify separate Department Overview
+  **Datenschutz** counts and destinations, including informational transfers.
+  Overlapping privacy items leave the badge unchanged even at zero. Disable
+  member access and verify that the dashboard hides privacy items.
+- [ ] Deactivate a stale Tablet. Check that management retains its health,
+  unassigned attention remains independent and only ACTIVE assets warn for
+  stale installations. Reactivate, then restore healthy check-in. Verify the
+  warning returns and clears. Check lost warnings independently.
 - [ ] Exercise Station/Vehicle and Personnel preview and confirmation, missing
   and ambiguous station rejection, atomic failure, and one dirty/publication
   scope per affected canonical scope.

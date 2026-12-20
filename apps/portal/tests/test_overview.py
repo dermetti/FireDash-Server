@@ -17,12 +17,14 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
+from apps.assignments.models import TabletVehicleAssignment
 from apps.authorization.models import DepartmentMembership, StationAdminAssignment
-from apps.organizations.models import Department, Station
+from apps.organizations.models import Department, Station, Vehicle
 from apps.portal.overview import _publication_attention, attention_for_request, department_attention
 from apps.portal.views import _nav_context
 from apps.publications.models import DatasetPublication, DatasetScopeState, PublicationJob
 from apps.tablets.models import AdoptionInvitation, AppInstallation, Tablet
+from apps.tablets.services import activate_tablet, deactivate_tablet
 
 
 @pytest.fixture
@@ -127,14 +129,12 @@ def test_publication_attention_is_bounded_without_detailed_rows_or_source_rebuil
     assert '"source_snapshot" as "source_snapshot"' not in sql
 
 
-@pytest.mark.django_db
-def test_tablet_adoption_and_attention_clear_without_cross_department_leakage(overview_scope):
-    _admin, department = overview_scope
-    tablet = Tablet.objects.create(department=department, display_name="Unassigned")
+def _stale_installation(tablet):
     now = timezone.now()
-    AppInstallation.objects.create(
+    return AppInstallation.objects.create(
         tablet=tablet,
         status=AppInstallation.Status.STALE,
+        stale_at=now,
         installation_uuid=uuid.uuid4(),
         credential_hash="a" * 64,
         app_version="1.0.0",
@@ -147,6 +147,72 @@ def test_tablet_adoption_and_attention_clear_without_cross_department_leakage(ov
         adopted_at=now,
         authorization_valid_until=now + timedelta(days=1),
     )
+
+
+def test_stale_attention_tracks_asset_lifecycle(overview_scope):
+    admin, department = overview_scope
+    station = Station.objects.create(department=department, name="One", short_code="ONE")
+    vehicle = Vehicle.objects.create(department=department, station=station, display_name="Engine")
+    tablet = Tablet.objects.create(department=department, display_name="Assigned")
+    TabletVehicleAssignment.objects.create(
+        tablet=tablet, vehicle=vehicle, valid_from=timezone.now(), created_by=admin
+    )
+    installation = _stale_installation(tablet)
+    activate_tablet(actor=admin, tablet=tablet)
+    assert _item(department_attention(department), "stale").count == 1
+    deactivate_tablet(actor=admin, tablet=tablet)
+    assets = Tablet.objects.filter(pk=tablet.pk).values()
+    installations = AppInstallation.objects.filter(pk=installation.pk).values()
+    before = assets.get(), installations.get()
+    assert not any("stale" in item.text for item in department_attention(department))
+    assert before == (assets.get(), installations.get())
+    activate_tablet(actor=admin, tablet=tablet)
+    assert _item(department_attention(department), "stale").count == 1
+    installation.status = AppInstallation.Status.ACTIVE
+    installation.stale_at = None
+    installation.save(update_fields=("status", "stale_at"))
+    assert not any("stale" in item.text for item in department_attention(department))
+
+
+def test_stale_attention_counts_only_current_active_assets_in_scope(overview_scope):
+    admin, department = overview_scope
+    other = Department.objects.create(name="Other", short_code="OTH", created_by=admin)
+    for index, (scope, status, active) in enumerate(
+        (
+            (department, Tablet.Status.ACTIVE, True),
+            (department, Tablet.Status.ACTIVE, True),
+            (department, Tablet.Status.INACTIVE, True),
+            (department, Tablet.Status.LOST, False),
+            (department, Tablet.Status.RETIRED, False),
+            (other, Tablet.Status.ACTIVE, True),
+        )
+    ):
+        _stale_installation(
+            Tablet.objects.create(
+                department=scope, display_name=f"{status} {index}", status=status, active=active
+            )
+        )
+    revoked = _stale_installation(
+        Tablet.objects.create(
+            department=department, display_name="Revoked", status=Tablet.Status.ACTIVE
+        )
+    )
+    revoked.status = AppInstallation.Status.REVOKED
+    revoked.revoked_at = timezone.now()
+    revoked.save(update_fields=("status", "revoked_at"))
+    items = department_attention(department)
+    assert _item(items, "stale").count == 2
+    assert _item(items, "marked lost").count == 1
+    assert _item(items, "unassigned").count == 4
+
+
+@pytest.mark.django_db
+def test_tablet_adoption_and_attention_clear_without_cross_department_leakage(overview_scope):
+    _admin, department = overview_scope
+    tablet = Tablet.objects.create(
+        department=department, display_name="Unassigned", status=Tablet.Status.ACTIVE
+    )
+    _stale_installation(tablet)
     Tablet.objects.create(department=department, display_name="Lost", status=Tablet.Status.LOST)
     AdoptionInvitation.objects.create(
         tablet=tablet,
@@ -165,6 +231,13 @@ def test_tablet_adoption_and_attention_clear_without_cross_department_leakage(ov
     assert _item(items, "marked lost").count == 1
     assert _item(items, "pending tablet adoption").count == 1
     assert sum(item.count for item in items) == 4
+
+    tablet.status = Tablet.Status.INACTIVE
+    tablet.save(update_fields=("status",))
+    items = department_attention(department)
+    assert not any("stale" in item.text for item in items)
+    assert _item(items, "unassigned").count == 1
+    assert _item(items, "pending tablet adoption").count == 1
 
     tablet.status = Tablet.Status.RETIRED
     tablet.save(update_fields=("status",))

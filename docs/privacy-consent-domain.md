@@ -589,11 +589,15 @@ counts canonical identities and individual unlinked records. Review attention
 counts persisted open cases. A review filter shows the related inventory
 records, so one case may be visible on multiple detail pages. Mapping attention
 counts expected scopes absent from the published form and points to Portal
-Builder. Prospective transfer is informational and creates no attention item.
-The Department dashboard and privacy overview compute privacy attention.
-Shared navigation on unrelated routes keeps its original operational attention
-projection. The request cache serves the dashboard and the shell when both need
-the same aggregate. Publication query and payload budgets remain unchanged.
+Builder. Prospective transfer opportunities appear as informational items.
+These categories can overlap and do not represent a total of distinct people.
+
+With member access enabled, Department Overview shows the authorized
+Department's privacy items separately under **Datenschutz**. The privacy
+overview retains its own visibility rules. Both use the request-local
+inventory. The global Attention badge sums general administrative counts
+only. Shared navigation never computes privacy aggregates. Publication
+query and payload budgets remain unchanged.
 
 ### Identity review and evidence
 

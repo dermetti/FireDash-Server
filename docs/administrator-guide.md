@@ -420,11 +420,19 @@ reauthentication. [File Libraries](file-libraries.md#shared-explorer-routes-and-
 
 ## Overview and attention
 
-Overview is an operational landing page, in this order: attention requiring
-action, a small read-only operational state, then direct management
-destinations. It is not an analytics dashboard or notification inbox. The
-top-bar Attention indicator and Overview use the same request-cached,
-authoritative result.
+The top-bar **Attention** count sums general administrative items for your
+current scope on every page. **Requires attention** on Overview uses the same
+request-cached list. When the member portal is enabled, Department Administrators
+also see **Datenschutz** if their Department has privacy items. Categories
+can overlap and do not contribute to the badge. A zero badge can therefore
+coexist with privacy work. Operational state and management links follow.
+
+Only an active Tablet in the ACTIVE state generates a stale installation
+warning. An INACTIVE Tablet keeps its technical health visible in tablet
+management and can still be unassigned. Reactivation restores the warning
+if the installation is still stale. A healthy installation clears it.
+Lost Tablets have an independent warning. These display rules leave access,
+revocation, lifecycle transitions and manifest delivery unchanged.
 
 Department attention can show unassigned Tablets, stale installations, lost
 Tablets, valid pending adoptions, and publication scopes that are not

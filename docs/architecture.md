@@ -340,6 +340,12 @@ The sidebar and horizontal links share one navigation definition. Opening an
 unrelated page requires no inventory queries. The module stays available when
 member access is disabled.
 
+The shell and Overview share one request-local general attention list for
+the effective administrative scope. The badge sums its item counts on every
+route. Only the Department dashboard with member access enabled adds a
+separate **Datenschutz** section for visible privacy items. Their counts
+can overlap and stay outside the badge.
+
 The existing [PrivacyOverview](privacy-consent-domain.md#pm-05-privacy-overview-and-administrative-identity-workflows)
 serves the inventory and the interim review links. A CSRF-protected POST to
 the overview URL carries personal search criteria, filters and page numbers.

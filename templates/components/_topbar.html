@@ -8,8 +8,8 @@
     {% if nav_scope_label %}<span class="navbar-text text-light-emphasis small d-none d-md-inline">{{ nav_scope_label }}</span>{% endif %}
     <div class="ms-auto d-flex align-items-center gap-3">
       {% if nav_role == "system" or nav_role == "department" or nav_role == "station" %}
-        <a class="btn btn-sm {% if nav_attention_total %}btn-warning{% else %}btn-outline-light{% endif %}" href="{% url 'dashboard' %}" aria-label="{% if nav_attention_total %}{{ nav_attention_total }} items require attention. Open Overview.{% else %}No items require attention. Open Overview.{% endif %}">
-          Attention{% if nav_attention_total %} <span class="badge text-bg-dark">{{ nav_attention_total }}</span>{% else %} <span class="visually-hidden">No items require attention</span>{% endif %}
+        <a class="btn btn-sm {% if nav_attention_total %}btn-warning{% else %}btn-outline-light{% endif %}" href="{% url 'dashboard' %}" aria-label="{% if nav_attention_total %}{{ nav_attention_total }} general item{{ nav_attention_total|pluralize }} require{{ nav_attention_total|pluralize:"s," }} attention. Open Overview.{% else %}No general items require attention. Open Overview.{% endif %}">
+          Attention{% if nav_attention_total %} <span class="badge text-bg-dark">{{ nav_attention_total }}</span>{% else %} <span class="visually-hidden">No general items require attention</span>{% endif %}
         </a>
       {% endif %}
       <div class="dropdown">

@@ -18,6 +18,8 @@ from apps.accounts.models import User
 from apps.assignments.models import PersonnelStationAssignment
 from apps.authorization.models import DepartmentMembership, StationAdminAssignment, SystemRole
 from apps.organizations.models import Department, Station
+from apps.organizations.tests.test_legal_services import case as _legal_case
+from apps.organizations.tests.test_legal_services import start, submit
 from apps.outbound_mail.recipients import (
     ReportRecipientError,
     authorized_report_recipient_records,
@@ -45,7 +47,10 @@ from apps.privacy.tests.test_consent_engine import tenant as consent_tenant  # n
 from apps.privacy.transfers import transfer_candidates
 from apps.privacy.types import ConsentAuthenticationMethod, ConsentState, DataScope, DeclarationKind
 from apps.reference_data.models import PhonebookEntry
+from apps.tablets.models import Tablet
+from deploy.tests.test_eula import release as provider_release  # noqa: F401
 
+legal_case = _legal_case
 pytestmark = pytest.mark.django_db
 
 
@@ -541,7 +546,8 @@ def test_evidence_from_original_family_snapshot_and_plain_text_export(client, te
     assert ConsentEvent.objects.count() == 2
 
 
-def test_roles_tenant_and_csrf(client, tenant):
+@pytest.mark.parametrize("enabled", [False, True])
+def test_roles_tenant_and_csrf(client, tenant, enabled):
     actor, department, subject = tenant
     foreign = _other(actor)
     foreign_subject = PrivacySubject.objects.create(department=foreign, email=subject.email)
@@ -555,9 +561,16 @@ def test_roles_tenant_and_csrf(client, tenant):
     SystemRole.objects.create(user=system)
     station = User.objects.create_user("station-overview@example.test", "Station")
     StationAdminAssignment.objects.create(user=station, station=subject.station, created_by=actor)
+    if enabled:
+        _expected(department, actor)
+        _publish(tenant)
+        activate(tenant)
     for user in (system, station):
         client.force_login(user)
-        assert b"Datenschutzverwaltung" not in client.get(reverse("dashboard")).content
+        dashboard = client.get(reverse("dashboard"))
+        assert b"Datenschutzverwaltung" not in dashboard.content
+        assert b"privacy-attention-heading" not in dashboard.content
+        assert not hasattr(dashboard.wsgi_request, "_firedash_privacy_overview")
         for route in ("invitations", "matching", "overview"):
             assert client.get(_url(department, route), HTTP_HX_REQUEST="true").status_code == 403
             assert client.get(_url(department, route)).status_code == 403
@@ -616,7 +629,8 @@ def test_review_and_configuration_attention_in_department_navigation(client, ten
         "Audit Logs",
         "Legal",
     ]
-    attention = {item.text: item for item in dashboard.context["nav_attention"]}
+    attention = {item.text: item for item in dashboard.context["privacy_attention"]}
+    assert not any(item.text in attention for item in dashboard.context["nav_attention"])
     identity = attention["Offene Identitätszuordnungen"]
     assert identity.url.startswith(_url(department, "matching"))
     legacy = client.get(_url(department), {"attention": "identity"})
@@ -694,6 +708,15 @@ def test_prospective_records_are_distinct_from_attention_and_authorization(clien
         for item in response.context["privacy_attention"]
         if "attention=transfer_PERSONNEL" in item.url
     ]
+    if case == "cleanup":
+        dashboard = client.get(reverse("dashboard"))
+        cleanup = next(
+            item
+            for item in dashboard.context["privacy_attention"]
+            if item.description == "Bereinigung"
+        )
+        assert cleanup.count == 1
+        assert cleanup.url == _url(department, "compliance") + "?view=cleanup"
     assert bool(links) == (case == "available")
     if links:
         assert links[0].level == "info" and "Übernahmebedarf prüfen" in links[0].text
@@ -983,3 +1006,134 @@ def test_overlapping_metrics_and_advanced_decisions(client, tenant):
         )
         == 2
     )
+
+
+def test_badge_routes(client, tenant, monkeypatch):
+    from apps.portal import overview
+
+    calls = []
+    original = overview.department_attention
+
+    def tracked(department):
+        calls.append(department.pk)
+        return original(department)
+
+    monkeypatch.setattr(overview, "department_attention", tracked)
+
+    actor, department, _ = tenant
+    _expected(department, actor)
+    _publish(tenant)
+    client.force_login(actor)
+    foreign = _other(actor)
+    Tablet.objects.create(department=foreign, display_name="Foreign")
+    OperationalCleanup.objects.create(
+        subject=PrivacySubject.objects.create(department=foreign, email="foreign@example.test"),
+        scope=DataScope.PERSONNEL,
+        target_id=uuid4(),
+        target_created_at=timezone.now(),
+        retry_at=timezone.now(),
+    )
+    Tablet.objects.create(department=department, display_name="One")
+    Tablet.objects.create(department=department, display_name="Two")
+    for route in (
+        "disabled",
+        "dashboard",
+        "tablet-list",
+        "portal-data-hub",
+        "publications-list",
+        "portal-department-settings",
+        "privacy-overview",
+        "privacy-invitations",
+        "privacy-matching",
+    ):
+        if route == "dashboard":
+            activate(tenant)
+        url = (
+            reverse("dashboard")
+            if route in ("disabled", "dashboard")
+            else reverse(route, args=(department.id,))
+        )
+        with CaptureQueriesContext(connection) as queries:
+            page = client.get(url)
+        assert page.status_code == 200
+        print(route, len(queries), page.context["nav_attention_total"])
+        assert calls == [department.pk]
+        calls.clear()
+        general = page.context["nav_attention"]
+        assert [item.count for item in general] == [2, 1]
+        assert "Supplementary" in general[1].text
+        assert page.context["nav_attention_total"] == 3
+        html = page.content.decode()
+        assert (
+            'btn-warning" href="'
+            + reverse("dashboard")
+            + '" aria-label="3 general items require attention. Open Overview."'
+            in html
+        )
+        assert '<span class="badge text-bg-dark">3</span>' in html
+        if route == "dashboard":
+            assert page.context["attention"] is general
+            inventory = page.wsgi_request._firedash_privacy_overview[department.pk]
+            assert page.context["privacy_attention"] is inventory.attention
+            (mapping,) = inventory.attention
+            assert mapping.count == 3
+            before, privacy = html.split(
+                '<h2 class="h4" id="privacy-attention-heading">Datenschutz</h2>'
+            )
+            assert general[0].text in before and mapping.text not in before
+            privacy = privacy.split("</section>")[0]
+            assert f'href="{mapping.url}"><strong>3</strong> &mdash; {mapping.text}' in privacy
+            assert mapping.description in privacy and "alert-warning" in privacy
+        elif not route.startswith("privacy-"):
+            assert not hasattr(page.wsgi_request, "_firedash_privacy_overview")
+            assert "privacy-attention-heading" not in html
+            for model in (
+                PrivacySubject,
+                IdentityReconciliation,
+                SubjectDuplicateReview,
+                OperationalCleanup,
+            ):
+                assert not any(
+                    f'FROM "{model._meta.db_table}"' in query["sql"] for query in queries
+                )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("kind", ["none", "missing", "transfer"])
+def test_zero_general_attention(client, legal_case, kind):
+    actor, department = legal_case.actor, legal_case.department
+    submit(legal_case, start(legal_case))
+    subject = PrivacySubject.objects.create(department=department, email="member@example.test")
+    tenant = actor, department, subject
+    PrivacyPolicy.objects.create(
+        department=department, updated_by=actor, expect_personnel_consent=kind != "none"
+    )
+    if kind == "transfer":
+        block = _version(tenant, DataScope.PERSONNEL)
+        portal = _publish(tenant, block)
+        _submit(tenant, portal, {block.definition_id: ConsentState.GRANTED})
+    else:
+        _publish(tenant)
+    activate(tenant)
+    client.force_login(actor)
+    page = client.get(reverse("dashboard"))
+    assert page.context["nav_attention_total"] == 0
+    assert page.context["attention"] == []
+    html = page.content.decode()
+    assert "No general items require attention. Open Overview." in html
+    assert "badge text-bg-dark" not in html.split("</nav>")[0]
+    items = page.context["privacy_attention"]
+    if kind == "none":
+        assert not items and "privacy-attention-heading" not in html
+        assert "No current attention items require action." in html
+    else:
+        assert "No general attention items require action." in html
+        assert "No current attention items require action." not in html
+        assert "privacy-attention-heading" in html
+        (item,) = items
+        assert item.text in html and item.count == 1
+        if kind == "transfer":
+            assert item.level == "info" and "alert-info" in html
+            assert "attention=transfer_PERSONNEL" in item.url
+        else:
+            assert item.level == "warning" and "alert-warning" in html

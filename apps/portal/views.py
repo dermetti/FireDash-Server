@@ -119,10 +119,12 @@ from apps.privacy.forms import (
     PrivacyRetentionForm,
 )
 from apps.privacy.models import CONSENT_EXPECTATION_FIELDS, PrivacySubject
+from apps.privacy.overview import overview_for_request
 from apps.privacy.portal_versions import get_latest_privacy_portal_version
 from apps.privacy.services import (
     RetentionConfirmationRequired,
     get_privacy_policy,
+    portal_is_enabled,
     update_privacy_policy,
 )
 from apps.tablets import versions as tablet_versions
@@ -586,17 +588,17 @@ def scoped_selector(request: HttpRequest, department_id, kind: str) -> HttpRespo
 @never_cache
 def dashboard(request: HttpRequest) -> HttpResponse:
     context = _nav_context(request)
+    context["attention"] = context.get("nav_attention", [])
     if context.get("nav_role") == "department":
-        context["attention"] = attention_for_request(request, department=context["nav_department"])
-        context["operational_summary"] = operational_summary(department=context["nav_department"])
+        department = context["nav_department"]
+        if portal_is_enabled(department):
+            context["privacy_attention"] = overview_for_request(request, department).attention
+        context["operational_summary"] = operational_summary(department=department)
     elif context.get("nav_role") == "station" and context.get("nav_station") is not None:
-        context["attention"] = attention_for_request(request, station=context["nav_station"])
         context["operational_summary"] = operational_summary(station=context["nav_station"])
     elif context.get("nav_role") == "system":
-        context["attention"] = attention_for_request(request)
         context["operational_summary"] = operational_summary()
     else:
-        context["attention"] = []
         context["operational_summary"] = []
     return render(request, "portal/dashboard.html", context)
 
