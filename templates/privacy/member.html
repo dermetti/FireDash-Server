@@ -1,11 +1,34 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
 {% extends "privacy/public.html" %}
-{% load privacy_display %}
+{% load privacy_display static %}
+{% block auth_frameworks %}
+  {% if member_script %}
+    <script defer src="{% static 'vendor/alpine/csp.min.js' %}" integrity="{{ member_script }}"></script>
+    <link rel="stylesheet" href="{% static 'portal/declaration.css' %}">
+  {% endif %}
+{% endblock %}
+{% block auth_brand %}
+  <div class="d-flex justify-content-between align-items-start gap-2 mb-3">
+    <div class="text-break">
+      <a class="h3 text-decoration-none text-body" href="{% url 'privacy-member' department_id %}">FireDash</a>
+      <p class="mb-0 text-body-secondary">{{ subject.department.name }}</p>
+    </div>
+    <form class="text-end" method="post" action="{% url 'privacy-public-logout' department_id %}">
+      {% csrf_token %}
+      <button class="btn btn-sm btn-outline-secondary" type="submit">Abmelden</button>
+    </form>
+  </div>
+{% endblock %}
 {% block auth_container_classes %} col-sm-11 col-md-9 col-lg-8 col-xl-7 col-xxl-6{% endblock %}
 {% block privacy_content %}
   <header class="mb-4">
+    <nav class="nav nav-underline mb-4" aria-label="Mitgliederportal">
+      <a class="nav-link{% if section == 'decisions' %} active" aria-current="page{% endif %}" href="{% url 'privacy-member' department_id %}">Meine Entscheidungen</a>
+      <a class="nav-link{% if section == 'history' %} active" aria-current="page{% endif %}" href="{% url 'privacy-member-history' department_id %}">Meine Nachweise</a>
+      <a class="nav-link{% if section == 'information' %} active" aria-current="page{% endif %}" href="{% url 'privacy-member-information' department_id %}">Datenschutz</a>
+    </nav>
     <h1 class="h4 text-break">
-      {% if screen == "overview" %}Meine Datenschutzentscheidungen
+      {% if screen == "overview" %}Meine Entscheidungen
       {% elif screen == "declaration" %}{{ content.title }}
       {% elif screen == "withdrawal" %}{% if single %}Einwilligung widerrufen{% else %}Alle Einwilligungen widerrufen{% endif %}
       {% elif screen == "history" %}Meine Nachweise
@@ -15,33 +38,22 @@
       {% elif screen == "stale" %}Erneute Bestätigung erforderlich
       {% else %}Datenschutzportal{% endif %}
     </h1>
-    <div class="d-flex gap-2 flex-wrap align-items-center">
-      {% if screen != "overview" %}
-        <a class="btn btn-outline-secondary" href="{% url 'privacy-member' department_id %}">Zu meinen Entscheidungen</a>
-      {% endif %}
-      <form method="post" action="{% url 'privacy-public-logout' department_id %}">
-        {% csrf_token %}
-        <button class="btn btn-outline-secondary" type="submit">Abmelden</button>
-      </form>
-    </div>
   </header>
 
   {% if screen == "overview" %}
-    <dl class="mb-4">
-      <dt>Dienstliche E-Mail-Adresse</dt><dd class="text-break">{{ subject.email }}</dd>
-      {% if subject.first_name or subject.last_name %}<dt>Name</dt><dd>{{ subject.first_name }} {{ subject.last_name }}</dd>{% endif %}
-      {% if subject.station_id %}<dt>Wache</dt><dd>{{ subject.station.name }}</dd>{% endif %}
-    </dl>
-    <div class="d-flex gap-2 flex-wrap mb-4">
-      {% if content %}
-        <a class="btn btn-primary" href="{% url 'privacy-member-declaration' department_id %}">{% if has_history %}Erklärung aktualisieren{% else %}Datenschutzerklärung abgeben{% endif %}</a>
-        <a class="btn btn-outline-primary" href="{% url 'privacy-member-information' department_id %}">Aktuelle Datenschutzinformationen</a>
+    {% if content %}
+      {% if missing %}
+        <p class="alert alert-warning"><strong>{{ missing }} von {{ current|length }}</strong> Entscheidungen offen</p>
+        {% if has_history %}<p>Bitte prüfen Sie neue oder geänderte Zwecke und beantworten Sie offene Fragen erneut. Frühere Entscheidungen finden Sie unter „Meine Nachweise“.</p>{% endif %}
+      {% elif current %}
+        <p class="alert alert-success">Sie haben alle aktuellen Entscheidungen getroffen.</p>
+      {% else %}
+        <p>Aktuell sind keine Entscheidungen erforderlich.</p>
       {% endif %}
-      <a class="btn btn-outline-primary" href="{% url 'privacy-member-history' department_id %}">Meine Nachweise</a>
-      {% if has_grants %}<a class="btn btn-outline-danger" href="{% url 'privacy-member-withdraw-all' department_id %}">Alle Einwilligungen widerrufen</a>{% endif %}
-    </div>
-    {% if content and not has_history %}<p>Geben Sie Ihre erste Datenschutzerklärung ab.</p>{% endif %}
-    {% if not content %}<p>Sie sind angemeldet. Das veröffentlichte Datenschutzformular ist derzeit nicht verfügbar.</p>{% endif %}
+      <a class="btn btn-primary mb-4" href="{% url 'privacy-member-declaration' department_id %}">{% if has_history %}Entscheidungen ändern{% else %}Erklärung abgeben{% endif %}</a>
+    {% else %}
+      <p>Sie sind angemeldet. Das veröffentlichte Datenschutzformular ist derzeit nicht verfügbar.</p>
+    {% endif %}
     {% if current %}
       <section class="mb-4 text-break">
         <h2 class="h5">Aktuelle Verarbeitungszwecke</h2>
@@ -49,37 +61,35 @@
           <article class="border-top pt-3 mb-3">
             <h3 class="h6">{{ row.block.title }}</h3>
             {% if row.dependent_report %}<p class="small text-body-secondary">Zusatz zur Personaldatenverarbeitung.</p>{% endif %}
-            {{ row.block.markdown_body|linebreaks }}
-            <p class="fw-semibold">{{ row.label }}</p>
+            <p><strong class="{% if not row.event %}text-warning-emphasis{% elif row.event.kind == 'CONSENT_GRANTED' %}text-success{% else %}text-danger{% endif %}">{{ row.label }}</strong>
+              {% if row.event %} · {{ row.event.declaration.recorded_at|date:"d.m.Y" }}{% endif %}
+            </p>
             {% if row.previous_refusal %}<p>Eine frühere Ablehnung oder ein Widerruf bleibt für diese Verarbeitung wirksam.</p>{% endif %}
-            {% if row.event %}
-              <a class="d-block mb-2" href="{% url 'privacy-member-evidence' department_id row.event.declaration_id %}">Entscheidungsnachweis</a>
-              {% if row.event.declaration.portal_version_id %}<a class="d-block mb-2" href="{% url 'privacy-member-historical-information' department_id row.event.declaration_id %}">Für diese Entscheidung maßgebliche Datenschutzinformationen</a>{% endif %}
-            {% endif %}
+            <details class="mb-2"><summary>Beschreibung lesen</summary>{{ row.block.markdown_body|linebreaks }}</details>
             {% if row.grant and row.event.kind == "CONSENT_GRANTED" %}
               <a class="btn btn-sm btn-outline-danger" href="{% url 'privacy-member-withdraw' department_id row.grant.definition_id row.grant.purpose_revision %}">Einwilligung widerrufen</a>
             {% endif %}
           </article>
         {% endfor %}
-        {% if has_history %}<a href="{% url 'privacy-member-declaration' department_id %}">Entscheidungen ändern</a>{% endif %}
       </section>
     {% endif %}
     {% if historical %}
-      <section class="mb-4 text-break">
-        <h2 class="h5">Historische Verarbeitungszwecke</h2>
+      <details class="mb-4 text-break">
+        <summary class="fw-semibold">Weitere widerrufbare Einwilligungen ({{ historical|length }})</summary>
         {% for grant in historical %}
           <article class="border-top pt-3 mb-3">
             <h3 class="h6">{{ grant.block.title }}</h3>
             {{ grant.block.markdown_body|linebreaks }}
-            <p>Historischer Verarbeitungszweck · Früher eingewilligt</p>
+            <p>Historischer Verarbeitungszweck · Eingewilligt am {{ grant.declaration.recorded_at|date:"d.m.Y" }} · Formularversion {{ grant.declaration.portal_version.version_number }}</p>
             <div class="d-flex gap-2 flex-wrap">
               <a class="btn btn-sm btn-outline-primary" href="{% url 'privacy-member-historical-information' department_id grant.declaration.id %}">Maßgebliche Datenschutzinformationen</a>
               <a class="btn btn-sm btn-outline-danger" href="{% url 'privacy-member-withdraw' department_id grant.event.definition_id grant.event.purpose_revision %}">Einwilligung widerrufen</a>
             </div>
           </article>
         {% endfor %}
-      </section>
+      </details>
     {% endif %}
+    {% if has_grants %}<a class="btn btn-outline-danger" href="{% url 'privacy-member-withdraw-all' department_id %}">Alle Einwilligungen widerrufen</a>{% endif %}
 
   {% elif screen == "declaration" %}
     <form method="post">
@@ -87,8 +97,6 @@
       <input type="hidden" name="presentation" value="{{ presentation }}">
       {% for error in form.non_field_errors %}<p class="alert alert-danger" role="alert">{{ error }}</p>{% endfor %}
       {% include "privacy/_member_form.html" %}
-      {% include "components/_form_field.html" with field=form.confirm %}
-      <button class="btn btn-primary" type="submit">Erklärung verbindlich absenden</button>
     </form>
 
   {% elif screen == "withdrawal" %}
@@ -105,8 +113,8 @@
     <form method="post">
       {% csrf_token %}
       <input type="hidden" name="presentation" value="{{ presentation }}">
-      <div class="form-check mb-3">
-        <input id="confirm-withdrawal" name="confirm" type="checkbox" class="form-check-input" required>
+      <div class="mb-3">
+        <input id="confirm-withdrawal" name="confirm" type="checkbox" required>
         <label for="confirm-withdrawal" class="form-check-label">{% if single %}Ich widerrufe die angezeigte Einwilligung.{% else %}Ich widerrufe alle oben aufgeführten Einwilligungen.{% endif %}</label>
         {% if confirmation_error %}<p class="invalid-feedback d-block">Bestätigen Sie den Widerruf.</p>{% endif %}
       </div>
@@ -119,6 +127,7 @@
         <li class="list-group-item">
           <a href="{% url 'privacy-member-evidence' department_id item.id %}">
             {{ item.recorded_at|date:"d.m.Y H:i:s T" }} · {% if item.kind == "SUBMISSION" and item.previous_id %}Erneute Erklärung{% else %}{{ item.kind|privacy_label }}{% endif %}
+            · Anzeigen
           </a>
         </li>
       {% empty %}
@@ -137,7 +146,6 @@
     <div class="d-flex gap-2 flex-wrap mb-4">
       <a class="btn btn-outline-secondary" href="{% url 'privacy-member-history' department_id %}">Meine Nachweise</a>
       <a class="btn btn-outline-primary" href="?download=txt">TXT herunterladen</a>
-      <a class="btn btn-outline-secondary" href="?download=json">Kanonisches JSON herunterladen</a>
     </div>
     <dl class="text-break mb-4">
       <dt>Zeitpunkt und Art der Erklärung</dt><dd>{{ declaration.recorded_at|date:"d.m.Y H:i:s T" }} · {{ declaration.kind|privacy_label }}</dd>

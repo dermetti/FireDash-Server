@@ -613,7 +613,7 @@ def test_get_head_csrf_redemption_rotation_expiry_and_logout(enabled, provider):
     )
     member_url = _url(department, "member")
     overview = browser.get(member_url, secure=True)
-    assert b"Meine Datenschutzentscheidungen" in overview.content
+    assert b"Meine Entscheidungen" in overview.content
     assert _url(department, "member-declaration") in overview.content.decode()
     assert (
         b"nicht mehr"

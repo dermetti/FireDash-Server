@@ -1,88 +1,126 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
-{% load privacy_display %}
-<div class="text-break">
-  {{ content.preamble|linebreaks }}
-  {% if content.controller %}
-    <dl class="mb-4">
-      <dt>Verantwortliche Stelle</dt><dd>{{ content.controller|linebreaksbr }}</dd>
-    </dl>
+<div class="member-declaration text-break"
+     x-data="{first_name:false, last_name:false, station:false, confirmed:{{ confirmed|yesno:'true,false,false' }}, total:0{% for row in blocks %}, a{{ forloop.counter }}:'{{ row.selected }}'{% endfor %}}"
+     x-effect="total = 0{% for row in blocks %} + (a{{ forloop.counter }} ? 1 : 0){% endfor %}">
+  {% if blocks %}
+    <div hidden x-bind:hidden="false" class="sticky-top bg-body py-2 mb-3 border-bottom small">
+      <div aria-live="polite"><strong x-text="total"></strong> von {{ blocks|length }} Entscheidungen getroffen</div>
+      <progress aria-label="Getroffene Entscheidungen" class="w-100" max="{{ blocks|length }}" x-bind:value="total"></progress>
+    </div>
   {% endif %}
+  {{ content.preamble|linebreaks }}
+  {% if content.controller %}<dl><dt>Verantwortliche Stelle</dt><dd>{{ content.controller|linebreaksbr }}</dd></dl>{% endif %}
+
   <section class="mb-4">
-    <h2 class="h5">Datenschutzinformationen</h2>
-    <p class="small text-body-secondary mb-2">Version {{ content.privacy_information_version }}</p>
-    {{ content.privacy_information_content|linebreaks }}
-    {% if form %}<a href="{% url 'privacy-member-information' department_id %}?download=txt&amp;version={{ displayed_version }}">Datenschutzinformationen herunterladen (TXT)</a>{% endif %}
-  </section>
-  {% if form %}
-    <section class="mb-4">
-      <h2 class="h5">Persönliche Angaben</h2>
-      <div class="mb-3">
-        <label for="member-email" class="form-label">Dienstliche E-Mail-Adresse</label>
-        <input id="member-email" class="form-control" type="email" value="{{ subject.email }}" readonly>
-      </div>
+    <h2 class="h5">Persönliche Angaben</h2>
+    {% if preview %}
+      <p>Beispielhafte Mitgliedsdaten</p>
+      <label class="d-block mb-3">Vorname<input class="form-control" value="Alex" readonly></label>
+      <label class="d-block mb-3">Nachname<input class="form-control" value="Example" readonly></label>
+    {% else %}
       {% include "components/_form_field.html" with field=form.first_name %}
       {% include "components/_form_field.html" with field=form.last_name %}
+    {% endif %}
+    <label for="member-email" class="form-label">Dienstliche E-Mail-Adresse</label>
+    <input id="member-email" class="form-control mb-3" type="email" value="{% if preview %}alex.example@example.invalid{% else %}{{ subject.email }}{% endif %}" readonly>
+    {% if preview %}
+      <label class="d-block">Wache<input class="form-control" value="Beispielwache" readonly></label>
+    {% else %}
       {% include "components/_form_field.html" with field=form.station %}
-    </section>
-  {% elif preview %}
-    <section class="mb-4">
-      <h2 class="h5">Beispielhafte Mitgliedsdaten</h2>
-      <dl class="mb-0">
-        <dt>E-Mail-Adresse</dt><dd>alex.example@example.invalid</dd>
-        <dt>Vorname</dt><dd>Alex</dd>
-        <dt>Nachname</dt><dd>Example</dd>
-        <dt>Wache</dt><dd>Beispielwache</dd>
-      </dl>
-    </section>
-  {% endif %}
-  {% for row in blocks %}
-    {% with block=row.block|default:row %}
-    <fieldset class="mb-4"{% if form and row.answer_field.errors %} aria-describedby="{{ row.answer_field.auto_id }}_error"{% endif %}>
-      <legend class="h5">{{ block.title|default:"Einwilligungsblock ohne Titel" }}</legend>
-      {% if "REPORT_RECIPIENT" in block.scopes %}
-        <p class="small text-body-secondary">Zusatz zur Personaldatenverarbeitung. Die Berichtsfunktion setzt voraus, dass die Personaldaten verarbeitet werden dürfen.</p>
-      {% endif %}
-      {{ block.markdown_body|linebreaks }}
-      {% if form %}
-        <p class="small text-body-secondary">Bisherige Entscheidung · {{ row.label }}</p>
-        {% for choice in row.answer_field %}
-          <div class="form-check mb-2">
-            {{ choice.tag }}
-            <label class="form-check-label" for="{{ choice.id_for_label }}">{{ choice.choice_label }}</label>
+    {% endif %}
+  </section>
+
+  <section class="border-top py-4">
+    <h2 class="h5">Datenschutzinformationen</h2>
+    <p class="small text-body-secondary">Version {{ content.privacy_information_version }}</p>
+    <details>
+      <summary>Vollständige Datenschutzinformationen lesen</summary>
+      {{ content.privacy_information_content|linebreaks }}
+      {% if form %}<a href="{% url 'privacy-member-information' department_id %}?download=txt&amp;version={{ displayed_version }}">Datenschutzinformationen herunterladen (TXT)</a>{% endif %}
+    </details>
+  </section>
+
+  <section class="border-top py-4">
+    <h2 class="h5">Meine Einwilligungen</h2>
+    {% for row in blocks %}
+      {% with block=row.block n=forloop.counter %}
+        <fieldset class="border rounded p-3 mt-3" id="purpose-{{ n }}" tabindex="-1"
+                  x-data="{expanded:{{ row.selected|yesno:'false,true,true' }}}"
+                  {% if row.answer_field.errors %}aria-describedby="error-{{ n }}"{% endif %}
+                  {% if 'REPORT_RECIPIENT' in block.scopes and 'PERSONNEL' not in block.scopes and personnel_position %}
+                    x-effect="a{{ n }} = a{{ personnel_position }} != 'GRANTED' && a{{ n }} == 'GRANTED' ? '' : a{{ n }}"
+                  {% endif %}>
+          <legend class="float-none h6 fw-bold">{{ block.title|default:"Einwilligungsblock ohne Titel" }}</legend>
+          {% if row.label %}<p class="small">Bisherige Entscheidung · {{ row.label }}</p>{% endif %}
+          <details class="mb-3" {% if not row.selected %}open{% endif %} x-bind:open="expanded" x-on:toggle="expanded = $el.open">
+            <summary>Einwilligungstext lesen</summary>
+            {{ block.markdown_body|linebreaks }}
+          </details>
+          {% if "REPORT_RECIPIENT" in block.scopes %}
+            <p class="small">Der Empfang von Einsatzberichten setzt die Einwilligung zur digitalen Personalverwaltung voraus.</p>
+          {% endif %}
+          <div class="form-check">
+            <input id="grant-{{ n }}" name="{{ row.answer_field.html_name|default:'preview-' }}{% if preview %}{{ n }}{% endif %}" type="radio" class="form-check-input"
+                   value="GRANTED" required {% if row.selected == 'GRANTED' %}checked{% endif %}
+                   x-model="a{{ n }}" x-on:change="expanded = false"
+                   {% if 'REPORT_RECIPIENT' in block.scopes and 'PERSONNEL' not in block.scopes %}
+                     {% if personnel_position %}x-bind:disabled="a{{ personnel_position }} != 'GRANTED'"
+                     {% elif form.personnel_refused %}disabled{% endif %}
+                   {% endif %}>
+            <label class="form-check-label pb-2" for="grant-{{ n }}">{{ block.accept_label }}</label>
           </div>
-        {% endfor %}
-        {% if row.answer_field.errors %}
-          <div class="invalid-feedback d-block" id="{{ row.answer_field.auto_id }}_error">
-            {% for error in row.answer_field.errors %}<div>{{ error }}</div>{% endfor %}
+          <div class="form-check">
+            <input id="decline-{{ n }}" name="{{ row.answer_field.html_name|default:'preview-' }}{% if preview %}{{ n }}{% endif %}" type="radio" class="form-check-input"
+                   value="DECLINED" required {% if row.selected == 'DECLINED' %}checked{% endif %}
+                   x-model="a{{ n }}" x-on:change="expanded = false">
+            <label class="form-check-label pb-2" for="decline-{{ n }}">{{ block.decline_label }}</label>
           </div>
-        {% endif %}
-      {% elif preview %}
-        <div class="form-check mb-2">
-          <input class="form-check-input" id="preview-{{ forloop.counter }}-grant" name="preview-{{ forloop.counter }}" type="radio" disabled>
-          <label class="form-check-label" for="preview-{{ forloop.counter }}-grant">{{ block.accept_label }}</label>
-        </div>
-        <div class="form-check">
-          <input class="form-check-input" id="preview-{{ forloop.counter }}-decline" name="preview-{{ forloop.counter }}" type="radio" disabled>
-          <label class="form-check-label" for="preview-{{ forloop.counter }}-decline">{{ block.decline_label }}</label>
-        </div>
-      {% else %}
-        <dl>
-          <dt>Antwort für Zustimmung</dt><dd>{{ block.accept_label }}</dd>
-          <dt>Antwort für Ablehnung</dt><dd>{{ block.decline_label }}</dd>
-          <dt>Technische Datenbereiche</dt><dd>{{ block.scopes|privacy_scopes|default:"Keine" }}</dd>
-          <dt>Textversion und Zweckrevision</dt><dd>{{ block.version_number }} und {{ block.purpose_revision }}</dd>
-        </dl>
-      {% endif %}
-    </fieldset>
-    {% endwith %}
-  {% endfor %}
-  <section class="mb-4">
-    <h2 class="h5">Bestätigung</h2>
+          {% if row.answer_field.errors %}
+            <div class="invalid-feedback d-block" id="error-{{ n }}" role="alert">{{ row.answer_field.errors }}</div>
+          {% endif %}
+        </fieldset>
+      {% endwith %}
+    {% empty %}
+      <p>Keine Einwilligungsblöcke vorhanden.</p>
+    {% endfor %}
+  </section>
+
+  <section class="border-top pt-4">
+    <h2 class="h5">Erklärung abschließen</h2>
+    <ul class="list-group mb-3">
+      {% for row in blocks %}
+        <li class="list-group-item">
+          <a href="#purpose-{{ forloop.counter }}">{{ row.block.title }}</a>
+          <span hidden x-bind:hidden="a{{ forloop.counter }} != 'GRANTED'">· {{ row.block.accept_label }}</span>
+          <span hidden x-bind:hidden="a{{ forloop.counter }} != 'DECLINED'">· {{ row.block.decline_label }}</span>
+          <strong hidden x-bind:hidden="a{{ forloop.counter }} != ''" class="text-warning-emphasis">· Antwort fehlt</strong>
+        </li>
+      {% endfor %}
+    </ul>
     {{ content.confirmation|linebreaks }}
+    <div class="form-check mb-3">
+      {% if preview %}
+        <input class="form-check-input" id="preview-confirm" type="checkbox" x-model="confirmed">
+        <label for="preview-confirm">Ich bestätige meine Angaben und alle Entscheidungen in dieser Erklärung.</label>
+      {% else %}
+        {{ form.confirm }}
+        {{ form.confirm.label_tag }}
+        {{ form.confirm.errors }}
+      {% endif %}
+    </div>
+    <details class="mb-3"><summary>Hinweise zum Widerruf</summary>{{ content.withdrawal|linebreaks }}</details>
+    {% if preview %}
+      <button class="btn btn-primary" id="preview-submit" type="button" disabled>Erklärung verbindlich absenden</button>
+    {% else %}
+      <div hidden x-bind:hidden="false" class="small mb-3" aria-live="polite">
+        <a class="me-2" hidden x-bind:hidden="first_name" href="#id_first_name">Vorname prüfen</a>
+        <a class="me-2" hidden x-bind:hidden="last_name" href="#id_last_name">Nachname prüfen</a>
+        <a class="me-2" hidden x-bind:hidden="station" href="#id_station">Wache wählen</a>
+        <span hidden x-bind:hidden="total == {{ blocks|length }}">Bitte fehlende Antworten ergänzen.</span>
+        <a hidden x-bind:hidden="confirmed" href="#id_confirm">Erklärung bestätigen</a>
+      </div>
+      <button class="btn btn-primary" type="submit"
+              x-bind:disabled="!first_name || !last_name || !station || !confirmed || total != {{ blocks|length }}">Erklärung verbindlich absenden</button>
+    {% endif %}
   </section>
-  <section class="mb-4">
-    <h2 class="h5">Hinweise zum Widerruf</h2>
-    {{ content.withdrawal|linebreaks }}
-  </section>
-  {% if preview %}<button class="btn btn-primary" id="preview-submit" type="button" disabled>Datenschutzformular absenden</button>{% endif %}
 </div>

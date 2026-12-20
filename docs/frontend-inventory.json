@@ -1,4 +1,32 @@
 {
+  "member_declaration": {
+    "path": "static/vendor/alpine/csp.min.js",
+    "source": "https://registry.npmjs.org/@alpinejs/csp/-/csp-3.17.6.tgz",
+    "tarball_integrity": "sha512-QK16UCE0RKyjeq2adGJkXsnDJ86hMensjw93+BybnEgcUz4dMy+e0lhucWjCZpNoKqfiyUBqYHckwVMOCanNuQ==",
+    "file": "package/dist/cdn.min.js",
+    "sha256": "4f1fac7f289fcd8ef4d00f8d0d99a002afe0bcc98c8807bc585b0992bf7fc892",
+    "review_date": "2026-12-20",
+    "packages": [
+      {
+        "name": "@alpinejs/csp",
+        "version": "3.17.6",
+        "license": "MIT",
+        "osv_matches": []
+      },
+      {
+        "name": "@vue/shared",
+        "version": "3.5.41",
+        "license": "MIT",
+        "osv_matches": []
+      },
+      {
+        "name": "@vue/reactivity",
+        "version": "3.5.41",
+        "license": "MIT",
+        "osv_matches": []
+      }
+    ]
+  },
   "review_date": "2026-11-25",
   "swagger_ui_version": "5.33.1",
   "sidecar_version": "2026.10.1",

@@ -448,7 +448,7 @@ def test_publication_failure_rolls_back_immutable_records_and_audit(client, scop
     assert PrivacyPortalDraft.objects.get().updated_at == stored.updated_at
 
 
-def test_preview_is_escaped_inert_and_uses_saved_draft(client, scope):
+def test_preview_is_escaped_interactive_and_uses_saved_draft(client, scope):
     _, department = scope
     hostile = '<img src="https://example.invalid/x">\n<script>alert(1)</script>'
     _add(client, scope, {**VALUES, "privacy_information_content": hostile})
@@ -468,11 +468,15 @@ def test_preview_is_escaped_inert_and_uses_saved_draft(client, scope):
     markup = Markup(response)
     radios = markup.find("input", type="radio")
     assert len(radios) == 2 and all(
-        "checked" not in radio and "disabled" in radio for radio in radios
+        "checked" not in radio and "disabled" not in radio and radio["x-model"] == "a1"
+        for radio in radios
     )
     assert all(markup.find("label", **{"for": radio["id"]}) for radio in radios)
     assert not markup.find("form", method="post", id="portal-builder-form")
     assert "disabled" in markup.find("button", id="preview-submit")[0]
+    assert not markup.find("input", name="presentation")
+    assert markup.find("progress")[0]["max"] == "1"
+    assert b"csp.min.js" not in response.content
     assert client.post(_url(department, "preview"), {"answer": "GRANTED"}).status_code == 405
     assert not PrivacySubject.objects.exists()
     assert not PrivacyDeclaration.objects.exists()
@@ -806,3 +810,29 @@ def test_template_validation_without_queries(invalid, django_assert_num_queries)
         assert not email_template_errors("a" * 255, "a" * 50000, url)
         assert "subject" in email_template_errors("a" * 256, "Text", url)
         assert "markdown_body" in email_template_errors("Betreff", "a" * 50001, url)
+
+
+@pytest.mark.parametrize("combined", [False, True])
+def test_preview_scope_interactions_without_publication(client, scope, combined):
+    actor, department = scope
+    _add(client, scope, VALUES)
+    if combined:
+        values = _block(0, title="Beides", scopes=(DataScope.PERSONNEL, DataScope.REPORT_RECIPIENT))
+    else:
+        _add(client, scope, _block(0, title="Berichte", scopes=(DataScope.REPORT_RECIPIENT,)))
+        values = _block(1, title="Personal", scopes=(DataScope.PERSONNEL,))
+    assert _post(client, scope, values, action="save").status_code == 302
+    before = get_builder_draft(actor=actor, department=department).digest
+    events = AuditEvent.objects.count()
+    response = client.get(_url(department, "preview"))
+    markup = Markup(response)
+    grant = markup.find("input", type="radio")[0]
+    if combined:
+        assert "x-bind:disabled" not in grant
+    else:
+        assert grant["x-bind:disabled"] == "a2 != 'GRANTED'"
+    assert markup.find("progress")[0]["max"] == ("1" if combined else "2")
+    assert not markup.find("input", name="presentation")
+    assert get_builder_draft(actor=actor, department=department).digest == before
+    assert AuditEvent.objects.count() == events
+    assert not ConsentEvent.objects.exists() and not PrivacyPortalVersion.objects.exists()

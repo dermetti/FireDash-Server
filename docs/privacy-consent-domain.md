@@ -950,6 +950,15 @@ presented grant set. It preserves unanswered purposes and refusals. The existing
 conservative scope projections also cover overlaps with historical grants.
 A new grant only changes future applicability.
 
+PRIVACY-16.4 counts unanswered applicable blocks once each. An applicable
+refusal or withdrawal is an answer. For separate personnel and report blocks,
+a missing applicable personnel grant also prevents displaying a report grant
+as current. Changing personnel to refusal clears only an unsaved report grant.
+A report refusal remains selectable. Regranting personnel never selects the
+report answer. Combined blocks remain a single choice. Existing report-only
+publications retain their historical checks. These presentation rules leave
+the stored projections and D-40 eligibility policy unchanged.
+
 Confirmed names and station, administrative review case refresh, evidence,
 events, projections, audit and any eligible outbox row commit together.
 Member identity confirmation opens or updates review cases without automatically
@@ -957,7 +966,8 @@ linking or changing operational records. The member’s own canonical family
 authorizes bounded newest-first evidence access. Document views and downloads
 use immutable, verified snapshots and verify declaration, original-subject,
 Department, and form references. TXT uses the shared human-readable renderer.
-PM-08.3 defines the V2 JSON download and reduced evidence format. Authenticated privacy information
+Members can download TXT only. PM-08.3 defines the administrative V2 JSON
+export and reduced evidence format. Authenticated privacy information
 is taken from the verified latest publication or the relevant original evidence.
 
 Under D-22 (R-32), administrators author contact details exclusively in

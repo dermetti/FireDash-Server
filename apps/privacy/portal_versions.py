@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import F, Func, JSONField, QuerySet
+from django.db.models import Exists, F, Func, JSONField, OuterRef, QuerySet
 from django.urls import NoReverseMatch
 from django.utils import timezone
 
@@ -75,8 +75,19 @@ def _utc_timestamp(value: datetime) -> str:
     return value.astimezone(UTC).isoformat(timespec="microseconds")
 
 
+def _department_versions(department_id: UUID) -> QuerySet[ConsentDefinitionVersion]:
+    # Validate both foreign keys with the batch, including definition ownership.
+    return ConsentDefinitionVersion.objects.filter(
+        Exists(User.objects.filter(pk=OuterRef("created_by_id"))),
+        definition__department_id=department_id,
+    )
+
+
 def _block(version: ConsentDefinitionVersion, applicable_since: int) -> PortalBlock:
-    version.full_clean(validate_unique=False, validate_constraints=False)
+    # Both callers resolve versions through _department_versions.
+    version.full_clean(
+        exclude={"definition", "created_by"}, validate_unique=False, validate_constraints=False
+    )
     fingerprint = hashlib.sha256(version.canonical_content()).hexdigest()
     if fingerprint != version.content_fingerprint:
         raise ValidationError("Consent definition fingerprint is invalid.")
@@ -155,9 +166,9 @@ def _verified_blocks(portal: PrivacyPortalVersion) -> list[PortalBlock]:
     ):
         raise ValidationError("Portal version contains invalid consent content.")
     blocks = cast(list[PortalBlock], raw_blocks)
-    versions = ConsentDefinitionVersion.objects.filter(
-        definition__department_id=portal.department_id
-    ).in_bulk(block["definition_version_id"] for block in blocks)
+    versions = _department_versions(portal.department_id).in_bulk(
+        block["definition_version_id"] for block in blocks
+    )
     for block in blocks:
         version = versions.get(block["definition_version_id"])
         if version is None or block != _block(version, block["applicable_since"]):
@@ -242,9 +253,7 @@ def publish_privacy_portal_version(
                 "Portal title, preamble, privacy information, confirmation and withdrawal "
                 "text are required."
             )
-    versions = ConsentDefinitionVersion.objects.filter(definition__department=department).in_bulk(
-        definition_version_ids
-    )
+    versions = _department_versions(department.id).in_bulk(definition_version_ids)
     if len(versions) != len(set(definition_version_ids)):
         raise PermissionDenied("Consent definition version is unavailable in this department.")
 

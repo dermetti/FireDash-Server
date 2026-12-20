@@ -290,9 +290,13 @@ def _purpose_decisions(subject: PrivacySubject) -> dict[ConsentPurpose, ConsentE
 
 
 def _applicable_purpose_decisions(
-    subject: PrivacySubject, blocks: Sequence[PortalBlock]
+    subject: PrivacySubject,
+    blocks: Sequence[PortalBlock],
+    *,
+    purposes: dict[ConsentPurpose, ConsentEvent] | None = None,
 ) -> dict[str, ConsentEvent]:
-    purposes = _purpose_decisions(subject)
+    if purposes is None:
+        purposes = _purpose_decisions(subject)
     scopes = {
         row.scope: row.event
         for row in EffectiveScopeConsent.objects.filter(subject=subject).select_related(
@@ -301,16 +305,36 @@ def _applicable_purpose_decisions(
     }
     applicable = {}
     historical_forms: dict[UUID, dict[int, PortalBlock]] = {}
-    for block in blocks:
-        event = purposes.get(
-            ConsentPurpose(UUID(block["definition_id"]), block["purpose_revision"])
+    events = [
+        purposes.get(ConsentPurpose(UUID(block["definition_id"]), block["purpose_revision"]))
+        for block in blocks
+    ]
+    references = {
+        event.id: _original_grant_id(event)
+        for event in events
+        if event is not None
+        and event.kind == ConsentEventKind.CONSENT_WITHDRAWN
+        and event.declaration.portal_version is None
+    }
+    originals = (
+        ConsentEvent.objects.filter(
+            department_id=subject.department_id,
+            declaration__in=family_declarations(subject),
+            declaration__kind=DeclarationKind.SUBMISSION,
+            kind=ConsentEventKind.CONSENT_GRANTED,
         )
+        .select_related("declaration__portal_version")
+        .in_bulk(references.values())
+        if references
+        else {}
+    )
+    for block, event in zip(blocks, events, strict=True):
         if event is None:
             continue
         source = event.declaration.portal_version
         if event.kind == ConsentEventKind.CONSENT_WITHDRAWN and source is None:
             source, original_block = _standalone_withdrawal_context(
-                subject, event, historical_forms
+                subject, event, originals.get(references[event.id]), historical_forms
             )
             if original_block["applicable_since"] != block["applicable_since"]:
                 continue
@@ -362,8 +386,18 @@ def _recorded_decision(event: ConsentEvent) -> dict[str, object]:
     raise ValidationError("Historical decision evidence is invalid.")
 
 
+def _original_grant_id(event: ConsentEvent) -> int:
+    reference = _recorded_decision(event).get("original_grant")
+    if not isinstance(reference, dict) or type(reference.get("event_id")) is not int:
+        raise ValidationError("Historical withdrawal evidence is invalid.")
+    return int(reference["event_id"])
+
+
 def _standalone_withdrawal_context(
-    subject: PrivacySubject, event: ConsentEvent, forms: dict[UUID, dict[int, PortalBlock]]
+    subject: PrivacySubject,
+    event: ConsentEvent,
+    original: ConsentEvent | None,
+    forms: dict[UUID, dict[int, PortalBlock]],
 ) -> tuple[PrivacyPortalVersion, PortalBlock]:
     invalid = ValidationError("Historical withdrawal evidence is invalid.")
     if (
@@ -372,28 +406,16 @@ def _standalone_withdrawal_context(
         or (event.subject.merged_into_id or event.subject_id) != subject.id
     ):
         raise invalid
+    if (
+        original is None
+        or original.id >= event.id
+        or original.definition_id != event.definition_id
+        or original.definition_version_id != event.definition_version_id
+        or original.purpose_revision != event.purpose_revision
+        or original.scopes != event.scopes
+    ):
+        raise invalid
     recorded = _recorded_decision(event)
-    reference = recorded.get("original_grant")
-    if not isinstance(reference, dict) or type(reference.get("event_id")) is not int:
-        raise invalid
-    original = (
-        ConsentEvent.objects.filter(
-            pk=reference["event_id"],
-            pk__lt=event.id,
-            department_id=subject.department_id,
-            declaration__in=family_declarations(subject),
-            declaration__kind=DeclarationKind.SUBMISSION,
-            kind=ConsentEventKind.CONSENT_GRANTED,
-            definition_id=event.definition_id,
-            definition_version_id=event.definition_version_id,
-            purpose_revision=event.purpose_revision,
-            scopes=event.scopes,
-        )
-        .select_related("declaration__portal_version")
-        .first()
-    )
-    if original is None:
-        raise invalid
     source = original.declaration.portal_version
     if source is None or source.department_id != subject.department_id:
         raise invalid

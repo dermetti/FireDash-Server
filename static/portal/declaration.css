@@ -1,0 +1,47 @@
+/* Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+   Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+   See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. */
+.member-declaration * {
+  scroll-margin-block-start: 6rem;
+}
+.member-declaration progress {
+  display: block;
+  height: .5rem;
+  accent-color: var(--bs-primary);
+}
+.member-declaration summary {
+  padding-block: .5rem;
+  color: var(--bs-link-color);
+}
+.member-declaration :focus-visible {
+  outline: .2rem solid var(--bs-primary);
+  outline-offset: .15rem;
+}
+@media (max-height: 24rem) {
+  .member-declaration .sticky-top {
+    position: static;
+  }
+}
+.app-main-with-sidebar .member-declaration .sticky-top {
+  top: var(--firedash-topbar-height, 56px);
+  z-index: 1010;
+}
+.app-main-with-sidebar .member-declaration * {
+  scroll-margin-block-start: calc(6rem + var(--firedash-topbar-height, 56px));
+}
+/* Bootstrap embeds data-URI controls. Use the browser's own marks under img-src 'self'. */
+.member-declaration .form-check-input,
+.member-declaration .form-select {
+  -webkit-appearance: auto;
+  appearance: auto;
+  background-image: none;
+  accent-color: var(--bs-primary);
+}
+.member-declaration .form-check-label {
+  display: block;
+  min-height: 2.5rem;
+  cursor: pointer;
+}
+.member-declaration .form-check-input:disabled + label {
+  cursor: not-allowed;
+}

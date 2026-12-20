@@ -3,14 +3,18 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 import hashlib
+from base64 import b64encode
 from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
+from time import perf_counter
 from uuid import uuid4
 
 import pytest
 from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
@@ -21,6 +25,7 @@ from apps.organizations.models import Department, Station
 from apps.personnel.models import Person
 from apps.privacy import access, delivery
 from apps.privacy.decisions import _scope_state
+from apps.privacy.evidence import verified_evidence, verified_identity
 from apps.privacy.identities import (
     consolidate_privacy_subjects,
     get_subject_consolidation_fingerprint,
@@ -48,6 +53,7 @@ from apps.privacy.tests.test_consent_engine import (
     DECLINED,
     GRANTED,
     PERSONNEL,
+    REPORT,
     _publish,
     _submit,
     _version,
@@ -224,7 +230,7 @@ def test_public_and_disabled_boundaries(client, member):
         not in browser.get(_url(department, "public"), secure=True).content.decode()
     )
     assert (
-        "Meine Datenschutzentscheidungen"
+        "Meine Entscheidungen"
         not in browser.get(_url(department, "member"), secure=True).content.decode()
     )
     assert not PrivacyDeclaration.objects.filter(subject=subject).exists()
@@ -280,18 +286,20 @@ def test_decline_repeat_replay_and_original_evidence(member, provider):
     assert PrivacyDeclaration.objects.count() == PrivacyConfirmation.objects.count() == 2
     assert AuditEvent.objects.filter(action="privacy.declaration_recorded").count() == 2
     address = _url(department, "member-evidence", first.id)
-    exact = browser.get(address + "?download=json", secure=True)
-    assert exact.status_code == 200 and exact["X-Content-Type-Options"] == "nosniff"
-    assert "no-store" in exact["Cache-Control"]
-    downloaded = exact.json()
-    assert (
-        hashlib.sha256(canonical_portal_bytes(downloaded["core"])).hexdigest()
-        == first.evidence_digest
-    )
-    assert downloaded["identity"]["digest"] == first.supplement.digest
+    for query in ("json", "JSON", "json&download=txt", "txt&download=json", "", "txt&format=json"):
+        denied = browser.get(address + "?download=" + query, secure=True)
+        assert denied.status_code == 400 and denied["X-Content-Type-Options"] == "nosniff"
+        assert "no-store" in denied["Cache-Control"]
+        assert not denied.has_header("Content-Disposition") and "json" not in denied["Content-Type"]
+    assert b"download=json" not in browser.get(address, secure=True).content
+    core = verified_evidence(first)
+    assert hashlib.sha256(canonical_portal_bytes(core)).hexdigest() == first.evidence_digest
+    assert verified_identity(first).digest == first.supplement.digest
     txt = browser.get(address + "?download=txt", secure=True).content.decode()
     assert "Ada Muster" in txt and GERMAN.privacy_information_content in txt
-    assert b"privacy_contact" not in exact.content and "Datenschutzkontakt" not in txt
+    assert (
+        b"privacy_contact" not in canonical_portal_bytes(core) and "Datenschutzkontakt" not in txt
+    )
     assert "privacy_contact" not in portal.content_snapshot["content"]
     assert first.portal_version_id == portal.id
     delivery.run_delivery_batch()
@@ -344,7 +352,7 @@ def test_stale_station_declaration_session_and_publication(member, provider):
     _publish(tenant, semantic, content=GERMAN)
     new, _, _ = _form(browser, department, (semantic,))
     assert "checked" not in new.content.decode()
-    assert "Neue Entscheidung erforderlich" in new.content.decode()
+    assert "Erneute Entscheidung erforderlich" in new.content.decode()
     assert _scope_state(subject, PERSONNEL) == DECLINED
 
 
@@ -377,8 +385,9 @@ def test_historical_contact_stays_in_canonical_evidence_only(member):
         assert "Ursprüngliche Informationen" in page.content.decode()
         assert b"Historische Stelle" in page.content
     exact = browser.get(evidence_url + "?download=json", secure=True)
-    assert exact.status_code == 200 and old_contact.encode() in exact.content
-    assert _digest(exact.json()["core"]) == recorded.evidence_digest
+    assert exact.status_code == 400 and old_contact.encode() not in exact.content
+    assert old_contact.encode() in canonical_portal_bytes(verified_evidence(recorded))
+    assert _digest(verified_evidence(recorded)) == recorded.evidence_digest
 
 
 def test_historical_and_scope_free_withdrawal_and_new_grant(member):
@@ -393,6 +402,11 @@ def test_historical_and_scope_free_withdrawal_and_new_grant(member):
     individual = _url(
         department, "member-withdraw", versions[0].definition_id, versions[0].purpose_revision
     )
+    overview = browser.get(_url(department, "member"), secure=True)
+    assert b"Weitere widerrufbare Einwilligungen (2)" in overview.content
+    assert len(Markup(overview).find("a", href=individual)) == 1
+    assert len(Markup(overview).find("a", href=all_url)) == 1
+    assert not any("open" in detail for detail in Markup(overview).find("details"))
     choice = browser.get(individual, secure=True)
     assert b"Ehrenamt" not in choice.content
     assert (
@@ -442,7 +456,8 @@ def test_standalone_withdrawal_preselection_and_explicit_regrant(member, complet
     withdrawn = PrivacyDeclaration.objects.get(kind="WITHDRAWAL")
     assert withdrawn.portal_version_id is None
     archive = _url(department, "member-evidence", withdrawn.id) + "?download=json"
-    original_evidence = browser.get(archive, secure=True).json()
+    assert browser.get(archive, secure=True).status_code == 400
+    original_evidence = verified_evidence(withdrawn)
 
     editorial = _version(
         tenant, PERSONNEL, previous=personnel, editorial=True, title="Personal – Erläuterung"
@@ -459,13 +474,17 @@ def test_standalone_withdrawal_preselection_and_explicit_regrant(member, complet
         overview = browser.get(_url(department, "member"), secure=True).content
         assert overview.count(b">Widerrufen<") == (2 if complete else 1)
         assert overview.count(b">Eingewilligt<") == (0 if complete else 1)
-        assert b">Abgelehnt<" not in overview and b"Neue Entscheidung erforderlich" not in overview
+        assert (
+            b">Abgelehnt<" not in overview and b"Erneute Entscheidung erforderlich" not in overview
+        )
         assert _scope_state(subject, PERSONNEL) == DECLINED
 
     assert _post(browser, url, regrant).status_code == 200
     assert _scope_state(subject, PERSONNEL) == GRANTED
-    assert browser.get(archive, secure=True).json() == original_evidence
-    assert _digest(original_evidence["core"]) == withdrawn.evidence_digest
+    assert browser.get(archive, secure=True).status_code == 400
+    withdrawn.refresh_from_db()
+    assert verified_evidence(withdrawn) == original_evidence
+    assert _digest(original_evidence) == withdrawn.evidence_digest
 
 
 @pytest.mark.parametrize("change", ["semantic", "reintroduced", "reassigned"])
@@ -488,10 +507,10 @@ def test_withdrawal_restriction_outlives_applicability(member, change):
     page, _, _ = _form(browser, department, (replacement, scope_free))
     assert _checked_answers(page) == {f"answer-{scope_free.definition_id}": DECLINED}
     overview = browser.get(_url(department, "member"), secure=True).content.decode()
-    assert "Neue Entscheidung erforderlich" in overview
+    assert "Erneute Entscheidung erforderlich" in overview
     assert "Eine frühere Ablehnung oder ein Widerruf bleibt" in overview
     if change == "reintroduced":
-        assert "Widerrufen · Neue Entscheidung erforderlich" in overview
+        assert "Widerrufen · Erneute Entscheidung erforderlich" in overview
     assert ">Abgelehnt<" in overview and ">Eingewilligt<" not in overview
     assert _scope_state(subject, PERSONNEL) == DECLINED
 
@@ -860,7 +879,7 @@ def test_mixed_answers_scope_reassignment_and_station_isolation(member):
     _publish(tenant, new, content=GERMAN)
     page, _, _ = _form(browser, department, (new,))
     assert "checked" not in page.content.decode()
-    assert "Neue Entscheidung erforderlich" in page.content.decode()
+    assert "Erneute Entscheidung erforderlich" in page.content.decode()
     overview = browser.get(_url(department, "member"), secure=True)
     assert "Historischer Verarbeitungszweck" in overview.content.decode()
     assert _scope_state(subject, PERSONNEL) == ConsentState.UNDECIDED
@@ -1090,3 +1109,137 @@ def test_retention_preserves_grant_dependencies_and_declaration_replay(member, p
     assert not PrivacyPortalSession.objects.filter(pk=session.pk).exists()
     assert not type(grant).objects.filter(pk=grant.pk).exists()
     assert PrivacyDeclaration.objects.filter(subject=subject).exists()
+
+
+def test_member_navigation_and_declaration_script_boundary(member):
+    (_, department, _), versions, _, browser, _ = member
+    page, url, data = _form(browser, department, versions)
+    base = (
+        "default-src 'none'; style-src 'self'; img-src 'self'; "
+        "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    )
+    asset = Path("static/vendor/alpine/csp.min.js").read_bytes()
+    integrity = "sha384-" + b64encode(hashlib.sha384(asset).digest()).decode()
+    for response in (page, _post(browser, url, {**data, "last_name": ""})):
+        assert response["Content-Security-Policy"] == base + f"; script-src '{integrity}'"
+        (script,) = Markup(response).find("script")
+        assert script["integrity"] == integrity and script["src"].endswith(
+            "/vendor/alpine/csp.min.js"
+        )
+        assert response["Referrer-Policy"] == "no-referrer"
+        assert "no-store" in response["Cache-Control"]
+        markup = Markup(response)
+        assert markup.find("progress")[0]["max"] == "2"
+        submit = markup.find("button", type="submit")[-1]
+        assert "disabled" not in submit and "x-bind:disabled" in submit
+        assert "required" in markup.find("input", name="first_name")[0]
+    saved = _post(browser, url, data)
+    record = PrivacyDeclaration.objects.get()
+    assert saved["Content-Security-Policy"] == base
+    for route, section, args in (
+        ("member", "member", ()),
+        ("member-withdraw-all", "member", ()),
+        ("member-history", "member-history", ()),
+        ("member-evidence", "member-history", (record.id,)),
+        ("member-historical-information", "member-history", (record.id,)),
+        ("member-information", "member-information", ()),
+    ):
+        response = browser.get(_url(department, route, *args), secure=True)
+        assert response.status_code == 200
+        assert response["Content-Security-Policy"] == base
+        markup = Markup(response)
+        assert not markup.find("script")
+        (active,) = markup.find("a", **{"aria-current": "page"})
+        assert active["href"] == _url(department, section)
+        assert markup.find("form", method="post", action=_url(department, "public-logout"))
+        assert department.name in response.content.decode()
+    for route in ("public", "member-declaration"):
+        anonymous = Client().get(_url(department, route), secure=True)
+        assert anonymous["Content-Security-Policy"] == base and not Markup(anonymous).find("script")
+
+
+def test_report_first_separate_and_combined(member):
+    tenant, versions, _, browser, _ = member
+    _, department, subject = tenant
+    personnel = versions[0]
+    report = _version(tenant, REPORT, title="Unabhängiger Titel")
+    _publish(tenant, report, personnel, content=GERMAN)
+    page, url, data = _form(browser, department, [report, personnel])
+    radios = Markup(page).find("input", type="radio")
+    assert radios[0]["x-bind:disabled"] == "a2 != 'GRANTED'"
+    assert all("x-bind:disabled" not in item for item in radios[1:])
+    assert "setzt die Einwilligung" in page.content.decode()
+    key = f"answer-{personnel.definition_id}"
+    for answer in ("", DECLINED, "invalid", [GRANTED, DECLINED]):
+        response = _post(browser, url, {**data, key: answer})
+        assert response.status_code == 400
+        assert f"answer-{report.definition_id}" not in _checked_answers(response)
+        assert not PrivacyDeclaration.objects.exists()
+        assert not EffectiveConsent.objects.filter(subject=subject).exists()
+        if not isinstance(answer, list):
+            assert b"Berichtsfunktion" in response.content
+    assert (
+        _post(
+            browser, url, {**data, key: DECLINED, f"answer-{report.definition_id}": DECLINED}
+        ).status_code
+        == 200
+    )
+    combined = _version(tenant, REPORT, PERSONNEL)
+    _publish(tenant, combined, content=GERMAN)
+    page, url, data = _form(browser, department, [combined])
+    markup = Markup(page)
+    assert markup.find("progress")[0]["max"] == "1"
+    assert all("x-bind:disabled" not in item for item in markup.find("input", type="radio"))
+    assert _post(browser, url, data).status_code == 200
+    assert _scope_state(subject, PERSONNEL) == _scope_state(subject, REPORT) == GRANTED
+
+
+def test_member_page_query_scaling(member):
+    tenant, versions, portal, browser, _ = member
+    _, department, _ = tenant
+    previous = None
+    baseline: dict[str, int] = {}
+    for size, history in ((2, 1), (12, 26)):
+        if size > 2:
+            versions = (*versions, *(_version(tenant, title=f"Zweck {i}") for i in range(size - 2)))
+            portal = _publish(tenant, *versions, content=GERMAN)
+        for _ in range(history - (previous.sequence if previous else 0)):
+            previous = _submit(
+                tenant, portal, {v.definition_id: GRANTED for v in versions}, previous=previous
+            )
+        for route in ("member", "member-declaration", "member-history"):
+            start = perf_counter()
+            with CaptureQueriesContext(connection) as queries:
+                response = browser.get(_url(department, route), secure=True)
+            print(route, size, history, len(queries), round(1000 * (perf_counter() - start), 1))
+            assert response.status_code == 200
+            assert len(queries) <= baseline.setdefault(route, len(queries))
+            if route == "member-history":
+                assert len(response.context["history"]) == min(history, 25)
+            elif route == "member":
+                assert response.content.count(b">Eingewilligt<") == size
+            else:
+                assert len(_checked_answers(response)) == size
+
+
+def test_report_rechecks_changed_personnel_requirement(member):
+    tenant, versions, _, browser, _ = member
+    _, department, _ = tenant
+    personnel = versions[0]
+    report = _version(tenant, REPORT, title="Berichte")
+    _publish(tenant, personnel, report, content=GERMAN)
+    page, url, data = _form(browser, department, [personnel, report])
+    assert len([d for d in Markup(page).find("details") if "open" in d]) == 2
+    assert _post(browser, url, data).status_code == 200
+    updated, _, _ = _form(browser, department, [personnel, report])
+    assert len(_checked_answers(updated)) == 2
+    assert not any("open" in d for d in Markup(updated).find("details"))
+    replacement = _version(tenant, PERSONNEL, previous=personnel, title="Neuer Zweck")
+    _publish(tenant, replacement, report, content=GERMAN)
+    overview = browser.get(_url(department, "member"), secure=True)
+    assert overview.context["missing"] == 2
+    assert b">Eingewilligt<" not in overview.content
+    assert b"Weitere widerrufbare Einwilligungen (2)" in overview.content
+    page, _, _ = _form(browser, department, [replacement, report])
+    assert not _checked_answers(page)
+    assert PrivacyDeclaration.objects.count() == 1

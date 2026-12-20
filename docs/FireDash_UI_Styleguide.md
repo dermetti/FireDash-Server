@@ -1046,6 +1046,18 @@ Keep authoritative legal and explicitly required UTC representations intact.
 
 ---
 
+## Member declarations and administrative preview
+
+Use the three wrapping member tabs, Department branding and POST logout.
+Keep decisions, dated text statuses and withdrawal controls visible outside
+purpose disclosures. Group older grants under a counted disclosure. Use a
+single continuous declaration with personal details, privacy information,
+purpose fieldsets and a linked answer summary with explicit confirmation.
+Reserve scroll space for compact sticky progress. Count choices equally.
+Never move focus after an answer. Keep native details and required inputs
+usable without Alpine. Only enhance submission gating and live counts when
+the runtime loads. Use the same layout in the separate synthetic preview.
+
 # 20. Accessibility
 
 Every interactive element must work with:

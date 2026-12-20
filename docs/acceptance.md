@@ -578,6 +578,19 @@ production activation blocked until the separate product-owner approval.
 - [ ] Publish a consent revision and verify historical applicability, stale
   form rejection, exact replay, withdrawal and immutable original evidence.
   Confirm expected-consent indicators leave authorization unchanged.
+- [ ] On desktop, tablet, 390 × 844 and 320 CSS pixels check the member tabs,
+  logout, sticky count, keyboard focus, purpose anchors and validation errors.
+  Verify unanswered text opens, answering collapses only that text, and it can
+  be reopened. Check valid preselection, progress and incomplete submit gating.
+- [ ] Repeat in the saved draft preview. Check separate report grant before
+  and after personnel consent, clearing without restoration, retained refusal
+  and combined blocks. Confirm no writes or member submission from preview.
+- [ ] Disable scripts and repeat the form with valid, contradictory and stale
+  answers. Inspect CSP violations, requests and storage with scripts enabled.
+  Verify individual, older and complete withdrawals, original and current
+  information, paginated history, TXT and denial of direct or mixed member
+  JSON requests. Verify authorized administrative JSON still matches its digest.
+
 - [ ] In Datenabgleich verify the default open reviews, case counts versus
   affected rows, and both directions of **Ohne Zuordnung**. Check that
   searching and paging never link records. Test rapid changes, keyboard

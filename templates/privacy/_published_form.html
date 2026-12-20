@@ -1,0 +1,38 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% load privacy_display %}
+<div class="text-break">
+  {{ content.preamble|linebreaks }}
+  {% if content.controller %}
+    <dl class="mb-4">
+      <dt>Verantwortliche Stelle</dt><dd>{{ content.controller|linebreaksbr }}</dd>
+    </dl>
+  {% endif %}
+  <section class="mb-4">
+    <h2 class="h5">Datenschutzinformationen</h2>
+    <p class="small text-body-secondary mb-2">Version {{ content.privacy_information_version }}</p>
+    {{ content.privacy_information_content|linebreaks }}
+  </section>
+  {% for block in blocks %}
+    <fieldset class="mb-4">
+      <legend class="h5">{{ block.title|default:"Einwilligungsblock ohne Titel" }}</legend>
+      {% if "REPORT_RECIPIENT" in block.scopes %}
+        <p class="small text-body-secondary">Zusatz zur Personaldatenverarbeitung. Die Berichtsfunktion setzt voraus, dass die Personaldaten verarbeitet werden dürfen.</p>
+      {% endif %}
+      {{ block.markdown_body|linebreaks }}
+      <dl>
+        <dt>Antwort für Zustimmung</dt><dd>{{ block.accept_label }}</dd>
+        <dt>Antwort für Ablehnung</dt><dd>{{ block.decline_label }}</dd>
+        <dt>Technische Datenbereiche</dt><dd>{{ block.scopes|privacy_scopes|default:"Keine" }}</dd>
+        <dt>Textversion und Zweckrevision</dt><dd>{{ block.version_number }} und {{ block.purpose_revision }}</dd>
+      </dl>
+    </fieldset>
+  {% endfor %}
+  <section class="mb-4">
+    <h2 class="h5">Bestätigung</h2>
+    {{ content.confirmation|linebreaks }}
+  </section>
+  <section class="mb-4">
+    <h2 class="h5">Hinweise zum Widerruf</h2>
+    {{ content.withdrawal|linebreaks }}
+  </section>
+</div>

@@ -195,3 +195,16 @@ commits replay and throttle state before login or reauthentication succeeds.
 Keep autocommit and the durable verification boundary. An enclosing production
 transaction is rejected. Inconsistent confirmed-device state fails closed
 and requires operator review.
+
+## Member declaration browser boundary
+
+The public entry, Magic Link, report portal and ordinary member responses
+retain the script-free default policy. Only authenticated declaration HTML
+(including validation redisplay) adds one SHA-384 script hash to the policy
+with default sources denied. The same value is required by script integrity
+on the local Alpine CSP build. Keep the two pins synchronized when reviewing
+an asset update. No inline script, dynamic evaluation, connections or extra
+style sources are authorized. Authored content stays escaped text outside
+directives. The browser holds temporary choices in memory. Server checks
+remain mandatory even when the asset fails. Member evidence downloads accept
+one TXT selector only. Administrative exports keep their own authorization.

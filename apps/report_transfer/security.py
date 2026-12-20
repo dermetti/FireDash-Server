@@ -20,6 +20,8 @@ from django.utils.translation import override
 
 from apps.health.tokens import APPLICATION_PATH
 
+MEMBER_SCRIPT = "sha384-ZhqDvbMi8/X+HL8i7aCYebHXgRRPShaPu/q79YlMyhkNawHdYdgmdAiASCiEVaZ8"
+
 TOKEN_PATH = re.compile(r"/reports/access/[^/\s?\"'<>]+")
 PRIVACY_PATH = re.compile(r"""/privacy(?=[/\s?"'<>]|$)[^\s"'<>]*""", re.IGNORECASE)
 PRIVACY_ADMIN_PATH = re.compile(
@@ -349,6 +351,8 @@ class PortalSecurityMiddleware:
                 "default-src 'none'; style-src 'self'; img-src 'self'; "
                 "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
             )
+            if privacy and getattr(response, "member_declaration_form", False):
+                response["Content-Security-Policy"] += f"; script-src '{MEMBER_SCRIPT}'"
             response["X-Frame-Options"] = "DENY"
             response["X-Content-Type-Options"] = "nosniff"
             response["X-Robots-Tag"] = "noindex, nofollow, noarchive"

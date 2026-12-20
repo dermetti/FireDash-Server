@@ -280,6 +280,18 @@ it manually. Saving removes the separate entry. If you reword the information,
 confirm the transfer once in the builder. Paragraphs and Unicode are preserved.
 HTML and Markdown stay literal.
 
+Save the draft and open **Vorschau des gespeicherten Entwurfs**. Try the
+answer labels, disclosures, progress and summary with the example member.
+For separate purposes, grant personnel consent before selecting report receipt.
+Declining personnel processing clears a pending report grant. A combined
+purpose takes one answer. Submission is disabled in this preview.
+
+Members use **Meine Entscheidungen** to submit or revise the whole declaration
+and to confirm individual or complete withdrawals. Older grants remain under
+**Weitere widerrufbare Einwilligungen**. **Meine Nachweise** lists original
+evidence and TXT downloads. **Datenschutz** shows today's published information.
+Canonical JSON remains available through authorized administrative exports.
+
 Drafts can be incomplete. Before publication, both email templates need a
 single-line subject and a message. The Department portal address is appended
 automatically and is the only permitted link in either template. After recovery,

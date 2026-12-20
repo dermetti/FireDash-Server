@@ -15,13 +15,14 @@ actual shipped bytes, not merely upstream version labels.
 | Bootstrap CSS | 5.3.3 | [npm distribution](https://registry.npmjs.org/bootstrap/5.3.3), `dist/css/bootstrap.min.css` | MIT | `3c8f27e6009ccfd710a905e6dcf12d0ee3c6f2ac7da05b0572d3e0d12e736fc8` |
 | Bootstrap bundle JS | 5.3.3 | same distribution, `dist/js/bootstrap.bundle.min.js` | MIT | `0833b2e9c3a26c258476c46266e6877fc75218625162e0460be9a3a098a61c6c` |
 | Alpine JS | 3.14.3 | [npm distribution](https://registry.npmjs.org/alpinejs/3.14.3), `dist/cdn.min.js` | MIT | `689f513978d11d69f4d33794f7296c9a586a2e55de79bb447cddbc3f474f9f07` |
+| Alpine CSP JS | 3.17.6 | [npm distribution](https://registry.npmjs.org/@alpinejs/csp/-/csp-3.17.6.tgz), `dist/cdn.min.js` | MIT | `4f1fac7f289fcd8ef4d00f8d0d99a002afe0bcc98c8807bc585b0992bf7fc892` |
 | HTMX JS | 2.0.6 | [npm distribution](https://registry.npmjs.org/htmx.org/2.0.6), `dist/htmx.min.js` | 0BSD | `b6768eed4f3af85b73a75054701bd60e17cac718aef2b7f6b254e5e0e2045616` |
 | Swagger UI bundle JS | 5.33.1 | [sidecar tag distribution metadata](https://github.com/tfranzel/drf-spectacular-sidecar/blob/2026.10.1/distributions.json), [npm distribution](https://registry.npmjs.org/swagger-ui-dist/5.33.1) | Apache-2.0 plus bundled notices | `050bc415ee7048dcd881682678f720264e7da5e373f7461d7c58c755305255f7` |
 | Swagger standalone preset JS | 5.33.1 | same distribution | Apache-2.0 plus bundled notices | `5243d492e14505e0cab87ac8b0195d0e615943e651743b2b698450a46eb470be` |
 | Swagger CSS | 5.33.1 | same distribution | Apache-2.0 | `1ac324f7dcd27e4b9386b4bd6421271ec147e922a22c05ba24b11515e9aa6321` |
 | Swagger favicon | 5.33.1 | same distribution | Apache-2.0 | `3ed612f41e050ca5e7000cad6f1cbe7e7da39f65fca99c02e99e6591056e5837` |
 
-All eight assets were byte-compared with the corresponding versioned npm
+The eight original assets were byte-compared with the corresponding versioned npm
 tarballs. The four Swagger assets are delivered by
 `drf-spectacular-sidecar==2026.10.1` (BSD-3-Clause wrapper), whose wheel is
 hash-pinned in the production lock. Django staticfiles discovers its assets;
@@ -41,6 +42,19 @@ identities/versions/licenses from the shipped source maps matched to Swagger's
 versioned build lock, aggregate asset hashes and the actual advisory matches.
 This is practical bundle provenance, not a claim of a complete source audit or
 that every package's upstream license obligations have been independently certified.
+
+### Member declaration supplement, 2026-12-20
+
+The [official CSP build](https://alpinejs.dev/advanced/csp) is served only
+on the authenticated declaration form. Version 3.14.3 of the CSP evaluator
+only resolves property paths. Version 3.17.6 supports the required declarative
+expressions. Verify npm SHA-512 archive integrity and byte-compare the shipped
+asset. Its license banner identifies Vue shared and reactivity 3.5.41.
+See `static/vendor/alpine/CSP-LICENSE.txt` and the `member_declaration`
+entry in the machine-readable inventory. OSV npm querybatch returned no
+matches for these three versions. Include all three in release-time review
+and update the CSP and SRI hash together. The administrative runtime stays
+at its existing version.
 
 ## Advisory review
 

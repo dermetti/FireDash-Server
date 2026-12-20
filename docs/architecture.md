@@ -422,6 +422,15 @@ Isolated validation verifies the restored current publication for each enabled
 portal without contacting a provider. Quiesced takeover disables restored portals
 before public release and audits recovery as the source.
 
+Authenticated member declarations and saved administrative draft previews
+share one Django template. The member form uses the [locally pinned CSP
+build](frontend-dependencies.md) for transient interaction. Only the authenticated
+form response opts into the [script hash policy](security.md#member-declaration-browser-boundary).
+The preview uses the existing administrative runtime and synthetic data.
+It has no signed presentation or submission form. Immutable administrative
+publications have their own read-only rendering. Member writes retain the
+signed, session-bound presentation and transactional consent service.
+
 ## Department feedback
 
 The [feedback contract](feedback.md) shares ReportDocument validation, JWE

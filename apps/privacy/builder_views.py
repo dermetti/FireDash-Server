@@ -36,7 +36,7 @@ from apps.privacy.builder_forms import BlockForm, DraftForm, builder_forms
 from apps.privacy.portal_versions import canonical_portal_bytes, verified_portal_snapshot
 from apps.privacy.services import get_privacy_policy
 from apps.privacy.templatetags.privacy_display import privacy_label
-from apps.privacy.types import ConsentVersionChange
+from apps.privacy.types import ConsentVersionChange, DataScope
 
 BUILDER = "privacy-portal-builder"
 CONFIRM = "privacy-portal-publish"
@@ -321,7 +321,15 @@ def preview(request: HttpRequest, department_id: UUID) -> HttpResponse:
         {
             "department": department,
             "content": draft.content,
-            "blocks": draft.blocks,
+            "blocks": [{"block": block} for block in draft.blocks],
+            "personnel_position": next(
+                (
+                    index
+                    for index, block in enumerate(draft.blocks, 1)
+                    if DataScope.PERSONNEL in block.scopes
+                ),
+                None,
+            ),
         },
     )
 

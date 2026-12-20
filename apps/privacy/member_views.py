@@ -14,7 +14,7 @@ from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.http import HttpRequest, HttpResponse, QueryDict
-from django.shortcuts import render
+from django.template.response import TemplateResponse
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_http_methods, require_safe
@@ -47,6 +47,7 @@ from apps.privacy.evidence import (
 )
 from apps.privacy.models import (
     ConsentEvent,
+    EffectiveConsent,
     EffectiveScopeConsent,
     PrivacyDeclaration,
     PrivacyPortalSession,
@@ -67,6 +68,7 @@ from apps.privacy.types import (
     ConsentState,
     DataScope,
 )
+from apps.report_transfer.security import MEMBER_SCRIPT
 
 SALT = "firedash.privacy.member-presentation.v1"
 STALE = (
@@ -84,10 +86,16 @@ KIND_LABELS = {
 }
 
 
+class _DeclarationResponse(TemplateResponse):
+    member_declaration_form = True
+
+
 def _member_page(
     request: HttpRequest, subject: PrivacySubject, screen: str, *, status: int = 200, **values: Any
 ) -> HttpResponse:
-    return render(
+    route = request.resolver_match.url_name if request.resolver_match else None
+    response_type = _DeclarationResponse if screen == "declaration" else TemplateResponse
+    return response_type(
         request,
         "privacy/member.html",
         {
@@ -95,10 +103,19 @@ def _member_page(
             "subject": subject,
             "impressum_url": published_impressum_url(),
             "screen": screen,
+            "member_script": MEMBER_SCRIPT if screen == "declaration" else None,
+            "section": (
+                "history"
+                if screen in ("history", "evidence")
+                or route in ("privacy-member-evidence", "privacy-member-historical-information")
+                else "information"
+                if screen == "information" or route == "privacy-member-information"
+                else "decisions"
+            ),
             **values,
         },
         status=status,
-    )
+    ).render()
 
 
 def _member_endpoint(view: Callable[..., HttpResponse]) -> Callable[..., HttpResponse]:
@@ -149,12 +166,12 @@ def _purpose_target(definition_id: UUID | None, revision: int | None) -> Consent
 
 
 def _grant_rows(
-    subject: PrivacySubject, purpose: ConsentPurpose | None = None
+    purposes: dict[ConsentPurpose, ConsentEvent], purpose: ConsentPurpose | None = None
 ) -> list[ConsentEvent]:
     return [
         event
         for key, event in sorted(
-            _purpose_decisions(subject).items(),
+            purposes.items(),
             key=lambda row: (row[0].definition_id, row[0].revision),
         )
         if event.kind == ConsentEventKind.CONSENT_GRANTED and (purpose is None or purpose == key)
@@ -174,17 +191,25 @@ def _grant_details(grants: list[ConsentEvent]) -> list[dict[str, Any]]:
     ]
 
 
-def _current_rows(subject: PrivacySubject, blocks: list[PortalBlock]) -> list[dict[str, Any]]:
-    purposes = _purpose_decisions(subject)
-    applicable = _applicable_purpose_decisions(subject, blocks)
+def _current_rows(
+    subject: PrivacySubject, blocks: list[PortalBlock], purposes: dict[ConsentPurpose, ConsentEvent]
+) -> list[dict[str, Any]]:
+    applicable = _applicable_purpose_decisions(subject, blocks, purposes=purposes)
     refused = set(
         EffectiveScopeConsent.objects.filter(subject=subject)
         .exclude(event__kind=ConsentEventKind.CONSENT_GRANTED)
         .values_list("scope", flat=True)
     )
     has_prior_decisions = bool(purposes) or _latest_declaration(subject) is not None
-    report_blocked = DataScope.PERSONNEL in refused or bool(
-        _report_reauthorization_required(subject.department_id, blocks, subject.id)
+    personnel = current_scope_block(DataScope.PERSONNEL, blocks)
+    personnel_event = applicable.get(personnel["definition_id"]) if personnel else None
+    report_blocked = (
+        (
+            personnel is not None
+            and (not personnel_event or personnel_event.state != ConsentState.GRANTED)
+        )
+        or DataScope.PERSONNEL in refused
+        or bool(_report_reauthorization_required(subject.department_id, blocks, subject.id))
     )
     rows = []
     for block in blocks:
@@ -212,11 +237,11 @@ def _current_rows(subject: PrivacySubject, blocks: list[PortalBlock]) -> list[di
                 "label": (
                     KIND_LABELS[ConsentEventKind(event.kind)]
                     if event
-                    else "Widerrufen · Neue Entscheidung erforderlich"
+                    else "Widerrufen · Erneute Entscheidung erforderlich"
                     if historical_withdrawal
-                    else "Neue Entscheidung erforderlich"
+                    else "Erneute Entscheidung erforderlich"
                     if has_prior_decisions
-                    else "Noch keine Entscheidung"
+                    else "Entscheidung erforderlich"
                 ),
             }
         )
@@ -231,15 +256,16 @@ def overview(
     portal = _current_portal(subject)
     content = None
     current = []
+    purposes = _purpose_decisions(subject)
     if portal:
         try:
-            current = _current_rows(subject, _verified_blocks(portal))
+            current = _current_rows(subject, _verified_blocks(portal), purposes)
             content = _portal_content(portal)
         except ValidationError:
             current = []
     try:
         current_grants = {row["event"].id for row in current if row["event"] is not None}
-        grants = _grant_rows(subject)
+        grants = _grant_rows(purposes)
         historical = _grant_details([grant for grant in grants if grant.id not in current_grants])
     except ValidationError:
         return _member_page(request, subject, "unpublished", status=409)
@@ -249,6 +275,7 @@ def overview(
         "overview",
         content=content,
         current=current,
+        missing=sum(row["event"] is None for row in current),
         historical=historical,
         has_grants=bool(grants),
         has_history=family_declarations(subject).exists(),
@@ -283,7 +310,11 @@ def _presentation_state(
         "latest": str(latest.id) if latest else None,
         "decisions": _digest(
             {
-                "purpose": sorted(event.id for event in _purpose_decisions(subject).values()),
+                "purpose": sorted(
+                    EffectiveConsent.objects.filter(subject=subject).values_list(
+                        "event_id", flat=True
+                    )
+                ),
                 "scope": sorted(
                     EffectiveScopeConsent.objects.filter(subject=subject).values_list(
                         "scope", "event_id"
@@ -363,6 +394,8 @@ class DeclarationForm(forms.Form):
             field.widget.attrs.update(
                 {
                     "class": "form-control",
+                    "x-init": f"{name} = $el.value.trim().length > 0 && $el.value.length <= 150",
+                    "x-on:input": f"{name} = $el.value.trim().length > 0 && $el.validity.valid",
                     "autocomplete": "given-name" if name == "first_name" else "family-name",
                 }
             )
@@ -377,6 +410,7 @@ class DeclarationForm(forms.Form):
         }
         selected = str(subject.station_id) if subject.station_id else ""
         inactive = bool(selected and selected not in available)
+        retired = False
         if isinstance(field, forms.ChoiceField):
             field.choices = [
                 *(([("", "Bitte wählen")]) if inactive else []),
@@ -394,10 +428,23 @@ class DeclarationForm(forms.Form):
                 else:
                     if station_value not in available:
                         field.choices = [*field.choices, (station_value, "Bisherige Auswahl")]
+                        retired = True
             field.initial = "" if inactive else selected or "none"
-            field.widget.attrs["class"] = "form-select"
+            field.widget.attrs.update(
+                {
+                    "class": "form-select",
+                    "x-init": "station = false" if retired else "station = $el.value != ''",
+                    "x-on:change": (
+                        "station = $el.value != '' && $el.selectedIndex != $el.length - 1"
+                    )
+                    if retired
+                    else "station = $el.value != ''",
+                }
+            )
             field.error_messages.update(required=BAD_SELECTION, invalid_choice=BAD_SELECTION)
-        self.fields["confirm"].widget.attrs["class"] = "form-check-input"
+        self.fields["confirm"].widget.attrs.update(
+            {"class": "form-check-input", "x-model": "confirmed"}
+        )
         self.fields["confirm"].error_messages["required"] = "Bestätigen Sie Ihre Erklärung."
         self.blocks = [row["block"] for row in rows]
         self.personnel_refused = bool(
@@ -425,25 +472,24 @@ class DeclarationForm(forms.Form):
 
     def clean(self) -> dict[str, Any] | None:
         cleaned = super().clean()
-        if isinstance(self.data, QueryDict) and any(
-            len(self.data.getlist(key)) != 1 for key in self.fields if key in self.data
-        ):
-            raise forms.ValidationError(
-                "Übermitteln Sie jede Angabe und jede Antwort genau einmal."
-            )
+        if isinstance(self.data, QueryDict):
+            for key in self.fields:
+                if len(self.data.getlist(key)) > 1:
+                    self.add_error(
+                        key, "Übermitteln Sie jede Angabe und jede Antwort genau einmal."
+                    )
         if set(self.data) - {"csrfmiddlewaretoken", "presentation", *self.fields}:
-            raise forms.ValidationError("Die Erklärung enthält unerwartete Angaben oder Antworten.")
+            self.add_error(None, "Die Erklärung enthält unerwartete Angaben oder Antworten.")
         if self.data.get("confirm") != "on":
             self.add_error("confirm", "Bestätigen Sie Ihre Erklärung.")
-        if cleaned is not None and not self.errors:
+        if cleaned is not None:
             try:
                 validate_report_answers(
                     self.blocks,
                     {
-                        block["definition_id"]: ConsentState(
-                            cleaned["answer-" + block["definition_id"]]
-                        )
+                        block["definition_id"]: ConsentState(cleaned[key])
                         for block in self.blocks
+                        if (key := "answer-" + block["definition_id"]) in cleaned
                     },
                     personnel_refused=self.personnel_refused,
                 )
@@ -496,7 +542,7 @@ def declaration(
         if displayed is None:
             return _member_page(request, subject, "unpublished", status=409)
         content = _portal_content(displayed)
-        rows = _current_rows(subject, _verified_blocks(displayed))
+        rows = _current_rows(subject, _verified_blocks(displayed), _purpose_decisions(subject))
         current = _presentation_state(
             subject, session, portal, operation="submit", stations=stations
         )
@@ -544,10 +590,24 @@ def declaration(
                     )
                     return _saved(request, subject, session, recorded, displayed, replay=replay)
             _check_presentation(presented, current)
+        personnel = current_scope_block(DataScope.PERSONNEL, form.blocks)
+        for row in rows:
+            field = row["answer_field"]
+            # Only enumerated values can enter the declarative interaction state.
+            value = field.value()
+            row["selected"] = (
+                value
+                if not field.errors
+                and (not form.is_bound or len(request.POST.getlist(field.name)) == 1)
+                and value in (ConsentState.GRANTED, ConsentState.DECLINED)
+                else ""
+            )
         return _member_page(
             request,
             subject,
             "declaration",
+            personnel_position=form.blocks.index(personnel) + 1 if personnel else None,
+            confirmed=form.is_bound and request.POST.getlist("confirm") == ["on"],
             form=form,
             displayed_version=displayed.id,
             content=content,
@@ -588,7 +648,7 @@ def withdrawal(
                     subject,
                     "withdrawal",
                     status=400,
-                    grants=_grant_details(_grant_rows(subject, purpose)),
+                    grants=_grant_details(_grant_rows(_purpose_decisions(subject), purpose)),
                     single=purpose is not None,
                     presentation=request.POST["presentation"],
                     confirmation_error=True,
@@ -608,7 +668,7 @@ def withdrawal(
                     validate_presentation=lambda: _check_presentation(presented, current),
                 )
                 return _saved(request, subject, session, recorded, portal, replay=replay)
-        grants = _grant_details(_grant_rows(subject, purpose))
+        grants = _grant_details(_grant_rows(_purpose_decisions(subject), purpose))
         if not grants:
             return _member_page(request, subject, "no-grants", status=404)
         return _member_page(
@@ -664,13 +724,14 @@ def evidence(
         applicable_information(recorded, snapshot, decisions)
     except ValidationError:
         return _member_page(request, subject, "unpublished", status=409)
-    download = request.GET.get("download")
-    if download in ("txt", "json"):
+    if "download" in request.GET:
+        if request.GET.getlist("download") != ["txt"] or len(request.GET) != 1:
+            return _member_page(request, subject, "missing", status=400)
         return evidence_download(
             recorded,
             snapshot,
             decisions,
-            download,
+            "txt",
             filename="datenschutznachweis",
             identity=identity,
         )
@@ -711,7 +772,13 @@ def information(
             title = "Aktuelle Datenschutzinformationen"
     except ValidationError:
         return _member_page(request, subject, "unpublished", status=409)
-    if request.GET.get("download") == "txt":
+    if "download" in request.GET:
+        if (
+            request.GET.getlist("download") != ["txt"]
+            or set(request.GET) - {"download", "version"}
+            or len(request.GET.getlist("version")) > 1
+        ):
+            return _member_page(request, subject, "missing", status=400)
         return attachment(
             f"{title}\nVersion {content['privacy_information_version']}\n\n"
             f"{content['privacy_information_content']}\n",
