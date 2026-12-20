@@ -1,0 +1,36 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "privacy/admin_base.html" %}
+{% block title %}Einladungen vorbereiten · Datenschutzverwaltung{% endblock %}
+{% block content %}
+<div hx-history="false">
+<h2 class="h4">{% if csv %}CSV importieren{% else %}Manuell hinzufügen{% endif %}</h2>
+  <p>Die Angaben bleiben bis zur Versandbestätigung im Entwurf.</p>
+  {% if csv %}
+    <p>UTF-8, Semikolon oder Komma, bis 64 KiB und 100 Zeilen. Spalten: email und optional station (Name oder Kürzel).</p>
+    <form method="post" enctype="multipart/form-data" class="mb-3">
+      {% csrf_token %}{% include "privacy/_draft_fields.html" %}
+      <label class="form-label" for="csv">CSV-Datei</label>
+      <input id="csv" type="file" class="form-control mb-2" name="csv" accept=".csv" required>
+      <button class="btn btn-outline-primary" name="action" value="preview">Import prüfen</button>
+    </form>
+    {% if rows %}
+      <div class="table-responsive"><table class="table">
+        <thead><tr><th>Zeile</th><th>E-Mail</th><th>Wache</th><th>Prüfung</th></tr></thead>
+        <tbody>{% for row in rows %}<tr><th scope="row">{{ row.number }}</th><td class="text-break">{{ row.email }}</td><td>{{ row.station }}</td>
+          <td>{{ row.disposition }}{% if row.error %} · Ausgeschlossen: {{ row.error }}{% endif %}</td></tr>{% endfor %}</tbody>
+      </table></div>
+      <p>{{ skipped }} Zeilen werden ausgelassen.</p>
+      <form method="post">{% csrf_token %}{% include "privacy/_draft_fields.html" %}
+        <input type="hidden" name="preview" value="{{ nonce }}">
+        <button class="btn btn-primary" name="action" value="import">Gültige Zeilen übernehmen</button>
+      </form>
+    {% endif %}
+  {% else %}
+    <form method="post" action="{{ request.path }}">{% csrf_token %}{% include "privacy/_draft_fields.html" %}
+      {% for field in form %}{% include "components/_form_field.html" %}{% endfor %}
+      <button class="btn btn-primary">Zur Liste hinzufügen</button>
+    </form>
+  {% endif %}
+  <a class="btn btn-link" href="{% url 'privacy-invitations' department.id %}">Zurück zur Einladungsliste</a>
+</div>
+{% endblock %}

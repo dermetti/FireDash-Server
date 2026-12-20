@@ -6,75 +6,6 @@
 <div hx-history="false">
   <h2 class="h4 mb-3 text-break">{{ title }}</h2>
   <a class="btn btn-outline-secondary mb-4" href="{{ overview_url }}">Zur Datenschutzverwaltung</a>
-  {% if mode == "manual" %}
-    {% include "privacy/_admission_manual.html" %}
-  {% elif mode == "csv" %}
-    <form method="post" enctype="multipart/form-data" class="mb-4">
-      {% csrf_token %}
-      <div class="mb-3">
-        <label for="privacy-csv" class="form-label">CSV-Datei</label>
-        <input id="privacy-csv" type="file" name="csv" accept=".csv,text/csv" class="form-control" aria-describedby="privacy-csv-help" required>
-        <div class="form-text" id="privacy-csv-help">UTF-8, höchstens 64 KiB und 100 Zeilen. Pflichtspalte: <code>email</code>. Optionale Spalte: <code>station</code> (Name oder Kürzel).</div>
-      </div>
-      <button name="action" value="preview" class="btn btn-primary">Vorschau prüfen</button>
-    </form>
-    {% if csv_preview %}
-      <h2 class="h5">CSV-Vorschau</h2>
-      <div class="table-responsive mb-3">
-        <table class="table table-hover align-middle">
-          <thead><tr><th scope="col">Zeile</th><th scope="col">E-Mail-Adresse</th><th scope="col">Wache</th><th scope="col">Status</th></tr></thead>
-          <tbody>{% for row in csv_preview %}
-            <tr><th scope="row">{{ row.number }}</th><td>{{ row.email }}</td><td>{{ row.station|default:"—" }}</td>
-              <td>{{ row.disposition }}{% if row.error %}<div class="text-danger">Ausgeschlossen · {{ row.error }}</div>{% endif %}</td></tr>
-          {% endfor %}</tbody>
-        </table>
-      </div>
-      {% if nonce %}
-        <form method="post">
-          {% csrf_token %}
-          <input type="hidden" name="preview" value="{{ nonce }}">
-          <p>Nur neue oder noch nicht aufgenommene Identitäten werden aufgenommen. Entzogene Zugänge bleiben entzogen. Es wird keine Einladung versendet.</p>
-          {% include "privacy/_admission_confirm.html" with confirmation="Ich bestätige, dass alle aufzunehmenden E-Mail-Adressen aktuell und jeweils ausschließlich der betreffenden Person zugeordnet sind." %}
-          <button name="action" value="confirm" class="btn btn-primary">Gültige Zeilen aufnehmen</button>
-        </form>
-      {% endif %}
-    {% endif %}
-  {% elif mode == "selection" %}
-    <form method="get" class="mb-3">
-      {% include "components/_form_field.html" with field=filter_form.q %}
-      {% include "components/_form_field.html" with field=filter_form.station %}
-      <div class="form-check mb-3">{{ filter_form.missing }} <label for="{{ filter_form.missing.id_for_label }}" class="form-check-label">{{ filter_form.missing.label }}</label></div>
-      <button class="btn btn-outline-primary">Filtern</button>
-    </form>
-    {% if records %}
-      <form method="post">
-        {% csrf_token %}
-        <div class="table-responsive mb-3">
-          <table class="table table-hover align-middle">
-            <thead><tr><th scope="col">Person auswählen</th><th scope="col">Dienstliche E-Mail-Adresse</th></tr></thead>
-            <tbody>{% for row in records %}
-              <tr><td>
-                <div class="form-check">
-                  <input id="select-{{ row.candidate.target.id }}" class="form-check-input" type="checkbox" name="selection" value="{{ row.token }}">
-                  <label class="form-check-label" for="select-{{ row.candidate.target.id }}">{{ row.candidate.first_name }} {{ row.candidate.last_name|default_if_none:"" }}{% if not row.candidate.first_name and not row.candidate.last_name %}Datensatz {{ row.candidate.target.id }}{% endif %}</label>
-                </div>
-              </td><td>
-                {% if row.candidate.email %}{{ row.candidate.email }}
-                {% else %}
-                  <label class="visually-hidden" for="email-{{ row.candidate.target.id }}">Dienstliche E-Mail-Adresse für {{ row.candidate.first_name }} {{ row.candidate.last_name }}</label>
-                  <input id="email-{{ row.candidate.target.id }}" name="email_{{ row.candidate.target.id }}" type="email" maxlength="254" class="form-control">
-                {% endif %}
-              </td></tr>
-            {% endfor %}</tbody>
-          </table>
-        </div>
-        <p>Durch die Aufnahme wird keine Einladung versendet.</p>
-        {% include "privacy/_admission_confirm.html" with confirmation="Ich bestätige, dass alle ausgewählten E-Mail-Adressen aktuell und jeweils ausschließlich der betreffenden Person zugeordnet sind." %}
-        <button class="btn btn-primary">Auswahl aufnehmen</button>
-      </form>
-      {% include "privacy/_pagination.html" %}
-    {% else %}<p>Keine geeigneten Datensätze gefunden.</p>{% endif %}
-  {% elif mode == "access" %}
     <p>{{ subject.first_name }} {{ subject.last_name }} · {{ subject.email|default:"Keine E-Mail-Adresse hinterlegt" }}</p>
     <p>Die Änderung macht bisherige Zugangslinks und Sitzungen ungültig. Vorhandene Einwilligungen und Nachweise bleiben erhalten.</p>
     {% if operation == "release" %}<p>Geben Sie die Adresse frei, wenn sie nicht mehr dieser Person gehört. Ein neuer Inhaber benötigt eine eigene Datenschutzidentität.</p>{% endif %}
@@ -94,19 +25,5 @@
       {% endif %}
       <button class="btn btn-primary">{{ title }}</button>
     </form>
-  {% elif mode == "send" %}
-    <p>Diese Einladungen enthalten die allgemeine Adresse des Datenschutzportals.</p>
-    <ul>{% for subject in subjects %}<li>{{ subject.first_name }} {{ subject.last_name }} · {{ subject.email }}</li>{% endfor %}</ul>
-    <form method="post">
-      {% csrf_token %}
-      <input type="hidden" name="batch" value="{{ batch }}">
-      <div class="form-check mb-3">
-        <input type="checkbox" id="privacy-resend" class="form-check-input" name="resend" value="yes">
-        <label class="form-check-label" for="privacy-resend">Erneuten Versand ausdrücklich zulassen</label>
-      </div>
-      {% include "privacy/_admission_confirm.html" with confirmation="Ich bestätige, dass die angezeigten Adressen weiterhin aktuell und den Personen persönlich zugeordnet sind." %}
-      <button class="btn btn-primary">Versand bestätigen</button>
-    </form>
-  {% endif %}
 </div>
 {% endblock %}

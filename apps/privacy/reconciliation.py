@@ -249,6 +249,20 @@ class _Inventory:
                 ).values_list("privacy_subject_id", "pk")
             )
 
+    def include_created_subject(self, subject: PrivacySubject) -> None:
+        """Extend the locked batch inventory after a new admission, before linking."""
+        identity = _subject_identity(subject)
+        self.subjects[subject.pk] = identity
+        if identity.email:
+            self.emails[identity.email] = subject.pk
+        if identity.name:
+            self.names[identity.name].add(subject.pk)
+        for target, record in self.records.items():
+            if (identity.email and record.email == identity.email) or (
+                identity.name and record.name == identity.name
+            ):
+                self._index_record(target, record)
+
     def candidates(self, record: _Identity) -> set[UUID]:
         matching = (
             set(self.names.get(record.name, ())) if record.eligible and record.name else set()

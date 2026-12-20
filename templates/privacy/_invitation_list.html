@@ -1,0 +1,59 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<div id="draft-results" hx-history="false">
+  <p role="status">{{ page.paginator.count }} von {{ total }} · {{ counts.ready }} versandbereit · {{ counts.missing }} ohne E-Mail · {{ counts.check }} zu prüfen</p>
+  <div class="table-responsive">
+    <table class="table table-hover align-middle">
+      <thead><tr><th scope="col">Person</th><th scope="col">Wache</th><th scope="col">E-Mail</th><th scope="col">Herkunft</th><th scope="col">Status</th><th scope="col">Aktionen</th></tr></thead>
+      <tbody>{% for row in page %}
+        <tr>
+          <th scope="row" class="fw-normal">{{ row.name }}
+            <div class="small text-body-secondary">{% if row.subject.declared %}Erklärung vorhanden{% else %}Keine Erklärung{% endif %}</div>
+          </th>
+          <td>{{ row.station|default:"—" }}</td>
+          <td class="text-break">{{ row.admission.email|default:"—" }}
+            {% if row.reason == 'E-Mail fehlt' %}
+              <form method="post">{% csrf_token %}{% include "privacy/_draft_fields.html" %}
+                <input type="hidden" name="entry" value="{{ row.entry.id }}">
+                <label for="address-{{ row.entry.id }}" class="visually-hidden">E-Mail für {{ row.name }}</label>
+                <input class="form-control" name="email" type="email" id="address-{{ row.entry.id }}" maxlength="254" required>
+                <button class="btn btn-sm btn-outline-primary mt-1" name="action" value="complete">Ergänzen</button>
+              </form>
+            {% elif row.subject and row.subject.email and not row.subject.merged_into_id and not row.subject.closed_at %}
+              <a class="small d-block" href="{% url 'privacy-access-action' department.id row.subject.id 'correct' %}">Adresse korrigieren</a>
+            {% endif %}
+          </td>
+          <td>{{ row.origin }}</td>
+          <td>{% if row.ready %}<span class="badge text-bg-success">Bereit</span>{% if row.repeat %} Erneute Einladung{% if row.subject.invitation_state == 'UNKNOWN' %} · Früherer Versand unklar{% endif %}{% endif %}
+              {% else %}{{ row.reason }}{% if not row.intent and row.reason != 'E-Mail fehlt' %} <a href="{% url 'privacy-matching' department.id %}">Datenabgleich</a>{% endif %}{% endif %}</td>
+          <td>
+            <form method="post" class="d-flex flex-wrap gap-2">{% csrf_token %}{% include "privacy/_draft_fields.html" %}
+              <input type="hidden" name="entry" value="{{ row.entry.id }}">
+              {% if row.intent %}
+                <input type="hidden" name="intent" value="{{ row.intent }}">
+                <button class="btn btn-sm btn-outline-primary" name="action" value="resend">Erneut einladen</button>
+              {% endif %}
+              <button class="btn btn-sm btn-outline-danger" name="action" value="remove">Entfernen<span class="visually-hidden"> · {{ row.name }}</span></button>
+            </form>
+          </td>
+        </tr>
+      {% empty %}<tr><td colspan="6">{% if total %}Keine Treffer. Ändern Sie die Filter.{% else %}Noch keine Einladungen geplant. Wählen Sie oben eine Quelle aus.{% endif %}</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  {% include "privacy/_invitation_pages.html" with form_id="draft-filter" %}
+  {% if total %}
+    <div class="d-flex justify-content-between gap-3 flex-wrap">
+      <details><summary>Liste leeren</summary>
+        <form method="post">{% csrf_token %}{% include "privacy/_draft_fields.html" %}
+          <label><input type="checkbox" name="clear" value="yes" required> Alle {{ total }} Einträge entfernen</label>
+          <button class="btn btn-outline-danger" name="action" value="clear">Liste leeren</button>
+        </form>
+      </details>
+      {% if batch_size %}
+        <form method="post">{% csrf_token %}{% include "privacy/_draft_fields.html" %}
+          <button class="btn btn-primary" name="action" value="preview">Versand prüfen ({{ batch_size }})</button>
+          <p class="small">Aus der gesamten Liste, unabhängig vom Filter.</p>
+        </form>
+      {% endif %}
+    </div>
+  {% endif %}
+</div>

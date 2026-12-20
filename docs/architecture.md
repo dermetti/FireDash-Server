@@ -354,6 +354,32 @@ returns the complete page. The request cache reuses the authorized inventory
 and the shell's same-department policy. PostgreSQL returns one aggregate per
 inventory branch and at most 100 ordered records per page.
 
+### Administrative invitation drafts
+
+The invitation page, personnel and phonebook selection, CSV import, manual
+entry and inventory selection share one draft per active administrator login
+and department. Preparation writes only temporary session data. The existing
+database session backend stores a separately signed record in a reserved key
+namespace. Django's ordinary authentication session never contains draft data.
+The key is derived on the server and the signature also binds the full owner.
+A draft cannot authenticate a browser. Each operation checks current authority,
+activation, the persisted login and its authentication hash.
+
+Transactions take the department source lock, department and actor lifecycle
+locks, policy, live login and draft row in that order. The login lock serializes
+even the first insert. Logout locks the login before discarding its drafts and
+flushing the session, without acquiring department locks. Every draft edit
+requires the current random revision and rotates it. Replacement sessions get
+a different namespace. Expiry is the earlier of two hours of draft inactivity
+and login expiry.
+
+The final POST checks a 15-minute server-side review of at most 100 recipients.
+A single transaction covers current authorization, group revalidation, admission,
+identity linking, audit, queue insertion, review consumption and draft removal.
+A failed validation rolls back business writes and requires a fresh review.
+The worker uses the same published message rendering and canonical portal URL
+as the preview. Only the worker contacts the provider.
+
 ## Department member portal
 
 `PrivacyPolicy.portal_enabled` is the single activation state. The administrator

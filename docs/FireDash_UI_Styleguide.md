@@ -979,6 +979,14 @@ table. Use CSRF-protected POST even without JavaScript, 300 ms text debounce,
 immediate select changes and POST pagination. Keep the search field stable,
 disable HTMX history and keep personal criteria out of links.
 
+**Einladungen** keeps personnel, phonebook, manual entry, CSV import and
+template download visible above **Geplante Einladungen**. Use a responsive
+table with person, station, address, source, status and actions. Show readiness,
+declaration and individual resend state in text. Keep search inputs mounted
+during POST fragment updates. Preserve selection across pages and distinguish
+page selection from adding every filtered match. Show the complete message
+and exact group with one address checkbox only on the final review page.
+
 ## Station Administrator
 
 ```text

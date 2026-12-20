@@ -35,6 +35,7 @@ from apps.privacy.reconciliation import (
     IdentityTarget,
     _Inventory,
     _lock_inventory_department,
+    _resolve,
     _subject_identity,
     _unchanged_rejection,
     reconcile_identities,
@@ -165,130 +166,10 @@ def candidate_for(
     )
 
 
-def _assert_matches(subject: PrivacySubject, row: Admission) -> None:
-    if any(
-        left and right and left != right
-        for left, right in (
-            (normalize_identity_name(subject.first_name), normalize_identity_name(row.first_name)),
-            (normalize_identity_name(subject.last_name), normalize_identity_name(row.last_name)),
-            (subject.station_id, row.station_id),
-        )
-    ):
-        raise ValidationError(IDENTITY_CONFLICT)
-
-
-def _resolve_existing(
-    department: Department,
-    row: Admission,
-    email: str,
-    candidate: Candidate | None,
-    *,
-    existing: PrivacySubject | None,
-) -> PrivacySubject | None:
-    if candidate is not None and candidate.subject_id is not None:
-        if existing is None or existing.pk != candidate.subject_id:
-            raise ValidationError(IDENTITY_CONFLICT)
-    if existing is not None:
-        if existing.merged_into_id is not None:
-            raise ValidationError(
-                "Diese E-Mail-Adresse gehört zu einer stillgelegten Datenschutzidentität."
-            )
-        _assert_matches(existing, row)
-    # An exact complete name with a different address is a review, not a
-    # reason to overwrite an existing address or silently create a duplicate.
-    if row.first_name and row.last_name and (candidate is None or candidate.subject_id is None):
-        matches = PrivacySubject.objects.filter(
-            department=department, merged_into__isnull=True, closed_at__isnull=True
-        )
-        if existing is not None:
-            matches = matches.exclude(pk=existing.pk)
-        names = (normalize_identity_name(row.first_name), normalize_identity_name(row.last_name))
-        if any(
-            (normalize_identity_name(first), normalize_identity_name(last)) == names
-            for first, last in matches.values_list("first_name", "last_name").iterator()
-        ):
-            raise ValidationError(IDENTITY_CONFLICT)
-    for records, address_field in (
-        (operational_people(department), "email"),
-        (personal_contacts(department), "personal_email"),
-    ):
-        linked = records.filter(
-            privacy_subject__isnull=False, **{f"{address_field}__iexact": email}
-        )
-        if existing is not None:
-            linked = linked.exclude(privacy_subject=existing)
-        if linked.exists():
-            raise ValidationError(IDENTITY_CONFLICT)
-    return existing
-
-
-def csv_admission_identity(
-    department: Department, email: str, station_id: UUID | None
-) -> tuple[str, str, str]:
-    """Return the reviewed row disposition, conflict message and identity fingerprint."""
-    subject = PrivacySubject.objects.filter(department=department, email=email).first()
-    conflict = ""
-    try:
-        _resolve_existing(
-            department, Admission(email, station_id=station_id), email, None, existing=subject
-        )
-    except ValidationError as error:
-        conflict = " ".join(error.messages)
-    if conflict:
-        disposition = "Identitätskonflikt"
-    elif subject is None:
-        disposition = "Neue Datenschutzidentität"
-    elif subject.access_revoked_at is not None:
-        disposition = "Zugang entzogen"
-    elif subject.admitted_at is not None:
-        disposition = "Bereits aufgenommen"
-    else:
-        disposition = "Vorhandene Datenschutzidentität"
-    identity = (
-        [
-            str(subject.pk),
-            str(subject.merged_into_id or subject.pk),
-            subject.email,
-            subject.first_name,
-            subject.last_name,
-            str(subject.station_id or ""),
-            str(subject.admitted_at or ""),
-            str(subject.access_revoked_at or ""),
-            str(subject.access_changed_at or ""),
-            subject.access_email_digest,
-        ]
-        if subject is not None
-        else None
-    )
-    return (
-        disposition,
-        conflict,
-        _digest([str(department.pk), email, str(station_id or ""), identity, conflict]),
-    )
-
-
-@transaction.atomic
-def admit_one(
-    *, actor: User, department: Department, row: Admission, confirm: bool
-) -> PrivacySubject:
-    if confirm is not True:
-        raise ValidationError(CONFIRM_ADDRESS)
-    department = _lock_inventory_department(actor, department)
-    return _admit_locked(
-        actor=actor,
-        department=department,
-        row=row,
-        policy=get_department_recipient_policy(department=department),
-    )
-
-
-@transaction.atomic
-def _admit_locked(
-    *, actor: User, department: Department, row: Admission, policy: DepartmentRecipientPolicyState
-) -> PrivacySubject:
-    candidate = None
-    if row.target is not None:
-        candidate = candidate_for(department, row.target)
+def checked_admission(
+    row: Admission, policy: DepartmentRecipientPolicyState, candidate: Candidate | None
+) -> Admission:
+    if candidate is not None:
         if candidate.fingerprint != row.expected:
             raise ValidationError(
                 "Die ausgewählten Angaben wurden geändert. Prüfen Sie die Auswahl erneut."
@@ -308,6 +189,105 @@ def _admit_locked(
             row.expected,
         )
     email = official_email(row.email, policy)
+    return Admission(email, row.first_name, row.last_name, row.station_id, row.target, row.expected)
+
+
+def _assert_matches(subject: PrivacySubject, row: Admission) -> None:
+    if any(
+        left and right and left != right
+        for left, right in (
+            (normalize_identity_name(subject.first_name), normalize_identity_name(row.first_name)),
+            (normalize_identity_name(subject.last_name), normalize_identity_name(row.last_name)),
+            (subject.station_id, row.station_id),
+        )
+    ):
+        raise ValidationError(IDENTITY_CONFLICT)
+
+
+def _resolve_existing(
+    department: Department,
+    row: Admission,
+    email: str,
+    candidate: Candidate | None,
+    *,
+    existing: PrivacySubject | None,
+    inventory: _Inventory | None = None,
+    linked_addresses: dict[str, set[UUID]] | None = None,
+) -> PrivacySubject | None:
+    if candidate is not None and candidate.subject_id is not None:
+        if existing is None or existing.pk != candidate.subject_id:
+            raise ValidationError(IDENTITY_CONFLICT)
+    if existing is not None:
+        if existing.merged_into_id is not None:
+            raise ValidationError(
+                "Diese E-Mail-Adresse gehört zu einer stillgelegten Datenschutzidentität."
+            )
+        _assert_matches(existing, row)
+    # An exact complete name with a different address is a review, not a
+    # reason to overwrite an existing address or silently create a duplicate.
+    if row.first_name and row.last_name and (candidate is None or candidate.subject_id is None):
+        names = (normalize_identity_name(row.first_name), normalize_identity_name(row.last_name))
+        if inventory is not None:
+            conflicting = bool(
+                inventory.names.get(names, set()) - ({existing.pk} if existing else set())
+            )
+        else:
+            matches = PrivacySubject.objects.filter(
+                department=department, merged_into__isnull=True, closed_at__isnull=True
+            )
+            if existing is not None:
+                matches = matches.exclude(pk=existing.pk)
+            conflicting = any(
+                (normalize_identity_name(first), normalize_identity_name(last)) == names
+                for first, last in matches.values_list("first_name", "last_name").iterator()
+            )
+        if conflicting:
+            raise ValidationError(IDENTITY_CONFLICT)
+    if linked_addresses is not None:
+        if linked_addresses.get(email, set()) - ({existing.pk} if existing else set()):
+            raise ValidationError(IDENTITY_CONFLICT)
+        return existing
+    for records, address_field in (
+        (operational_people(department), "email"),
+        (personal_contacts(department), "personal_email"),
+    ):
+        linked = records.filter(
+            privacy_subject__isnull=False, **{f"{address_field}__iexact": email}
+        )
+        if existing is not None:
+            linked = linked.exclude(privacy_subject=existing)
+        if linked.exists():
+            raise ValidationError(IDENTITY_CONFLICT)
+    return existing
+
+
+@transaction.atomic
+def admit_one(
+    *, actor: User, department: Department, row: Admission, confirm: bool
+) -> PrivacySubject:
+    if confirm is not True:
+        raise ValidationError(CONFIRM_ADDRESS)
+    department = _lock_inventory_department(actor, department)
+    return _admit_locked(
+        actor=actor,
+        department=department,
+        row=row,
+        policy=get_department_recipient_policy(department=department),
+    )
+
+
+@transaction.atomic
+def _admit_locked(
+    *,
+    actor: User,
+    department: Department,
+    row: Admission,
+    policy: DepartmentRecipientPolicyState,
+    batch_inventory: _Inventory | None = None,
+) -> PrivacySubject:
+    candidate = candidate_for(department, row.target) if row.target else None
+    row = checked_admission(row, policy, candidate)
+    email = row.email
     station = None
     if row.station_id:
         station = Station.objects.filter(
@@ -320,7 +300,9 @@ def _admit_locked(
         .filter(department=department, email=email)
         .first()
     )
-    subject = _resolve_existing(department, row, email, candidate, existing=existing)
+    subject = _resolve_existing(
+        department, row, email, candidate, existing=existing, inventory=batch_inventory
+    )
     if subject is None:
         subject = create_privacy_subject(
             actor=actor,
@@ -335,15 +317,30 @@ def _admit_locked(
             raise ValidationError(
                 "Die ausgewählten Angaben wurden geändert. Prüfen Sie die Auswahl erneut."
             )
-        inventory = _Inventory(department)
+        inventory = batch_inventory or _Inventory(department)
+        if batch_inventory is not None and existing is None:
+            inventory.include_created_subject(subject)
         assessment = inventory.assess(subject.id, candidate.target)
         fields = {candidate.target.field: candidate.target.id}
-        case = IdentityReconciliation.objects.filter(
-            department=department, subject=subject, **fields
-        ).first()
+        case = (
+            IdentityReconciliation.objects.select_for_update()
+            .filter(department=department, subject=subject, **fields)
+            .first()
+        )
         if assessment.conflict or _unchanged_rejection(case, assessment):
             raise ValidationError(IDENTITY_CONFLICT)
-        if not candidate.subject_id:
+        if not candidate.subject_id and batch_inventory is not None:
+            # The group already holds the department, actor, subject and target locks.
+            # Use the same resolver and its audit/cleanup path, updating the shared index.
+            _resolve(
+                actor=actor,
+                department=department,
+                inventory=inventory,
+                case=case
+                or IdentityReconciliation(department=department, subject=subject, **fields),
+                assessment=assessment,
+            )
+        elif not candidate.subject_id:
             select_identity_record(
                 actor=actor,
                 department=department,
@@ -582,7 +579,7 @@ def parse_csv(payload: bytes) -> list[tuple[int, str, str]]:
         for number, columns in enumerate(reader, 2):
             if number > CSV_MAX_ROWS + 1:
                 raise ValidationError("Eine CSV-Datei darf höchstens 100 Datenzeilen enthalten.")
-            if len(columns) != len(header):
+            if len(columns) != len(header) or any("\x00" in value for value in columns):
                 rows.append((number, "", ""))
             else:
                 fields = dict(zip(header, columns, strict=True))
@@ -598,16 +595,30 @@ def parse_csv(payload: bytes) -> list[tuple[int, str, str]]:
         ) from None
 
 
-def resolve_csv_station(department: Department, name: str) -> UUID | None:
-    if not name:
-        return None
-    from django.db.models import Q
+def csv_stations(department: Department, names: set[str]) -> dict[str, set[UUID]]:
+    """One bounded query with the original PostgreSQL iexact semantics per label."""
+    from django.db.models import Q, Value
 
-    matches = list(
+    matches: dict[str, set[UUID]] = {}
+    queries = [
         Station.objects.filter(department=department, active=True)
         .filter(Q(name__iexact=name) | Q(short_code__iexact=name))
-        .values_list("pk", flat=True)[:2]
-    )
-    if len(matches) != 1:
+        .annotate(csv_label=Value(name))
+        .order_by()
+        .values_list("csv_label", "pk")[:2]
+        for name in sorted(names)
+        if name
+    ]
+    if queries:
+        for label, pk in queries[0].union(*queries[1:], all=True):
+            matches.setdefault(label, set()).add(pk)
+    return matches
+
+
+def resolve_csv_station(matches: dict[str, set[UUID]], name: str) -> UUID | None:
+    if not name:
+        return None
+    ids = matches.get(name, set())
+    if len(ids) != 1:
         raise ValidationError("Die Wache fehlt oder ist nicht eindeutig.")
-    return matches[0]
+    return next(iter(ids))

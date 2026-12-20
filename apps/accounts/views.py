@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 import qrcode
 from django.contrib import messages
-from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth import authenticate, login
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import HttpRequest, HttpResponse, HttpResponseNotFound
@@ -276,7 +276,9 @@ def account_logout(request: HttpRequest) -> HttpResponse:
         target_type="user",
         target_uuid=request.user.id,
     )
-    logout(request)
+    from apps.privacy.invitation_drafts import logout_with_drafts
+
+    logout_with_drafts(request)
     return _no_store(redirect("accounts-login"))
 
 

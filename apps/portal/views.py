@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from django.contrib import messages
-from django.contrib.auth import logout
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
@@ -293,6 +292,7 @@ PRIVACY_SECTIONS = (
         {
             "privacy-admit-manual",
             "privacy-admit-csv",
+            "privacy-csv-template",
             "privacy-admit-select",
             "privacy-send-invitations",
             "privacy-access-action",
@@ -1499,7 +1499,9 @@ def administrator_detail(request: HttpRequest, department_id, user_id) -> HttpRe
                 if action == "email":
                     changed = change_administrator_email(**params)
                     if changed and user == request.user:
-                        logout(request)
+                        from apps.privacy.invitation_drafts import logout_with_drafts
+
+                        logout_with_drafts(request)
                         return redirect("accounts-login")
                 else:
                     permanently_remove_administrator(**params)

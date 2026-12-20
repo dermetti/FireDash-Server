@@ -535,8 +535,8 @@ controls. Templates are stored in the form snapshot.
 ## PM-05 Privacy Overview and administrative identity workflows
 
 Under Administration, Datenschutzverwaltung opens Personen & Einwilligungen.
-Einladungen and Datenabgleich expose existing admission and identity workflows
-until PRIVACY-16.2 and 16.3. Configuration stays under System Settings.
+Einladungen owns the shared invitation draft. Datenabgleich retains existing
+identity workflows until PRIVACY-16.3. Configuration stays under System Settings.
 Inventory search, quick filters and pagination share a CSRF-protected POST
 with a full HTML fallback. GET supports non-personal filters and ignores search
 text. Sensitive results opt out of caching and HTMX history snapshots.
@@ -628,8 +628,8 @@ no-store and nosniff headers.
 Public pages are
 reachable over HTTPS, and disabled departments cannot send invitations, issue
 grants or authenticate. There is no production enablement override. The
-administrative workflow can prepare identities and published invitation templates
-before activation.
+administrator can publish templates before activation. Invitation preparation,
+admission and queueing require an enabled portal.
 
 ### Official address and explicit admission
 
@@ -642,34 +642,38 @@ normalization and Department-local uniqueness. An addressless identity retains
 its UUID, operational links and immutable evidence. Existing subjects start
 unadmitted and are never admitted by the schema migration.
 
-Einladungen offers manual admission, CSV preview and confirmation,
-and bounded selection of active personnel and personal phonebook contacts.
-Selection uses existing canonical links first, then current normalized email
-and the established reconciliation evidence. It rejects conflicting links,
-contested matches and stale record fingerprints. Named personal contacts
-without email can be intentionally selected and completed. Functional contacts
-are excluded and no mailbox-prefix heuristic is used. Authority comes from an
-active, persisted Department Administrator membership. The administrator must
-confirm that each address is currently assigned only to that person. Admission
-preserves prior attributes and decisions. Repeated admission does not readmit
-revoked access or send mail.
+### PRIVACY-16.2 preparation and confirmation
 
-CSV accepts UTF-8, up to 64 KiB and 100 data rows, with required `email` and
-optional `station` (active station name or short code). Duplicate normalized
-addresses and invalid rows are shown separately. The preview is bound to the
-actor and tenant in a server-side administrator session for 15 minutes. The
-preview shows whether each row is new, existing, already admitted, revoked,
-conflicting or invalid. Its fingerprint binds the resolved station, mailbox
-association or explicit absence of one, exact and canonical subject UUIDs,
-relevant identity attributes, admission and access epoch, and conflict result.
-Confirmation reevaluates that state and the domain policy under the source lock
-and consumes the persisted preview with a Django session row lock. Changed or
-conflicting rows require a fresh preview. Unchanged valid rows still proceed,
-and revoked access remains revoked. Only one current preview per browser
-session is held. The PM-06.1 preview format requires a fresh upload for previews
-staged before the upgrade. Unconsumed staging values follow existing Django
-session cleanup. Selection and send confirmations use bounded signed payloads
-tied to the actor and Department.
+The [draft transaction](architecture.md#administrative-invitation-drafts)
+is shared by initial invitations and resends. Legacy admission routes now
+prepare draft entries only. Active personnel and personal contacts include
+records without addresses. Selection carries signed, revision-bound references
+through POST filters and pagination. The server verifies source fingerprints,
+scope and eligibility and resolves all-filtered additions itself. Linked
+identities share a recipient. Matching names or addresses alone never merge
+people. Conflicts block sending. The list distinguishes unlinked records from
+linked identities without a submitted declaration and includes submissions
+from consolidated predecessors.
+
+CSV accepts UTF-8 with optional BOM, comma or semicolon, at most 64 KiB and
+100 data rows. Resolve optional station names and codes against active local
+stations. Only validated fields and fingerprints survive parsing. Recheck
+the staged rows on import within 15 minutes. Stale or invalid rows are skipped
+with feedback. No address confirmation occurs during preparation.
+
+The final preview pins a deterministic group, batch UUID, current addresses,
+identity and relationship evidence, access and delivery status, individual
+resend intent, domain policy, published version, provider, sender and rendered
+message. A previous attempt requires explicit intent for that state. Unfinished
+attempts cannot be resent. One address confirmation authorizes one group.
+Any invalid member, quota failure or queue replay aborts all business changes
+for the group. Successfully queued entries leave the draft. Excluded and
+remaining entries stay available. Admission preserves existing consent and
+cannot reactivate revoked access. Completing a missing address for an invitation
+does not populate the operational record. Linking a record leaves identities
+distinct. Consolidation requires the separate reviewed identity workflow.
+
+### Protected access changes
 
 Official address correction, release, access revocation and readmission use
 deliberate CSRF-protected POSTs and recent reauthentication. Correction checks
@@ -1264,7 +1268,7 @@ acceptance are pending the separate Swift implementation.
 | D-56 | Closed canonical privacy families | Three calendar years by default from the original offboarding timestamp, calculated in UTC. The Department can change the number of years. The current policy applies to every still-retained closed family. The existing privacy worker deletes eligible families atomically. |
 | D-56 | Active consent, refusals and restrictions | Retained for ongoing processing and enforcement. Evidence age alone never expires an active identity or an active refusal. |
 | D-57 | Privacy grants and sessions | Eligible 24 hours after consumption, expiry, revocation, closure or the session idle deadline, as applicable. A grant remains while a session or confirmation still refers to it. An unsuccessful grant without a terminal timestamp uses its expiry time. |
-| D-57 | Completed privacy invitations and confirmations | Seven days from the terminal delivery timestamp. The signed invitation confirmation expires in 15 minutes. Current invitation state lives on the subject and declaration replay uses the declaration idempotency key. The rolling confirmation quota remains 24 hours. |
+| D-57 | Completed privacy invitations and confirmations | Seven days from the terminal delivery timestamp. The server-side invitation preview expires in 15 minutes. Current invitation state lives on the subject and declaration replay uses the declaration idempotency key. The rolling confirmation quota remains 24 hours. |
 | D-57 | Personnel and phonebook imports | Applied, cancelled and unrecoverably failed imports release their source data. Pending previews remain available for the existing seven-day period. Database payloads are cleared in the terminal transaction. Files are unlinked after commit and remaining opaque staging keys allow retry. |
 | D-58 | Unnecessary personal audit data | At 90 days from the event timestamp, remove actor and target identifiers, installation UUID, request correlation, source IP, user agent and metadata. Preserve the event action, time and Department or station context. |
 | Existing | Reports and publications | The 48-hour report content deadline and 96-hour submission replay retention remain. Historical personal bundles follow Fail Forward. |

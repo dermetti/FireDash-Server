@@ -1,0 +1,25 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "privacy/admin_base.html" %}
+{% block title %}Versand prüfen · Datenschutzverwaltung{% endblock %}
+{% block content %}
+<div hx-history="false">
+<h2 class="h4">Versand prüfen · {{ group|length }} Einladungen</h2>
+  <p>{{ remaining }} weitere versandbereite Personen benötigen eine separate Bestätigung. Diese Vorschau gilt 15 Minuten.</p>
+  <dl><dt>Absender</dt><dd>{{ sender.display_name }} &lt;{{ sender.email }}&gt;</dd>
+    <dt>Formularversion</dt><dd>{{ version.version_number }}</dd>
+    <dt>Betreff</dt><dd>{{ title }}</dd><dt>Nachricht</dt><dd class="text-break">{{ body|linebreaksbr }}</dd>
+  </dl>
+  <h3 class="h5">Empfänger dieser Versandgruppe</h3>
+  <ol>{% for row in group %}<li class="text-break">{{ row.name }} · {{ row.admission.email }}{% if row.repeat %} · Erneute Einladung{% if row.subject.invitation_state == 'UNKNOWN' %} (früherer Versand unklar, doppelte Nachricht möglich){% endif %}{% endif %}</li>{% endfor %}</ol>
+  <details class="mb-3"><summary>Zurückgestellt ({{ excluded|length }})</summary>
+    <ul>{% for row in excluded %}<li>{{ row.name }} · {{ row.reason }}</li>{% endfor %}</ul>
+  </details>
+  <form method="post" action="{% url 'privacy-send-invitations' department.id %}">
+    {% csrf_token %}{% include "privacy/_draft_fields.html" %}
+    <input type="hidden" name="preview" value="{{ nonce }}">
+    {% include "privacy/_admission_confirm.html" with confirm_address="Ich bestätige, dass die angezeigten E-Mail-Adressen aktuell und den jeweiligen Personen persönlich zugeordnet sind." %}
+    <button class="btn btn-primary">{{ group|length }} Einladungen versenden</button>
+    <a class="btn btn-link" href="{% url 'privacy-invitations' department.id %}">Liste bearbeiten</a>
+  </form>
+</div>
+{% endblock %}

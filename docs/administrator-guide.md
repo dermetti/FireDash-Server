@@ -195,13 +195,36 @@ Search and paging use POST. Use **Filter anwenden** without JavaScript.
 - **Versandproblem** covers a failed or uncertain last attempt. Check an
   uncertain outcome before explicitly authorizing another send.
 
-Until PRIVACY-16.2, **Einladungen** opens the existing manual, CSV, personnel
-and phonebook admission flows. Confirming admission persists the identity and
-allows portal access under the existing rules. It sends no invitation. To send,
-open the inventory, filter first, then choose **Einladungen versenden · Personen
-auswählen**. Select up to 100 eligible people on that page, review and explicitly
-confirm. Cancel selection to change filters. **Versendet** means the provider
-accepted the message. Receipt and reading are unknown.
+Open **Einladungen** to prepare up to 500 recipients. The list belongs to
+your current login and department. It expires on logout or after two hours
+without activity, and never outlives the login. Reload if another tab changed it.
+
+1. Choose **Personal auswählen**, **Telefonbuch auswählen**, **Manuell
+   hinzufügen** or **CSV importieren**. You can also select admitted people
+   in **Personen & Einwilligungen**. Checkboxes survive filter and page changes.
+   Adding all filtered results takes a fixed selection across pages. Narrow
+   the filter if the entire selection will not fit.
+2. Download the CSV template and replace the example. Use UTF-8, semicolons
+   or commas, up to 64 KiB and 100 data rows. Include `email` and optionally
+   `station` (active station name or code). Review skipped rows and choose
+   **Gültige Zeilen übernehmen**.
+3. Check **Geplante Einladungen**. Fill in missing addresses here. Completion
+   leaves personnel and phonebook addresses unchanged. Use the protected
+   address correction or **Datenabgleich** to resolve conflicts. Removing
+   entries or clearing the list changes only the draft. For a previous attempt
+   explicitly choose **Erneut einladen** for that person. An uncertain outcome
+   means another message could arrive twice.
+4. Choose **Versand prüfen**. This reviews the first 100 ready entries across
+   the whole list, including any hidden by filters. Check recipients, sender,
+   version, subject, text and general portal address. Confirm the personal
+   assignment of the addresses once and submit within 15 minutes. A stale
+   group requires a new review. Review remaining groups separately.
+
+Only successful confirmation admits new identities, establishes reviewed
+links, permits portal access and queues the group. It cannot restore revoked
+access. The worker sends later. **Versendet** means provider acceptance.
+Receipt and reading are unknown. Members request their own login links.
+An invitation does not submit a declaration or grant consent.
 
 Until PRIVACY-16.3, **Datenabgleich** lists records associated with open cases.
 Use **Daten abgleichen** to run matching explicitly. Unambiguous records can be
@@ -236,7 +259,7 @@ Impressum, valid HTTPS origin and usable delivery under **E-Mail-Einstellungen**
 An intentionally unrestricted list allows all otherwise eligible domains.
 Repair a damaged enabled restriction before proceeding. Choose **Portal aktivieren**,
 reauthenticate if requested and confirm. Use **Portal öffnen** or copy the general
-address. Send invitations separately to selected identities.
+address. Prepare invitations under **Datenschutzverwaltung → Einladungen**.
 
 **Portal deaktivieren** ends sessions, invalidates links and stops waiting
 invitations. Mail already in transit may arrive. Review and explicitly reactivate

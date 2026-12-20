@@ -523,9 +523,18 @@ production activation blocked until the separate product-owner approval.
   Verify POST-only personal search and pagination, no search URLs or HTMX
   snapshots, the 100-row limit and the 19-query fragment regression at 1 and
   225 matching people.
-- [ ] Exercise the interim admission, selection, confirmation and reconciliation
-  workflows. Disable the portal and verify that inventory, evidence and review
-  remain available while admission and sending are blocked.
+- [ ] Combine all four invitation sources and inventory resends. Test BOM CSV
+  round-trip, skipped rows, missing addresses, conflict links and removal.
+  Check keyboard, mobile, rapid filtering, back navigation and ordinary POST
+  fallback. Verify no admission, links, access or attempts before confirmation.
+- [ ] Add 146 filtered people and confirm 100 then 46 separately. Check a
+  501-person addition leaves the draft unchanged. Confirm that only deliberate
+  per-person resends are included and unknown results carry a warning.
+- [ ] Exercise competing tabs, expired reviews, logout, session replacement,
+  changed publication, address and authority, queue failure and replay. Verify
+  whole-group rollback and preservation of draft entries. Disable the portal
+  and check planning and sending are denied while evidence, inventory and
+  existing reconciliation remain available.
 - [ ] Verify the [Brevo controls](operations.md#brevo-privacy-checks-for-member-mail)
   on the actual Alpha account. Record plan, tracking and rewriting status,
   retention period, disabled previews and controlled mailbox/log inspection

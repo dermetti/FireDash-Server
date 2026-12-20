@@ -94,6 +94,11 @@ def overview(request: HttpRequest, department_id: UUID) -> HttpResponse:
         and not is_fragment(request),
         "privacy_enabled": inventory.policy.portal_enabled,
     }
+    if context["selecting"]:
+        from apps.privacy.invitation_drafts import locked_draft
+
+        with locked_draft(request, department) as (draft, _, _):
+            context["revision"] = draft["revision"]
     if is_fragment(request):
         return render(request, "privacy/_overview_results.html", context)
     return render(
@@ -108,22 +113,6 @@ def overview(request: HttpRequest, department_id: UUID) -> HttpResponse:
                 or item.description in {"Prüffälle", "Bereinigung"}
             ],
             "publication": inventory.publication,
-        },
-    )
-
-
-@login_required
-@never_cache
-@require_safe
-def invitations(request: HttpRequest, department_id: UUID) -> HttpResponse:
-    department = _department_or_403(request, department_id)
-    inventory = overview_for_request(request, department)
-    return render(
-        request,
-        "privacy/invitations.html",
-        {
-            "department": department,
-            "privacy_enabled": inventory.policy.portal_enabled,
         },
     )
 

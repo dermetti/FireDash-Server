@@ -569,6 +569,14 @@ run before the first cleanup. If `REFERENCE_DATA_ACCEPTED_ROOT` differs from
 the default, limit the unit's write exception to that root and preserve the
 publication worker's read-only access.
 
+Administrative invitation drafts share Django session expiry maintenance.
+They expire independently after two idle hours or earlier with the login.
+Logout removes drafts for that login. Rotation makes the old drafts inaccessible
+until cleanup. Treat the session table and backups as sensitive. Recovery
+preparation invalidates drafts with other web sessions. No separate invitation
+maintenance job is needed. A confirmed group is queued for the existing privacy
+worker. Investigate uncertain delivery before authorizing an individual resend.
+
 Import sources and temporary sanitized PDF outputs live under the private
 `INGESTION_STAGING_ROOT`, never under the release tree or an Nginx location.
 `fire-import-staging-maintenance.service` runs `python manage.py

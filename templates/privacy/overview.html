@@ -5,15 +5,16 @@
 <div hx-history="false">
   <h2 class="h4">Personen &amp; Einwilligungen</h2>
   {% if selecting %}
-    <p>Wählen Sie die Empfänger auf dieser Seite aus. Die nächste Seite zeigt die Versandbestätigung.</p>
+    <p>Wählen Sie die Empfänger auf dieser Seite aus. Die Auswahl wird dem Einladungsentwurf hinzugefügt.</p>
     <form method="post" action="{{ overview_url }}" class="mb-3">
       {% csrf_token %}
       {% include "privacy/_criteria.html" %}
       <button class="btn btn-outline-secondary">Auswahl abbrechen und zurück zu den Filtern</button>
     </form>
-    {% if can_select %}<form method="post" action="{% url 'privacy-send-invitations' department.id %}" id="privacy-invitation-selection">
+    {% if can_select %}<form method="post" action="{% url 'privacy-invitations' department.id %}" id="privacy-invitation-selection">
       {% csrf_token %}
-      <button class="btn btn-primary mb-3">Versand prüfen</button>
+      {% include "privacy/_draft_fields.html" %}
+      <button class="btn btn-primary mb-3" name="action" value="subjects">In die Einladungsliste übernehmen</button>
     </form>{% else %}<p>Auf dieser Seite ist niemand für den Versand verfügbar.</p>{% endif %}
     {% include "privacy/_inventory.html" %}
   {% else %}

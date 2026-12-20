@@ -3,64 +3,62 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 
-"""Invitation admission, selection and access administration in the overview."""
+"""Department invitation planning, final review and protected access actions."""
 
 import time
-from typing import Any, cast
+from typing import cast
 from uuid import UUID, uuid4
 
 from django import forms
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.contrib.sessions.backends.db import SessionStore
-from django.contrib.sessions.models import Session
 from django.core import signing
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
-from django.db import transaction
-from django.db.models import Q, QuerySet
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_http_methods
+from django.views.decorators.vary import vary_on_headers
 
-from apps.accounts.models import User
 from apps.organizations.models import Station
 from apps.outbound_mail.services import get_department_recipient_policy
-from apps.personnel.models import Person
 from apps.portal.views import _department_or_403
 from apps.privacy.admission import (
     CONFIRM_ADDRESS,
     CSV_MAX_BYTES,
-    Admission,
-    _admit_locked,
     access_change_fingerprint,
-    admit_one,
-    candidate_for,
     change_access,
-    csv_admission_identity,
+    csv_stations,
     official_email,
     parse_csv,
     resolve_csv_station,
 )
-from apps.privacy.delivery import MAX_SELECTION, invitation_confirmation, queue_invitations
+from apps.privacy.delivery import MAX_SELECTION
+from apps.privacy.invitation_confirmation import confirm, preview
+from apps.privacy.invitation_drafts import STALE, advance, locked_draft
+from apps.privacy.invitation_planning import (
+    LIMIT,
+    MISSING,
+    Plan,
+    add,
+    candidate,
+    capacity,
+    item,
+    reference,
+    selection_rows,
+)
 from apps.privacy.models import PrivacySubject
 from apps.privacy.overview import (
     OVERVIEW,
-    home_assignments,
     normalized_search,
-    operational_people,
-    personal_contacts,
-    search_identity,
 )
+from apps.privacy.overview_forms import StationFilter
 from apps.privacy.overview_views import is_fragment
-from apps.privacy.reconciliation import IdentityTarget, _lock_inventory_department
 from apps.privacy.services import _read_policy
-from apps.reference_data.models import PhonebookEntry
 
-CSV_SESSION = "privacy_csv_preview_v2"
 CSV_MAX_AGE = 900
 CSV_REVIEW_AGAIN = "Erstellen Sie eine neue Vorschau."
 REQUIRED = {"required": "Dieses Feld ist erforderlich.", "invalid": "Überprüfen Sie die Eingabe."}
@@ -87,7 +85,7 @@ class AdmissionForm(forms.Form):
         widget=forms.TextInput(attrs={"class": "form-control"}),
         error_messages=REQUIRED,
     )
-    station = forms.ModelChoiceField(
+    station = StationFilter(
         label="Wache",
         queryset=Station.objects.none(),
         required=False,
@@ -106,24 +104,31 @@ class SelectionFilters(forms.Form):
     q = forms.CharField(
         label="Name oder E-Mail-Adresse", max_length=255, required=False, error_messages=REQUIRED
     )
-    station = forms.ModelChoiceField(
+    station = StationFilter(
         label="Wache",
         queryset=Station.objects.none(),
         required=False,
         empty_label="Alle Wachen",
         error_messages={**REQUIRED, "invalid_choice": "Wählen Sie eine Wache dieses Departments."},
     )
-    missing = forms.BooleanField(label="Auch Personen ohne E-Mail-Adresse anzeigen", required=False)
+    declared = forms.ChoiceField(
+        label="Erklärung",
+        required=False,
+        choices=[("", "Alle"), ("yes", "Vorhanden"), ("no", "Nicht vorhanden")],
+    )
+    address = forms.ChoiceField(
+        label="E-Mail",
+        required=False,
+        choices=[("", "Alle"), ("yes", "Vorhanden"), ("no", "Fehlt")],
+    )
 
     def __init__(self, data, department):
         super().__init__(data)
         field = cast("forms.ModelChoiceField[Station]", self.fields["station"])
         field.queryset = department.stations.filter(active=True).order_by("name", "pk")
         for name, filter_field in self.fields.items():
-            filter_field.widget.attrs["class"] = {
-                "station": "form-select",
-                "missing": "form-check-input",
-            }.get(name, "form-control")
+            filter_field.widget.attrs["class"] = "form-control" if name == "q" else "form-select"
+            filter_field.error_messages["invalid_choice"] = "Bitte wählen Sie eine gültige Option."
 
 
 def _invitation_department(request: HttpRequest, department_id: UUID):
@@ -153,348 +158,6 @@ def _add_context(department, title, mode, **details):
         "overview_url": reverse(OVERVIEW, args=(department.id,)),
         **details,
     }
-
-
-@login_required
-@never_cache
-@require_http_methods(["GET", "POST"])
-@sensitive_post_parameters()
-def manual(request: HttpRequest, department_id: UUID) -> HttpResponse:
-    department = _invitation_department(request, department_id)
-    initial = {}
-    if request.method == "GET" and (subject_id := request.GET.get("subject")):
-        try:
-            subject = get_object_or_404(
-                PrivacySubject,
-                department=department,
-                pk=UUID(subject_id),
-                merged_into__isnull=True,
-                closed_at__isnull=True,
-            )
-        except ValueError as error:
-            raise Http404 from error
-        initial = {
-            "email": subject.email,
-            "first_name": subject.first_name,
-            "last_name": subject.last_name,
-            "station": subject.station_id,
-        }
-    form = AdmissionForm(
-        request.POST if request.method == "POST" else None, department, initial=initial
-    )
-    if request.method == "POST" and form.is_valid():
-        values = form.cleaned_data
-        try:
-            admit_one(
-                actor=cast(User, request.user),
-                department=department,
-                confirm=_identity_confirmation(request),
-                row=Admission(
-                    values["email"],
-                    values["first_name"],
-                    values["last_name"],
-                    values["station"].id if values["station"] else None,
-                ),
-            )
-        except ValidationError as error:
-            form.add_error(None, error)
-        else:
-            messages.success(
-                request, "Die Aufnahme wurde verarbeitet. Es wurde keine Einladung versendet."
-            )
-            response = redirect(OVERVIEW, department.id)
-            if is_fragment(request):
-                return HttpResponse(headers={"HX-Redirect": response.url})
-            return response
-    template = "privacy/_admission_modal.html" if is_fragment(request) else "privacy/admission.html"
-    return render(
-        request,
-        template,
-        _add_context(
-            department,
-            "Person manuell hinzufügen",
-            "manual",
-            form=form,
-        ),
-    )
-
-
-def _csv_preview(department, payload):
-    policy = get_department_recipient_policy(department=department)
-    rows = []
-    seen: set[str] = set()
-    for number, address, station in parse_csv(payload):
-        row = {
-            "number": number,
-            "email": address,
-            "station": station,
-            "station_id": "",
-            "fingerprint": "",
-            "disposition": "Ungültige Angaben",
-            "error": "",
-        }
-        try:
-            email = official_email(address, policy)
-            if email in seen:
-                raise ValidationError("Die E-Mail-Adresse kommt mehrfach in dieser Datei vor.")
-            seen.add(email)
-            resolved = resolve_csv_station(department, station)
-            disposition, conflict, fingerprint = csv_admission_identity(department, email, resolved)
-            row.update(
-                email=email,
-                station_id=str(resolved or ""),
-                fingerprint=fingerprint,
-                disposition=disposition,
-                error=conflict,
-            )
-        except ValidationError as error:
-            row["error"] = " ".join(error.messages)
-        rows.append(row)
-    return rows
-
-
-def _owns_preview(request, department, staged):
-    return (
-        staged.get("department") == str(department.id)
-        and staged.get("actor") == str(request.user.pk)
-        and staged.get("nonce") == request.POST.get("preview")
-        and time.time() - staged.get("at", 0) <= CSV_MAX_AGE
-    )
-
-
-@transaction.atomic
-def _confirm_csv(request, department):
-    department = _lock_inventory_department(cast(User, request.user), department)
-    session_key = request.session.session_key
-    if not Session.objects.select_for_update().filter(session_key=session_key).exists():
-        return None
-    persisted = SessionStore(session_key=session_key)
-    staged = persisted.get(CSV_SESSION, {})
-    if not _owns_preview(request, department, staged):
-        return None
-    succeeded = 0
-    excluded = []
-    policy = get_department_recipient_policy(department=department)
-    for row in staged["rows"]:
-        if row["error"]:
-            continue
-        try:
-            email = official_email(row["email"], policy)
-            station_id = resolve_csv_station(department, row["station"])
-            if str(station_id or "") != row["station_id"]:
-                raise ValidationError("Die Wache hat sich geändert.")
-            _, conflict, fingerprint = csv_admission_identity(department, email, station_id)
-            if conflict:
-                raise ValidationError(conflict)
-            if fingerprint != row["fingerprint"]:
-                raise ValidationError("Die Zuordnung oder der Zugang hat sich geändert.")
-            _admit_locked(
-                actor=cast(User, request.user),
-                department=department,
-                policy=policy,
-                row=Admission(email, station_id=station_id),
-            )
-            succeeded += 1
-        except ValidationError as error:
-            excluded.append({**row, "error": " ".join([*error.messages, CSV_REVIEW_AGAIN])})
-    persisted.pop(CSV_SESSION, None)
-    persisted.save()
-    persisted.modified = False
-    request.session = persisted
-    return succeeded, excluded
-
-
-@login_required
-@never_cache
-@require_http_methods(["GET", "POST"])
-@sensitive_post_parameters()
-def csv_admission(request: HttpRequest, department_id: UUID) -> HttpResponse:
-    department = _invitation_department(request, department_id)
-    context = _add_context(department, "CSV-Datei importieren", "csv")
-    if request.method == "POST":
-        if request.POST.get("action") == "preview":
-            upload = request.FILES.get("csv")
-            try:
-                if upload is None:
-                    raise ValidationError("Wählen Sie eine CSV-Datei aus.")
-                rows = _csv_preview(department, upload.read(CSV_MAX_BYTES + 1))
-            except ValidationError as error:
-                _message(request, error)
-            else:
-                nonce = str(uuid4())
-                request.session[CSV_SESSION] = {
-                    "department": str(department.id),
-                    "actor": str(request.user.pk),
-                    "at": int(time.time()),
-                    "nonce": nonce,
-                    "rows": [row for row in rows if row["fingerprint"]],
-                }
-                context.update(
-                    csv_preview=rows, nonce=nonce if any(not row["error"] for row in rows) else ""
-                )
-        elif request.POST.get("action") == "confirm":
-            staged = request.session.get(CSV_SESSION, {})
-            if not _owns_preview(request, department, staged):
-                messages.warning(
-                    request, "Diese Vorschau wurde bereits verarbeitet oder ist abgelaufen."
-                )
-            elif not _identity_confirmation(request):
-                messages.error(request, CONFIRM_ADDRESS)
-                context.update(
-                    csv_preview=staged["rows"],
-                    nonce=staged["nonce"],
-                )
-            else:
-                result = _confirm_csv(request, department)
-                if result is None:
-                    messages.warning(
-                        request, "Diese Vorschau wurde bereits verarbeitet oder ist abgelaufen."
-                    )
-                    return redirect(OVERVIEW, department.id)
-                count, excluded = result
-                messages.success(
-                    request, f"{count} Zeile(n) verarbeitet. Es wurden keine Einladungen versendet."
-                )
-                if not excluded:
-                    return redirect(OVERVIEW, department.id)
-                context.update(csv_preview=excluded)
-        else:
-            raise Http404
-    return render(request, "privacy/admission.html", context)
-
-
-def _selection_rows(department, kind, filters):
-    station = filters.get("station")
-    queryset: QuerySet[Any]
-    if kind == "person":
-        queryset = operational_people(department)
-        if station:
-            from django.utils import timezone
-
-            queryset = queryset.filter(
-                pk__in=home_assignments(department, timezone.now())
-                .filter(station=station)
-                .values("person_id")
-            )
-        email_field = "email"
-    else:
-        queryset = personal_contacts(department)
-        if station:
-            queryset = queryset.filter(station=station)
-        email_field = "personal_email"
-    queryset = queryset.filter(
-        Q(privacy_subject__isnull=True)
-        | Q(privacy_subject__merged_into__isnull=True, privacy_subject__closed_at__isnull=True)
-    )
-    if not filters.get("missing"):
-        queryset = queryset.filter(
-            (~Q(**{email_field: ""}) & Q(**{f"{email_field}__isnull": False}))
-            | Q(privacy_subject__email__isnull=False)
-        )
-    if query := normalized_search(filters.get("q", "")):
-        queryset = search_identity(queryset, query, email_field) | queryset.filter(
-            privacy_subject__email__icontains=query
-        )
-    return queryset.order_by("last_name", "first_name", "pk")
-
-
-def _signed(request, department, fields, salt):
-    return signing.dumps([str(request.user.pk), str(department.id), fields], salt=salt)
-
-
-def _verify(request, department, payload, salt):
-    try:
-        actor, dept, data = signing.loads(payload, salt=salt, max_age=CSV_MAX_AGE)
-        if actor == str(request.user.pk) and dept == str(department.id):
-            return data
-    except (signing.BadSignature, ValueError):
-        pass
-    raise ValidationError("Die Auswahl ist ungültig oder abgelaufen. Rufen Sie sie erneut auf.")
-
-
-@login_required
-@never_cache
-@require_http_methods(["GET", "POST"])
-@sensitive_post_parameters()
-@transaction.atomic
-def select_records(request: HttpRequest, department_id: UUID, kind: str) -> HttpResponse:
-    department = _invitation_department(request, department_id)
-    if kind not in {"person", "phonebook"}:
-        raise Http404
-    model = Person if kind == "person" else PhonebookEntry
-    title = "Personal auswählen" if kind == "person" else "Telefonbucheinträge auswählen"
-    filters = SelectionFilters(request.GET, department)
-    if request.method == "POST":
-        selected = request.POST.getlist("selection")
-        if not 1 <= len(set(selected)) == len(selected) <= 25 or not _identity_confirmation(
-            request
-        ):
-            messages.error(
-                request,
-                "Wählen Sie Personen aus und bestätigen Sie die Zuordnung der E-Mail-Adressen.",
-            )
-        else:
-            department = _lock_inventory_department(cast(User, request.user), department)
-            policy = get_department_recipient_policy(department=department)
-            count = 0
-            for index, selection in enumerate(selected, 1):
-                try:
-                    record_kind, record_id, expected = _verify(
-                        request, department, selection, "privacy-admission"
-                    )
-                    if record_kind != kind:
-                        raise ValidationError("Der ausgewählte Datensatz ist ungültig.")
-                    _admit_locked(
-                        actor=cast(User, request.user),
-                        department=department,
-                        policy=policy,
-                        row=Admission(
-                            request.POST.get(f"email_{record_id}", "")[:255],
-                            target=IdentityTarget(UUID(record_id), model),
-                            expected=expected,
-                        ),
-                    )
-                    count += 1
-                except ValidationError as error:
-                    messages.error(request, f"Auswahl {index} · {' '.join(error.messages)}")
-            messages.success(
-                request, f"{count} Auswahl(en) verarbeitet. Es wurden keine Einladungen versendet."
-            )
-            if count == len(selected):
-                return redirect(OVERVIEW, department.id)
-    data = filters.cleaned_data if filters.is_valid() else None
-    page = Paginator(
-        _selection_rows(department, kind, data) if data is not None else [], 25
-    ).get_page(request.GET.get("page"))
-    records = []
-    for record in page:
-        candidate = candidate_for(department, IdentityTarget(record.pk, model))
-        records.append(
-            {
-                "candidate": candidate,
-                "token": _signed(
-                    request,
-                    department,
-                    [kind, str(record.pk), candidate.fingerprint],
-                    "privacy-admission",
-                ),
-            }
-        )
-    query = request.GET.copy()
-    query.pop("page", None)
-    return render(
-        request,
-        "privacy/admission.html",
-        _add_context(
-            department,
-            title,
-            "selection",
-            filter_form=filters,
-            page=page,
-            records=records,
-            page_query=query.urlencode(),
-        ),
-    )
 
 
 ACCESS_ACTIONS = {
@@ -554,64 +217,420 @@ def access_action(
     )
 
 
+HOME = "privacy-invitations"
+
+
+def _home(request, department):
+    response = redirect(HOME, department.pk)
+    if is_fragment(request):
+        return HttpResponse(headers={"HX-Redirect": response.url})
+    return response
+
+
+def _error(request, department, error):
+    _message(request, error)
+    return _home(request, department)
+
+
+def _screen(request, department, template, draft, **context):
+    return render(
+        request,
+        "privacy/" + template + ".html",
+        {
+            "department": department,
+            "revision": draft["revision"],
+            "privacy_enabled": True,
+            **context,
+        },
+    )
+
+
+@login_required
+@never_cache
+@require_http_methods(["GET", "POST"])
+@sensitive_post_parameters()
+def manual(request, department_id):
+    department = _invitation_department(request, department_id)
+    initial = {}
+    if pk := request.GET.get("subject"):
+        try:
+            subject = get_object_or_404(
+                PrivacySubject, department=department, pk=UUID(pk), closed_at=None, merged_into=None
+            )
+        except ValueError:
+            raise Http404 from None
+        initial = {
+            "email": subject.email,
+            "first_name": subject.first_name,
+            "last_name": subject.last_name,
+            "station": subject.station_id,
+        }
+    form = AdmissionForm(
+        request.POST if request.method == "POST" else None, department, initial=initial
+    )
+    try:
+        with locked_draft(request, department, mutate=request.method == "POST") as (
+            draft,
+            department,
+            policy,
+        ):
+            if form.is_valid():
+                data = form.cleaned_data
+                try:
+                    address = official_email(
+                        data["email"], get_department_recipient_policy(department=department)
+                    )
+                except ValidationError as error:
+                    form.add_error("email", error)
+                else:
+                    add(
+                        draft,
+                        department,
+                        policy,
+                        [
+                            item(
+                                "manual",
+                                email=address,
+                                first=data["first_name"],
+                                last=data["last_name"],
+                                station=str(data["station"].pk if data["station"] else ""),
+                            )
+                        ],
+                    )
+                    advance(draft)
+                    return _home(request, department)
+    except ValidationError as error:
+        return _error(request, department, error)
+    return _screen(request, department, "invitation_form", draft, form=form)
+
+
+@login_required
+@never_cache
+@require_http_methods(["GET", "HEAD"])
+def csv_template(request, department_id):
+    department = _invitation_department(request, department_id)
+    with locked_draft(request, department):
+        return HttpResponse(
+            "email;station\r\nalex@example.org;\r\n".encode("utf-8-sig"),
+            content_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="einladungen.csv"'},
+        )
+
+
+def _csv_rows(department, policy, parsed):
+    recipients = get_department_recipient_policy(department=department)
+    rows = []
+    valid = []
+    seen = set()
+    stations = csv_stations(department, {station for _, _, station in parsed})
+    for number, address, station in parsed:
+        row = dict(
+            number=number, email=address, station=station, error="", disposition="Ungültige Angaben"
+        )
+        rows.append(row)
+        try:
+            email = official_email(address, recipients)
+            station_id = str(resolve_csv_station(stations, station) or "")
+            if (email, station_id) in seen:
+                raise ValidationError("Doppelte Zeile.")
+            seen.add((email, station_id))
+            entry = item("csv", email=email, station=station_id)
+            valid.append((row, entry))
+        except ValidationError as error:
+            row["error"] = " ".join(error.messages)
+    plan = Plan(department, policy, [e for _, e in valid], collisions_enabled=False)
+    staged = []
+    for (row, entry), recipient in zip(valid, plan.rows, strict=True):
+        subject = recipient.subject
+        row["disposition"] = (
+            "Neue Datenschutzidentität"
+            if not subject
+            else "Bereits aufgenommen"
+            if subject.admitted_at
+            else "Vorhandene Datenschutzidentität"
+        )
+        if recipient.reason and not recipient.intent:
+            row["error"] = "Identitätskonflikt oder Zugang gesperrt: " + recipient.reason
+        else:
+            staged.append([entry, row["station"], recipient.stamp])
+    return rows, staged
+
+
+@login_required
+@never_cache
+@require_http_methods(["GET", "POST"])
+@sensitive_post_parameters()
+def csv_admission(request, department_id):
+    department = _invitation_department(request, department_id)
+    try:
+        with locked_draft(request, department, mutate=request.method == "POST") as (
+            draft,
+            department,
+            policy,
+        ):
+            if request.method == "GET":
+                return _screen(request, department, "invitation_form", draft, csv=True)
+            if request.POST.get("action") == "preview":
+                upload = request.FILES.get("csv")
+                if not upload:
+                    raise ValidationError("Wählen Sie eine CSV-Datei.")
+                parsed = parse_csv(upload.read(CSV_MAX_BYTES + 1))
+                rows, valid = _csv_rows(department, policy, parsed)
+                advance(draft)
+                draft["csv"] = {
+                    "id": uuid4().hex,
+                    "expires": time.time() + CSV_MAX_AGE,
+                    "valid": valid,
+                    "total": len(rows),
+                }
+                return _screen(
+                    request,
+                    department,
+                    "invitation_form",
+                    draft,
+                    csv=True,
+                    rows=rows,
+                    nonce=draft["csv"]["id"],
+                    skipped=len(rows) - len(valid),
+                )
+            staged = draft.get("csv")
+            if (
+                request.POST.get("action") != "import"
+                or not staged
+                or staged["id"] != request.POST.get("preview")
+                or staged["expires"] <= time.time()
+            ):
+                raise ValidationError(CSV_REVIEW_AGAIN)
+            plan = Plan(
+                department, policy, [e for e, _, _ in staged["valid"]], collisions_enabled=False
+            )
+            stations = csv_stations(department, {station for _, station, _ in staged["valid"]})
+            accepted = []
+            for row, (entry, station, stamp) in zip(plan.rows, staged["valid"], strict=True):
+                try:
+                    current = str(resolve_csv_station(stations, station) or "")
+                except ValidationError:
+                    continue
+                if stamp == row.stamp and current == entry["station"]:
+                    accepted.append(entry)
+            add(draft, department, policy, accepted)
+            advance(draft)
+            skipped = staged["total"] - len(accepted)
+            messages.info(
+                request,
+                f"{skipped} Zeilen ausgelassen." + (" " + CSV_REVIEW_AGAIN if skipped else ""),
+            )
+    except ValidationError as error:
+        return _error(request, department, error)
+    return _home(request, department)
+
+
+def _selected(request, salt):
+    selected = {}
+    tokens = request.POST.getlist("selection")
+    if request.POST.get("action") == "page":
+        # Capture exactly the displayed page even if the search is still debouncing.
+        tokens.extend(request.POST.getlist("visible"))
+    for value in tokens:
+        try:
+            pk, expected = signing.loads(value, salt=salt, max_age=7200)
+        except signing.BadSignature:
+            raise ValidationError(STALE) from None
+        selected[pk] = (expected, value)
+    return selected
+
+
+def _selection_entries(records, kind, selected, remaining):
+    # Stream all-filtered matches. Multiple confirmed links count once.
+    seen = set()
+    entries = []
+    for record in records.iterator(chunk_size=200):
+        source = candidate(record)
+        if selected is not None and selected[str(record.pk)][0] != source.fingerprint:
+            raise ValidationError(STALE)
+        key = ("linked", source.subject_id) if source.subject_id else ("source", record.pk)
+        seen.add(key)
+        if len(seen) > LIMIT:
+            raise capacity(remaining)
+        entries.append(item(**reference(kind, source)))
+    if not entries or (selected is not None and len(selected) != len(entries)):
+        raise ValidationError("Wählen Sie verfügbare Personen aus.")
+    return entries
+
+
+@login_required
+@never_cache
+@vary_on_headers("HX-Request", "HX-History-Restore-Request")
+@require_http_methods(["GET", "POST"])
+@sensitive_post_parameters()
+def select_records(request, department_id, kind):
+    department = _invitation_department(request, department_id)
+    if kind not in ("person", "phonebook"):
+        raise Http404
+    action = request.POST.get("action")
+    form = SelectionFilters(request.POST, department)
+    try:
+        with locked_draft(request, department, mutate=request.method == "POST") as (
+            draft,
+            department,
+            policy,
+        ):
+            salt = "privacy.selection." + kind + draft["revision"]
+            selected = {} if action == "clear" else _selected(request, salt)
+            if not form.is_valid():
+                raise ValidationError(
+                    "Bitte prüfen Sie die Filter und laden Sie die Auswahl erneut."
+                )
+            records = selection_rows(department, kind, form.cleaned_data)
+            if action in ("all", "add"):
+                if action == "all":
+                    selection = None
+                else:
+                    selection = selected
+                    records = selection_rows(department, kind, {}).filter(pk__in=selected)
+                entries = _selection_entries(records, kind, selection, len(draft["items"]))
+                add(draft, department, policy, entries)
+                advance(draft)
+                return _home(request, department)
+            number = request.POST.get("current_page" if action in ("page", "clear") else "page")
+            page = Paginator(records, 100).get_page(number)
+            stations = dict(department.stations.values_list("pk", "name"))
+            visible = []
+            for record in page:
+                source = candidate(record)
+                previous = selected.pop(str(record.pk), None)
+                if previous and previous[0] != source.fingerprint:
+                    raise ValidationError(STALE)
+                token = signing.dumps([str(record.pk), source.fingerprint], salt=salt)
+                visible.append(
+                    {
+                        "candidate": source,
+                        "token": token,
+                        "checked": bool(previous),
+                        "declared": record.declared,
+                        "stations": [stations.get(pk) for pk in source.station_ids],
+                    }
+                )
+            return _screen(
+                request,
+                department,
+                "_invitation_selection" if is_fragment(request) else "invitation_selection",
+                draft,
+                kind=kind,
+                filter_form=form,
+                records=visible,
+                page=page,
+                carried=[token for _, token in selected.values()],
+            )
+    except ValidationError as error:
+        return _error(request, department, error)
+
+
+def _edit(request, draft, department, policy, action):
+    if action == "clear":
+        if request.POST.get("clear") != "yes":
+            raise ValidationError("Bitte bestätigen Sie das Leeren der Liste.")
+        draft["items"] = []
+    elif action == "subjects":
+        try:
+            ids = {UUID(pk) for pk in request.POST.getlist("subjects")}
+        except ValueError:
+            raise ValidationError(STALE) from None
+        if not 1 <= len(ids) <= MAX_SELECTION or PrivacySubject.objects.filter(
+            department=department,
+            pk__in=ids,
+            closed_at=None,
+            merged_into=None,
+            admitted_at__isnull=False,
+        ).count() != len(ids):
+            raise ValidationError("Bitte wählen Sie verfügbare Personen aus.")
+        add(draft, department, policy, [item("subject", pk=str(pk)) for pk in sorted(ids)])
+    else:
+        entry = next((e for e in draft["items"] if e["id"] == request.POST.get("entry")), None)
+        if not entry:
+            raise ValidationError(STALE)
+        if action == "remove":
+            draft["items"].remove(entry)
+        else:
+            plan = Plan(department, policy, draft["items"])
+            row = next(row for row in plan.rows if row.entry == entry)
+            if action == "complete" and row.reason == MISSING:
+                entry["email"] = official_email(request.POST.get("email", ""), plan.recipients)
+                entry["owner"] = str(getattr(plan.addresses.get(entry["email"]), "pk", ""))
+            elif action == "resend" and row.intent and row.intent == request.POST.get("intent"):
+                entry["resend"] = row.intent
+            else:
+                raise ValidationError(STALE)
+    advance(draft)
+
+
+@login_required
+@never_cache
+@vary_on_headers("HX-Request", "HX-History-Restore-Request")
+@require_http_methods(["GET", "HEAD", "POST"])
+@sensitive_post_parameters()
+def invitations(request, department_id):
+    department = _department_or_403(request, department_id)
+    if request.method != "POST" and not _read_policy(department).portal_enabled:
+        return render(
+            request,
+            "privacy/invitations.html",
+            {"department": department, "privacy_enabled": False},
+        )
+    action = request.POST.get("action")
+    try:
+        with locked_draft(request, department, mutate=bool(action)) as (draft, department, policy):
+            if action == "preview":
+                details = preview(department, policy, draft)
+                return _screen(
+                    request,
+                    department,
+                    "invitation_preview",
+                    draft,
+                    **details,
+                    nonce=draft["preview"]["id"],
+                )
+            if action:
+                _edit(request, draft, department, policy, action)
+                return _home(request, department)
+            plan = Plan(department, policy, draft["items"])
+            query = normalized_search(request.POST.get("q", "")[:255]).casefold()
+            status = request.POST.get("status", "")
+            counts = {"ready": 0, "missing": 0, "check": 0}
+            results = []
+            for row in plan.rows:
+                key = "ready" if row.ready else "missing" if row.reason == MISSING else "check"
+                counts[key] += 1
+                if (not status or key == status) and query in normalized_search(
+                    row.name + " " + row.admission.email
+                ).casefold():
+                    results.append(row)
+            page = Paginator(results, 100).get_page(request.POST.get("page"))
+            return _screen(
+                request,
+                department,
+                "_invitation_list" if is_fragment(request) else "invitations",
+                draft,
+                page=page,
+                q=request.POST.get("q", "")[:255],
+                status=status,
+                counts=counts,
+                total=len(plan.rows),
+                batch_size=min(counts["ready"], MAX_SELECTION),
+            )
+    except ValidationError as error:
+        return _error(request, department, error)
+
+
 @login_required
 @never_cache
 @require_http_methods(["POST"])
 @sensitive_post_parameters()
-def send_invitations(request: HttpRequest, department_id: UUID) -> HttpResponse:
+def send_invitations(request, department_id):
     department = _invitation_department(request, department_id)
     try:
-        if payload := request.POST.get("batch"):
-            batch, selected = _verify(request, department, payload, "privacy-invitations")
-            count = queue_invitations(
-                actor=cast(User, request.user),
-                department=department,
-                subjects=[UUID(pk) for pk, _ in selected],
-                expected={UUID(pk): value for pk, value in selected},
-                batch_id=UUID(batch),
-                confirm=_identity_confirmation(request),
-                resend=request.POST.get("resend") == "yes",
-            )
-            messages.success(request, f"{count} Einladung(en) zum Versand vorgemerkt.")
-            return redirect(OVERVIEW, department.id)
-        raw = request.POST.getlist("subjects")
-        if not 1 <= len(raw) <= MAX_SELECTION:
-            raise ValidationError("Wählen Sie höchstens 100 Personen auf der aktuellen Seite aus.")
-        selected_ids = {UUID(pk) for pk in raw}
-        subjects = list(
-            PrivacySubject.objects.filter(
-                department=department,
-                pk__in=selected_ids,
-                merged_into__isnull=True,
-                closed_at__isnull=True,
-                admitted_at__isnull=False,
-                access_revoked_at__isnull=True,
-                email__isnull=False,
-            ).order_by("last_name", "first_name", "pk")
-        )
-        if len(subjects) != len(raw):
-            raise ValidationError(
-                "Die Auswahl enthält eine nicht zugelassene Datenschutzidentität."
-            )
-    except (ValidationError, ValueError) as error:
-        _message(
-            request,
-            error if isinstance(error, ValidationError) else ValidationError("Ungültige Auswahl."),
-        )
-        return redirect(OVERVIEW, department.id)
-    return render(
-        request,
-        "privacy/admission.html",
-        _add_context(
-            department,
-            "Einladungen versenden",
-            "send",
-            subjects=subjects,
-            batch=_signed(
-                request,
-                department,
-                [str(uuid4()), [[str(s.pk), invitation_confirmation(s)] for s in subjects]],
-                "privacy-invitations",
-            ),
-        ),
-    )
+        count = confirm(request, department)
+    except ValidationError as error:
+        return _error(request, department, error)
+    messages.success(request, f"{count} Einladungen zum Versand vorgemerkt.")
+    return _home(request, department)

@@ -1,0 +1,19 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "privacy/admin_base.html" %}
+{% block title %}Personen auswählen · Datenschutzverwaltung{% endblock %}
+{% block content %}
+<div hx-history="false">
+<h2 class="h4">{% if kind == "person" %}Personal{% else %}Telefonbuch{% endif %} auswählen</h2>
+  <form method="post" id="selection" autocomplete="off" hx-post="{{ request.path }}"
+        hx-trigger="submit, input target:#id_q delay:300ms, change target:select" hx-sync="this:replace"
+        hx-target="#selection-results" hx-swap="outerHTML" hx-disabled-elt="#selection-fields">
+    {% csrf_token %}{% include "privacy/_draft_fields.html" %}
+    <div class="row g-2">
+      {% for field in filter_form %}<div class="col-sm-6 col-lg-3">{% include "components/_form_field.html" %}</div>{% endfor %}
+    </div>
+    <button class="btn btn-outline-secondary mb-3">Filtern</button>
+    {% include "privacy/_invitation_selection.html" %}
+  </form>
+  <a href="{% url 'privacy-invitations' department.id %}">Zurück zur Einladungsliste</a>
+</div>
+{% endblock %}

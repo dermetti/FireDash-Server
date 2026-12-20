@@ -3,19 +3,34 @@
 {% block title %}Einladungen · Datenschutzverwaltung{% endblock %}
 {% block content %}
 <div hx-history="false">
-  <h2 class="h4">Einladungen</h2>
+<h2 class="h4">Einladungen vorbereiten</h2>
   {% if privacy_enabled %}
-    <p>Die Aufnahme bestätigt die persönliche Zuordnung und erlaubt den Portalzugang. Der Versand erfolgt separat.</p>
-    <ul class="list-unstyled">
-      {% url 'privacy-admit-manual' department.id as manual_url %}
-      <li><a href="{{ manual_url }}" hx-get="{{ manual_url }}" hx-target="#privacy-admission-modal">Person manuell hinzufügen</a></li>
-      <li><a href="{% url 'privacy-admit-csv' department.id %}">CSV-Datei importieren</a></li>
-      <li><a href="{% url 'privacy-admit-select' department.id 'person' %}">Personal auswählen</a></li>
-      <li><a href="{% url 'privacy-admit-select' department.id 'phonebook' %}">Telefonbucheinträge auswählen</a></li>
-    </ul>
-    <a class="btn btn-primary" href="{% url 'privacy-overview' department.id %}?identity=admitted">Personen für den Versand auswählen</a>
-    <p class="small mt-2">Nur aufgenommene Personen mit gültigem Zugang können eingeladen werden. „Versendet“ bedeutet, dass der Anbieter die Nachricht angenommen hat. Ob sie angekommen ist oder gelesen wurde, ist unbekannt.</p>
-    {% include "components/_htmx_action_modal.html" with modal_container_id="privacy-admission-modal" %}
+    <div class="d-flex flex-wrap gap-2 my-3">
+      <a class="btn btn-outline-primary" href="{% url 'privacy-admit-select' department.id 'person' %}">Personal auswählen</a>
+      <a class="btn btn-outline-primary" href="{% url 'privacy-admit-select' department.id 'phonebook' %}">Telefonbuch auswählen</a>
+      <a class="btn btn-outline-primary" href="{% url 'privacy-admit-manual' department.id %}">Manuell hinzufügen</a>
+      <a class="btn btn-outline-primary" href="{% url 'privacy-admit-csv' department.id %}">CSV importieren</a>
+      <a class="btn btn-outline-secondary" href="{% url 'privacy-csv-template' department.id %}" download>CSV-Vorlage herunterladen</a>
+    </div>
+    <p><a href="{% url 'privacy-overview' department.id %}?identity=admitted">Bereits aufgenommene Personen auswählen</a></p>
+    <p class="text-body-secondary">Bis zu 500 Personen. Nach zwei Stunden ohne Aktivität oder bei Abmeldung verfällt die Liste. Erst die Versandbestätigung erlaubt die Aufnahme und den Portalzugang.</p>
+    <h3 class="h5">Geplante Einladungen</h3>
+    <form method="post" id="draft-filter" class="row g-2 align-items-end mb-3" autocomplete="off"
+          hx-post="{{ request.path }}" hx-trigger="submit, input target:#draft-q delay:300ms, change target:select"
+          hx-sync="this:replace" hx-target="#draft-results" hx-swap="outerHTML">
+      {% csrf_token %}
+      <div class="col-md-5"><label class="form-label" for="draft-q">Name oder E-Mail</label>
+        <input type="search" class="form-control" id="draft-q" name="q" maxlength="255" value="{{ q }}"></div>
+      <div class="col-md-4"><label class="form-label" for="draft-status">Status</label>
+        <select id="draft-status" class="form-select" name="status">
+          <option value="">Alle</option><option value="ready"{% if status == 'ready' %} selected{% endif %}>Versandbereit</option>
+          <option value="missing"{% if status == 'missing' %} selected{% endif %}>E-Mail fehlt</option>
+          <option value="check"{% if status == 'check' %} selected{% endif %}>Zu prüfen</option>
+        </select></div>
+      <div class="col-auto"><button class="btn btn-outline-secondary">Filtern</button></div>
+      <div class="col-auto"><a class="btn btn-link" href="{{ request.path }}">Zurücksetzen</a></div>
+    </form>
+    {% include "privacy/_invitation_list.html" %}
   {% else %}
     <p>Bei deaktiviertem Portal sind Aufnahme und Versand gesperrt. Prüfen Sie die <a href="{% url 'portal-department-privacy' department.id %}">Datenschutzeinstellungen</a>.</p>
   {% endif %}

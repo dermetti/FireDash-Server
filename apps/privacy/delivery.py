@@ -84,6 +84,11 @@ def _template(version: PrivacyPortalVersion, *, confirmation: bool = False) -> t
     return subject, body
 
 
+def invitation_message(version: PrivacyPortalVersion) -> tuple[str, str]:
+    title, body = _template(version)
+    return title, body + "\n\n" + canonical_portal_url(version.department_id)
+
+
 def invitation_confirmation(subject: PrivacySubject) -> str:
     return fingerprint(
         "invitation-confirmation",
@@ -104,6 +109,8 @@ def queue_invitations(
     confirm: bool,
     resend: bool,
     expected: dict[UUID, str],
+    reviewed_resends: set[UUID] | None = None,
+    reviewed_version: UUID | None = None,
 ) -> int:
     if confirm is not True or not 1 <= len(set(subjects)) == len(subjects) <= MAX_SELECTION:
         raise ValidationError("Wählen und bestätigen Sie höchstens 100 Datenschutzidentitäten.")
@@ -117,6 +124,8 @@ def queue_invitations(
     version = _latest_portal_versions(department.id).first()
     if version is None:
         raise ValidationError("Veröffentlichen Sie zuerst eine Einladungsvorlage.")
+    if reviewed_version is not None and version.pk != reviewed_version:
+        raise ValidationError("Die Veröffentlichung hat sich geändert.")
     _template(version)
     if not resolve_department_mail_provider(department=department).is_usable:
         raise ValidationError("Für dieses Department ist kein geprüfter E-Mail-Versand verfügbar.")
@@ -148,7 +157,11 @@ def queue_invitations(
         subject_id__in=subjects, delivery__in=(DeliveryState.PENDING, DeliveryState.SENDING)
     ).exists():
         raise ValidationError("Für mindestens eine Identität läuft bereits ein Versand.")
-    if not resend and any(s.invitation_state != InvitationState.UNSENT for s in identities):
+    repeated = {s.pk for s in identities if s.invitation_state != InvitationState.UNSENT}
+    # Legacy single-recipient service callers cannot authorize a mixed group.
+    if reviewed_resends is None:
+        reviewed_resends = set(subjects) if resend and len(subjects) == 1 else set()
+    if repeated != reviewed_resends:
         raise ValidationError(
             "Bestätigen Sie ausdrücklich, dass Sie Einladungen erneut versenden möchten."
         )
@@ -358,8 +371,7 @@ def _claim_invitation(attempt_id: int, department_id: UUID):
         _finish_invitation(attempt, subject, DeliveryState.FAILED)
         return None
     try:
-        title, body = _template(attempt.requested_version)
-        url = canonical_portal_url(department.id)
+        title, body = invitation_message(attempt.requested_version)
     except (ValidationError, RuntimeError, ValueError):
         _finish_invitation(attempt, subject, DeliveryState.FAILED)
         return None
@@ -368,7 +380,7 @@ def _claim_invitation(attempt_id: int, department_id: UUID):
     )
     attempt.delivery = DeliveryState.SENDING
     attempt.save(update_fields=("delivery",))
-    return department, subject.email, title, body + "\n\n" + url
+    return department, subject.email, title, body
 
 
 @transaction.atomic

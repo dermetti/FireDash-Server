@@ -178,30 +178,65 @@ def _publish_invitation(scope, *, body="Bitte besuchen Sie das Datenschutzportal
     )
 
 
-def test_manual_admission_is_explicit_normalized_and_separate_from_delivery(client, enabled):
+def _revision(client, department):
+    return client.get(_url(department, "invitations")).context["revision"]
+
+
+def _review(client, department, subject=None):
+    url = _url(department, "invitations")
+    if subject:
+        client.post(
+            url,
+            {
+                "revision": _revision(client, department),
+                "action": "subjects",
+                "subjects": [subject.id],
+            },
+        )
+    return client.post(url, {"revision": _revision(client, department), "action": "preview"})
+
+
+def _confirmation(review):
+    return {
+        "revision": review.context["revision"],
+        "preview": review.context["nonce"],
+        "confirm": "yes",
+    }
+
+
+def test_manual_admission_is_explicit_normalized_and_separate_from_delivery(
+    client, enabled, provider
+):
     actor, department = enabled
     client.force_login(actor)
     url = _url(department, "admit-manual")
-    form = client.get(url, HTTP_HX_REQUEST="true")
-    assert b"modal-dialog" in form.content
-    assert "ausschließlich dieser Person zugeordnet" in form.content.decode()
-    assert not PrivacySubject.objects.exists()
+    form = client.get(url)
+    assert b'name="confirm"' not in form.content
     payload = {"email": " Member@EXAMPLE.TEST ", "first_name": "Tessa"}
-    assert client.post(url, payload).status_code == 200
+    client.post(url, {**payload, "confirm": "yes"})
     assert not PrivacySubject.objects.exists()
-    assert client.post(url, {**payload, "confirm": "yes"}).status_code == 302
-    subject = PrivacySubject.objects.get()
-    assert subject.email == "member@example.test" and subject.admitted_at
-    assert subject.invitation_state == InvitationState.UNSENT
+    assert client.post(url, {**payload, "revision": form.context["revision"]}).status_code == 302
+    assert (
+        client.post(
+            url, {"email": "member@invalid.test", "revision": _revision(client, department)}
+        )
+        .context["form"]
+        .errors
+    )
+    review = _review(client, department)
+    assert not PrivacySubject.objects.exists()
     assert not PrivacyInvitation.objects.exists()
     assert not PrivacyAccessGrant.objects.exists()
-    response = client.get(_url(department, "overview"), {"invitation": "UNSENT"})
-    assert b"Datenschutz" in response.content
-    assert b"Noch nicht eingeladen" in response.content
-    assert b"Einladungen versenden" in response.content
-    assert len(response.context["rows"]) == 1
-    assert client.post(url, {"email": "member@invalid.test", "confirm": "yes"}).status_code == 200
-    assert PrivacySubject.objects.count() == 1
+    assert b"member@example.test" in review.content
+    send = _url(department, "send-invitations")
+    client.post(send, {**_confirmation(review), "confirm": ""})
+    assert not PrivacySubject.objects.exists()
+    client.post(send, _confirmation(review))
+    subject = PrivacySubject.objects.get()
+    assert subject.email == "member@example.test" and subject.admitted_at
+    assert subject.invitation_state == InvitationState.SENDING
+    assert PrivacyInvitation.objects.get().subject == subject
+    assert not provider.messages
 
 
 def test_csv_preview_station_validation_partial_import_and_replay(client, enabled):
@@ -214,18 +249,27 @@ def test_csv_preview_station_validation_partial_import_and_replay(client, enable
         b"email,station\nMember@EXAMPLE.TEST,N\nmember@example.test,Nord\n"
         b"wrong@different.test,N\nother@example.test,Unknown\n",
     )
-    preview = client.post(url, {"action": "preview", "csv": upload})
+    preview = client.post(
+        url, {"revision": _revision(client, department), "action": "preview", "csv": upload}
+    )
     assert preview.status_code == 200
     assert preview.content.count(b"Ausgeschlossen") == 3
     assert not PrivacySubject.objects.exists()
-    confirmation = {"action": "confirm", "preview": preview.context["nonce"], "confirm": "yes"}
+    confirmation = {
+        "revision": preview.context["revision"],
+        "action": "import",
+        "preview": preview.context["nonce"],
+    }
     assert client.post(url, confirmation).status_code == 302
-    assert PrivacySubject.objects.get().station == station
+    assert not PrivacySubject.objects.exists()
+    [row] = client.get(_url(department, "invitations")).context["page"]
+    assert row.admission.station_id == station.pk
     client.post(url, confirmation)
-    assert PrivacySubject.objects.count() == 1
+    assert not PrivacySubject.objects.exists()
     second = client.post(
         url,
         {
+            "revision": _revision(client, department),
             "action": "preview",
             "csv": SimpleUploadedFile("next.csv", b"email,station\nsecond@example.test,N\n"),
         },
@@ -233,10 +277,16 @@ def test_csv_preview_station_validation_partial_import_and_replay(client, enable
     station.short_code = "New"
     station.save(update_fields=("short_code",))
     result = client.post(
-        url, {"action": "confirm", "confirm": "yes", "preview": second.context["nonce"]}
+        url,
+        {
+            "revision": second.context["revision"],
+            "action": "import",
+            "preview": second.context["nonce"],
+        },
+        follow=True,
     )
-    assert b"Ausgeschlossen" in result.content
-    assert PrivacySubject.objects.count() == 1
+    assert b"1 Zeilen ausgelassen" in result.content
+    assert not PrivacySubject.objects.exists() and result.context["total"] == 1
 
 
 @pytest.mark.parametrize(
@@ -267,6 +317,7 @@ def test_csv_confirmation_rejects_changed_identity_but_imports_unchanged_rows(
     preview = client.post(
         url,
         {
+            "revision": _revision(client, department),
             "action": "preview",
             "csv": SimpleUploadedFile(
                 "admission.csv", b"email\nmember@example.test\nunchanged@example.test\n"
@@ -309,10 +360,16 @@ def test_csv_confirmation_rejects_changed_identity_but_imports_unchanged_rows(
         .order_by("pk")
         .values_list("pk", "email", "admitted_at", "access_revoked_at", "access_changed_at")
     )
-    payload = {"action": "confirm", "preview": preview.context["nonce"], "confirm": "yes"}
-    result = client.post(url, payload)
+    payload = {
+        "revision": preview.context["revision"],
+        "action": "import",
+        "preview": preview.context["nonce"],
+    }
+    result = client.post(url, payload, follow=True)
     assert "Erstellen Sie eine neue Vorschau." in result.content.decode()
-    assert PrivacySubject.objects.get(email="unchanged@example.test").admitted_at
+    [unchanged] = result.context["page"]
+    assert unchanged.admission.email == "unchanged@example.test"
+    assert not PrivacySubject.objects.filter(email="unchanged@example.test").exists()
     assert (
         list(
             PrivacySubject.objects.exclude(email="unchanged@example.test")
@@ -323,7 +380,7 @@ def test_csv_confirmation_rejects_changed_identity_but_imports_unchanged_rows(
     )
     client.post(url, payload)
     assert AuditEvent.objects.filter(action="privacy.identity_admitted").count() == (
-        2 if change in {"admission", "revocation"} else 1
+        1 if change in {"admission", "revocation"} else 0
     )
     assert not PrivacyInvitation.objects.exists()
 
@@ -343,6 +400,7 @@ def test_csv_preview_shows_conflicts_revocation_and_invalid_rows_without_writes(
     response = client.post(
         _url(department, "admit-csv"),
         {
+            "revision": _revision(client, department),
             "action": "preview",
             "csv": SimpleUploadedFile(
                 "admission.csv", b"email\nrevoked@example.test\nconflict@example.test\ninvalid\n"
@@ -356,7 +414,7 @@ def test_csv_preview_shows_conflicts_revocation_and_invalid_rows_without_writes(
 
 
 @pytest.mark.parametrize("kind", ["person", "phonebook"])
-def test_operational_selection_and_explicit_missing_address(client, enabled, kind):
+def test_operational_selection_and_explicit_missing_address(client, enabled, kind, provider):
     actor, department = enabled
     client.force_login(actor)
     record: Person | PhonebookEntry
@@ -378,19 +436,40 @@ def test_operational_selection_and_explicit_missing_address(client, enabled, kin
         )
     url = _url(department, "admit-select", kind)
     default = client.get(url)
-    assert len(default.context["records"]) == int(kind == "person")
-    candidates = client.get(url, {"missing": "on", "q": "Tessa"})
+    assert len(default.context["records"]) == 1
+    candidates = client.post(url, {"q": "Tessa", "revision": default.context["revision"]})
     [selected] = candidates.context["records"]
-    request = {"selection": selected["token"], "confirm": "yes"}
-    if kind == "phonebook":
-        assert b"Leitstelle" not in candidates.content
-        request[f"email_{record.pk}"] = "member@example.test"
+    assert b"Leitstelle" not in candidates.content
+    request = {
+        "revision": default.context["revision"],
+        "selection": selected["token"],
+        "action": "add",
+    }
     assert client.post(url, request).status_code == 302
+    home = _url(department, "invitations")
+    if kind == "phonebook":
+        page = client.get(home)
+        [row] = page.context["page"]
+        assert row.reason == "E-Mail fehlt"
+        client.post(
+            home,
+            {
+                "action": "complete",
+                "revision": page.context["revision"],
+                "entry": row.entry["id"],
+                "email": "member@example.test",
+            },
+        )
+    review = _review(client, department)
+    record.refresh_from_db()
+    assert not record.privacy_subject_id and not PrivacySubject.objects.exists()
+    assert not PrivacyInvitation.objects.exists()
+    client.post(_url(department, "send-invitations"), _confirmation(review))
     record.refresh_from_db()
     subject = PrivacySubject.objects.get()
     assert record.privacy_subject_id == subject.id and subject.admitted_at
     assert subject.email == "member@example.test"
-    assert not PrivacyInvitation.objects.exists()
+    assert PrivacyInvitation.objects.get().subject == subject
     if isinstance(record, PhonebookEntry):
         assert record.personal_email is None
 
@@ -449,8 +528,8 @@ def test_invitation_uses_published_content_and_canonical_address_once(client, en
     publication = _publish_invitation(enabled)
     client.force_login(actor)
     url = _url(department, "send-invitations")
-    review = client.post(url, {"subjects": [subject.id]})
-    payload = {"batch": review.context["batch"], "confirm": "yes"}
+    review = _review(client, department, subject)
+    payload = _confirmation(review)
     assert client.post(url, payload).status_code == 302
     assert client.post(url, payload).status_code == 302
     attempt = PrivacyInvitation.objects.get()
@@ -1083,8 +1162,8 @@ def test_rejected_invitation_cannot_bypass_provider_or_trusted_url(
     _publish_invitation(enabled)
     client.force_login(actor)
     send = _url(department, "send-invitations")
-    page = client.post(send, {"subjects": [subject.id]})
-    payload = {"batch": page.context["batch"], "confirm": "yes"}
+    page = _review(client, department, subject)
+    payload = _confirmation(page)
     monkeypatch.setattr(
         delivery,
         "resolve_department_mail_provider",
@@ -1095,10 +1174,18 @@ def test_rejected_invitation_cannot_bypass_provider_or_trusted_url(
     PrivacyPolicy.objects.filter(department=department).update(
         portal_url="https://other.example.test/privacy/"
     )
-    response = client.post(send, payload, follow=True)
+    response = client.post(
+        _url(department, "invitations"),
+        {"action": "preview", "revision": _revision(client, department)},
+        follow=True,
+    )
     assert "kein geprüfter E-Mail-Versand" in response.content.decode()
     monkeypatch.setattr(access.settings, "FIREDASH_PUBLIC_ORIGIN", "http://invalid.test")
-    response = client.post(send, payload, follow=True)
+    response = client.post(
+        _url(department, "invitations"),
+        {"action": "preview", "revision": _revision(client, department)},
+        follow=True,
+    )
     assert "seine Adresse ist ungültig" in response.content.decode()
     assert not PrivacyInvitation.objects.exists()
     assert not provider.messages
@@ -1123,9 +1210,8 @@ def test_invitation_template_refuses_bearer_link(client, enabled, provider):
     legacy.content_digest = _digest(legacy.content_snapshot)
     legacy.save()
     client.force_login(actor)
-    send = _url(department, "send-invitations")
-    page = client.post(send, {"subjects": [subject.id]})
-    response = client.post(send, {"batch": page.context["batch"], "confirm": "yes"}, follow=True)
+    page = _review(client, department, subject)
+    response = client.get(page.url)
     assert "Einladungsvorlage ist ungültig" in response.content.decode()
     assert not PrivacyInvitation.objects.exists()
     assert not provider.messages
@@ -1232,7 +1318,7 @@ def test_settings_display_only_canonical_address_for_enabled_tenant(client, enab
     assert client.get(url).context["portal_address"] is None
 
 
-def test_inventory_selection_and_delivery_outcomes(client, enabled):
+def test_inventory_selection_and_delivery_outcomes(client, enabled, provider):
     actor, department = enabled
     client.force_login(actor)
     entry = client.get(_url(department, "invitations"))
@@ -1248,11 +1334,9 @@ def test_inventory_selection_and_delivery_outcomes(client, enabled):
     assert b'form="privacy-invitation-selection"' in selection.content
     assert str(subject.id).encode() in selection.content
     send = _url(department, "send-invitations")
-    review = client.post(send, {"subjects": [subject.id]})
+    review = _review(client, department, subject)
     assert review.context["nav_privacy"][0]["active"]
-    assert (
-        client.post(send, {"batch": review.context["batch"], "confirm": "yes"}).status_code == 302
-    )
+    assert client.post(send, _confirmation(review)).status_code == 302
     for state, label in (("PENDING", "Vorgemerkt"), ("SENDING", "Im Versand")):
         PrivacyInvitation.objects.filter(subject=subject).update(delivery=state)
         [row] = client.post(url, {"invitation": state}).context["rows"]

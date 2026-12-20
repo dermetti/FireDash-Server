@@ -1,0 +1,479 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+"""Read-only invitation planning. The draft holds references, not authority."""
+
+from collections import defaultdict
+from dataclasses import asdict, dataclass
+from typing import Any
+from uuid import UUID, uuid4
+
+from django.contrib.postgres.expressions import ArraySubquery
+from django.core.exceptions import ValidationError
+from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.utils import timezone
+
+from apps.outbound_mail.services import get_department_recipient_policy
+from apps.personnel.models import Person
+from apps.privacy.access import eligible
+from apps.privacy.admission import (
+    Admission,
+    Candidate,
+    _resolve_existing,
+    checked_admission,
+)
+from apps.privacy.identities import _open_duplicate_reviews
+from apps.privacy.models import (
+    DeliveryState,
+    IdentityReconciliation,
+    InvitationState,
+    PrivacyDeclaration,
+    PrivacyInvitation,
+    PrivacySubject,
+)
+from apps.privacy.overview import (
+    home_assignments,
+    normalized_search,
+    operational_people,
+    personal_contacts,
+    search_identity,
+)
+from apps.privacy.portal_versions import _digest
+from apps.privacy.reconciliation import IdentityTarget, _Inventory, _target, _unchanged_rejection
+from apps.privacy.types import DeclarationKind
+from apps.privacy.validators import normalize_identity_name
+
+LIMIT = 500
+ORIGINS = {
+    "person": "Personal",
+    "phonebook": "Telefonbuch",
+    "manual": "Manuell",
+    "csv": "CSV",
+    "subject": "Personen & Einwilligungen",
+}
+CHANGED = "Zuordnung geändert. Entfernen Sie den Eintrag und wählen Sie die Person erneut aus."
+MISSING = "E-Mail fehlt"
+CONFLICT = "Identitätskonflikt"
+STALE_SOURCE = "Die Auswahl hat sich geändert. Bitte laden Sie die Seite neu."
+
+
+def submitted(department, field):
+    return Exists(
+        PrivacyDeclaration.objects.filter(
+            department=department,
+            subject__department=department,
+            kind=DeclarationKind.SUBMISSION,
+        ).filter(Q(subject_id=OuterRef(field)) | Q(subject__merged_into_id=OuterRef(field)))
+    )
+
+
+def selection_rows(department, kind, filters):
+    rows: QuerySet[Any]
+    station = filters.get("station")
+    if kind == "person":
+        homes = home_assignments(department, timezone.now())
+        rows = operational_people(department).annotate(
+            homes=ArraySubquery(
+                homes.filter(person_id=OuterRef("pk"))
+                .order_by("station_id")
+                .values("station_id")
+                .distinct()
+            )
+        )
+        if station:
+            rows = rows.filter(pk__in=homes.filter(station=station).values("person_id"))
+        address = "email"
+    else:
+        rows = personal_contacts(department)
+        if station:
+            rows = rows.filter(station=station)
+        address = "personal_email"
+    rows = (
+        rows.filter(
+            Q(privacy_subject__isnull=True)
+            | Q(
+                privacy_subject__department=department,
+                privacy_subject__merged_into__isnull=True,
+                privacy_subject__closed_at__isnull=True,
+            )
+        )
+        .select_related("privacy_subject")
+        .annotate(declared=submitted(department, "privacy_subject_id"))
+    )
+    if value := filters.get("declared"):
+        rows = rows.filter(declared=value == "yes")
+    if value := filters.get("address"):
+        present = (~Q(**{address: ""}) & Q(**{address + "__isnull": False})) | (
+            Q(privacy_subject__email__isnull=False) & ~Q(privacy_subject__email="")
+        )
+        rows = rows.filter(present if value == "yes" else ~present)
+    if query := normalized_search(filters.get("q", "")):
+        rows = search_identity(rows, query, address) | rows.filter(
+            privacy_subject__email__icontains=query
+        )
+    return rows.order_by("last_name", "first_name", "pk")
+
+
+def candidate(record):
+    if isinstance(record, Person):
+        stations = tuple(vars(record)["homes"])
+        address = record.email
+    else:
+        stations = (record.station_id,) if record.station_id else ()
+        address = record.personal_email
+    linked = record.privacy_subject
+    return Candidate(
+        IdentityTarget(record.pk, type(record)),
+        (linked and linked.email) or address or "",
+        record.first_name or "",
+        record.last_name or "",
+        stations,
+        record.privacy_subject_id,
+        address or "",
+    )
+
+
+def reference(kind, source):
+    return {"kind": kind, "pk": str(source.target.id), "expected": source.fingerprint}
+
+
+def item(kind, **values):
+    return {"id": uuid4().hex, "kind": kind, **values}
+
+
+def identity_stamp(subject):
+    if not subject:
+        return ""
+    return _digest(
+        [
+            str(subject.pk),
+            subject.email,
+            subject.first_name,
+            subject.last_name,
+            str(subject.station_id),
+            str(subject.merged_into_id),
+            str(subject.closed_at),
+            str(subject.admitted_at),
+            str(subject.access_changed_at),
+            str(subject.access_revoked_at),
+            subject.access_email_digest,
+            subject.invitation_state,
+            str(subject.invitation_attempted_at),
+            str(subject.invitation_sent_at),
+        ]
+    )
+
+
+@dataclass
+class Recipient:
+    entry: dict[str, Any]
+    admission: Admission
+    subject: PrivacySubject | None
+    station: str
+    reason: str = ""
+    evidence: str = ""
+    repeat: bool = False
+    intent: str = ""
+
+    @property
+    def origin(self):
+        return ORIGINS[self.entry["kind"]]
+
+    @property
+    def name(self):
+        return (
+            " ".join((self.admission.first_name, self.admission.last_name)).strip()
+            or (
+                f"{self.subject.first_name} {self.subject.last_name}".strip()
+                if self.subject
+                else ""
+            )
+            or "Ohne Namen"
+        )
+
+    @property
+    def ready(self):
+        return not self.reason
+
+    @property
+    def stamp(self):
+        return _digest(
+            [
+                self.entry,
+                self.admission.email,
+                self.name,
+                self.station,
+                identity_stamp(self.subject),
+                self.evidence,
+                self.reason,
+                self.repeat,
+                bool(self.subject and vars(self.subject)["declared"]),
+            ]
+        )
+
+
+def capacity(count):
+    return ValidationError(f"Noch {LIMIT - count} Plätze frei. Bitte grenzen Sie die Auswahl ein.")
+
+
+class Plan:
+    def __init__(self, department, policy, entries, *, collisions_enabled=True):
+        self.department = department
+        self.policy = policy
+        self.recipients = get_department_recipient_policy(department=department)
+        self.rows: list[Recipient] = []
+        if not entries:
+            return
+        self.stations = dict(department.stations.filter(active=True).values_list("pk", "name"))
+        self.sources = {}
+        for kind in ("person", "phonebook"):
+            ids = [e["pk"] for e in entries if e["kind"] == kind]
+            for record in selection_rows(department, kind, {}).filter(pk__in=ids):
+                self.sources[kind, str(record.pk)] = candidate(record)
+        subjects = PrivacySubject.objects.filter(department=department).annotate(
+            declared=submitted(department, "pk"),
+            busy=Exists(
+                PrivacyInvitation.objects.filter(
+                    department=department,
+                    subject_id=OuterRef("pk"),
+                    delivery__in=(DeliveryState.PENDING, DeliveryState.SENDING),
+                )
+            ),
+        )
+        self.subjects = {str(s.pk): s for s in subjects}
+        self.addresses = {s.email: s for s in self.subjects.values() if s.email}
+        self.inventory = _Inventory(department)
+        # Bind related records even when no privacy subject exists yet. A newly
+        # linked or competing operational record must invalidate the review.
+        self.by_address = defaultdict(set)
+        self.by_name = defaultdict(set)
+        for target, identity in self.inventory.records.items():
+            if identity.email:
+                self.by_address[identity.email].add(target)
+            if identity.name:
+                self.by_name[identity.name].add(target)
+        self.links: dict[str, set[UUID]] = defaultdict(set)
+        for records, field in (
+            (operational_people(department), "email"),
+            (personal_contacts(department), "personal_email"),
+        ):
+            for email, pk in records.filter(privacy_subject__isnull=False).values_list(
+                field, "privacy_subject_id"
+            ):
+                if email:
+                    self.links[email.lower()].add(pk)
+        self.blocked = {
+            pk
+            for pair in _open_duplicate_reviews(department).values_list("first_id", "second_id")
+            for pk in pair
+        }
+        self.cases = {}
+        self.contested = set()
+        for case in IdentityReconciliation.objects.filter(department=department):
+            target = _target(case)
+            self.cases[case.subject_id, target] = case
+            if case.status in ("PROPOSED", "CONFLICT"):
+                self.blocked.add(case.subject_id)
+                self.contested.add(target)
+        collisions: dict[tuple[str, ...], list[Recipient]] = defaultdict(list)
+        for entry in entries:
+            row = self.resolve(entry)
+            self.rows.append(row)
+            if row.admission.email:
+                collisions[("email", row.admission.email.casefold())].append(row)
+            if row.admission.first_name and row.admission.last_name and not row.subject:
+                collisions[
+                    (
+                        "name",
+                        normalize_identity_name(row.admission.first_name),
+                        normalize_identity_name(row.admission.last_name),
+                    )
+                ].append(row)
+        if not collisions_enabled:
+            return
+        for group in collisions.values():
+            if len(group) > 1:
+                for row in group:
+                    if row.reason == MISSING:
+                        continue
+                    row.reason = "Mehrdeutige Zuordnung. Bitte prüfen Sie die Einträge."
+                    row.intent = ""
+
+    def resolve(self, entry):
+        kind = entry["kind"]
+        pk = entry.get("pk")
+        source = self.sources.get((kind, pk))
+        subject = self.subjects.get(pk) if kind == "subject" else None
+        station = UUID(entry["station"]) if entry.get("station") else None
+        if source:
+            station = source.station_ids[0] if source.station_ids else None
+            admission = Admission(
+                entry.get("email") or source.email,
+                source.first_name,
+                source.last_name,
+                station,
+                source.target,
+                entry["expected"],
+            )
+        elif subject:
+            station = subject.station_id
+            admission = Admission(
+                subject.email or "", subject.first_name, subject.last_name, station
+            )
+        else:
+            admission = Admission(
+                entry.get("email", ""), entry.get("first", ""), entry.get("last", ""), station
+            )
+        row = Recipient(entry, admission, subject, self.stations.get(station, ""))
+        try:
+            if pk and not (source or subject):
+                raise ValidationError(CHANGED)
+            if source and source.fingerprint != entry["expected"]:
+                raise ValidationError(CHANGED)
+            if station and station not in self.stations:
+                raise ValidationError("Wache nicht mehr verfügbar.")
+            if not admission.email:
+                raise ValidationError(
+                    MISSING if source and not source.subject_id else "Zugangsadresse fehlt."
+                )
+            row.admission = checked_admission(admission, self.recipients, source)
+            email = row.admission.email
+            existing = self.addresses.get(email)
+            row.subject = existing
+            if (subject and subject != existing) or (existing and existing.closed_at):
+                raise ValidationError(CHANGED)
+            if "owner" in entry and entry["owner"] != str(existing.pk if existing else ""):
+                raise ValidationError(CHANGED)
+            _resolve_existing(
+                self.department,
+                row.admission,
+                email,
+                source,
+                existing=existing,
+                inventory=self.inventory,
+                linked_addresses=self.links,
+            )
+            name = (
+                normalize_identity_name(admission.first_name),
+                normalize_identity_name(admission.last_name),
+            )
+            related = self.by_address[email] | self.by_name[name]
+            if existing:
+                related.update(self.inventory.by_subject[existing.pk])
+            if len(self.by_address[email]) > 1 and any(
+                not self.inventory.records[target].linked_subject
+                for target in self.by_address[email]
+            ):
+                raise ValidationError(CONFLICT)
+            evidence = []
+            for target in sorted(related, key=lambda t: (t.field, t.id)):
+                identity = self.inventory.records[target]
+                evidence.append([target.field, str(target.id), asdict(identity)])
+                if identity.email == email and target != admission.target:
+                    if (
+                        identity.linked_subject
+                        and existing
+                        and identity.linked_subject == str(existing.pk)
+                    ):
+                        continue
+                    if source or any(
+                        left and right and left != right
+                        for left, right in zip(
+                            name, (identity.first_name, identity.last_name), strict=True
+                        )
+                    ):
+                        raise ValidationError(CONFLICT)
+            row.evidence = _digest(evidence)
+            if source and source.target in self.contested:
+                raise ValidationError(CONFLICT)
+            if existing:
+                if existing.pk in self.blocked:
+                    raise ValidationError(CONFLICT)
+                if source:
+                    assessment = self.inventory.assess(existing.pk, source.target)
+                    row.evidence = _digest([row.evidence, assessment.fingerprint])
+                    if assessment.conflict or _unchanged_rejection(
+                        self.cases.get((existing.pk, source.target)), assessment
+                    ):
+                        raise ValidationError(CONFLICT)
+                if existing.access_revoked_at:
+                    raise ValidationError("Zugang entzogen")
+                if existing.admitted_at and not eligible(
+                    existing, self.department, self.policy, recipients=self.recipients
+                ):
+                    raise ValidationError("Zugangsadresse prüfen")
+                if existing.busy or existing.invitation_state == InvitationState.SENDING:
+                    raise ValidationError("Versand läuft bereits")
+                if existing.invitation_state != InvitationState.UNSENT:
+                    stamp = identity_stamp(existing)
+                    if entry.get("resend") != stamp:
+                        row.intent = stamp
+                        raise ValidationError(
+                            {
+                                InvitationState.UNKNOWN: (
+                                    "Versand unklar. Doppelter Versand möglich."
+                                ),
+                                InvitationState.FAILED: "Versand fehlgeschlagen",
+                            }.get(InvitationState(existing.invitation_state), "Bereits eingeladen")
+                        )
+                    row.repeat = True
+        except ValidationError as error:
+            row.reason = " ".join(error.messages)
+        return row
+
+
+def add(draft, department, policy, entries):
+    """Deduplicate references and compatible confirmed identities before counting."""
+    current = draft["items"]
+    unique: dict[tuple[str, ...], dict[str, Any]] = {}
+    key: tuple[str, ...]
+    for entry in [*current, *entries]:
+        if entry.get("pk"):
+            key = (entry["kind"], entry["pk"])
+        else:
+            key = (
+                entry["email"],
+                entry.get("first", ""),
+                entry.get("last", ""),
+                entry.get("station", ""),
+            )
+        unique.setdefault(key, entry)
+    # Resolve individually before evaluating collisions across different sources.
+    additions = {entry["id"] for entry in entries}
+    plan = Plan(department, policy, list(unique.values()), collisions_enabled=False)
+    accepted: list[dict[str, Any]] = []
+    linked: dict[UUID, Admission] = {}
+    for row in plan.rows:
+        entry = row.entry
+        if entry["id"] in additions and entry.get("pk") and row.reason == CHANGED:
+            raise ValidationError(STALE_SOURCE)
+        if (
+            row.subject
+            and (row.ready or row.intent)
+            and not (
+                row.admission.target and not plan.sources[entry["kind"], entry["pk"]].subject_id
+            )
+        ):
+            previous = linked.get(row.subject.pk)
+            if previous:
+                pairs = (
+                    (
+                        normalize_identity_name(previous.first_name),
+                        normalize_identity_name(row.admission.first_name),
+                    ),
+                    (
+                        normalize_identity_name(previous.last_name),
+                        normalize_identity_name(row.admission.last_name),
+                    ),
+                    (previous.station_id, row.admission.station_id),
+                )
+                if not any(a and b and a != b for a, b in pairs):
+                    continue
+            linked[row.subject.pk] = row.admission
+        if row.admission.email and row.reason != CHANGED:
+            entry.setdefault("owner", str(row.subject.pk if row.subject else ""))
+        accepted.append(entry)
+    if len(accepted) > LIMIT:
+        raise capacity(len(current))
+    draft["items"] = accepted

@@ -46,9 +46,10 @@
           <a class="btn btn-outline-secondary" href="{% url 'privacy-access-action' department.id subject.id 'readmit' %}">Zugang erneut zulassen</a>
         {% elif not subject.access_revoked_at and subject.admitted_at %}
           <a class="btn btn-outline-danger" href="{% url 'privacy-access-action' department.id subject.id 'revoke' %}">Zugang entziehen</a>
-        {% elif subject.email %}
+        {% endif %}
+        {% if subject.email and not subject.access_revoked_at %}
           {% url 'privacy-admit-manual' department.id as manual_url %}
-          <a class="btn btn-outline-primary" href="{{ manual_url }}?subject={{ subject.id }}">Zur Einladung aufnehmen</a>
+          <a class="btn btn-outline-primary" href="{{ manual_url }}?subject={{ subject.id }}">Einladung planen</a>
         {% endif %}{% endif %}
         {% if privacy_enabled %}
           {% for scope, dismissed in transfer_dispositions %}

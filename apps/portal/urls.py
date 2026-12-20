@@ -122,7 +122,7 @@ urlpatterns = [
     ),
     path(
         "departments/<uuid:department_id>/privacy/invite/",
-        overview_views.invitations,
+        invitation_views.invitations,
         name="privacy-invitations",
     ),
     path(
@@ -160,6 +160,11 @@ urlpatterns = [
         "departments/<uuid:department_id>/privacy/add/",
         invitation_views.manual,
         name="privacy-admit-manual",
+    ),
+    path(
+        "departments/<uuid:department_id>/privacy/csv/template/",
+        invitation_views.csv_template,
+        name="privacy-csv-template",
     ),
     path(
         "departments/<uuid:department_id>/privacy/csv/",
