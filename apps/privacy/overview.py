@@ -223,6 +223,26 @@ def search_identity(queryset, query: str, email_field: str):
     )
 
 
+def subject_station_fields(department, at):
+    home = home_assignments(department, at)
+    contacts = personal_contacts(department).filter(privacy_subject_id=OuterRef("pk"))
+    return dict(
+        own_station=F("station__short_code"),
+        home_stations=ArraySubquery(
+            home.filter(person__privacy_subject_id=OuterRef("pk"), person__active=True)
+            .order_by("station__short_code")
+            .values("station__short_code")
+            .distinct()
+        ),
+        phone_stations=ArraySubquery(
+            contacts.filter(station__isnull=False)
+            .order_by("station__short_code")
+            .values("station__short_code")
+            .distinct()
+        ),
+    )
+
+
 class PrivacyOverview:
     def __init__(self, *, actor: User, department: Department) -> None:
         require_department_admin(actor, department)
@@ -295,23 +315,7 @@ class PrivacyOverview:
         return self.identity_cases.filter(**{field: OuterRef("pk")})
 
     def subject_stations(self):
-        home = home_assignments(self.department, self.at)
-        contacts = personal_contacts(self.department).filter(privacy_subject_id=OuterRef("pk"))
-        return dict(
-            own_station=F("station__short_code"),
-            home_stations=ArraySubquery(
-                home.filter(person__privacy_subject_id=OuterRef("pk"), person__active=True)
-                .order_by("station__short_code")
-                .values("station__short_code")
-                .distinct()
-            ),
-            phone_stations=ArraySubquery(
-                contacts.filter(station__isnull=False)
-                .order_by("station__short_code")
-                .values("station__short_code")
-                .distinct()
-            ),
-        )
+        return subject_station_fields(self.department, self.at)
 
     def branch(self, kind: RowKind):
         department = self.department
@@ -621,18 +625,63 @@ class PrivacyOverview:
             base = base.filter(self._station(kind, station.id))
         return base
 
-    def invitation_subjects(self, filters):
-        """Use only the canonical subject branch and project eligible IDs."""
-        rows = (
-            self._population(RowKind.SUBJECT, filters)
-            .filter(invitation="")
-            .exclude(delivery_status__in=(DeliveryState.PENDING, DeliveryState.SENDING))
+    def invitation_sources(self):
+        """Stable representatives shared by address filtering and draft preparation."""
+        people = (
+            operational_people(self.department)
+            .filter(privacy_subject_id=OuterRef("pk"))
+            .order_by("pk")
         )
-        if filters.get("answers") != "all":
-            rows = rows.filter(self.statuses["open"])
+        contacts = (
+            personal_contacts(self.department)
+            .filter(privacy_subject_id=OuterRef("pk"))
+            .order_by("pk")
+        )
+        return people, contacts
+
+    def invitation_branch(self, kind, filters):
+        """One confirmed identity or one independent operational record."""
+        rows = self._population(kind, filters)
+        if kind == RowKind.SUBJECT:
+            rows = rows.filter(
+                Q(invitation="")
+                | (
+                    Q(admitted_at=None, access_revoked_at=None)
+                    & (Q(in_personnel=True) | Q(in_phonebook=True))
+                )
+            ).exclude(delivery_status__in=(DeliveryState.PENDING, DeliveryState.SENDING))
+            if filters.get("answers") != "all":
+                rows = rows.filter(self.statuses["open"])
+        if origin := filters.get("origin"):
+            rows = rows.filter(
+                {
+                    "person": Q(in_personnel=True),
+                    "phonebook": Q(in_phonebook=True),
+                    "subject": Q(in_personnel=False, in_phonebook=False),
+                }[origin]
+            )
         if value := filters.get("declared"):
             rows = rows.filter(has_submission=value == "yes")
-        return rows.values("pk")
+        if value := filters.get("address"):
+            if kind == RowKind.SUBJECT:
+                people, contacts = self.invitation_sources()
+                rows = rows.alias(
+                    picker_email=Coalesce(
+                        NullIf("row_email", Value("")),
+                        Case(
+                            When(in_personnel=True, then=Subquery(people.values("email")[:1])),
+                            default=Subquery(contacts.values("personal_email")[:1]),
+                            output_field=CharField(),
+                        ),
+                        Value(""),
+                        output_field=CharField(),
+                    )
+                )
+                absent = Q(picker_email="")
+            else:
+                absent = Q(row_email__isnull=True) | Q(row_email="")
+            rows = rows.filter(absent if value == "no" else ~absent)
+        return rows
 
     @cached_property
     def statuses(self) -> dict[str, Q]:

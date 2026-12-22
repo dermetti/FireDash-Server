@@ -531,7 +531,7 @@ def test_authority_csrf_and_cross_department_selection(enabled):
     system = User.objects.create_user("system@example.test", "System")
     SystemRole.objects.create(user=system, role=SystemRole.Role.SYSTEM_ADMIN, created_by=other)
     url = _url(department, "admit-manual")
-    picker = _url(department, "admit-select", "subject")
+    picker = _url(department, "admit-select", "people")
     for actor in (other, station_user, system):
         browser = Client()
         browser.force_login(actor)
@@ -1398,11 +1398,13 @@ def test_inventory_selection_and_delivery_outcomes(client, enabled, provider):
     entry = client.get(_url(department, "invitations"))
     for source in ("manual", "csv"):
         assert _url(department, "admit-" + source).encode() in entry.content
-    for kind in ("person", "phonebook"):
-        assert _url(department, "admit-select", kind).encode() in entry.content
+    for kind in ("person", "phonebook", "subject"):
+        assert _url(department, "admit-select", kind).encode() not in entry.content
+    assert entry.content.count("Personen auswählen".encode()) == 1
+    assert _url(department, "csv-template").encode() in entry.content
     subject = _admit(enabled)
     url = _url(department, "overview")
-    picker = _url(department, "admit-select", "subject")
+    picker = _url(department, "admit-select", "people")
     assert picker.encode() in entry.content
     selection = client.post(url, {"select": "1", "identity": "admitted"})
     assert b'id="privacy-filter-form"' in selection.content

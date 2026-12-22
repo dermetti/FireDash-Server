@@ -8,11 +8,13 @@
   <p>Die Angaben bleiben bis zur Versandbestätigung im Entwurf.</p>
   {% if subject_token %}
     <p class="text-break">{{ subject.first_name }} {{ subject.last_name }} · {{ subject.email }}</p>
+    {% if blocked %}<p>Bereits hinzugefügt</p>{% else %}
     <form method="post">
       {% csrf_token %}{% include "privacy/_draft_fields.html" %}
       <input type="hidden" name="reference" value="{{ subject_token }}">
-      <button class="btn btn-primary" name="action" value="add_subject">Zur Liste hinzufügen</button>
+      <button class="btn btn-primary" name="action" value="add_subject">{% if already_added %}Bereits hinzugefügt · Eintrag aktualisieren{% else %}Zur Liste hinzufügen{% endif %}</button>
     </form>
+    {% endif %}
   {% elif csv %}
     <p><a href="{% url 'privacy-csv-template' department.id %}" download>CSV-Vorlage herunterladen</a></p>
     <p>UTF-8, Semikolon oder Komma, bis 64 KiB und 100 Zeilen. Spalten: email und optional station (Name oder Kürzel).</p>

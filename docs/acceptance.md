@@ -515,6 +515,19 @@ remaining exceptions. Run the enabled member workflows in an isolated Alpha
 test configuration with disposable contacts and routed test mail. Keep
 production activation blocked until the separate product-owner approval.
 
+- [ ] PRIVACY-17.3.3 · Browser **BLOCKED** locally. Check 1440 × 900,
+  1024 × 768 and 768 × 1024 with HTMX and Alpine together, each alone and
+  neither. Inspect cards, wrapping, keyboard focus and horizontal overflow.
+  Search for Müller in the overview, reset from a later page with contextual
+  filters, change station and immediately search again. Confirm the search
+  field and results agree, including with HTMX alone.
+- [ ] Switch **Herkunft** while carrying checks across pages. Check linked
+  records once, leave unresolved records independent and explicitly uncheck
+  one person. Reset filters, then clear selections separately. Press Enter
+  and try explicit actions immediately after typing. Delay, replace and fail
+  live requests and verify controls recover. Compare actual draft membership,
+  counts excluding **Bereits hinzugefügt**, removal, clearing and station
+  codes through review. Confirm no delivery without explicit confirmation.
 - [ ] PRIVACY-17.3.2 · Browser verification remains open. At 1440 × 900,
   1024 × 768 and 768 × 1024 inspect both inventory cards, long names, multiple
   station codes, four columns and single badges without page overflow. Check
@@ -541,7 +554,7 @@ production activation blocked until the separate product-owner approval.
 - [ ] Check existing linked and outside address conflicts before reauthentication.
   Verify the proposal stays editable, the relevant link works and no final
   confirmation is available. Introduce a conflict after preview and check rollback.
-- [ ] Combine the five invitation sources. In each picker include a completed
+- [ ] Combine all origins, manual entries and CSV. In the picker include a completed
   member alongside a revised unanswered purpose. Test explicit resends.
   Check the open default, deliberate inclusion of answered members and reset. Test BOM CSV
   round-trip, skipped rows, missing addresses, conflict links and removal.

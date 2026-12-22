@@ -173,8 +173,17 @@ def test_draft_reference(client, tenant, kind):
             "revision": view.context["revision"],
         }
         assert client.post(select, post).status_code == 302
-        [row] = client.get(_url(department, "invitations")).context["page"]
+        draft = client.get(_url(department, "invitations"))
+        [row] = draft.context["page"]
         assert row.reason == "E-Mail fehlt" and row.entry["pk"] == str(record.pk)
+        for link in (ordinary, detail):
+            blocked = client.get(link)
+            assert "Bereits hinzugefügt".encode() in blocked.content
+            assert not blocked.context["selection"]
+        client.post(
+            _url(department, "invitations"),
+            {"action": "remove", "entry": row.entry["id"], "revision": draft.context["revision"]},
+        )
     view = client.get(ordinary)
     post.update(selection=view.context["selection"], revision=view.context["revision"])
     client.post(select, {**post, "selection": post["selection"] + "!"})

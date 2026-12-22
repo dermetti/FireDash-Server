@@ -37,10 +37,10 @@ from apps.privacy.models import (
 )
 from apps.privacy.overview import (
     home_assignments,
-    normalized_search,
     operational_people,
     personal_contacts,
-    search_identity,
+    station_codes,
+    subject_station_fields,
 )
 from apps.privacy.portal_versions import _digest
 from apps.privacy.reconciliation import (
@@ -62,7 +62,7 @@ ORIGINS = {
     "phonebook": "Telefonbuch",
     "manual": "Manuell",
     "csv": "CSV",
-    "subject": "Weitere Personen",
+    "subject": "Weitere Person",
 }
 CHANGED = "Zuordnung geändert. Entfernen Sie den Eintrag und wählen Sie die Person erneut aus."
 MISSING = "E-Mail fehlt"
@@ -71,6 +71,12 @@ REVOKED = "Zugang entzogen"
 CHECK_ADDRESS = "Zugangsadresse prüfen"
 CONFLICT = "Identitätskonflikt. Prüfen Sie die Zuordnung im Datenabgleich."
 STALE_SOURCE = "Die Auswahl hat sich geändert. Bitte laden Sie die Seite neu."
+
+
+def operational_origin(personnel, phonebook):
+    if personnel and phonebook:
+        return "Personal und Telefonbuch"
+    return ORIGINS["person" if personnel else "phonebook" if phonebook else "subject"]
 
 
 def submitted(department, field):
@@ -83,9 +89,8 @@ def submitted(department, field):
     )
 
 
-def selection_rows(department, kind, filters):
+def selection_rows(department, kind):
     rows: QuerySet[Any]
-    station = filters.get("station")
     if kind == "person":
         homes = home_assignments(department, timezone.now())
         rows = operational_people(department).annotate(
@@ -96,38 +101,17 @@ def selection_rows(department, kind, filters):
                 .distinct()
             )
         )
-        if station:
-            rows = rows.filter(pk__in=homes.filter(station=station).values("person_id"))
-        address = "email"
     else:
         rows = personal_contacts(department)
-        if station:
-            rows = rows.filter(station=station)
-        address = "personal_email"
-    rows = (
-        rows.filter(
-            Q(privacy_subject__isnull=True)
-            | Q(
-                privacy_subject__department=department,
-                privacy_subject__merged_into__isnull=True,
-                privacy_subject__closed_at__isnull=True,
-            )
+    rows = rows.filter(
+        Q(privacy_subject__isnull=True)
+        | Q(
+            privacy_subject__department=department,
+            privacy_subject__merged_into__isnull=True,
+            privacy_subject__closed_at__isnull=True,
         )
-        .select_related("privacy_subject")
-        .annotate(declared=submitted(department, "privacy_subject_id"))
-    )
-    if value := filters.get("declared"):
-        rows = rows.filter(declared=value == "yes")
-    if value := filters.get("address"):
-        present = (~Q(**{address: ""}) & Q(**{address + "__isnull": False})) | (
-            Q(privacy_subject__email__isnull=False) & ~Q(privacy_subject__email="")
-        )
-        rows = rows.filter(present if value == "yes" else ~present)
-    if query := normalized_search(filters.get("q", "")):
-        rows = search_identity(rows, query, address) | rows.filter(
-            privacy_subject__email__icontains=query
-        )
-    return rows.order_by("last_name", "first_name", "pk")
+    ).select_related("privacy_subject")
+    return rows
 
 
 def candidate(record):
@@ -211,6 +195,7 @@ class Recipient:
     evidence: str = ""
     repeat: bool = False
     intent: str = ""
+    linked_origin: str = ""
 
     @property
     def needs_matching(self):
@@ -242,7 +227,7 @@ class Recipient:
 
     @property
     def origin(self):
-        return ORIGINS[self.entry["kind"]]
+        return self.linked_origin or ORIGINS[self.entry["kind"]]
 
     @property
     def name(self):
@@ -289,11 +274,13 @@ class Plan:
         self.rows: list[Recipient] = []
         if not entries:
             return
-        self.stations = dict(department.stations.filter(active=True).values_list("pk", "name"))
+        self.stations = dict(
+            department.stations.filter(active=True).values_list("pk", "short_code")
+        )
         self.sources = {}
         for kind in ("person", "phonebook"):
             ids = [e["pk"] for e in entries if e["kind"] == kind]
-            for record in selection_rows(department, kind, {}).filter(pk__in=ids):
+            for record in selection_rows(department, kind).filter(pk__in=ids):
                 self.sources[kind, str(record.pk)] = candidate(record)
         addresses = {_email(source.email) for source in self.sources.values()}
         addresses.update(e["email"] for e in entries if e.get("email"))
@@ -302,6 +289,7 @@ class Plan:
             PrivacySubject.objects.filter(department=department)
             .filter(Q(pk__in=ids) | Q(email__in=addresses))
             .annotate(
+                **subject_station_fields(department, timezone.now()),
                 declared=submitted(department, "pk"),
                 busy=Exists(
                     PrivacyInvitation.objects.filter(
@@ -320,13 +308,16 @@ class Plan:
         self.by_address = self.inventory.by_address
         self.by_name = self.inventory.by_name
         self.links: dict[str, set[UUID]] = defaultdict(set)
-        for records, field in (
-            (operational_people(department), "email"),
-            (personal_contacts(department), "personal_email"),
+        origins: dict[UUID, set[str]] = defaultdict(set)
+        for records, field, kind in (
+            (operational_people(department), "email", "person"),
+            (personal_contacts(department), "personal_email", "phonebook"),
         ):
             for email, pk in records.filter(privacy_subject__isnull=False).values_list(
                 field, "privacy_subject_id"
             ):
+                if str(pk) in self.subjects:
+                    origins[pk].add(kind)
                 if email:
                     self.links[email.lower()].add(pk)
         self.blocked = {
@@ -350,6 +341,24 @@ class Plan:
         collisions: dict[tuple[str, ...], list[Recipient]] = defaultdict(list)
         for entry in entries:
             row = self.resolve(entry)
+            if row.subject and (
+                not row.admission.target
+                or self.sources[entry["kind"], entry["pk"]].subject_id == row.subject.pk
+            ):
+                owner = row.subject
+                if entry.get("pk"):
+                    links = origins[owner.pk]
+                    row.linked_origin = operational_origin("person" in links, "phonebook" in links)
+                row.station = (
+                    ", ".join(
+                        station_codes(owner.own_station, owner.home_stations, owner.phone_stations)
+                    )
+                    or row.station
+                )
+            elif source := self.sources.get((entry["kind"], entry.get("pk"))):
+                row.station = ", ".join(
+                    sorted({self.stations[k] for k in source.station_ids if k in self.stations})
+                )
             self.rows.append(row)
             if row.admission.email:
                 collisions[("email", row.admission.email.casefold())].append(row)
@@ -518,7 +527,7 @@ class Plan:
                     existing, self.department, self.policy, recipients=self.recipients
                 ):
                     raise ValidationError(CHECK_ADDRESS)
-                if existing.busy or existing.invitation_state == InvitationState.SENDING:
+                if vars(existing)["busy"] or existing.invitation_state == InvitationState.SENDING:
                     raise ValidationError("Versand läuft bereits")
                 if existing.invitation_state != InvitationState.UNSENT:
                     stamp = identity_stamp(existing)
@@ -578,6 +587,9 @@ def add(draft, department, policy, entries):
                 row.admission.target and not plan.sources[entry["kind"], entry["pk"]].subject_id
             )
         ):
+            # Only a successfully resolved owner is evidence for manual/CSV equivalence.
+            if not entry.get("pk"):
+                entry["confirmed_owner"] = str(row.subject.pk)
             previous = linked.get(row.subject.pk)
             if previous:
                 pairs = (

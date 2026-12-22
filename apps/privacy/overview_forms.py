@@ -127,7 +127,6 @@ class OverviewFilters(forms.Form):
         station = cast("forms.ModelChoiceField[Station]", self.fields["station"])
         station.queryset = department.stations.order_by("short_code", "pk")
         for name, field in self.fields.items():
-            field.widget.attrs["x-on:privacy-reset.window"] = "$el.value = ''"
             field.widget.attrs["class"] = "form-control" if name == "q" else "form-select"
             if isinstance(field, forms.ChoiceField):
                 field.error_messages["invalid_choice"] = "Bitte eine gültige Option auswählen."

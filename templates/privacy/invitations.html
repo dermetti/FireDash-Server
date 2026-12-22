@@ -7,9 +7,7 @@
   <section class="card card-body mb-3">
     <h2 class="h5">Empfänger hinzufügen</h2>
     <div class="d-flex flex-wrap gap-3">
-      <a href="{% url 'privacy-admit-select' department.id 'person' %}">Personal auswählen</a>
-      <a href="{% url 'privacy-admit-select' department.id 'phonebook' %}">Telefonbuch auswählen</a>
-      <a href="{% url 'privacy-admit-select' department.id 'subject' %}">Weitere Personen auswählen</a>
+      <a class="btn btn-primary align-self-start" href="{% url 'privacy-admit-select' department.id 'people' %}">Personen auswählen</a>
       <a href="{% url 'privacy-admit-manual' department.id %}">Manuell hinzufügen</a>
       <div><a href="{% url 'privacy-admit-csv' department.id %}">CSV importieren</a>
         <a class="d-block small link-secondary" href="{% url 'privacy-csv-template' department.id %}" download>CSV-Vorlage herunterladen</a></div>

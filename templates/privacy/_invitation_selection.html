@@ -5,28 +5,33 @@
   {% for token in carried %}<input type="hidden" name="selection" value="{{ token }}">{% endfor %}
   <fieldset id="selection-fields">
     <legend class="visually-hidden">Personen für den Entwurf auswählen</legend>
-    {% if records or carried %}
+    {% if available or carried %}
     <div class="d-flex gap-2 flex-wrap mb-2">
-      {% if records %}<button class="btn btn-outline-primary" name="action" value="page">Diese Seite auswählen ({{ records|length }})</button>{% endif %}
+      {% if page_available %}<button class="btn btn-outline-primary" name="action" value="page">Diese Seite auswählen ({{ page_available }})</button>{% endif %}
       <button class="btn btn-outline-secondary" name="action" value="clear">Auswahl aufheben</button>
-      {% if records %}<button class="btn btn-outline-primary ms-md-auto" name="action" value="all">Alle Treffer zur Liste hinzufügen ({{ page.paginator.count }})</button>{% endif %}
+      {% if available %}<button class="btn btn-outline-primary ms-md-auto" name="action" value="all">Alle Treffer zur Liste hinzufügen ({{ available }})</button>{% endif %}
     </div>
     {% endif %}
     {% if records %}
     <div class="table-responsive"><table class="table table-hover align-middle text-break">
-      <thead><tr><th scope="col">Person</th><th scope="col">Wache</th><th scope="col">E-Mail</th><th scope="col">Erklärung</th></tr></thead>
+      <thead><tr><th scope="col">Person</th><th scope="col">Wache</th><th scope="col">E-Mail</th><th scope="col">Herkunft</th><th scope="col">Erklärung</th></tr></thead>
       <tbody>{% for row in records %}
         <tr><th scope="row" class="fw-normal">
+          {% if row.added %}
+            {{ row.name }}
+            <span class="d-block small text-body-secondary">Bereits hinzugefügt</span>
+          {% else %}
           <input type="hidden" name="visible" value="{{ row.token }}">
           <label><input class="form-check-input" type="checkbox" name="selection" value="{{ row.token }}"{% if row.checked %} checked{% endif %}>
-            {{ row.candidate.first_name }} {{ row.candidate.last_name }}{% if not row.candidate.first_name and not row.candidate.last_name %}Ohne Namen{% endif %}
-          </label>
-        </th><td>{{ row.stations|join:", "|default:"—" }}</td><td class="text-break">{{ row.candidate.email|default:"Fehlt" }}</td>
-        <td>{% if row.declared %}Vorhanden{% elif kind == "subject" or row.candidate.subject_id %}Keine Erklärung{% else %}Nicht verknüpft{% endif %}</td></tr>
+            {{ row.name }}
+            {% if row.email %}<span class="visually-hidden">{{ row.email }}</span>{% endif %}
+          </label>{% endif %}
+        </th><td>{{ row.stations|join:", "|default:"—" }}</td><td class="text-break">{{ row.email|default:"Fehlt" }}</td>
+        <td>{{ row.origin }}</td><td>{% if row.declared %}Vorhanden{% else %}Keine Erklärung{% endif %}</td></tr>
       {% endfor %}</tbody>
     </table></div>
     {% include "privacy/_invitation_pages.html" with form_id="selection" %}
     {% else %}<p>Keine passenden Personen gefunden.</p>{% endif %}
-    {% if records or carried %}<button class="btn btn-primary" name="action" value="add">Ausgewählte Personen übernehmen</button>{% endif %}
+    {% if page_available or carried %}<button class="btn btn-primary" name="action" value="add">Ausgewählte Personen übernehmen</button>{% endif %}
   </fieldset>
 </div>

@@ -262,6 +262,7 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
         )
         for name, records in related.items()
     }
+    already_added = False
     selection = None
     revision = None
     row = inventory.row(data)
@@ -284,13 +285,15 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
             reference = subject_token(request, subject)
     if (matching_detail or offer) and not subject and inventory.policy.portal_enabled:
         source = candidate(
-            get_object_or_404(
-                selection_rows(department, kind, {}), pk=record_id, privacy_subject=None
-            )
+            get_object_or_404(selection_rows(department, kind), pk=record_id, privacy_subject=None)
         )
         with locked_draft(request, department) as (draft, _, _):
             revision = draft["revision"]
-        selection = selection_token(kind, revision, source.target.id, source.fingerprint)
+            already_added = any(
+                e["kind"] == kind and e.get("pk") == str(record_id) for e in draft["items"]
+            )
+        if not already_added:
+            selection = selection_token(kind, revision, source.target.id, source.fingerprint)
     return render(
         request,
         "privacy/matching_detail.html" if matching_detail else "privacy/detail.html",
@@ -308,6 +311,7 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
             and subject
             and not lists["people"].paginator.count
             and not lists["contacts"].paginator.count,
+            "already_added": already_added,
             "selection": selection,
             "revision": revision,
             "in_personnel": data["in_personnel"],

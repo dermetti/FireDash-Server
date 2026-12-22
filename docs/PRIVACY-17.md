@@ -79,12 +79,57 @@ is outstanding.
   deliberate repeat preparation on detail. The open predicate, picker defaults,
   resend approval and dispatch confirmation remain unchanged.
 
+## 17.3.3 · Unified invitation selection
+
+- **D24 A** One **Personen auswählen** link opens the paginated inventory.
+  **Alle** combines confirmed people and independent unlinked rows. **Personal**
+  and **Telefonbuch** can both match a person. **Weitere Personen** requires
+  neither source. Only established links group records. The open default,
+  broader selection, signed detail actions and explicit resends remain separate.
+- **D25 A** Already planned people stay visible as **Bereits hinzugefügt**.
+  Only selectable rows count towards page and bulk actions. Reset retains
+  checks, while **Auswahl aufheben** clears them. Removal and clearing restore
+  selection subject to current eligibility.
+- **D26 A** Current selectors, picker, list and review use distinct station
+  short codes. CSV import still accepts names and codes.
+- **F04** With HTMX alone the overview previously retained old search text
+  after a result reset. A separate native POST now renders the controls and
+  first page together. Ordinary live search retains the input and 300 ms delay.
+
+See the [domain contract](privacy-consent-domain.md#privacy-162-preparation-and-confirmation)
+and [outstanding browser checks](acceptance.md). Independent acceptance is pending.
+
+### Local measurements
+
+Synthetic Django client requests against disposable PostgreSQL/PostGIS.
+The figures include request processing and rendering. Times are individual
+observations in milliseconds. Browser and network latency are outside the test.
+
+| Request | SQL statements | Elapsed ms |
+| --- | ---: | ---: |
+| Unified GET, 1 / 150 / 500 personnel | 29 / 29 / 29 | 76.7 / 93.0 / 86.9 |
+| Linked people with multiple contacts, 1 / 100, station filter | 32 / 32 | 100.7 / 128.1 |
+| Same filter via HTMX | 31 / 31 | 89.7 / 110.0 |
+| Four people, linked and independent, one manual draft entry | 32 | 109.7 |
+| Same population, name, station, origin, declaration and email | 33 | 150.5 |
+| Explicit addition of 490 with many identical names | 38 | 1807.8 |
+| Filter 500 with 490 already planned, HTMX | 30 | 132.8 |
+| Add 10 new people among 20 matches to reach 500 | 39 | 1765.0 |
+| Filtered addition of 500 distinct personnel from 2,000 sources | 38 | 263.7 |
+
+Ordinary requests count and page the disjoint SQL branches, then load
+representatives for at most 100 displayed people. Draft membership adds
+bounded source lookups and a selectable count. Live reset measurements
+from 16.5.3 covered single-source pickers. Native reset now used 29 statements,
+and a simulated fragment used 28. The unified picker also evaluates the
+subject open-answer policy and hydrates the selected page across sources.
+No query assertion changed. The overview fragment still took exactly 19
+statements. Mutations check up to 501 matches for overflow, then run the
+existing planner over the draft and new references. Many equal names increase
+the cost of identity assessments even when SQL counts stay bounded.
+
 ## Approved follow-ups · deferred
 
-- **17.3.3 · D24 A, D25 A, D26 A** One picker with origin filtering and one
-  row per reliably established person. Keep unresolved records independent.
-  Show existing draft recipients as **Bereits hinzugefügt** and disable their
-  selection. Use station codes throughout selection and draft presentation.
 - **17.4** retains the grouped matching decisions below. **17.5 · D18** owns
   member name confirmation and editing.
 - **ADMIN-03 · D27 A, D28 B, D29 A** Use a yellow Attention control without

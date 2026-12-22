@@ -17,7 +17,7 @@
       <div class="col-md">{% include "components/_form_field.html" with field=filter_form.consent %}</div>
       <div class="col-auto align-self-end mb-3">
         <noscript><button class="btn btn-outline-primary" id="filter-apply">Filter anwenden</button></noscript>
-        <button class="btn btn-outline-secondary" id="filter-reset" name="reset" value="1" x-on:click="$dispatch('privacy-reset')" formnovalidate>Zurücksetzen</button>
+        <button class="btn btn-outline-secondary" id="filter-reset" name="reset" value="1" form="overview-reset" formnovalidate>Zurücksetzen</button>
       </div>
     </div>
   </div>

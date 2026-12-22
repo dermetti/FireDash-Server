@@ -13,13 +13,13 @@
   </section>
   <section class="card card-body mb-3 text-break">
   <h3 class="h5">Empfänger dieser Versandgruppe ({{ group|length }})</h3>
-  <ol>{% for row in group %}<li class="text-break">{{ row.name }} · {{ row.admission.email }}{% if row.repeat %} · Erneute Einladung{% if row.subject.invitation_state == 'UNKNOWN' %} (früherer Versand unklar, doppelte Nachricht möglich){% endif %}{% endif %}</li>{% endfor %}</ol>
+  <ol>{% for row in group %}<li class="text-break">{{ row.name }}{% if row.station %} · {{ row.station }}{% endif %} · {{ row.admission.email }}{% if row.repeat %} · Erneute Einladung{% if row.subject.invitation_state == 'UNKNOWN' %} (früherer Versand unklar, doppelte Nachricht möglich){% endif %}{% endif %}</li>{% endfor %}</ol>
   {% if remaining %}
     <p>Separat zu bestätigen: {{ remaining }} weitere versandbereite Person{{ remaining|pluralize:"en" }}.</p>
   {% endif %}
   {% if excluded %}
   <details class="mb-3"><summary>Zurückgestellt ({{ excluded|length }})</summary>
-    <ul>{% for row in excluded %}<li>{{ row.name }} · {{ row.display_reason }}</li>{% endfor %}</ul>
+    <ul>{% for row in excluded %}<li>{{ row.name }}{% if row.station %} · {{ row.station }}{% endif %} · {{ row.display_reason }}</li>{% endfor %}</ul>
   </details>
   {% endif %}
   </section>

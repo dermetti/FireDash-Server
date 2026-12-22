@@ -6,7 +6,7 @@
 """Department invitation planning, final review and protected access actions."""
 
 import time
-from typing import cast
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 from django import forms
@@ -15,7 +15,7 @@ from django.contrib.auth.decorators import login_required
 from django.core import signing
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
-from django.db.models import Q
+from django.db.models import Subquery
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.response import TemplateResponse
@@ -55,6 +55,7 @@ from apps.privacy.invitation_planning import (
     capacity,
     identity_stamp,
     item,
+    operational_origin,
     reference,
     selection_rows,
     selection_token,
@@ -66,10 +67,12 @@ from apps.privacy.models import PrivacySubject
 from apps.privacy.overview import (
     RowKind,
     normalized_search,
+    operational_people,
     overview_for_request,
+    personal_contacts,
     station_codes,
 )
-from apps.privacy.overview_forms import StationFilter
+from apps.privacy.overview_forms import InventoryStationFilter
 from apps.privacy.overview_views import is_fragment
 from apps.privacy.services import _read_policy
 
@@ -99,7 +102,7 @@ class AdmissionForm(forms.Form):
         widget=forms.TextInput(attrs={"class": "form-control"}),
         error_messages=REQUIRED,
     )
-    station = StationFilter(
+    station = InventoryStationFilter(
         label="Wache",
         queryset=Station.objects.none(),
         required=False,
@@ -111,19 +114,29 @@ class AdmissionForm(forms.Form):
     def __init__(self, data, department, **kwargs):
         super().__init__(data, **kwargs)
         field = cast("forms.ModelChoiceField[Station]", self.fields["station"])
-        field.queryset = department.stations.filter(active=True).order_by("name", "pk")
+        field.queryset = department.stations.filter(active=True).order_by("short_code", "pk")
 
 
 class SelectionFilters(forms.Form):
     q = forms.CharField(
         label="Name oder E-Mail-Adresse", max_length=255, required=False, error_messages=REQUIRED
     )
-    station = StationFilter(
+    station = InventoryStationFilter(
         label="Wache",
         queryset=Station.objects.none(),
         required=False,
         empty_label="Alle Wachen",
         error_messages={**REQUIRED, "invalid_choice": "Wählen Sie eine Wache dieses Departments."},
+    )
+    origin = forms.ChoiceField(
+        label="Herkunft",
+        required=False,
+        choices=[
+            ("", "Alle"),
+            ("person", "Personal"),
+            ("phonebook", "Telefonbuch"),
+            ("subject", "Weitere Personen"),
+        ],
     )
     answers = forms.ChoiceField(
         label="Entscheidungen",
@@ -145,36 +158,142 @@ class SelectionFilters(forms.Form):
     def __init__(self, data, department):
         super().__init__(data)
         field = cast("forms.ModelChoiceField[Station]", self.fields["station"])
-        field.queryset = department.stations.filter(active=True).order_by("name", "pk")
+        field.queryset = department.stations.filter(active=True).order_by("short_code", "pk")
         for name, filter_field in self.fields.items():
             filter_field.widget.attrs["class"] = "form-control" if name == "q" else "form-select"
             filter_field.error_messages["invalid_choice"] = "Bitte wählen Sie eine gültige Option."
 
 
-class SubjectFilters(SelectionFilters):
-    def __init__(self, data, department):
-        super().__init__(data, department)
-        del self.fields["address"]
+def _draft_keys(department, items):
+    keys: dict[RowKind, set[str]] = {kind: set() for kind in RowKind}
+    for entry in items:
+        if entry.get("pk"):
+            keys[entry["kind"]].add(entry["pk"])
+        elif owner := entry.get("confirmed_owner"):
+            keys[RowKind.SUBJECT].add(owner)
+    # Operational references can predate a confirmed link or admission.
+    for kind, records in (
+        (RowKind.PERSON, operational_people(department)),
+        (RowKind.PHONEBOOK, personal_contacts(department)),
+    ):
+        if keys[kind]:
+            keys[RowKind.SUBJECT].update(
+                str(pk)
+                for pk in records.filter(
+                    pk__in=keys[kind], privacy_subject__isnull=False
+                ).values_list("privacy_subject_id", flat=True)
+            )
+    return keys
 
 
-def _picker_rows(request, department, kind, filters):
-    if kind != "subject":
-        rows = selection_rows(department, kind, filters)
-        if filters.get("answers") == "all":
-            return rows
-        inventory = overview_for_request(request, department)
-        unanswered = inventory.branch(RowKind.SUBJECT).filter(inventory.statuses["open"])
-        return rows.filter(
-            Q(privacy_subject__isnull=True) | Q(privacy_subject_id__in=unanswered.values("pk"))
+def _picker_rows(inventory, filters, added, *, available=False, selected=None):
+    branches = []
+    for kind in RowKind:
+        rows = inventory.invitation_branch(kind, filters)
+        if available:
+            rows = rows.exclude(pk__in=added[kind])
+        if selected is not None:
+            rows = rows.filter(pk__in=[pk for branch, pk in selected if branch == kind])
+        branches.append(
+            rows.order_by().values("id", "row_kind", "sort_name", "in_personnel", "in_phonebook")
         )
-    inventory = overview_for_request(request, department)
-    return (
+    return branches[0].union(*branches[1:], all=True).order_by("sort_name", "row_kind", "id")
+
+
+def _resolve_page(inventory, rows):
+    """Hydrate a page or bounded mutation in batches. Origin never chooses the target."""
+    department = inventory.department
+    ids = {kind: [r["id"] for r in rows if r["row_kind"] == kind] for kind in RowKind}
+    people, contacts = inventory.invitation_sources()
+    subjects: dict[UUID, Any] = (
         PrivacySubject.objects.filter(
-            department=department, pk__in=inventory.invitation_subjects(filters)
+            department=department, pk__in=ids[RowKind.SUBJECT], merged_into=None, closed_at=None
         )
-        .annotate(declared=submitted(department, "pk"))
-        .order_by("last_name", "first_name", "pk")
+        .annotate(
+            **inventory.subject_stations(),
+            declared=submitted(department, "pk"),
+            personnel_id=Subquery(people.values("pk")[:1]),
+            contact_id=Subquery(contacts.values("pk")[:1]),
+        )
+        .in_bulk()
     )
+    # Load at most one representative per origin. Prefer the personnel target
+    # for admission and use the other confirmed record for a missing display name.
+    targets = {}
+    for subject in subjects.values():
+        links = [
+            (kind, pk)
+            for kind, pk in (
+                (RowKind.PERSON, subject.personnel_id),
+                (RowKind.PHONEBOOK, subject.contact_id),
+            )
+            if pk
+        ]
+        if links:
+            targets[subject.pk] = links
+            for kind, pk in links:
+                ids[kind].append(pk)
+    sources = {
+        (kind, record.pk): candidate(record)
+        for kind in (RowKind.PERSON, RowKind.PHONEBOOK)
+        for record in selection_rows(department, kind).filter(pk__in=ids[kind])
+    }
+    station_ids = {
+        pk
+        for record_source in sources.values()
+        if not record_source.subject_id
+        for pk in record_source.station_ids
+    }
+    stations = dict(department.stations.filter(pk__in=station_ids).values_list("pk", "short_code"))
+    source: Any
+    for row in rows:
+        kind, pk = row["row_kind"], row["id"]
+        subject = subjects.get(pk) if kind == "subject" else None
+        if kind == "subject" and not subject:
+            raise ValidationError(STALE)
+        names = [subject] if subject else []
+        if subject and pk not in targets:
+            if not subject.admitted_at or row["in_personnel"] or row["in_phonebook"]:
+                raise ValidationError(STALE)
+            source = subject
+            stamp = identity_stamp(subject)
+            entry = item("subject", pk=str(pk))
+        else:
+            links = targets[pk] if subject else [(kind, pk)]
+            for link in links:
+                linked = sources.get(link)
+                if not linked or linked.subject_id != (subject.pk if subject else None):
+                    raise ValidationError(STALE)
+                names.append(linked)
+            target = links[0]
+            source = sources[target]
+            stamp = source.fingerprint + identity_stamp(subject)
+            entry = item(**reference(target[0], source))
+        labels = (
+            list(station_codes(subject.own_station, subject.home_stations, subject.phone_stations))
+            if subject
+            else sorted({stations[k] for k in source.station_ids if k in stations})
+        )
+        yield (
+            (kind, str(pk)),
+            stamp,
+            entry,
+            dict(
+                candidate=subject or source,
+                name=next(
+                    (
+                        f"{r.first_name or ''} {r.last_name or ''}".strip()
+                        for r in names
+                        if r.first_name or r.last_name
+                    ),
+                    "Ohne Namen",
+                ),
+                email=source.email,
+                declared=bool(subject and subject.declared),
+                stations=labels,
+                origin=operational_origin(row["in_personnel"], row["in_phonebook"]),
+            ),
+        )
 
 
 def _invitation_department(request: HttpRequest, department_id: UUID):
@@ -405,6 +524,8 @@ def _csv_rows(department, policy, parsed):
             row["error"] = recipient.reason
         else:
             staged.append([entry, row["station"], recipient.stamp])
+        if recipient.station:
+            row["station"] = recipient.station
     return rows, staged
 
 
@@ -480,43 +601,42 @@ def csv_admission(request, department_id):
     return _home(request, department)
 
 
-def _selected(request, salt):
+def _selected(request, salt, kind, department):
     selected = {}
+    legacy = {}
     tokens = request.POST.getlist("selection")
     if request.POST.get("action") == "page":
-        # Capture exactly the displayed page even if the search is still debouncing.
         tokens.extend(request.POST.getlist("visible"))
     for value in tokens:
         try:
-            pk, expected = signing.loads(value, salt=salt, max_age=7200)
+            key, expected = signing.loads(value, salt=salt, max_age=7200)
         except signing.BadSignature:
             raise ValidationError(STALE) from None
-        selected[pk] = (expected, value)
-    return selected
-
-
-def _selection_entries(records, kind, selected, remaining):
-    # Stream all-filtered matches. Multiple confirmed links count once.
-    seen = set()
-    entries = []
-    for record in records.iterator(chunk_size=200):
-        source = record if kind == "subject" else candidate(record)
-        stamp = identity_stamp(source) if kind == "subject" else source.fingerprint
-        if selected is not None and selected[str(record.pk)][0] != stamp:
-            raise ValidationError(STALE)
-        owner = record.pk if kind == "subject" else source.subject_id
-        key = ("linked", owner) if owner else ("source", record.pk)
-        seen.add(key)
-        if len(seen) > LIMIT:
-            raise capacity(remaining)
-        entries.append(
-            item("subject", pk=str(record.pk))
+        # Detail forms and pre-unification pages signed a bare UUID in a source-specific salt.
+        if ":" in key:
+            branch, pk = key.split(":", 1)
+            selected[branch, pk] = (expected, value)
+        else:
+            legacy[key] = (expected, value)
+    if legacy:
+        records = (
+            PrivacySubject.objects.filter(department=department)
             if kind == "subject"
-            else item(**reference(kind, source))
+            else selection_rows(department, kind)
         )
-    if not entries or (selected is not None and len(selected) != len(entries)):
-        raise ValidationError("Wählen Sie verfügbare Personen aus.")
-    return entries
+        for record in records.filter(pk__in=legacy):
+            expected, value = legacy.pop(str(record.pk))
+            stamp = identity_stamp(record) if kind == "subject" else candidate(record).fingerprint
+            if stamp != expected:
+                raise ValidationError(STALE)
+            owner = record.pk if isinstance(record, PrivacySubject) else record.privacy_subject_id
+            key = ("subject", str(owner)) if owner else (kind, str(record.pk))
+            # The original signed stamp was checked above, including the link.
+            # Hidden selections carry that same token until displayed again.
+            selected.setdefault(key, (None, value))
+        if legacy:
+            raise ValidationError(STALE)
+    return selected
 
 
 @login_required
@@ -526,12 +646,15 @@ def _selection_entries(records, kind, selected, remaining):
 @sensitive_post_parameters()
 def select_records(request, department_id, kind):
     department = _invitation_department(request, department_id)
-    if kind not in ("person", "phonebook", "subject"):
+    if kind not in ("people", "person", "phonebook", "subject"):
         raise Http404
     action = request.POST.get("action")
     # Keep signed choices and revision on the original request, even on reset.
     filters = {} if action == "reset" else request.POST
-    form = (SubjectFilters if kind == "subject" else SelectionFilters)(filters, department)
+    if kind != "people" and "origin" not in filters and action != "reset":
+        filters = filters.copy()
+        filters["origin"] = kind
+    form = SelectionFilters(filters, department)
     try:
         with locked_draft(request, department, mutate=action in ("all", "add")) as (
             draft,
@@ -541,57 +664,57 @@ def select_records(request, department_id, kind):
             if request.method == "POST" and request.POST.get("revision") != draft["revision"]:
                 raise ValidationError(STALE)
             salt = "privacy.selection." + kind + draft["revision"]
-            selected = {} if action == "clear" else _selected(request, salt)
+            selected = {} if action == "clear" else _selected(request, salt, kind, department)
             if not form.is_valid():
                 raise ValidationError(
                     "Bitte prüfen Sie die Filter und laden Sie die Auswahl erneut."
                 )
             criteria = {"answers": "all"} if action == "add" else form.cleaned_data
-            records = _picker_rows(request, department, kind, criteria)
+            inventory = overview_for_request(request, department)
+            added = _draft_keys(department, draft["items"])
+            selected = {
+                key: value for key, value in selected.items() if key[1] not in added[key[0]]
+            }
             if action in ("all", "add"):
-                if action == "all":
-                    selection = None
-                else:
-                    selection = selected
-                    records = records.filter(pk__in=selected)
-                entries = _selection_entries(records, kind, selection, len(draft["items"]))
+                selection = selected if action == "add" else None
+                rows = list(
+                    _picker_rows(inventory, criteria, added, available=True, selected=selection)[
+                        : LIMIT + 1
+                    ]
+                )
+                if len(rows) > LIMIT:
+                    raise capacity(len(draft["items"]))
+                if not rows or (selection is not None and len(rows) != len(selection)):
+                    raise ValidationError("Wählen Sie verfügbare Personen aus.")
+                entries = []
+                for key, stamp, entry, _ in _resolve_page(inventory, rows):
+                    if selection is not None and selection[key][0] not in (None, stamp):
+                        raise ValidationError(STALE)
+                    entries.append(entry)
                 add(draft, department, policy, entries)
                 advance(draft)
                 return _home(request, department)
             number = filters.get("current_page" if action in ("page", "clear") else "page")
-            if kind == "subject":
-                inventory = overview_for_request(request, department)
-                records = records.annotate(**inventory.subject_stations())
-            else:
-                stations = dict(department.stations.values_list("pk", "name"))
+            records = _picker_rows(inventory, criteria, added)
             page = Paginator(records, 100).get_page(number)
+            available = (
+                _picker_rows(inventory, criteria, added, available=True).count()
+                if any(added.values())
+                else page.paginator.count
+            )
             visible = []
-            for record in page:
-                labels: list[str | None]
-                if kind == "subject":
-                    source = record
-                    stamp = identity_stamp(record)
-                    labels = list(
-                        station_codes(
-                            record.own_station, record.home_stations, record.phone_stations
-                        )
-                    )
-                else:
-                    source = candidate(record)
-                    stamp = source.fingerprint
-                    labels = [stations.get(pk) for pk in source.station_ids]
-                previous = selected.pop(str(record.pk), None)
-                if previous and previous[0] != stamp:
+            for key, stamp, _, row in _resolve_page(inventory, list(page)):
+                previous = selected.pop(key, None)
+                if previous and previous[0] not in (None, stamp):
                     raise ValidationError(STALE)
-                token = selection_token(kind, draft["revision"], record.pk, stamp)
+                present = key[1] in added[key[0]]
+                token = (
+                    ""
+                    if present
+                    else selection_token(kind, draft["revision"], ":".join(key), stamp)
+                )
                 visible.append(
-                    {
-                        "candidate": source,
-                        "token": token,
-                        "checked": bool(previous),
-                        "declared": record.declared,
-                        "stations": labels,
-                    }
+                    dict(**row, added=present, token=token, checked=bool(previous and not present))
                 )
             return _screen(
                 request,
@@ -601,6 +724,8 @@ def select_records(request, department_id, kind):
                 kind=kind,
                 filter_form=form,
                 records=visible,
+                available=available,
+                page_available=sum(not row["added"] for row in visible),
                 page=page,
                 carried=[token for _, token in selected.values()],
             )
@@ -627,6 +752,16 @@ def _detail_subject(request, department, revision):
     return subject
 
 
+def _other_entry(department, draft, subject):
+    """Only subject entries support the verified in-place detail refresh."""
+    return (
+        str(subject.pk)
+        in _draft_keys(department, [e for e in draft["items"] if e["kind"] != "subject"])[
+            RowKind.SUBJECT
+        ]
+    )
+
+
 def _edit(request, draft, department, policy, action):
     if action == "clear":
         if request.POST.get("clear") != "yes":
@@ -634,6 +769,8 @@ def _edit(request, draft, department, policy, action):
         draft["items"] = []
     elif action == "add_subject":
         subject = _detail_subject(request, department, draft["revision"])
+        if _other_entry(department, draft, subject):
+            raise ValidationError("Bereits hinzugefügt")
         add(
             draft,
             department,
@@ -702,6 +839,11 @@ def invitations(request, department_id):
                     "invitation_form",
                     draft,
                     subject=subject,
+                    already_added=any(
+                        e["kind"] == "subject" and e["pk"] == str(subject.pk)
+                        for e in draft["items"]
+                    ),
+                    blocked=_other_entry(department, draft, subject),
                     subject_token=subject_token(request, subject, draft["revision"]),
                 )
         with locked_draft(request, department, mutate=bool(action)) as (draft, department, policy):

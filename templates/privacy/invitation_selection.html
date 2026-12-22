@@ -3,7 +3,7 @@
 {% block title %}Personen auswählen · Datenschutzverwaltung{% endblock %}
 {% block content %}
 <div hx-history="false">
-<h2 class="h4">{% if kind == "person" %}Personal{% elif kind == "subject" %}Weitere Personen{% else %}Telefonbuch{% endif %} auswählen</h2>
+<h2 class="h4">Personen auswählen</h2>
   {# Keep the default submitter first and disable it with the checkboxes, including for Enter. #}
   <form method="post" id="selection" autocomplete="off" hx-sync="this:replace"
         hx-target="#selection-results" hx-swap="outerHTML" hx-disabled-elt="#selection-fields, #selection-filter, #selection-reset">

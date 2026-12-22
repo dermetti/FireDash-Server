@@ -27,7 +27,14 @@ from apps.outbound_mail.runtime import MailAddress
 from apps.personnel.models import Person
 from apps.privacy import delivery, invitation_confirmation, invitation_drafts, invitation_views
 from apps.privacy.admission import parse_csv
-from apps.privacy.invitation_planning import CHANGED, identity_stamp, subject_token
+from apps.privacy.invitation_planning import (
+    CHANGED,
+    candidate,
+    identity_stamp,
+    selection_rows,
+    selection_token,
+    subject_token,
+)
 from apps.privacy.models import (
     IdentityReconciliation,
     InvitationState,
@@ -1124,25 +1131,39 @@ def test_bulk_cannot_downgrade_detail(client, enabled):
     client.force_login(actor)
     _reauth(client)
     subject = _admit(enabled)
-    expect_answer(subject)
     home = _url(department, "invitations")
 
     def bulk():
-        picker = _url(department, "admit-select", "subject")
-        page = client.get(picker)
+        picker = _url(department, "admit-select", "people")
+        revision = _revision(client, department)
+        page = client.post(picker, {"revision": revision, "answers": "all"})
         [choice] = page.context["records"]
-        client.post(
-            picker,
-            {"action": "add", "selection": choice["token"], "revision": page.context["revision"]},
-        )
+        token = choice["token"]
+        if choice["added"]:
+            assert not token
+            # Recreate a valid current signature despite the missing checkbox.
+            contact = candidate(
+                selection_rows(department, "phonebook").get(privacy_subject=subject)
+            )
+            subject.refresh_from_db()
+            token = selection_token(
+                "people",
+                revision,
+                f"subject:{subject.pk}",
+                contact.fingerprint + identity_stamp(subject),
+            )
+        client.post(picker, {"action": "add", "selection": token, "revision": revision})
         [row] = client.get(home).context["page"]
         return row
 
-    assert "identity" not in bulk().entry
+    first = bulk()
+    assert "identity" not in first.entry and first.origin == "Weitere Person"
+    expect_answer(subject)
     client.post(home, detail_plan(client, department, subject))
     [bound] = client.get(home).context["page"]
     subject.refresh_from_db()
     assert bound.entry["identity"] == identity_stamp(subject)
+    assert bound.origin == "Telefonbuch"
     assert bulk().entry == bound.entry
     _change(client, department, subject, "correct", email="current@example.test")
     stale = bulk()
@@ -1282,7 +1303,7 @@ def test_selection_filter_reset(client, enabled, kind, model, address):
     client.force_login(actor)
     manual(client, department)
     home = _url(department, "invitations")
-    url = _url(department, "admit-select", kind)
+    url = _url(department, "admit-select", "people")
     model.objects.bulk_create(
         [
             model(
@@ -1404,10 +1425,12 @@ def test_selection_filter_reset(client, enabled, kind, model, address):
     assert b"102 Treffer" in restored.content
     controls = restored.context["filter_form"]
     assert not controls["q"].value() and b["candidate"].email not in str(controls["q"])
-    for name in ("station", "answers", "declared", "address"):
+    for name in ("station", "origin", "answers", "declared", "address"):
         assert '<option value="" selected>' in str(controls[name])
     defaults = {field.name: field.value() or "" for field in controls}
-    assert defaults == dict.fromkeys(("q", "station", "answers", "declared", "address"), "")
+    assert defaults == dict.fromkeys(
+        ("q", "station", "origin", "answers", "declared", "address"), ""
+    )
     client.post(url, {"action": "all", "revision": revision, **defaults})
     assert client.get(home).context["total"] == 103
 
@@ -1462,3 +1485,216 @@ def test_draft_filter_and_clear(client, enabled, provider):
     assert not client.get(home).context["total"] and _revision(client, department) != revision
     client.post(_url(department, "send-invitations"), _confirmation(preview))
     assert not PrivacySubject.objects.exists() and not PrivacyInvitation.objects.exists()
+
+
+def test_unified_origins_and_membership(client, enabled, provider):
+    actor, department = enabled
+    client.force_login(actor)
+    home = _url(department, "invitations")
+    url = _url(department, "admit-select", "people")
+    station = Station.objects.create(
+        department=department, name="Long northern station", short_code="F25"
+    )
+    member = _admit(enabled, "known@example.test", first_name="Ada", last_name="Nord")
+    residual = _admit(enabled, "extra@example.test")
+    Person.objects.create(
+        department=department,
+        privacy_subject=member,
+        first_name="Ada",
+        last_name="Nord",
+        email=member.email,
+    )
+    for name in ("Alias", "Second"):
+        PhonebookEntry.objects.create(
+            department=department,
+            station=station,
+            privacy_subject=member,
+            first_name=name,
+            personal_email=member.email,
+        )
+    for model in (Person, PhonebookEntry):
+        model.objects.create(department=department, first_name="Ada", last_name="Nord")
+    manual(client, department, residual.email)
+    revision = _revision(client, department)
+
+    def filter_rows(**data):
+        return client.post(url, {"revision": revision, "answers": "all", **data})
+
+    with measured("mixed draft", 4) as queries:
+        page = filter_rows()
+    assert len(queries) < 45
+    assert len(page.context["records"]) == 4 and page.context["available"] == 3
+    assert page.content.count(b'name="visible"') == 3
+    assert b"Long northern station" not in page.content
+    assert b"Personal und Telefonbuch" in page.content
+    assert len(filter_rows(address="no").context["records"]) == 2
+    [extra] = filter_rows(origin="subject").context["records"]
+    assert extra["added"] and not extra["token"]
+    assert len(filter_rows(origin="person").context["records"]) == 2
+    assert len(filter_rows(origin="phonebook").context["records"]) == 2
+    criteria = dict(origin="person", station=station.pk, q="  Alias ", declared="no", address="yes")
+    with measured("combined", 4) as queries:
+        filtered = filter_rows(**criteria)
+    assert len(queries) < 45
+    [known] = filtered.context["records"]
+    assert known["stations"] == ["F25"] and known["candidate"].pk == member.pk
+    token = known["token"]
+    switched = filter_rows(origin="phonebook", selection=token)
+    assert (
+        not switched.context["carried"]
+        and sum(row["checked"] for row in switched.context["records"]) == 1
+    )
+    assert not any(row["checked"] for row in filter_rows(origin="person").context["records"])
+    filter_rows(action="add", selection=[token, token])
+    draft = client.get(home)
+    assert draft.context["total"] == 2
+    [entry] = [r for r in draft.context["page"] if r.subject == member]
+    assert entry.station == "F25" and entry.origin == "Personal und Telefonbuch"
+    assert entry.entry["kind"] == "person"
+    preview = _review(client, department)
+    assert b"F25" in preview.content and b"Long northern station" not in preview.content
+    assert not PrivacyInvitation.objects.exists()
+    revision = _revision(client, department)
+    for origin in ("person", "phonebook", ""):
+        result = filter_rows(origin=origin, q="Second")
+        assert "Bereits hinzugefügt".encode() in result.content
+        assert not result.context["available"] and b'name="visible"' not in result.content
+        assert b'value="all">Alle Treffer' not in result.content
+
+    member.refresh_from_db()
+    source = candidate(selection_rows(department, "person").get(privacy_subject=member))
+    duplicate = selection_token(
+        "people", revision, f"subject:{member.pk}", source.fingerprint + identity_stamp(member)
+    )
+    filter_rows(action="add", selection=duplicate)
+    assert _revision(client, department) == revision
+    client.post(home, {"action": "remove", "entry": entry.entry["id"], "revision": revision})
+    revision = _revision(client, department)
+    assert filter_rows(**criteria).context["available"] == 1
+    client.post(home, {"action": "clear", "clear": "yes", "revision": revision})
+    revision = _revision(client, department)
+    assert filter_rows().context["available"] == 4
+
+
+def test_unified_capacity_and_cost(client, enabled):
+    actor, department = enabled
+    client.force_login(actor)
+    url = _url(department, "admit-select", "people")
+    counts = []
+    before = 0
+    for size in (1, 150, 500):
+        Person.objects.bulk_create(
+            [
+                Person(
+                    department=department,
+                    first_name="Batch",
+                    last_name="Group" if i >= 480 else "Other",
+                    email=f"batch{i}@example.test",
+                )
+                for i in range(before, size)
+            ]
+        )
+        with measured("unified render", size) as queries:
+            page = client.get(url)
+        assert page.context["available"] == size
+        counts.append(len(queries))
+        before = size
+    assert counts == [counts[0]] * 3 and counts[0] < 45
+    revision = page.context["revision"]
+    tokens: list[str] = []
+    for number in range(1, 6):
+        result = client.post(url, {"revision": revision, "page": number})
+        tokens.extend(row["token"] for row in result.context["records"])
+    # Group sorts before Other. Leave ten of the twenty matches out.
+    with measured("explicit", 490) as queries:
+        client.post(url, {"revision": revision, "action": "add", "selection": tokens[10:]})
+    assert len(queries) < 60
+    revision = _revision(client, department)
+    data = {
+        "q": "Group",
+        "origin": "person",
+        "address": "yes",
+        "declared": "no",
+        "revision": revision,
+    }
+    with measured("filtered draft", 500) as queries:
+        filtered = client.post(url, data, HTTP_HX_REQUEST="true")
+    assert len(queries) < 45
+    assert filtered.context["available"] == 10 and filtered.context["page"].paginator.count == 20
+    assert filtered.content.count("Bereits hinzugefügt".encode()) == 10
+    assert "Alle Treffer zur Liste hinzufügen (10)".encode() in filtered.content
+    with measured("filtered addition", 10) as queries:
+        client.post(url, {**data, "action": "all"})
+    assert len(queries) < 60
+    assert client.get(_url(department, "invitations")).context["total"] == 500
+    last = client.post(url, {"revision": _revision(client, department), "page": 5})
+    assert (
+        not last.context["available"] and last.content.count("Bereits hinzugefügt".encode()) == 100
+    )
+    assert not PrivacySubject.objects.exists() and not PrivacyInvitation.objects.exists()
+
+
+def test_unified_legacy_and_foreign_targets(client, enabled):
+    actor, department = enabled
+    client.force_login(actor)
+    other = Department.objects.create(name="Foreign", short_code="OTH", created_by=actor)
+    foreign = Person.objects.create(department=other, first_name="Foreign")
+    local = PrivacySubject.objects.create(department=department, email="linked@example.test")
+    person = Person.objects.create(
+        department=department, privacy_subject=local, first_name="Linked", email=local.email
+    )
+    picker = _url(department, "admit-select", "people")
+    home = _url(department, "invitations")
+    revision = client.get(picker).context["revision"]
+    wrong = candidate(selection_rows(other, "person").get(pk=foreign.pk))
+    bad = selection_token("people", revision, f"person:{foreign.pk}", wrong.fingerprint)
+    data = {"action": "add", "revision": revision}
+    client.post(picker, {**data, "selection": bad})
+    assert _revision(client, department) == revision
+    [choice] = client.post(picker, {"revision": revision, "answers": "all"}).context["records"]
+    source = candidate(selection_rows(department, "person").get(pk=person.pk))
+    old = selection_token("person", revision, person.pk, source.fingerprint)
+    client.post(_url(department, "admit-select", "person"), {**data, "selection": old})
+    draft = client.get(home)
+    [row] = draft.context["page"]
+    assert row.entry["pk"] == str(person.pk) and not row.subject.admitted_at
+    assert not PrivacyInvitation.objects.exists()
+    client.post(home, {"action": "clear", "clear": "yes", "revision": draft.context["revision"]})
+    revision = _revision(client, department)
+    [choice] = client.post(picker, {"revision": revision, "answers": "all"}).context["records"]
+    person.privacy_subject = None
+    person.save()
+    client.post(picker, {"action": "add", "revision": revision, "selection": choice["token"]})
+    assert _revision(client, department) == revision and not client.get(home).context["total"]
+
+
+def test_unified_csv_owner_and_independent_matches(client, enabled):
+    actor, department = enabled
+    client.force_login(actor)
+    member = _admit(enabled)
+    url = _url(department, "admit-csv")
+    csv = SimpleUploadedFile("members.csv", b"email\nmember@example.test\n")
+    preview = client.post(
+        url, {"revision": _revision(client, department), "action": "preview", "csv": csv}
+    )
+    client.post(
+        url,
+        {
+            "revision": preview.context["revision"],
+            "action": "import",
+            "preview": preview.context["nonce"],
+        },
+    )
+    Person.objects.create(department=department, first_name="Same", email=member.email)
+    PhonebookEntry.objects.create(
+        department=department, first_name="Same", personal_email=member.email
+    )
+    picker = _url(department, "admit-select", "people")
+    response = client.post(
+        picker, {"revision": _revision(client, department), "answers": "all", "q": member.email}
+    )
+    rows = response.context["records"]
+    assert len(rows) == 3 and response.context["available"] == 2
+    assert [r["origin"] for r in rows if r["added"]] == ["Weitere Person"]
+    assert not Person.objects.exclude(privacy_subject=None).exists()
+    assert not PhonebookEntry.objects.exclude(privacy_subject=None).exists()

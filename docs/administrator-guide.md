@@ -220,15 +220,21 @@ Open **Einladungen** to prepare up to 500 recipients. The list belongs to
 your current login and department. It expires on logout or after two hours
 without activity, and never outlives the login. Reload if another tab changed it.
 
-1. Choose **Personal auswählen**, **Telefonbuch auswählen**, **Manuell
-   hinzufügen** or **CSV importieren**. Use **Weitere Personen auswählen** for
-   admitted people, including those without operational records. All three
-   pickers start with **Antwort offen**. A previous declaration can still
-   leave new questions open. Personnel and phonebook also show unlinked
-   candidates, including those without an address. For deliberate reinvitations
+1. Choose **Personen auswählen**, **Manuell hinzufügen** or **CSV importieren**.
+   In the picker, **Herkunft** starts at **Alle**. **Personal** includes active
+   personnel and **Telefonbuch** includes personal contacts. Someone in both
+   appears under either filter and once in **Alle**. **Weitere Personen** covers
+   admitted people with neither kind of record. Separate records with matching
+   names or addresses remain separate until a link is confirmed in
+   **Datenabgleich**.
+   **Antwort offen** includes unlinked records and people with outstanding
+   questions, even after an earlier declaration. For deliberate reinvitations
    choose **Alle, auch vollständig beantwortet**.
-   Checkboxes survive filter changes, reset and paging.
-   Adding all filtered results takes a fixed selection across pages. Narrow
+   Checkboxes survive filter changes, reset and paging. **Auswahl aufheben**
+   clears the checks. **Bereits hinzugefügt** identifies people already on the
+   list. They count as results but cannot be checked again. Page and bulk
+   counts show how many people can be added. Remove a draft entry to select
+   that person again. Adding all filtered results spans all pages. Narrow
    the filter if the entire selection will not fit.
    When **Antwort offen** applies, **Einladung planen** on a person’s detail
    page adds an unlinked operational record directly to the draft. Complete
@@ -236,8 +242,8 @@ without activity, and never outlives the login. Reload if another tab changed it
    For an existing privacy identity choose **Einladung planen**, check the
    displayed identity and choose **Zur Liste hinzufügen**. If the address
    or access has changed, reopen the detail page and verify the person.
-   Adding the same person again from the current detail page refreshes
-   their entry in place. Bulk selection keeps the existing detail binding.
+   Use **Eintrag aktualisieren** to refresh a detail reference in place.
+   Bulk selection keeps the existing detail binding.
    After an identity change, approve any required resend again.
 2. Download the CSV template and replace the example. Use UTF-8, semicolons
    or commas, up to 64 KiB and 100 data rows. Include `email` and optionally
@@ -266,8 +272,10 @@ Receipt and reading are unknown. Members request their own login links.
 An invitation does not submit a declaration or grant consent.
 
 For deliberate repeat invitations use the central invitation workflow.
-**Weitere Personen** shows all matching people's station codes even when
-you filter by one station.
+The picker, list and review show distinct station codes such as **F25**.
+Filtering by one station still shows the person's other codes.
+In **Personen & Einwilligungen**, **Zurücksetzen** reloads the first page
+and clears search, filters and contextual restrictions together.
 
 ### Correct an address or restore access
 

@@ -185,7 +185,9 @@ def test_scope_applicability_and_attention_share_filtered_rows(client, tenant):
     assert attention.count == 2
     activate(tenant)
     for kind in ("person", "phonebook"):
-        assert len(client.get(_url(department, "admit-select", kind)).context["records"]) == 2
+        assert len(client.get(_url(department, "admit-select", kind)).context["records"]) == (
+            2 if kind == "person" else 1
+        )
     assert client.get(attention.url).context["page"].paginator.count == attention.count
     assert not any(item.text.endswith("· Telefonbuch") for item in inv.attention)
     PhonebookEntry.objects.filter(privacy_subject=subject).delete()
@@ -1026,8 +1028,11 @@ def test_only_full_pages_render_the_search_input(client, tenant):
     assert full.content.count(b'id="id_q"') == 1
     assert b'aria-describedby="id_q_error"' in full.content
     assert b"input target:#id_q delay:300ms, change target:select" in full.content
-    assert b"$dispatch('privacy-reset')" in full.content
-    assert full.content.count(b"x-on:privacy-reset.window=") == 4
+    assert b"privacy-reset" not in full.content
+    assert b'form="overview-reset"' in form
+    reset = full.content.split(b'<form id="overview-reset"', 1)[1].split(b"</form>", 1)[0]
+    assert b'method="post"' in reset and b"hx-disable" in reset
+    assert b"csrfmiddlewaretoken" in reset and b"hx-post" not in reset
     for data in (
         {"reset": "1", "q": subject.email, "status": "open", "page": 2},
         {"q": "x" * 256},
@@ -1059,7 +1064,19 @@ def test_only_full_pages_render_the_search_input(client, tenant):
             assert not form.cleaned_data["state"]
             if "station" in data:
                 assert form.cleaned_data["station"] == subject.station
-    fallback = client.post(url, {"reset": "1", "q": subject.email, "status": "open"})
+    fallback = client.post(
+        url,
+        {
+            "reset": "1",
+            "q": subject.email,
+            "status": "open",
+            "station": subject.station_id,
+            "consent": "partial",
+            "state": "GRANTED",
+            "page": 2,
+        },
+    )
+    assert fallback.context["page"].number == 1 and not fallback.context["advanced"]
     assert not fallback.context["filter_form"].data and b'id="id_q"' in fallback.content
 
 
@@ -1420,13 +1437,13 @@ def test_individual_inventory(client, tenant):
         assert [block["definition_id"] in applicable for block in inv.individual_blocks] == [
             label != "Offen" for label in labels
         ]
-        for kind in ("subject", "person", "phonebook"):
+        for kind in ("people", "person", "phonebook"):
             picker = _url(department, "admit-select", kind)
             page = client.get(picker)
-            assert len(page.context["records"]) == expected + int(kind == "person")
+            assert len(page.context["records"]) == expected + int(kind in ("person", "people"))
             payload = {"revision": page.context["revision"], "answers": "all"}
             expanded = client.post(picker, payload, HTTP_HX_REQUEST="true")
-            assert len(expanded.context["records"]) == 1 + int(kind == "person")
+            assert len(expanded.context["records"]) == 1 + int(kind in ("person", "people"))
 
     check(["Offen", "Offen"])
     unlinked = client.get(_url(department, "detail", "person", person.pk))
@@ -1575,7 +1592,7 @@ def test_subject_picker_station_context(client, tenant):
     _publish(tenant, _version(tenant))
     activate(tenant)
     client.force_login(actor)
-    url = _url(department, "admit-select", "subject")
+    url = _url(department, "admit-select", "people")
     response = client.get(url)
     assert response.context["records"][0]["stations"] == [subject.station.short_code]
     home, phone = [
@@ -1698,7 +1715,7 @@ def test_picker_decision_defaults(client, tenant):
                 for m in added
             ]
         )
-        for kind in ("person", "phonebook", "subject"):
+        for kind in ("person", "phonebook", "people"):
             url = _url(department, "admit-select", kind)
             start = perf_counter()
             with CaptureQueriesContext(connection) as queries:
@@ -1721,9 +1738,18 @@ def test_picker_decision_defaults(client, tenant):
                 client.post(url, {**payload, "action": "add", "selection": token})
                 [entry] = client.get(_url(department, "invitations")).context["page"]
                 assert entry.admission.email == subject.email
+                home = _url(department, "invitations")
+                client.post(
+                    home,
+                    {
+                        "action": "clear",
+                        "clear": "yes",
+                        "revision": client.get(home).context["revision"],
+                    },
+                )
     assert counts[:3] == counts[3:]
     home = _url(department, "invitations")
-    for kind in ("person", "phonebook", "subject"):
+    for kind in ("person", "phonebook", "people"):
         url = _url(department, "admit-select", kind)
         revision = client.get(home).context["revision"]
         client.post(home, {"action": "clear", "clear": "yes", "revision": revision})

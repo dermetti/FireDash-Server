@@ -5,6 +5,9 @@
 <div hx-history="false">
   {% if cleanup_blocked %}<p class="alert alert-warning"><a href="{% url 'privacy-compliance' department.id %}?view=cleanup">Blockierte Datenbereinigung prüfen</a></p>{% endif %}
   {% if privacy_enabled and missing_mappings %}<p class="alert alert-warning"><a href="{% url 'privacy-portal-builder' department.id %}">Fehlende Einwilligungen im Formular prüfen</a></p>{% endif %}
+  <form id="overview-reset" method="post" action="{{ overview_url }}" hx-disable>
+    {% csrf_token %}
+  </form>
   <form id="privacy-filter-form" method="post" action="{{ overview_url }}"
         hx-post="{{ overview_url }}" hx-target="#privacy-results" hx-swap="outerHTML"
         hx-trigger="submit, input target:#id_q delay:300ms, change target:select"

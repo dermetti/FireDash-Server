@@ -23,7 +23,7 @@
     {% else %}
       <p class="text-break">{% if row.kind == "person" %}Personal{% else %}Telefonbuch{% endif %} ohne Zuordnung · {{ row.email|default:"Keine E-Mail-Adresse" }} · {{ row.stations|join:", "|default:"Keine Wache" }}</p>
       <a class="btn btn-outline-primary" href="{% url 'privacy-identity-action' department.id 'link' row.kind row.id %}">Identität suchen</a>
-      {% if selection %}
+      {% if already_added %}Bereits hinzugefügt{% elif selection %}
         <form method="post" class="d-inline" action="{% url 'privacy-admit-select' department.id row.kind %}">
           {% csrf_token %}<input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="selection" value="{{ selection }}">
           <button name="action" value="add" class="btn btn-primary">Zur Einladung vormerken</button>

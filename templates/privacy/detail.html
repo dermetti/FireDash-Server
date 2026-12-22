@@ -110,12 +110,12 @@
     </section>
   {% endif %}
 
-  {% if subject_token or selection or transfer_dispositions %}
+  {% if already_added or subject_token or selection or transfer_dispositions %}
     <section class="card mb-3">
       <div class="card-body">
         <h3 class="h5">Aktionen</h3>
         <div class="d-flex flex-wrap align-items-center gap-3">
-          {% if subject_token %}
+          {% if already_added %}Bereits hinzugefügt{% elif subject_token %}
             <form method="post" action="{% url 'privacy-invitations' department.id %}">
               {% csrf_token %}<input type="hidden" name="reference" value="{{ subject_token }}">
               <button class="btn btn-primary" name="action" value="prepare_subject">{% if repeat %}Erneute Einladung planen{% else %}Einladung planen{% endif %}</button>

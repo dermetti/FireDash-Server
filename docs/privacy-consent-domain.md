@@ -709,13 +709,29 @@ candidates and uses the inventory open-answer predicate for linked people.
 Explicit selections are revalidated independently of that display filter.
 Including completed decisions never approves a resend. Clearing rotates
 the draft revision and discards any review in one protected POST.
-Selection carries signed, revision-bound references
-through POST filters and pagination. The server verifies source fingerprints,
-scope and eligibility and resolves all-filtered additions itself. Linked
-identities share a recipient. Matching names or addresses alone never merge
-people. Conflicts block sending. The list distinguishes unlinked records from
-linked identities without a submitted declaration and includes submissions
-from consolidated predecessors.
+**Personen auswählen** combines the three disjoint inventory branches by
+kind and UUID. **Personal** and **Telefonbuch** test current operational
+representation independently. **Weitere Personen** includes eligible admitted
+subjects with neither representation. **Alle** includes each established person
+once and each unlinked source separately. A proposal, similar name, shared
+station or even an identical address never groups records. Search includes
+linked names and addresses. Declaration checks include consolidated predecessors.
+
+Selection carries signed, revision-bound references through POST filters and
+pagination. A linked person uses the active personnel target first, otherwise
+the personal phonebook target with the lowest UUID. The choice is independent
+of filters. The signature covers both the source fingerprint and subject
+state. An admitted person without those links uses the subject reference.
+Operational references retain the admission and conflict checks in planning.
+A match in the picker never authorizes delivery.
+
+Draft membership uses exact source IDs, confirmed links and subject IDs.
+Manual and CSV rows contribute a subject ID only after planning establishes
+a compatible owner. The picker shows **Bereits hinzugefügt** without a
+selection control. Page and bulk counts exclude those rows. The server
+recomputes membership under the draft mutation locks and applies the 500
+limit after deduplication. No filter edits the draft. Current station codes
+are presentation data and leave historical evidence unchanged.
 
 For an unregistered recipient, planning overlays an unsaved subject on the
 current identity inventory. It assesses the selected target with the same
