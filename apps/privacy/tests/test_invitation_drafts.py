@@ -33,6 +33,7 @@ from apps.privacy.models import (
     InvitationState,
     OperationalCleanup,
     PrivacyInvitation,
+    PrivacyPolicy,
     PrivacySubject,
 )
 from apps.privacy.reconciliation import reconcile_identities
@@ -794,6 +795,15 @@ def test_pending_and_reviewed_assignment(client, enabled, provider):
     assert PrivacyInvitation.objects.get().subject_id == subject.pk
 
 
+def expect_answer(subject):
+    PrivacyPolicy.objects.filter(department=subject.department).update(
+        expect_phonebook_consent=True
+    )
+    PhonebookEntry.objects.create(
+        department=subject.department, privacy_subject=subject, first_name="Contact"
+    )
+
+
 def detail_plan(client, department, subject):
     drafts = Session.objects.filter(session_key__startswith="iv:")
     before = list(drafts.values_list("pk", "session_data", "expire_date"))
@@ -824,6 +834,7 @@ def test_detail_reference(client, enabled, provider, state):
         if state == "new"
         else _admit(enabled)
     )
+    expect_answer(subject)
     if state == "resend":
         PrivacySubject.objects.filter(pk=subject.pk).update(invitation_state=InvitationState.SENT)
     payload = detail_plan(client, department, subject)
@@ -873,6 +884,7 @@ def test_detail_rejects_changed_reference(client, enabled, change, existing):
     _reauth(client)
     home = _url(department, "invitations")
     subject = _admit(enabled)
+    expect_answer(subject)
     if existing:
         client.post(home, detail_plan(client, department, subject))
     payload = detail_plan(client, department, subject)
@@ -1053,6 +1065,7 @@ def test_detail_first_post_rejects_reassigned_address(client, enabled):
     client.force_login(actor)
     _reauth(client)
     subject = _admit(enabled)
+    expect_answer(subject)
     detail = client.get(_url(department, "detail", "subject", subject.pk))
     payload = {"action": "prepare_subject", "reference": detail.context["subject_token"]}
     home = _url(department, "invitations")
@@ -1071,6 +1084,7 @@ def test_refresh_corrected_detail_and_review(client, enabled, provider):
     client.force_login(actor)
     _reauth(client)
     subject = _admit(enabled)
+    expect_answer(subject)
     home = _url(department, "invitations")
     send = _url(department, "send-invitations")
     client.post(home, detail_plan(client, department, subject))
@@ -1099,6 +1113,7 @@ def test_bulk_cannot_downgrade_detail(client, enabled):
     client.force_login(actor)
     _reauth(client)
     subject = _admit(enabled)
+    expect_answer(subject)
     home = _url(department, "invitations")
 
     def bulk():
@@ -1128,6 +1143,7 @@ def test_detail_resend_requires_current_identity(client, enabled):
     actor, department = enabled
     client.force_login(actor)
     subject = _admit(enabled)
+    expect_answer(subject)
     PrivacySubject.objects.filter(pk=subject.pk).update(invitation_state=InvitationState.SENT)
     home = _url(department, "invitations")
     client.post(home, detail_plan(client, department, subject))
@@ -1155,6 +1171,7 @@ def test_detail_refresh_at_capacity(client, enabled):
     actor, department = enabled
     client.force_login(actor)
     subject = _admit(enabled)
+    expect_answer(subject)
     home = _url(department, "invitations")
     manual(client, department)
     client.post(home, detail_plan(client, department, subject))

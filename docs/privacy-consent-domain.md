@@ -564,7 +564,7 @@ membership. Its disjoint identity branches are active canonical subjects,
 unlinked active Person records and unlinked personal phonebook records. The row
 key is the record type and UUID. Links collapse operational records into the
 canonical subject row. Unlinked records stay independent even when their
-names or email addresses agree. Consolidated predecessors appear in active family details. Closed families use
+names or email addresses agree. Datenabgleich lists consolidated predecessors. Closed families use
 the compliance evidence route. Technical personnel rows and functional phonebook
 contacts are excluded from the active inventory. Reports use the corresponding Person
 record and the recipient eligibility, address validation and exact Department
@@ -640,8 +640,10 @@ survivor and confirming the change. Correction and consolidation require recent
 reauthentication and a new deliberate POST after any reauthentication redirect.
 These workflows preserve operational lifecycle and historical consent evidence.
 
-Details paginate linked records, cases, retired identities, scope-free
-decisions and declaration histories. History is retrieved from the original
+Person detail paginates linked records, cases, scope-free decisions and
+declaration histories. It uses the inventory's open-response predicate for
+contextual invitations. Unlinked sources use the same signed selection and
+revision as matching detail. Only matching detail lists retired identities. History is retrieved from the original
 subjects in the canonical family. Evidence detail and downloads verify the
 stored SHA-256 digest and use the exact immutable declaration snapshot. The HTML
 view renders escaped plain text. The TXT export preserves authored text and the

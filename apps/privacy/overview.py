@@ -112,6 +112,8 @@ class ScopeStatus:
     color: str
     context: str
     label: str
+    relevant: bool
+    show_context: bool
 
 
 @dataclass(frozen=True)
@@ -792,7 +794,16 @@ class PrivacyOverview:
                     if present or report_candidate
                     else "—"
                 )
-            scopes.append(ScopeStatus(scope, state, color, context, label))
+            report = scope == DataScope.REPORT_RECIPIENT
+            relevant = (
+                present
+                or report_candidate
+                or state != ConsentState.UNDECIDED
+                or (report and data["report_blocked"])
+            )
+            scopes.append(
+                ScopeStatus(scope, state, color, context, label, relevant, report or not present)
+            )
         if data["has_case"]:
             work.append("Identitätsprüfung erforderlich")
         if data["has_duplicate"]:

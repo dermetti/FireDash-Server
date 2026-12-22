@@ -176,6 +176,7 @@ def test_scope_applicability_and_attention_share_filtered_rows(client, tenant):
     response = client.get(_url(department, "detail", "subject", subject.id))
     assert b"Scope-free" in response.content
     assert "Zweck im veröffentlichten Formular".encode() in response.content
+    assert b"Abgelehnt" in response.content and b"Einladung planen" not in response.content
 
 
 def test_operational_population_search_station_and_same_email_isolation(client, tenant):
@@ -216,6 +217,9 @@ def test_operational_population_search_station_and_same_email_isolation(client, 
     client.force_login(actor)
     url = _url(department)
     assert set(client.get(url).context["rows"][0].stations) == {"STA", "HOME", "PHON"}
+    detail = client.get(_url(department, "detail", "subject", subject.pk))
+    assert all(code in detail.content for code in (b"STA", b"HOME", b"PHON"))
+    assert b"TEMP" not in detail.content
     for query in (
         "Alternate Name",
         "alias@example.test",
@@ -366,6 +370,8 @@ def test_reconcile_match_review_modal_reject_and_confirm(client, tenant):
     assert client.post(reconcile).status_code == 302
     case = IdentityReconciliation.objects.get()
     url = _url(department, "identity-review", case.id)
+    ordinary = client.get(_url(department, "detail", "person", record.pk))
+    assert b"Handlungsbedarf" in ordinary.content and url.encode() in ordinary.content
     response = client.get(url, HTTP_HX_REQUEST="true")
     assert b'aria-labelledby="privacy-match-title"' in response.content
     assert b'data-bs-dismiss="modal"' in response.content
@@ -539,6 +545,9 @@ def test_evidence_from_original_family_snapshot_and_plain_text_export(client, te
     assert result.context["rows"][0].scopes[0].label == "Widerrufen"
     assert not client.post(_url(department), {"state": "DECLINED"}).context["rows"]
     url = _url(department, "evidence", survivor.id, declaration.id)
+    ordinary = client.get(_url(department, "detail", "subject", survivor.pk))
+    assert b"Widerrufen" in ordinary.content and url.encode() in ordinary.content
+    assert b"Einladung planen" not in ordinary.content
     detail = client.get(url)
     assert detail.status_code == 200
     assert b"&lt;script&gt;alert(1)&lt;/script&gt;" in detail.content
@@ -593,7 +602,7 @@ def test_roles_tenant_and_csrf(client, tenant, enabled):
         assert b"Datenschutzverwaltung" not in dashboard.content
         assert b"privacy-attention-heading" not in dashboard.content
         assert not hasattr(dashboard.wsgi_request, "_firedash_privacy_overview")
-        for route in ("invitations", "matching", "overview"):
+        for route in ("overview", "invitations", "matching"):
             assert client.get(_url(department, route), HTTP_HX_REQUEST="true").status_code == 403
             assert client.get(_url(department, route)).status_code == 403
         assert client.post(overview, HTTP_HX_REQUEST="true").status_code == 403
@@ -613,7 +622,7 @@ def test_roles_tenant_and_csrf(client, tenant, enabled):
     csrf = Client(enforce_csrf_checks=True)
     csrf.force_login(actor)
     assert csrf.get(overview).status_code == 200
-    for route in ("invitations", "matching", "overview"):
+    for route in ("overview", "invitations", "matching"):
         assert csrf.get(_url(foreign, route), HTTP_HX_REQUEST="true").status_code == 404
     assert csrf.post(overview, {"q": "abc"}, HTTP_HX_REQUEST="true").status_code == 403
     assert csrf.post(reconcile).status_code == 403
@@ -884,13 +893,21 @@ def test_admin_evidence_verification_releases_source_lock_before_offboarding(ten
 def test_management_navigation_and_disabled_workflows(client, tenant):
     actor, department, subject = tenant
     client.force_login(actor)
-    routes = ("invitations", "matching", "overview")
+    routes = ("overview", "invitations", "matching")
     for route in routes:
         page = client.get(_url(department, route))
         assert page.status_code == 200 and "no-store" in page["Cache-Control"]
         assert [link["url"] for link in page.context["nav_privacy"]] == [
             _url(department, name) for name in routes
         ]
+        html = page.content.decode()
+        links = re.findall(
+            r'<a class="nav-link[^"]*" href="([^"]+)"[^>]*>'
+            r"(?:Personen &amp; Einwilligungen|Einladungen|Datenabgleich)</a>",
+            html,
+        )
+        assert links == [_url(department, name) for name in routes] * 3
+        assert f'href="{_url(department)}">Datenschutzverwaltung</a>' in html
         current = f'href="{_url(department, route)}" aria-current="page"'
         assert page.content.decode().count(current) == 3
         assert reverse("portal-department-privacy", args=[department.id]).encode() in page.content
@@ -901,7 +918,7 @@ def test_management_navigation_and_disabled_workflows(client, tenant):
     assert client.post(_url(department, "send-invitations")).status_code == 403
     assert client.post(_url(department, "reconcile")).status_code == 302
     detail = client.get(_url(department, "detail", "subject", subject.id))
-    assert detail.context["nav_privacy"][2]["active"]
+    assert detail.context["nav_privacy"][0]["active"]
     builder = client.get(_url(department, "portal-builder"))
     assert not builder.context["nav_privacy"]
     assert not PrivacyPolicy.objects.filter(department=department, portal_enabled=True).exists()
@@ -1029,8 +1046,13 @@ def test_overlapping_metrics_and_advanced_decisions(client, tenant):
     url = _url(department)
     before = client.post(url, {"station": subject.station_id})
     assert before.context["rows"][0].scopes[0].label == "Eingewilligt"
+    answered = client.get(_url(department, "detail", "subject", subject.pk))
+    assert b"Einladung planen" not in answered.content and b"Abgelehnt" in answered.content
     assert not client.post(url, {"status": "open", "station": subject.station_id}).context["rows"]
     _publish(tenant, _version(tenant, DataScope.PERSONNEL, previous=version, title="Revised"))
+    revised = client.get(_url(department, "detail", "subject", subject.pk))
+    assert b"Einladung planen" in revised.content and b"Abgelehnt" in revised.content
+    assert b"Fehlgeschlagen" in revised.content
     base = {"q": "Initial", "station": subject.station_id}
     filters = {**base, "state": "GRANTED", "presence": "present", "status": "unsent"}
     response = client.post(url, filters)
@@ -1184,3 +1206,114 @@ def test_zero_general_attention(client, legal_case, kind):
             assert "attention=transfer_PERSONNEL" in item.url
         else:
             assert item.level == "warning" and "alert-warning" in html
+
+
+def test_reference_details(client, tenant):
+    actor, department, subject = tenant
+    _expected(department, actor)
+    blocks = [_version(tenant, scope, title=scope.label) for scope in DataScope]
+    portal = _publish(tenant, *blocks)
+    activate(tenant)
+    answers = {block.definition_id: ConsentState.GRANTED for block in blocks}
+    declaration = _submit(tenant, portal, answers)
+    person = Person.objects.create(
+        department=department,
+        privacy_subject=subject,
+        first_name="Linked",
+        incident_commander_eligible=True,
+        email=subject.email,
+    )
+    contact = PhonebookEntry.objects.create(
+        department=department, privacy_subject=subject, first_name="Contact"
+    )
+    client.force_login(actor)
+
+    def visit(label, kind, record):
+        start = perf_counter()
+        with CaptureQueriesContext(connection) as queries:
+            response = client.get(_url(department, "detail", kind, record.pk))
+        print(label, len(queries), round((perf_counter() - start) * 1000, 1))
+        assert response.status_code == 200
+        return response
+
+    complete = visit("complete", "subject", subject)
+    PhonebookEntry.objects.create(
+        department=department, privacy_subject=subject, first_name="Other", station=subject.station
+    )
+    _submit(tenant, portal, answers, previous=declaration)
+    history = visit("history", "subject", subject)
+    for kind, source in (
+        (
+            "person",
+            Person.objects.create(
+                department=department,
+                first_name="New",
+                email="new@example.test",
+                incident_commander_eligible=True,
+            ),
+        ),
+        ("phonebook", PhonebookEntry.objects.create(department=department, first_name="Another")),
+    ):
+        page = visit(kind, kind, source)
+        assert page.context["row"].id == source.pk
+        assert b"Einladung planen" in page.content
+        assert page.content.count(b">Offen<") == (2 if kind == "person" else 1)
+        assert _url(department, "matching-detail", kind, source.pk).encode() in page.content
+        assert "Erklärungen und Nachweise".encode() not in page.content
+        assert (b">Telefonbuch<" in page.content) == (kind == "phonebook")
+    html = complete.content.decode()
+    assert html.count(">Eingewilligt<") == 3
+    assert "Berechtigter Berichtsempfänger" in html
+    assert "Zugeordnete Datensätze" in html and "Erklärungen und Nachweise" in html
+    assert reverse("personnel-detail", args=[department.pk, person.pk]) in html
+    assert reverse("reference-data-phonebook-detail", args=[contact.pk]) in html
+    assert _url(department, "evidence", subject.pk, declaration.pk) in html
+    assert "no-store" in complete["Cache-Control"] and 'hx-history="false"' in html
+    assert not any(
+        label in html
+        for label in (
+            "Handlungsbedarf",
+            ">Aktionen<",
+            "Einladung planen",
+            "Portalzugang aktiv",
+            "Identität und Kontext",
+            "Zur Datenschutzverwaltung",
+            "Stillgelegte Identitäten",
+            "Endgültiges Ausscheiden",
+            "E-Mail-Adresse ändern",
+            "Zugang entziehen",
+            "Datensatz auswählen",
+            "Identitätsverknüpfung korrigieren",
+            "Datensatz vorhanden",
+        )
+    )
+    assert str(subject.pk) not in re.sub("<[^>]+>", "", html)
+    assert b"Other" in history.content and b"Abteilungsweit" in history.content
+    assert history.context["lists"]["history"].paginator.count == 2
+
+
+def test_detail_withdrawn_and_blocked(client, tenant):
+    actor, department, subject = tenant
+    _expected(department, actor)
+    block = _version(tenant, DataScope.PERSONNEL)
+    portal = _publish(tenant, block)
+    activate(tenant)
+    _submit(tenant, portal, {block.definition_id: ConsentState.GRANTED})
+    _withdraw(tenant)
+    Person.objects.create(department=department, privacy_subject=subject)
+    client.force_login(actor)
+    url = _url(department, "detail", "subject", subject.pk)
+    page = client.get(url)
+    assert b"Widerrufen" in page.content and b"Einladung planen" not in page.content
+    PhonebookEntry.objects.create(department=department, privacy_subject=subject, first_name="New")
+    assert b"Einladung planen" in client.get(url).content
+    PrivacySubject.objects.filter(pk=subject.pk).update(invitation_state="SENDING")
+    busy = client.get(url)
+    assert b"Im Versand" in busy.content and b"Einladung planen" not in busy.content
+    PrivacySubject.objects.filter(pk=subject.pk).update(
+        access_revoked_at=timezone.now(), invitation_state="UNSENT"
+    )
+    blocked = client.get(url)
+    assert (
+        b"Portalzugang entzogen" in blocked.content and b"Einladung planen" not in blocked.content
+    )

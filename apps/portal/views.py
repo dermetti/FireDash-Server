@@ -287,6 +287,18 @@ def _nav_context(request):
 
 PRIVACY_SECTIONS = (
     (
+        "Personen & Einwilligungen",
+        "privacy-overview",
+        {
+            "privacy-detail",
+            "privacy-evidence",
+            "privacy-subject-offboard",
+            "privacy-operational-need",
+            "privacy-transfer",
+            "privacy-transfer-subject",
+        },
+    ),
+    (
         "Einladungen",
         "privacy-invitations",
         {
@@ -306,18 +318,6 @@ PRIVACY_SECTIONS = (
             "privacy-identity-review",
             "privacy-identity-action",
             "privacy-reconcile",
-        },
-    ),
-    (
-        "Personen & Einwilligungen",
-        "privacy-overview",
-        {
-            "privacy-detail",
-            "privacy-evidence",
-            "privacy-subject-offboard",
-            "privacy-operational-need",
-            "privacy-transfer",
-            "privacy-transfer-subject",
         },
     ),
 )

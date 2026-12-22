@@ -195,36 +195,52 @@ General rules:
 
 ---
 
-# 6. Cards
+# 6. Cards and administrative task ownership
 
-Cards are for coherent groups of related information, not every piece of content.
+Every administrative page and section serves one clear task. Show only the
+facts and controls needed to complete it. Use task names, semantic headings,
+consistent spacing and the existing Bootstrap visual language. Leave out
+routine success messages, repeated context, empty supplementary groups,
+decorative badges and technical identifiers outside diagnostic workflows.
+Keep restrictions, required decisions, errors and consequences visible.
+Explain exceptions where the user can act on them.
 
-Use cards for:
+## Information cards
 
-- Data Hub module entry points;
-- read-only status/context groups;
-- settings groups;
-- focused operational summaries.
+Answer one question per card, for example who the person is, which decisions
+apply or which records belong to them. Stack compact full-width cards vertically.
+Use definition lists, responsive rows or tables with clear label relationships.
+Contextual text links are welcome. Descriptions and actions are optional.
+Keep control collections out of these cards. Avoid nested cards and decorative
+wrappers. Leave standard management lists unboxed and give empty primary
+results a useful empty state.
 
-Do not wrap ordinary management tables in cards merely to create a box.
+## Action cards and navigation
 
-## Card rules
+Group related, available operations by task and give peers equal prominence.
+Separate destructive or exceptional work. Omit empty action cards. Avoid long
+button rows and catch-all menus that mix responsibilities.
 
-A card should normally contain:
+Use ordinary text links for administrative page navigation and buttons for
+operations and form submission. Omit redundant back links. Keep a contextual
+link beside an action when it shortens a real workflow. Preserve visible focus,
+keyboard operation and intentional whole-card navigation such as Data Hub.
+Never nest interactive elements inside a link.
 
-```text
-Title
-Short description
-Relevant status/context
-One clear destination/action
-```
+## Ownership in practice
 
-Avoid:
+Personnel owns master data, functions, assignments, official addresses and
+departure. Phonebook owns contact details, addresses and contact lifecycle.
+Neither offers invitations. Personen & Einwilligungen owns inventory, decisions,
+assignments, attention, evidence and contextual invitation preparation.
+Einladungen owns selection, draft review, explicit resends and delivery.
+Datenabgleich owns linking, corrections, duplicates, consolidation and exceptional
+identity maintenance. Settings own activation and configuration. Members make
+and withdraw decisions and inspect their own evidence and privacy information.
 
-- multiple unrelated button rows;
-- deeply nested cards;
-- large decorative headers;
-- card-within-card layouts.
+Apply these rules to new and revised administrative pages. The
+[privacy person detail](PRIVACY-17.md) is the reference. Reuse its structure
+where useful without exposing every related feature on every page.
 
 ---
 
@@ -959,9 +975,9 @@ Administration
     Administrator Accounts
     System Settings
     Datenschutzverwaltung
+        Personen & Einwilligungen
         Einladungen
         Datenabgleich
-        Personen & Einwilligungen
     Feedback / Tickets (where authorized)
     Audit Logs
     Legal

@@ -33,6 +33,7 @@ from apps.privacy.tests.test_consent_engine import tenant as consent_tenant  # n
 from apps.privacy.tests.test_overview import (
     _compare,
     _confirmation,
+    _expected,
     _merge_confirmation,
     _reauth,
     _url,
@@ -80,7 +81,7 @@ def test_worklist_and_links(client, tenant):
     assert not IdentityReconciliation.objects.exists()
     detail = _url(department, "matching-detail", "subject", subject.pk)
     page = client.get(detail)
-    assert page.context["nav_privacy"][1]["active"] and b"Personal suchen" in page.content
+    assert page.context["nav_privacy"][2]["active"] and b"Personal suchen" in page.content
     records: list[Person | PhonebookEntry] = [person, *contacts]
     for record in records:
         kind = "person" if record == person else "phonebook"
@@ -133,6 +134,9 @@ def test_proposals_and_conflicts(client, tenant):
     assert len(client.get(home).context["rows"]) == 3
     review = SubjectDuplicateReview.objects.get()
     url = _url(department, "identity-action", "duplicate", "subject", review.pk)
+    ordinary = client.get(_url(department, "detail", "subject", subject.pk))
+    assert b"Handlungsbedarf" in ordinary.content and url.encode() in ordinary.content
+    assert b"Einladung planen" not in ordinary.content
     assert (
         client.post(url, {**_compare(client, url, second), "action": "reject"}).status_code == 302
     )
@@ -149,22 +153,32 @@ def test_draft_reference(client, tenant, kind):
     )
     detail = _url(department, "matching-detail", kind, record.pk)
     select = _url(department, "admit-select", kind)
+    ordinary = _url(department, "detail", kind, record.pk)
+    _expected(department, actor)
+    assert b"Einladung planen" not in client.get(ordinary).content
     assert b"Zur Einladung" not in client.get(detail).content
     _publish(tenant)
     activate(tenant)
-    for _ in range(2):
-        view = client.get(detail)
-        assert b"Zur Einladung vormerken" in view.content
+    for path in (ordinary, detail, detail):
+        view = client.get(path)
+        assert (
+            b"Einladung planen" if path == ordinary else b"Zur Einladung vormerken"
+        ) in view.content
+        assert (
+            select.encode() in view.content and view.context["selection"].encode() in view.content
+        )
         post = {
             "action": "add",
             "selection": view.context["selection"],
             "revision": view.context["revision"],
         }
-        client.post(select, post)
-    [row] = client.get(_url(department, "invitations")).context["page"]
-    assert row.reason == "E-Mail fehlt" and row.entry["pk"] == str(record.pk)
-    view = client.get(detail)
+        assert client.post(select, post).status_code == 302
+        [row] = client.get(_url(department, "invitations")).context["page"]
+        assert row.reason == "E-Mail fehlt" and row.entry["pk"] == str(record.pk)
+    view = client.get(ordinary)
     post.update(selection=view.context["selection"], revision=view.context["revision"])
+    client.post(select, {**post, "selection": post["selection"] + "!"})
+    assert client.get(_url(department, "invitations")).context["revision"] == post["revision"]
     record.first_name = "Changed"
     record.save()
     client.post(select, post)

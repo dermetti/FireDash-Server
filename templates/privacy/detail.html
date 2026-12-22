@@ -1,111 +1,150 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
 {% extends "privacy/admin_base.html" %}
 {% load privacy_display %}
-{% block title %}{{ row.name }} · Datenschutzverwaltung{% endblock %}
+{% block title %}{{ person_name|default:"Person ohne Namensangabe" }} · Datenschutzverwaltung{% endblock %}
 {% block content %}
-<div hx-history="false">
-  <h2 class="h4 mb-3 text-break">{{ row.name }}</h2>
-  <a class="btn btn-outline-secondary mb-4" href="{% url 'privacy-overview' department.id %}">Zur Datenschutzverwaltung</a>
-  <a class="btn btn-outline-primary mb-4" href="{% url 'privacy-matching-detail' department.id row.kind row.id %}">Im Datenabgleich öffnen</a>
-  <section class="mb-4">
-    <h2 class="h5">Identität und Kontext</h2>
-    {% if subject %}
-      <dl>
-        <dt>Dienstliche E-Mail-Adresse</dt><dd class="text-break">{{ subject.email|default:"Keine E-Mail-Adresse hinterlegt" }}</dd>
-        <dt>Einladung und Zugang</dt><dd>{{ row.invitation_status }} · {{ row.prerequisite|default:"Aufgenommen" }}</dd>
-        {% if subject.invitation_sent_at %}<dt>Zuletzt versendet</dt><dd>{{ subject.invitation_sent_at|date:"DATETIME_FORMAT" }}</dd>{% endif %}
-        <dt>Wache der Datenschutzidentität</dt><dd>{{ subject.station|default:"Keine Wache zugeordnet" }}</dd>
-        <dt>ID der Datenschutzidentität</dt><dd class="small text-body-secondary text-break">{{ subject.id }}</dd>
+<div hx-history="false" class="text-break">
+  <section class="card mb-3">
+    <div class="card-body">
+      <h2 class="h4">{{ person_name|default:"Person ohne Namensangabe" }}</h2>
+      <dl class="row mb-0">
+        <dt class="col-md-4">Dienstliche E-Mail-Adresse</dt>
+        <dd class="col-md-8">{{ row.email|default:"Nicht hinterlegt" }}</dd>
+        {% if subject and own_station %}
+          <dt class="col-md-4">Wache{% if row.stations|length > 1 %} der Person{% endif %}</dt><dd class="col-md-8 mb-0">{{ own_station }}</dd>
+        {% elif not subject and row.stations %}
+          <dt class="col-md-4">{% if row.stations|length > 1 %}Wachen{% else %}Wache{% endif %}</dt><dd class="col-md-8 mb-0">{{ row.stations|join:", " }}</dd>
+        {% endif %}
+        {% if busy %}<dt class="col-md-4">Einladung</dt><dd class="col-md-8 mb-0">{{ row.invitation_status }}</dd>{% endif %}
       </dl>
-    {% else %}
-      <p>Mit diesem Datensatz ist keine Datenschutzidentität verknüpft.</p>
-      {% if row.email %}<p class="text-break">{{ row.email }}</p>{% endif %}
-    {% endif %}
-    {% if row.stations %}<p>Wachen im aktuellen Kontext · {{ row.stations|join:", " }}</p>{% endif %}
+    </div>
   </section>
-  <section class="mb-4">
-    <h2 class="h5">Einwilligungen nach Datenbereich</h2>
-    <dl>{% for status in row.scopes %}<dt>{{ status.scope|privacy_label }}</dt><dd class="mb-3">{% include "privacy/_scope_status.html" %}</dd>{% endfor %}</dl>
-  </section>
-  {% if lists.cleanup %}
-    <section class="alert alert-warning" aria-labelledby="cleanup-heading">
-      <h2 class="h5" id="cleanup-heading">Datenbereinigung nicht abgeschlossen</h2>
-      <ul class="mb-0">{% for job in lists.cleanup %}<li>{{ job.scope|privacy_label }} · Verarbeitung gesperrt · {{ job.get_status_display }}</li>{% endfor %}</ul>
-      <a href="{% url 'privacy-compliance' department.id %}?view=cleanup">Offene Datenbereinigungen</a>
+
+  {% if lists.cases or lists.duplicates or lists.cleanup or delivery_problem or address_blocked or subject.access_revoked_at %}
+    <section class="card mb-3">
+      <div class="card-body">
+        <h3 class="h5">Handlungsbedarf</h3>
+        <ul class="mb-0">
+          {% for case in lists.cases %}
+            <li><a href="{% url 'privacy-identity-review' department.id case.id %}">Zuordnung prüfen · {{ case.basis|privacy_label }}{% if case.conflict %} · {{ case.conflict|privacy_label }}{% endif %}</a></li>
+          {% endfor %}
+          {% for review in lists.duplicates %}
+            <li><a href="{% url 'privacy-identity-action' department.id 'duplicate' 'subject' review.id %}">Mögliche Dublette prüfen · {% if review.first_id == subject.id %}{{ review.second.email|default:review.second.last_name }}{% else %}{{ review.first.email|default:review.first.last_name }}{% endif %}</a></li>
+          {% endfor %}
+          {% for job in lists.cleanup %}<li>{{ job.scope|privacy_label }} · Verarbeitung gesperrt · Bereinigung · {{ job.get_status_display }}</li>{% endfor %}
+          {% if lists.cleanup %}<li><a href="{% url 'privacy-compliance' department.id %}?view=cleanup">Offene Datenbereinigungen</a></li>{% endif %}
+          {% if delivery_problem %}<li><a href="{% url 'privacy-invitations' department.id %}">Einladung prüfen</a> · {{ row.invitation_status }}</li>{% endif %}
+          {% if address_blocked %}<li>Zugangsadresse prüfen</li>{% endif %}
+          {% if subject.access_revoked_at %}<li>Portalzugang entzogen</li>{% endif %}
+        </ul>
+        {% include "privacy/_pagination.html" with page=lists.cases page_query="list=cases" %}
+        {% include "privacy/_pagination.html" with page=lists.duplicates page_query="list=duplicates" %}
+        {% include "privacy/_pagination.html" with page=lists.cleanup page_query="list=cleanup" %}
+      </div>
     </section>
   {% endif %}
-  <section class="mb-4">
-    <h2 class="h5">Aktionen</h2>
-    <div class="d-flex gap-2 flex-wrap">
-      {% if subject %}
-        <a class="btn btn-outline-danger" href="{% url 'privacy-subject-offboard' department.id subject.id %}">Endgültiges Ausscheiden</a>
-        <a class="btn btn-outline-secondary" href="{% url 'privacy-access-action' department.id subject.id 'correct' %}">Dienstliche E-Mail-Adresse ändern</a>
-        {% if subject.email %}
-          <a class="btn btn-outline-secondary" href="{% url 'privacy-access-action' department.id subject.id 'release' %}">E-Mail-Adresse freigeben</a>
+
+  {% if detail_scopes or purposes %}
+    <section class="card mb-3">
+      <div class="card-body">
+        <h3 class="h5">Einwilligungen</h3>
+        <table class="table table-sm mb-0">
+          <thead><tr><th scope="col">Datenbereich oder Zweck</th><th scope="col">Entscheidung</th></tr></thead>
+          <tbody>
+            {% for status in detail_scopes %}
+              <tr><th scope="row" class="fw-normal">{{ status.scope|privacy_label }}</th>
+                <td><span class="badge text-bg-{{ status.color }}">{{ status.label }}</span>
+                  {% if status.show_context %}<div class="small text-body-secondary">{{ status.context|default:"Keine Empfangsberechtigung" }}</div>{% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+            {% for entry in purposes %}{% with purpose=entry.decision %}
+              <tr>
+                <th scope="row" class="fw-normal">{{ purpose.event.definition_version.title }}
+                  <div class="small text-body-secondary">{% if entry.currently_displayed %}Zweck im veröffentlichten Formular{% else %}Historischer Zweck{% endif %} · Revision {{ purpose.purpose_revision }}</div>
+                </th>
+                <td>{{ purpose.event.kind|privacy_label }} · <a href="{% url 'privacy-evidence' department.id subject.id purpose.event.declaration_id %}">Nachweis</a></td>
+              </tr>
+            {% endwith %}{% endfor %}
+          </tbody>
+        </table>
+        {% include "privacy/_pagination.html" with page=lists.purposes page_query="list=purposes" %}
+      </div>
+    </section>
+  {% endif %}
+
+  {% if not subject or lists.people or lists.contacts %}
+    <section class="card mb-3">
+      <div class="card-body">
+        <h3 class="h5">Zugeordnete Datensätze</h3>
+        {% if not subject %}
+          {% if row.kind == "person" %}<a href="{% url 'personnel-detail' department.id row.id %}">Personal</a>
+          {% else %}<a href="{% url 'reference-data-phonebook-detail' row.id %}">Telefonbuch</a>{% if not row.stations %} · Abteilungsweit{% endif %}{% endif %}
+        {% else %}
+          <table class="table table-sm mb-0">
+            <thead><tr><th scope="col">Datenbereich</th><th scope="col">Name</th><th scope="col">Wache</th></tr></thead>
+            <tbody>
+              {% for person in lists.people %}
+                <tr><th scope="row" class="fw-normal">Personal{% if not person.active %} · Inaktiv{% endif %}</th>
+                  <td><a href="{% url 'personnel-detail' department.id person.id %}">{% firstof person.display_name person.first_name "Personal" %}{% if not person.display_name %} {{ person.last_name|default:"" }}{% endif %}</a></td>
+                  <td>{{ person.homes|join:", "|default:"—" }}</td></tr>
+              {% endfor %}
+              {% for contact in lists.contacts %}
+                <tr><th scope="row" class="fw-normal">Telefonbuch</th>
+                  <td><a href="{% url 'reference-data-phonebook-detail' contact.id %}">{{ contact.first_name|default:"" }} {{ contact.last_name|default:"" }}{% if not contact.first_name and not contact.last_name %}{{ contact.organization_unit|default:"Kontakt" }}{% endif %}</a></td>
+                  <td>{{ contact.station.short_code|default:"Abteilungsweit" }}</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+          {% include "privacy/_pagination.html" with page=lists.people page_query="list=people" %}
+          {% include "privacy/_pagination.html" with page=lists.contacts page_query="list=contacts" %}
         {% endif %}
-        {% if privacy_enabled %}{% if subject.access_revoked_at and subject.email %}
-          <a class="btn btn-outline-secondary" href="{% url 'privacy-access-action' department.id subject.id 'readmit' %}">Zugang erneut zulassen</a>
-        {% elif not subject.access_revoked_at and subject.admitted_at %}
-          <a class="btn btn-outline-danger" href="{% url 'privacy-access-action' department.id subject.id 'revoke' %}">Zugang entziehen</a>
-        {% endif %}
-        {% if subject.email and not subject.access_revoked_at %}
-          <form method="post" action="{% url 'privacy-invitations' department.id %}">
-            {% csrf_token %}
-            <input type="hidden" name="reference" value="{{ subject_token }}">
-            <button class="btn btn-outline-primary" name="action" value="prepare_subject">Einladung planen</button>
-          </form>
-        {% endif %}{% endif %}
-        {% if privacy_enabled %}
+      </div>
+    </section>
+  {% endif %}
+
+  {% if lists.history %}
+    <section class="card mb-3">
+      <div class="card-body">
+        <h3 class="h5">Erklärungen und Nachweise</h3>
+        <ul class="list-unstyled mb-0">
+          {% for declaration in lists.history %}
+            <li><a href="{% url 'privacy-evidence' department.id subject.id declaration.id %}">{{ declaration.kind|privacy_label }} · {{ declaration.recorded_at|date:"DATETIME_FORMAT" }}</a></li>
+          {% endfor %}
+        </ul>
+        {% include "privacy/_pagination.html" with page=lists.history page_query="list=history" %}
+      </div>
+    </section>
+  {% endif %}
+
+  {% if subject_token or selection or show_matching or transfer_dispositions %}
+    <section class="card mb-3">
+      <div class="card-body">
+        <h3 class="h5">Aktionen</h3>
+        <div class="d-flex flex-wrap align-items-center gap-3">
+          {% if subject_token %}
+            <form method="post" action="{% url 'privacy-invitations' department.id %}">
+              {% csrf_token %}<input type="hidden" name="reference" value="{{ subject_token }}">
+              <button class="btn btn-primary" name="action" value="prepare_subject">Einladung planen</button>
+            </form>
+          {% elif selection %}
+            <form method="post" action="{% url 'privacy-admit-select' department.id row.kind %}">
+              {% csrf_token %}<input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="selection" value="{{ selection }}">
+              <button class="btn btn-primary" name="action" value="add">Einladung planen</button>
+            </form>
+          {% endif %}
+          {% if show_matching %}<a href="{% url 'privacy-matching-detail' department.id row.kind row.id %}">Datenabgleich öffnen</a>{% endif %}
           {% for scope, dismissed in transfer_dispositions %}
             <form method="post" action="{% url 'privacy-operational-need' department.id subject.id %}">
-              {% csrf_token %}
-              <input type="hidden" name="scope" value="{{ scope }}">
+              {% csrf_token %}<input type="hidden" name="scope" value="{{ scope }}">
               <button class="btn btn-outline-secondary" name="action" value="{% if dismissed %}restore{% else %}dismiss{% endif %}">
                 {{ scope|privacy_label }} · {% if dismissed %}Bedarf wieder anzeigen{% else %}Derzeit kein Bedarf{% endif %}
               </button>
             </form>
           {% endfor %}
-        {% endif %}
-        <a class="btn btn-outline-primary" href="{% url 'privacy-identity-action' department.id 'select' 'subject' subject.id %}">Datensatz auswählen</a>
-        <a class="btn btn-outline-secondary" href="{% url 'privacy-identity-action' department.id 'consolidate' 'subject' subject.id %}">Datenschutzidentität zum Zusammenführen suchen</a>
-      {% elif row.kind == "person" %}
-        <a class="btn btn-outline-primary" href="{% url 'personnel-detail' department.id row.id %}">Personaldatensatz öffnen</a>
-      {% else %}
-        <a class="btn btn-outline-primary" href="{% url 'reference-data-phonebook-detail' row.id %}">Telefonbucheintrag öffnen</a>
-      {% endif %}
-      {% if not subject %}
-        <a class="btn btn-outline-secondary" href="{% url 'privacy-identity-action' department.id 'link' row.kind row.id %}">Vorhandene Datenschutzidentität verknüpfen</a>
-      {% endif %}
-    </div>
-  </section>
-  {% include "privacy/_identity_links.html" %}
-  <section class="mb-4">
-    <h2 class="h5">Historische Erklärungen und Nachweise</h2>
-    {% if subject %}
-      <h3 class="h6">Stillgelegte Identitäten</h3>
-      <ul>{% for retired in lists.retired %}<li>{{ retired.email }} <span class="small text-body-secondary">· {{ retired.id }}</span>{% if retired.email %} · <a href="{% url 'privacy-access-action' department.id retired.id 'release' %}">E-Mail-Adresse freigeben</a>{% endif %}</li>{% empty %}<li>Keine stillgelegten Identitäten.</li>{% endfor %}</ul>
-      {% include "privacy/_pagination.html" with page=lists.retired page_query="list=retired" %}
-      <h3 class="h6 mt-3">Entscheidungen für Zwecke ohne technischen Datenbereich</h3>
-      <ul>
-        {% for entry in purposes %}{% with purpose=entry.decision %}
-          <li>{{ purpose.event.definition_version.title }} · Zweckrevision {{ purpose.purpose_revision }} · {{ purpose.event.kind|privacy_label }}
-            <span class="small text-body-secondary">· {% if entry.currently_displayed %}Zweck im veröffentlichten Formular{% else %}Historischer Zweck{% endif %}</span>
-            <a href="{% url 'privacy-evidence' department.id subject.id purpose.event.declaration_id %}">Nachweis</a>
-          </li>{% endwith %}
-        {% empty %}<li>Keine Entscheidungen für Zwecke ohne technischen Datenbereich erfasst.</li>{% endfor %}
-      </ul>
-      {% include "privacy/_pagination.html" with page=lists.purposes page_query="list=purposes" %}
-      <h3 class="h6 mt-3">Erklärungen</h3>
-      <ul>
-        {% for declaration in lists.history %}
-          <li><a href="{% url 'privacy-evidence' department.id subject.id declaration.id %}">{{ declaration.kind|privacy_label }} · {{ declaration.recorded_at|date:"DATETIME_FORMAT" }}</a></li>
-        {% empty %}<li>Keine Erklärungen erfasst.</li>{% endfor %}
-      </ul>
-      {% include "privacy/_pagination.html" with page=lists.history page_query="list=history" %}
-    {% else %}
-      <p>Erklärungen sind den verknüpften Datenschutzidentitäten zugeordnet.</p>
-    {% endif %}
-  </section>
-  {% include "components/_htmx_action_modal.html" with modal_container_id="privacy-action-modal" %}
+        </div>
+      </div>
+    </section>
+  {% endif %}
 </div>
 {% endblock %}

@@ -184,6 +184,9 @@ phonebook records. Search by name or email, optionally choose a station, then
 use a count to narrow the results. Counts can overlap. Selecting one keeps the
 search and station, clears other criteria and returns to page one. Open a name
 for the address, current decisions, linked records, reviews and evidence.
+A grant without a record does not transfer data. Check report eligibility
+separately. Follow an open case directly or use **Datenabgleich → Alle** to
+find and correct a relationship. Historical family evidence stays with the person.
 Search and paging use POST. Use **Filter anwenden** without JavaScript.
 
 - **Alle Personen** counts rows. Shared names and addresses can occur on
@@ -204,7 +207,10 @@ without activity, and never outlives the login. Reload if another tab changed it
    in **Personen & Einwilligungen**. Checkboxes survive filter and page changes.
    Adding all filtered results takes a fixed selection across pages. Narrow
    the filter if the entire selection will not fit.
-   From a person's detail page, choose **Einladung planen**, check the
+   When **Antwort offen** applies, **Einladung planen** on a person’s detail
+   page adds an unlinked operational record directly to the draft. Complete
+   missing addresses there. Resolve open identity reviews first.
+   For an existing privacy identity choose **Einladung planen**, check the
    displayed identity and choose **Zur Liste hinzufügen**. If the address
    or access has changed, reopen the detail page and verify the person.
    Adding the same person again from the current detail page refreshes
@@ -233,6 +239,12 @@ links, permits portal access and queues the group. It cannot restore revoked
 access. The worker sends later. **Versendet** means provider acceptance.
 Receipt and reading are unknown. Members request their own login links.
 An invitation does not submit a declaration or grant consent.
+
+For deliberate repeat invitations use the central invitation workflow.
+Address and access administration and permanent departure have left ordinary
+privacy detail. For linked address corrections use the personnel or phonebook
+record. See [the transition limits](PRIVACY-17.md) for privacy-only records,
+reserved addresses and revoked access.
 
 ### Review identities in Datenabgleich
 

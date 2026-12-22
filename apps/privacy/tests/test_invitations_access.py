@@ -1335,7 +1335,7 @@ def test_inventory_selection_and_delivery_outcomes(client, enabled, provider):
     assert str(subject.id).encode() in selection.content
     send = _url(department, "send-invitations")
     review = _review(client, department, subject)
-    assert review.context["nav_privacy"][0]["active"]
+    assert review.context["nav_privacy"][1]["active"]
     assert client.post(send, _confirmation(review)).status_code == 302
     for state, label in (("PENDING", "Vorgemerkt"), ("SENDING", "Im Versand")):
         PrivacyInvitation.objects.filter(subject=subject).update(delivery=state)
