@@ -27,6 +27,7 @@ from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department
 from apps.portal.views import _department_or_403
 from apps.privacy.access import eligible
+from apps.privacy.admission import can_readmit
 from apps.privacy.evidence import (
     applicable_information,
     display_identity,
@@ -295,9 +296,11 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
             "own_station": data["own_station"],
             "person_name": data["row_name"] if "@" not in (data["row_name"] or "") else "",
             "matching_detail": matching_detail,
-            "can_access": matching_detail
+            "can_readmit": matching_detail and subject and can_readmit(department, subject),
+            "privacy_only": matching_detail
             and subject
-            and eligible(subject, department, inventory.policy),
+            and not lists["people"].paginator.count
+            and not lists["contacts"].paginator.count,
             "selection": selection,
             "revision": revision,
             "in_personnel": data["in_personnel"],

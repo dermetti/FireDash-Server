@@ -258,9 +258,7 @@ def update_person(
             person.email or not changes["email"] or changes["email"] != person.privacy_subject.email
         )
     ):
-        raise PersonnelError(
-            "Ändern oder entfernen Sie die verknüpfte E-Mail-Adresse in der Datenschutzverwaltung."
-        )
+        raise PersonnelError("Nutzen Sie „Dienstliche E-Mail-Adresse ändern“ auf der Detailseite.")
     gate = operational_consent(person.department)
     from copy import copy
 

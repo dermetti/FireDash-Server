@@ -138,6 +138,8 @@ def _load_plan(department, kind: str, record_id: UUID) -> OffboardPlan:
         .order_by("pk")
     )
     records: list[Record] = [*people, *contacts]
+    if kind == "subject" and records:
+        raise ValidationError("Starten Sie das Ausscheiden im Personal oder Telefonbuch.")
     if subject_id:
         inventory = gate.inventory
         if (

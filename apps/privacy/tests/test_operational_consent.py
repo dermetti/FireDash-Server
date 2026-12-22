@@ -165,7 +165,7 @@ def test_linked_phonebook_cannot_become_functional_to_evade_refusal(tenant):
     block = _version(tenant, PHONEBOOK)
     portal = _publish(tenant, block)
     _submit(tenant, portal, {block.definition_id: DECLINED})
-    with pytest.raises(ValidationError, match="gesperrt|Datenschutzverwaltung"):
+    with pytest.raises(ValidationError, match="gesperrt|Dienstliche E-Mail-Adresse ändern"):
         update_phonebook_entry(
             actor=actor,
             entry=entry,

@@ -5,25 +5,56 @@
 {% block content %}
 <div hx-history="false">
   <h2 class="h4 mb-3 text-break">{{ title }}</h2>
-  <a class="btn btn-outline-secondary mb-4" href="{{ overview_url }}">Zur Datenschutzverwaltung</a>
-    <p>{{ subject.first_name }} {{ subject.last_name }} · {{ subject.email|default:"Keine E-Mail-Adresse hinterlegt" }}</p>
-    <p>Die Änderung macht bisherige Zugangslinks und Sitzungen ungültig. Vorhandene Einwilligungen und Nachweise bleiben erhalten.</p>
-    {% if operation == "release" %}<p>Geben Sie die Adresse frei, wenn sie nicht mehr dieser Person gehört. Ein neuer Inhaber benötigt eine eigene Datenschutzidentität.</p>{% endif %}
-    <form method="post">
-      {% csrf_token %}
+  <section class="card card-body mb-3 text-break">
+    <h3 class="h5">{% if subject.first_name or subject.last_name %}{{ subject.first_name }} {{ subject.last_name }}{% else %}Person{% endif %}</h3>
+    <dl class="mb-0">
+      <dt>Bisherige dienstliche E-Mail-Adresse</dt><dd>{{ subject.email|default:"Keine Adresse" }}</dd>
+      {% if proposal %}<dt>Neue dienstliche E-Mail-Adresse</dt><dd>{{ proposal }}</dd>{% endif %}
+    </dl>
+    <a href="{{ destination }}">Datenabgleich öffnen</a>
+  </section>
+  <form method="post" class="card card-body text-break">
+    {% csrf_token %}
+    {% if not expected %}
+      {% if reserved_by %}
+        <p role="alert">Diese Adresse ist bereits vergeben.
+          <a href="{% url 'privacy-matching-detail' department.id 'subject' reserved_by.merged_into_id|default:reserved_by.pk %}">Bisherige Zuordnung prüfen</a>
+        </p>
+      {% endif %}
+      <label for="new-official-email" class="form-label">Neue dienstliche E-Mail-Adresse</label>
+      <input id="new-official-email" class="form-control mb-3" type="email" name="email" maxlength="254" required>
+      <div><button name="action" value="review" class="btn btn-primary">Änderung prüfen</button></div>
+    {% else %}
       <input type="hidden" name="expected" value="{{ expected }}">
-      {% if operation == "correct" %}
-        <div class="mb-3">
-          <label for="new-official-email" class="form-label">Neue dienstliche E-Mail-Adresse</label>
-          <input id="new-official-email" class="form-control" type="email" name="email" maxlength="254" required>
-        </div>
-        {% include "privacy/_admission_confirm.html" %}
-      {% elif operation == "readmit" %}
+      {% if proposal %}<input type="hidden" name="email" value="{{ proposal }}">{% endif %}
+      <h3 class="h5">Persönlicher Portalzugang</h3>
+      {% if operation == "release" %}
+        <p>Die bisherige Zuordnung zur Adresse entfällt.{% if subject.merged_into_id %} Der Zugang der verbleibenden Person bleibt unverändert.{% endif %} Wer das Postfach übernimmt, braucht einen eigenen Personeneintrag. Ohne Adresse ist keine Anmeldung möglich.</p>
+      {% elif operation == "correct" %}
+        <p>Die neue Adresse ersetzt die bisherige Zuordnung.{% if subject.access_revoked_at %} Der Zugang bleibt gesperrt.{% elif not subject.admitted_at %} Die Änderung erteilt keinen Zugang.{% else %} Künftige Anmeldungen verwenden die neue Adresse.{% endif %}</p>
+      {% elif operation == "readmit" %}<p>Die Sperre wird aufgehoben. Es wird keine E-Mail versendet.</p>
+      {% else %}<p>Der Zugang wird gesperrt.</p>{% endif %}
+      <p>Bisherige Anmeldelinks und Sitzungen werden ungültig. Erklärungen und Nachweise bleiben bei der ursprünglichen Person.</p>
+      {% if operation == "correct" or operation == "release" %}
+        {% if people or contacts %}
+          <h3 class="h5">Verknüpfte Datensätze</h3>
+          <ul>
+            {% for person, homes in people %}<li>Personal · <a href="{% url 'personnel-detail' department.id person.id %}">{{ person.display_name|default:"Personaldatensatz" }}</a>
+              {{ homes|join:", " }} · {{ person.email|default:"Keine Adresse" }} → {{ proposal|default:"Adresse entfernen" }}</li>{% endfor %}
+            {% for entry in contacts %}<li>Telefonbuch · <a href="{% url 'reference-data-phonebook-detail' entry.id %}">{{ entry.display_name|default:"Kontakt" }}</a>
+              · {{ entry.station.short_code|default:"Abteilungsweit" }} · {{ entry.phone_number }} · {% if entry.personal_email %}{{ entry.personal_email }} → {{ proposal|default:"Adresse entfernen" }}{% else %}Bleibt ohne Adresse{% endif %}</li>{% endfor %}
+          </ul>
+          {% if people %}<p>Bei einer Änderung der Personaladresse verfallen bestehende Berichtslinks.</p>{% endif %}
+          {% if people and operation == "release" %}<p>Ohne dienstliche Adresse ist kein digitaler Berichtsempfang möglich.</p>{% endif %}
+        {% endif %}
+      {% endif %}
+      {% if operation == "correct" or operation == "readmit" %}
         {% include "privacy/_admission_confirm.html" %}
       {% else %}
         {% include "privacy/_admission_confirm.html" with confirmation="Ich bestätige diese Zugangsänderung." %}
       {% endif %}
-      <button class="btn btn-primary">{{ title }}</button>
-    </form>
+      <div><button class="btn {% if operation == 'release' %}btn-danger{% else %}btn-primary{% endif %}">{{ title }}</button></div>
+    {% endif %}
+  </form>
 </div>
 {% endblock %}

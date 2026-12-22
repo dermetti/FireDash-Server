@@ -526,6 +526,11 @@ def person_edit_modal(request: HttpRequest, department_id, person_id) -> HttpRes
         },
     )
     detail_url = reverse("personnel-detail", args=(department_id, person_id))
+    if person.privacy_subject_id and person.email:
+        form.fields["email"].widget.attrs["readonly"] = True
+        form.fields[
+            "email"
+        ].help_text = "Nutzen Sie „Dienstliche E-Mail-Adresse ändern“ auf der Detailseite."
     if request.method == "POST" and form.is_valid():
         try:
             values = form.cleaned_data.copy()

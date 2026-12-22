@@ -313,7 +313,7 @@ def test_detail_cards_and_delivery_state(client, department_admin, state, messag
     else:
         assert b"person@example.test" not in content
     assert b"Edit Data" in content and b"Delete Data" not in content
-    assert b"Offboard" in content and b"Anonymize" not in content
+    assert "Endgültiges Ausscheiden".encode() in content and b"Anonymize" not in content
     assert b"Assignment history" not in content
     commander = content[positions[2] :]
     assert b"<input" not in commander and b"Verify email" not in commander

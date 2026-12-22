@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import cast
 from uuid import UUID
 
+from django.core import signing
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.http import HttpRequest
@@ -361,35 +362,91 @@ def _admit_locked(
     return subject
 
 
-def _linked_email_records(department: Department, subject: PrivacySubject, *, lock: bool):
+def can_readmit(department: Department, subject: PrivacySubject) -> bool:
+    if (
+        not subject.access_revoked_at
+        or not subject.email
+        or subject.merged_into_id
+        or subject.closed_at
+    ):
+        return False
+    try:
+        official_email(subject.email, get_department_recipient_policy(department=department))
+    except ValidationError:
+        return False
+    return True
+
+
+ACCESS_SALT = "privacy.access-review"
+
+
+@dataclass(frozen=True)
+class AccessReview:
+    people: tuple[Person, ...]
+    contacts: tuple[PhonebookEntry, ...]
+    homes: dict[UUID, list[str]]
+    fingerprint: str
+
+
+def access_review(
+    department: Department, subject: PrivacySubject, *, lock: bool = False
+) -> AccessReview:
     people = operational_people(department).filter(privacy_subject=subject)
-    entries = (
-        personal_contacts(department)
-        .filter(privacy_subject=subject)
-        .exclude(personal_email__isnull=True)
-        .exclude(personal_email="")
+    contacts = (
+        personal_contacts(department).filter(privacy_subject=subject).select_related("station")
     )
     if lock:
         people = people.select_for_update()
-        entries = entries.select_for_update(of=("self",))
-    return tuple(people.order_by("pk")), tuple(entries.order_by("pk"))
-
-
-def access_change_fingerprint(
-    department: Department, subject: PrivacySubject, *, lock: bool = False
-) -> str:
-    people, entries = _linked_email_records(department, subject, lock=lock)
-    return _digest(
+        contacts = contacts.select_for_update(of=("self",))
+    personnel = tuple(people.order_by("pk"))
+    entries = tuple(contacts.order_by("pk"))
+    homes: dict[UUID, list[str]] = {}
+    if personnel:
+        for pk, code in (
+            home_assignments(department, timezone.now())
+            .filter(person__in=personnel)
+            .order_by("station__short_code")
+            .values_list("person_id", "station__short_code")
+        ):
+            homes.setdefault(pk, []).append(code)
+    # Bind even empty contacts to the review, but never populate them by propagation.
+    fingerprint = _digest(
         [
-            str(department.id),
-            str(subject.id),
+            str(department.pk),
+            str(subject.pk),
+            subject.first_name,
+            subject.last_name,
             subject.email,
             str(subject.merged_into_id),
+            str(subject.admitted_at),
             str(subject.access_changed_at),
             str(subject.access_revoked_at),
-            [(str(p.id), p.email) for p in people],
-            [(str(e.id), e.personal_email) for e in entries],
+            subject.access_email_digest,
+            [
+                (str(p.pk), p.display_name, p.email, str(p.updated_at), homes.get(p.pk))
+                for p in personnel
+            ],
+            [
+                (
+                    str(e.pk),
+                    e.first_name,
+                    e.last_name,
+                    e.personal_email,
+                    e.phone_number,
+                    str(e.station_id),
+                    e.station.short_code if e.station else "",
+                    str(e.updated_at),
+                )
+                for e in entries
+            ],
         ]
+    )
+    return AccessReview(personnel, entries, homes, fingerprint)
+
+
+def access_change_fingerprint(request, review: AccessReview, operation: str, email: str) -> str:
+    return _digest(
+        [str(request.user.pk), request.session.session_key, review.fingerprint, operation, email]
     )
 
 
@@ -420,10 +477,13 @@ def change_access(
         or subject.closed_at is not None
         or (subject.merged_into_id and operation != "release")
     ):
-        raise ValidationError(
-            "Bestätigen Sie die Änderung für eine zugelassene Datenschutzidentität."
-        )
-    if access_change_fingerprint(department, subject, lock=True) != expected:
+        raise ValidationError("Bestätigen Sie die Änderung für eine zugelassene Person.")
+    review = access_review(department, subject, lock=True)
+    try:
+        submitted = signing.loads(expected, salt=ACCESS_SALT, max_age=900)
+    except signing.BadSignature:
+        submitted = None
+    if submitted != access_change_fingerprint(request, review, operation, email):
         raise ValidationError("Die Angaben wurden geändert. Prüfen Sie die Änderung erneut.")
     now = timezone.now()
     if operation in {"correct", "release"}:
@@ -474,7 +534,8 @@ def change_access(
                 for first_name, last_name in unlinked
             ):
                 raise ValidationError(IDENTITY_CONFLICT)
-        people, entries = _linked_email_records(department, subject, lock=True)
+        people = review.people
+        entries = tuple(e for e in review.contacts if e.personal_email)
         for existing in [p.email for p in people] + [e.personal_email for e in entries]:
             if existing:
                 try:

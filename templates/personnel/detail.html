@@ -5,10 +5,6 @@
 <li class="nav-item"><a class="nav-link" href="{% url 'personnel-list' person.department_id %}">Personnel</a></li>
 {% endblock %}
 {% block content %}
-{% if department_admin and person.privacy_subject_id %}
-  <p class="mb-3"><a href="{% url 'privacy-access-action' person.department_id person.privacy_subject_id 'correct' %}">Verknüpfte dienstliche E-Mail-Adresse ändern</a></p>
-{% endif %}
-
 <a class="d-inline-block mb-2" href="{% url 'personnel-list' person.department_id %}">Back to Personnel</a>
 <h1 class="text-break">{{ person.display_name }}</h1>
 <p class="text-muted text-break">{{ person.personnel_number|default:"" }}</p>
@@ -17,13 +13,14 @@
     <div class="card-body">
       <h2 class="h5" id="person-data-heading">Data</h2>
       <dl class="mb-3">
-        <dt>Official email address</dt>
-        <dd class="text-break">{{ person.email|default:"—" }}</dd>
+        <dt>Dienstliche E-Mail-Adresse</dt>
+        <dd class="text-break">{{ person.email|default:"—" }}
+          {% if operational and person.privacy_subject_id %}<a class="d-block" href="{% url 'privacy-access-action' person.department_id person.privacy_subject_id 'correct' %}">Dienstliche E-Mail-Adresse ändern</a>{% endif %}</dd>
       </dl>
       <div class="d-flex flex-wrap gap-2">
         {% url 'personnel-edit' person.department_id person.id as edit_url %}
         <a class="btn btn-outline-primary" href="{{ edit_url }}" hx-get="{{ edit_url }}" hx-target="#person-action-modal-container">Edit Data</a>
-        {% if operational %}<a class="btn btn-outline-danger" href="{% url 'personnel-offboard' person.department_id person.id %}">Offboard</a>{% endif %}
+        {% if operational %}<a class="link-danger align-self-center" href="{% url 'personnel-offboard' person.department_id person.id %}">Endgültiges Ausscheiden</a>{% endif %}
       </div>
     </div>
   </section>

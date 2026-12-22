@@ -18,13 +18,11 @@
                 <input class="form-control" name="email" type="email" id="address-{{ row.entry.id }}" maxlength="254" required>
                 <button class="btn btn-sm btn-outline-primary mt-1" name="action" value="complete">Ergänzen</button>
               </form>
-            {% elif row.subject and row.subject.email and not row.subject.merged_into_id and not row.subject.closed_at %}
-              <a class="small d-block" href="{% url 'privacy-access-action' department.id row.subject.id 'correct' %}">Adresse korrigieren</a>
             {% endif %}
           </td>
           <td>{{ row.origin }}</td>
           <td>{% if row.ready %}<span class="badge text-bg-success">Bereit</span>{% if row.repeat %} Erneute Einladung{% if row.subject.invitation_state == 'UNKNOWN' %} · Früherer Versand unklar{% endif %}{% endif %}
-              {% else %}{{ row.display_reason }}{% if not row.intent and row.reason != 'E-Mail fehlt' %} <a href="{% url 'privacy-matching' department.id %}">Datenabgleich</a>{% endif %}{% endif %}</td>
+              {% else %}{{ row.display_reason }}{% if not row.intent and row.reason != 'E-Mail fehlt' %} {% if row.subject and not row.subject.closed_at %}<a href="{% url 'privacy-matching-detail' department.id 'subject' row.subject.merged_into_id|default:row.subject.id %}">Datenabgleich</a>{% else %}<a href="{% url 'privacy-matching' department.id %}">Datenabgleich</a>{% endif %}{% endif %}{% endif %}</td>
           <td>
             <form method="post" class="d-flex flex-wrap gap-2">{% csrf_token %}{% include "privacy/_draft_fields.html" %}
               <input type="hidden" name="entry" value="{{ row.entry.id }}">

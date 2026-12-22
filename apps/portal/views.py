@@ -292,7 +292,6 @@ PRIVACY_SECTIONS = (
         {
             "privacy-detail",
             "privacy-evidence",
-            "privacy-subject-offboard",
             "privacy-operational-need",
             "privacy-transfer",
             "privacy-transfer-subject",
@@ -307,13 +306,14 @@ PRIVACY_SECTIONS = (
             "privacy-csv-template",
             "privacy-admit-select",
             "privacy-send-invitations",
-            "privacy-access-action",
         },
     ),
     (
         "Datenabgleich",
         "privacy-matching",
         {
+            "privacy-access-action",
+            "privacy-subject-offboard",
             "privacy-matching-detail",
             "privacy-identity-review",
             "privacy-identity-action",

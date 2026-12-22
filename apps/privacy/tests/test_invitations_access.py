@@ -144,6 +144,9 @@ def _change(client, department, subject, operation, **payload):
     url = _url(department, "access-action", subject.id, operation)
     response = client.get(url)
     assert response.status_code == 200
+    if operation == "correct":
+        response = client.post(url, {"action": "review", **payload})
+        assert response.context["expected"]
     return client.post(url, {"expected": response.context["expected"], "confirm": "yes", **payload})
 
 
@@ -872,7 +875,9 @@ def test_revocation_readmission_policy_restoration_and_expired_session(client, e
     assert access.redeem(department.id, claimed[2]) is None
 
 
-def test_consolidation_cancels_both_families_access_without_moving_credentials(enabled, provider):
+def test_consolidation_cancels_both_families_access_without_moving_credentials(
+    client, enabled, provider
+):
     actor, department = enabled
     survivor = _admit(enabled, "member@example.test", first_name="Tessa")
     source = _admit(enabled, "old@example.test", first_name="Tessa")
@@ -898,6 +903,21 @@ def test_consolidation_cancels_both_families_access_without_moving_credentials(e
     assert all(access.redeem(department.id, token) is None for token in tokens)
     source.refresh_from_db()
     assert source.access_email_digest is None and source.email == "old@example.test"
+
+    client.force_login(actor)
+    _reauth(client)
+    matching = _url(department, "matching-detail", "subject", survivor.pk)
+    assert (
+        _url(department, "access-action", source.pk, "release")
+        in client.get(matching).content.decode()
+    )
+    assert client.get(_url(department, "access-action", source.pk, "correct")).status_code == 404
+    assert _change(client, department, source, "release").url == matching
+    assert _admit(enabled, "old@example.test", first_name="Other").pk not in (
+        source.pk,
+        survivor.pk,
+    )
+    assert all(access.redeem(department.id, token) is None for token in tokens)
 
 
 def test_identical_email_two_departments_and_db_tenant_keys(enabled, provider):
@@ -1292,7 +1312,7 @@ def test_ordinary_operational_email_changes_cannot_bypass_identity_correction(sc
     subject = _admit(scope)
     person, _, contacts = _operational_identity(scope, subject)
     for address in ("another@example.test", ""):
-        with pytest.raises(PersonnelError, match="Datenschutzverwaltung"):
+        with pytest.raises(PersonnelError, match="Dienstliche E-Mail-Adresse ändern"):
             update_person(
                 actor=actor,
                 person=person,
@@ -1301,7 +1321,7 @@ def test_ordinary_operational_email_changes_cannot_bypass_identity_correction(sc
                 last_name=person.last_name,
                 email=address,
             )
-        with pytest.raises(ValidationError, match="Datenschutzverwaltung"):
+        with pytest.raises(ValidationError, match="Dienstliche E-Mail-Adresse ändern"):
             update_phonebook_entry(actor=actor, entry=contacts[0], personal_email=address)
     subject.refresh_from_db()
     person.refresh_from_db()
@@ -1351,6 +1371,9 @@ def test_inventory_selection_and_delivery_outcomes(client, enabled, provider):
         assert _revision(client, department) == revision
     client.post(picker, {**data, "action": "add", "selection": row["token"]})
     assert not PrivacyInvitation.objects.exists()
+    draft = client.get(_url(department, "invitations")).content.decode()
+    assert "Adresse korrigieren" not in draft
+    assert _url(department, "access-action", subject.pk, "correct") not in draft
     send = _url(department, "send-invitations")
     review = _review(client, department)
     assert review.context["nav_privacy"][1]["active"]
@@ -1378,3 +1401,149 @@ def test_inventory_selection_and_delivery_outcomes(client, enabled, provider):
         ]
         problems = client.post(url, {"status": "problem"})
         assert len(problems.context["rows"]) == int(state != "SENT")
+
+
+def test_access_review_binding(client, scope):
+    actor, department = scope
+    subject = _admit(scope)
+    reserved = _admit(scope, "taken@example.test")
+    person, stations, contacts = _operational_identity(scope, subject)
+    client.force_login(actor)
+    url = _url(department, "access-action", subject.pk, "correct")
+    for detail in (
+        reverse("personnel-detail", args=(department.id, person.id)),
+        reverse("reference-data-phonebook-detail", args=(contacts[0].id,)),
+    ):
+        assert url in client.get(detail).content.decode()
+    matching = _url(department, "matching-detail", "subject", subject.pk)
+    html = client.get(matching).content.decode()
+    assert url not in html and "Endgültiges Ausscheiden" not in html
+    for edit, field in (
+        (reverse("personnel-edit", args=(department.id, person.id)), "email"),
+        (reverse("reference-data-phonebook-edit", args=(contacts[0].id,)), "personal_email"),
+    ):
+        assert client.get(edit).context["form"].fields[field].widget.attrs["readonly"]
+    assert not client.get(url).context["expected"]
+    for invalid in ("invalid", "test@invalid.test", subject.email):
+        assert client.post(url, {"action": "review", "email": invalid}).url == url
+
+    def review(email):
+        response = client.post(url, {"action": "review", "email": email})
+        assert response.status_code == 200 and "no-store" in response["Cache-Control"]
+        html = response.content.decode()
+        assert email in html and subject.email in html and stations[0].short_code in html
+        assert "Bleibt ohne Adresse" in html
+        assert all(
+            reverse("reference-data-phonebook-detail", args=(c.pk,)) in html for c in contacts
+        )
+        return {"expected": response.context["expected"], "confirm": "yes", "email": email}
+
+    data = review("fresh@example.test")
+    assert client.post(url, data).url.startswith("/accounts/reauthenticate/")
+    _reauth(client)
+    for payload in ({"email": "different@example.test"}, {"confirm": ""}, {"expected": ""}):
+        assert client.post(url, data | payload).url == url
+    collision = client.post(url, {"action": "review", "email": reserved.email})
+    assert not collision.context["expected"]
+    assert _url(department, "matching-detail", "subject", reserved.pk) in collision.content.decode()
+    taken = review("later@example.test")
+    _admit(scope, taken["email"])
+    assert client.post(url, taken).url == url
+    other = Client()
+    other.force_login(actor)
+    _reauth(other)
+    assert other.post(url, data)["Location"] == url
+    PhonebookEntry.objects.filter(pk=contacts[-1].pk).update(station=stations[1])
+    assert client.post(url, data).url == url
+    PhonebookEntry.objects.filter(pk=contacts[0].pk).update(personal_email="conflict@example.test")
+    assert client.post(url, review(data["email"])).url == url
+    subject.refresh_from_db()
+    person.refresh_from_db()
+    assert subject.email == person.email == "member@example.test"
+    assert not AuditEvent.objects.filter(action="privacy.identity_access_changed").exists()
+    foreign = Department.objects.create(name="Foreign", short_code="FOR", created_by=actor)
+    target = PrivacySubject.objects.create(department=foreign, email=subject.email)
+    assert (
+        client.post(_url(department, "access-action", target.pk, "correct"), data).status_code
+        == 404
+    )
+    assert client.get(_url(foreign, "access-action", target.pk, "correct")).status_code in (
+        403,
+        404,
+    )
+
+
+def test_exceptional_actions(client, scope):
+    actor, department = scope
+    subject = _admit(scope)
+    client.force_login(actor)
+    _reauth(client)
+    matching = _url(department, "matching-detail", "subject", subject.pk)
+    correction = _url(department, "access-action", subject.pk, "correct")
+    departure = _url(department, "subject-offboard", subject.pk)
+    recovery = _url(department, "access-action", subject.pk, "readmit")
+    html = client.get(matching).content.decode()
+    assert correction in html and departure in html and recovery not in html
+    assert "Zugang entziehen" not in html and "Zugangsberechtigt" not in html
+    assert _change(client, department, subject, "revoke").url == matching
+    assert recovery in client.get(matching).content.decode()
+    assert _change(client, department, subject, "release").url == matching
+    assert recovery not in client.get(matching).content.decode()
+    assert client.get(recovery).status_code == 404
+    PhonebookEntry.objects.create(department=department, privacy_subject=subject, first_name="Ada")
+    html = client.get(matching).content.decode()
+    assert correction not in html and departure not in html
+    assert client.get(departure).status_code == 409
+    assert (
+        _change(client, department, subject, "correct", email="replacement@example.test").url
+        == matching
+    )
+    subject.refresh_from_db()
+    assert subject.access_revoked_at and not subject.access_email_digest
+    assert not PhonebookEntry.objects.get(privacy_subject=subject).personal_email
+    assert recovery in client.get(matching).content.decode()
+    assert _change(client, department, subject, "readmit").url == matching
+    subject.refresh_from_db()
+    assert not subject.access_revoked_at and subject.access_email_digest
+    assert not PrivacyInvitation.objects.exists() and not PrivacyAccessRequest.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_address_reviews(scope):
+    from threading import Barrier
+
+    actor, department = scope
+    subject = _admit(scope)
+    person, _, contacts = _operational_identity(scope, subject)
+    url = _url(department, "access-action", subject.pk, "correct")
+    matching = _url(department, "matching-detail", "subject", subject.pk)
+    reviews = []
+    for address in ("one@example.test", "two@example.test"):
+        browser = Client()
+        browser.force_login(actor)
+        _reauth(browser)
+        page = browser.post(url, {"action": "review", "email": address})
+        reviews.append(
+            (browser, {"expected": page.context["expected"], "confirm": "yes", "email": address})
+        )
+
+    start = Barrier(2)
+
+    def submit(review):
+        browser, data = review
+        try:
+            start.wait(timeout=10)
+            return browser.post(url, data)["Location"], data["email"]
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = dict(pool.map(submit, reviews))
+    assert set(results) == {url, matching}
+    subject.refresh_from_db()
+    person.refresh_from_db()
+    assert person.email == subject.email == results[matching]
+    for entry in contacts:
+        entry.refresh_from_db()
+    assert [entry.personal_email for entry in contacts] == [subject.email, subject.email, None]
+    assert AuditEvent.objects.filter(action="privacy.identity_access_changed").count() == 1

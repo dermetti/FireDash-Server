@@ -18,12 +18,12 @@
   {% endif %}
   {% if plan.contacts %}
     <h2 class="h5">Persönliche Telefonbucheinträge</h2>
-    <ul>{% for contact in plan.contacts %}<li>{{ contact.display_name }} · {% if contact.station %}{{ contact.station.name }}{% else %}Departmentweit{% endif %} · {{ contact.phone_number }}</li>{% endfor %}</ul>
+    <ul>{% for contact in plan.contacts %}<li>{{ contact.display_name }} · {% if contact.station %}{{ contact.station.name }}{% else %}Abteilungsweit{% endif %} · {{ contact.phone_number }}</li>{% endfor %}</ul>
   {% endif %}
   {% if plan.family %}
-    <h2 class="h5">Datenschutzidentitäten</h2>
-    <p>Die Identitäten werden dauerhaft geschlossen. Zugänge und ausstehende Bestätigungsmails werden ungültig. Erklärungsnachweise ({{ plan.declaration_count }}) bleiben mit der ursprünglich verwendeten E-Mail-Adresse erhalten. Name und Wache werden aus dem ergänzenden Nachweis entfernt.</p>
-    <ul>{% for subject in plan.family %}<li>{{ subject.first_name }} {{ subject.last_name }} {{ subject.email|default:"" }} <span class="text-body-secondary">{{ subject.id }}</span></li>{% endfor %}</ul>
+    <h2 class="h5">Betroffene Personen</h2>
+    <p>Die Mitgliedschaft endet dauerhaft. Zugänge und ausstehende Bestätigungsmails werden ungültig. Erklärungsnachweise ({{ plan.declaration_count }}) bleiben mit der ursprünglich verwendeten E-Mail-Adresse erhalten. Name und Wache werden aus dem ergänzenden Nachweis entfernt.</p>
+    <ul>{% for subject in plan.family %}<li>{{ subject.first_name }} {{ subject.last_name }} {{ subject.email|default:"" }}</li>{% endfor %}</ul>
   {% endif %}
   <form method="post" class="mb-3">
     {% csrf_token %}
@@ -33,9 +33,9 @@
       <label class="form-check-label" for="confirm-offboard">Ich bestätige das unwiderrufliche Ausscheiden.</label>
     </div>
     <button class="btn btn-danger" type="submit">Endgültiges Ausscheiden bestätigen</button>
-    <a class="btn btn-outline-secondary" href="{{ back }}">Abbrechen</a>
+    <a href="{{ back }}">Abbrechen</a>
   </form>
 {% else %}
-  <a class="btn btn-outline-secondary" href="{{ back }}">Zurück</a>
+  <a href="{{ back }}">Zurück</a>
 {% endif %}
 {% endblock %}

@@ -737,6 +737,14 @@ Consolidation retains the old address on the retired identity until deliberately
 released. A released or retired address never redirects authentication or
 moves consent evidence to the next mailbox holder.
 
+The signed review expires after 15 minutes. Its digest binds actor, login,
+department, operation, proposed address and reviewed person and record state.
+The service rechecks the digest under the existing source and row locks.
+Empty linked contacts count for ownership and stale review detection but
+receive no address. A correction alone cannot restore revoked access.
+Datenabgleich exposes readmission only for revoked people with a permitted
+address and retains release for reserved predecessor addresses.
+
 PM-06.1 routes these writes through address-only operational mutations that
 reuse existing validation, authorization and audit behavior. Through PM-07.1
 the personnel dataset depended on the official email. PM-08.1 removes that
@@ -1145,7 +1153,7 @@ creating a declaration or consent event.
 | Decision | Implemented contract |
 | --- | --- |
 | D-30 | A PERSONNEL refusal removes operative personnel and assignments and ends commander eligibility. PHONEBOOK refusal removes confirmed personal entries in that scope. REPORT_RECIPIENT refusal ends commander eligibility and preserves the general official email. Scope-free and undecided purposes do not initiate operational deletion. |
-| D-31, D-39, D-50 | One offboarding service is available from the active personnel record, personal department and station phonebook entries, and the active canonical PrivacySubject. Ordinary single-entry phonebook removal remains separate. Protected report references retain an inactive technical Person UUID. |
+| D-31, D-39, D-50 | One offboarding service is available from the active personnel record, personal department and station phonebook entries, and the active canonical PrivacySubject only when its family has no operational records at preview and confirmation. Ordinary single-entry phonebook removal remains separate. Protected report references retain an inactive technical Person UUID. |
 | D-38, D-49 | The confirmation's UTF-8 `Datenschutzinformationen.txt` contains the exact version labels and complete applicable published information texts. Historical withdrawals use the original grant's information. Identical label/content pairs appear once. Current information appears only when applicable. |
 | D-41 | An immutable V2 core and an independently hashed immutable identity supplement commit together. Offboarding removes the supplement and replay digest. It preserves the exact core and its original digest. |
 | D-42 | PM-12 must delete evidence and unnecessary individual identity history after the applicable retention period. The current schema separates the removable supplement from protected core declarations and events. |

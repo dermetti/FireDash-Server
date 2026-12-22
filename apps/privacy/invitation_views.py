@@ -28,9 +28,12 @@ from apps.organizations.models import Station
 from apps.outbound_mail.services import get_department_recipient_policy
 from apps.portal.views import _department_or_403
 from apps.privacy.admission import (
+    ACCESS_SALT,
     CONFIRM_ADDRESS,
     CSV_MAX_BYTES,
     access_change_fingerprint,
+    access_review,
+    can_readmit,
     change_access,
     csv_stations,
     official_email,
@@ -58,9 +61,9 @@ from apps.privacy.invitation_planning import (
 )
 from apps.privacy.models import PrivacySubject
 from apps.privacy.overview import (
-    OVERVIEW,
     normalized_search,
     overview_for_request,
+    station_codes,
 )
 from apps.privacy.overview_forms import StationFilter
 from apps.privacy.overview_views import is_fragment
@@ -177,26 +180,11 @@ def _message(request, error: ValidationError) -> None:
         messages.error(request, detail)
 
 
-def _identity_confirmation(request: HttpRequest) -> bool:
-    return request.POST.get("confirm") == "yes"
-
-
-def _add_context(department, title, mode, **details):
-    return {
-        "department": department,
-        "title": title,
-        "mode": mode,
-        "confirm_address": CONFIRM_ADDRESS,
-        "overview_url": reverse(OVERVIEW, args=(department.id,)),
-        **details,
-    }
-
-
 ACCESS_ACTIONS = {
     "correct": "Dienstliche E-Mail-Adresse ändern",
     "release": "E-Mail-Adresse freigeben",
     "revoke": "Zugang entziehen",
-    "readmit": "Zugang erneut zulassen",
+    "readmit": "Portalzugang wieder zulassen",
 }
 
 
@@ -214,38 +202,77 @@ def access_action(
     if operation != "release":
         identities = identities.filter(merged_into__isnull=True, closed_at__isnull=True)
     subject = get_object_or_404(identities, pk=subject_id)
+    if operation == "readmit" and not can_readmit(department, subject):
+        raise Http404
+    if operation == "release" and not subject.email:
+        raise Http404
+    destination = reverse(
+        "privacy-matching-detail",
+        args=(department.id, "subject", subject.merged_into_id or subject.pk),
+    )
+    proposal = ""
+    reserved_by = None
     if request.method == "POST":
         try:
-            change_access(
-                request=request,
-                department=department,
-                subject_id=subject.id,
-                operation=operation,
-                email=request.POST.get("email", "")[:255],
-                expected=request.POST.get("expected", ""),
-                confirm=_identity_confirmation(request),
-                return_url=reverse(
-                    "privacy-access-action", args=(department.id, subject.id, operation)
-                ),
-            )
+            if operation == "correct" and request.POST.get("action") == "review":
+                proposal = official_email(
+                    request.POST.get("email", ""),
+                    get_department_recipient_policy(department=department),
+                )
+                if proposal == subject.email:
+                    raise ValidationError("Die dienstliche E-Mail-Adresse ist unverändert.")
+                reserved_by = (
+                    PrivacySubject.objects.filter(
+                        department=department, email=proposal, closed_at__isnull=True
+                    )
+                    .only("pk", "merged_into_id")
+                    .first()
+                )
+                if reserved_by:
+                    proposal = ""
+            else:
+                change_access(
+                    request=request,
+                    department=department,
+                    subject_id=subject.id,
+                    operation=operation,
+                    email=request.POST.get("email", "") if operation == "correct" else "",
+                    expected=request.POST.get("expected", ""),
+                    confirm=request.POST.get("confirm") == "yes",
+                    return_url=request.path,
+                )
+                messages.success(
+                    request, "Die Änderung wurde gespeichert. Einwilligungen bleiben erhalten."
+                )
+                return redirect(destination)
         except ValidationError as error:
             _message(request, error)
-        else:
-            messages.success(
-                request, "Die Zugangsänderung wurde gespeichert. Einwilligungen bleiben erhalten."
-            )
-            return redirect(OVERVIEW, department.id)
+            return redirect(request.path)
+    expected = ""
+    review = None
+    if operation != "correct" or proposal:
+        review = access_review(department, subject)
+        expected = signing.dumps(
+            access_change_fingerprint(request, review, operation, proposal), salt=ACCESS_SALT
+        )
     return render(
         request,
         "privacy/admission.html",
-        _add_context(
-            department,
-            ACCESS_ACTIONS[operation],
-            "access",
-            subject=subject,
-            operation=operation,
-            expected=access_change_fingerprint(department, subject),
-        ),
+        {
+            "department": department,
+            "subject": subject,
+            "title": ACCESS_ACTIONS[operation],
+            "operation": operation,
+            "expected": expected,
+            "proposal": proposal,
+            "reserved_by": reserved_by,
+            "confirm_address": CONFIRM_ADDRESS,
+            "destination": destination,
+            "people": [(person, review.homes.get(person.pk, [])) for person in review.people]
+            if review
+            else [],
+            "contacts": review.contacts if review else [],
+        },
     )
 
 
@@ -520,18 +547,27 @@ def select_records(request, department_id, kind):
                 advance(draft)
                 return _home(request, department)
             number = filters.get("current_page" if action in ("page", "clear") else "page")
+            if kind == "subject":
+                inventory = overview_for_request(request, department)
+                records = records.annotate(**inventory.subject_stations())
+            else:
+                stations = dict(department.stations.values_list("pk", "name"))
             page = Paginator(records, 100).get_page(number)
-            stations = dict(department.stations.values_list("pk", "name"))
             visible = []
             for record in page:
+                labels: list[str | None]
                 if kind == "subject":
                     source = record
                     stamp = identity_stamp(record)
-                    station_ids = [record.station_id] if record.station_id else []
+                    labels = list(
+                        station_codes(
+                            record.own_station, record.home_stations, record.phone_stations
+                        )
+                    )
                 else:
                     source = candidate(record)
                     stamp = source.fingerprint
-                    station_ids = source.station_ids
+                    labels = [stations.get(pk) for pk in source.station_ids]
                 previous = selected.pop(str(record.pk), None)
                 if previous and previous[0] != stamp:
                     raise ValidationError(STALE)
@@ -542,7 +578,7 @@ def select_records(request, department_id, kind):
                         "token": token,
                         "checked": bool(previous),
                         "declared": record.declared,
-                        "stations": [stations.get(pk) for pk in station_ids],
+                        "stations": labels,
                     }
                 )
             return _screen(

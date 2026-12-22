@@ -592,6 +592,19 @@ production activation blocked until the separate product-owner approval.
   information, paginated history, TXT and denial of direct or mixed member
   JSON requests. Verify authorized administrative JSON still matches its digest.
 
+- [ ] PRIVACY-17.2 · At 1440 × 900, 1024 × 768 and 768 × 1024, use the
+  keyboard with scripts disabled. Verify focus, long addresses and station
+  names without horizontal overflow. Start correction from both operational
+  details, compare old and new addresses and check empty contacts stay empty.
+  Reauthenticate and verify a fresh confirmation is required. Check stale
+  reviews fail, old credentials expire and historical evidence stays intact.
+- [ ] In Datenabgleich check privacy-only correction and departure, retirement
+  address release and recovery of revoked access without mail. Link an
+  operational record after preview and verify departure is blocked. Compare
+  deleting one contact with permanent departure from either operational area.
+- [ ] Confirm the draft only offers missing-address completion. Filter Weitere
+  Personen by each linked station with and without HTMX. Verify all distinct
+  codes, checked and carried choices, reset and explicit addition.
 - [ ] In Datenabgleich verify the default open reviews, case counts versus
   affected rows, and both directions of **Ohne Zuordnung**. Check that
   searching and paging never link records. Test rapid changes, keyboard

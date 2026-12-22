@@ -177,6 +177,10 @@ def operational_people(department: Department) -> QuerySet[Person]:
     )
 
 
+def station_codes(own, homes, contacts) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(filter(None, (own, *(homes or ()), *(contacts or ())))))
+
+
 def home_assignments(department: Department, at):
     return PersonnelStationAssignment.objects.filter(
         effective_personnel_assignment_at(at),
@@ -265,6 +269,25 @@ class PrivacyOverview:
         field = "person_id" if kind == RowKind.PERSON else "phonebook_entry_id"
         return self.identity_cases.filter(**{field: OuterRef("pk")})
 
+    def subject_stations(self):
+        home = home_assignments(self.department, self.at)
+        contacts = personal_contacts(self.department).filter(privacy_subject_id=OuterRef("pk"))
+        return dict(
+            own_station=F("station__short_code"),
+            home_stations=ArraySubquery(
+                home.filter(person__privacy_subject_id=OuterRef("pk"), person__active=True)
+                .order_by("station__short_code")
+                .values("station__short_code")
+                .distinct()
+            ),
+            phone_stations=ArraySubquery(
+                contacts.filter(station__isnull=False)
+                .order_by("station__short_code")
+                .values("station__short_code")
+                .distinct()
+            ),
+        )
+
     def branch(self, kind: RowKind):
         department = self.department
         people = operational_people(department).filter(privacy_subject_id=OuterRef("pk"))
@@ -351,19 +374,7 @@ class PrivacyOverview:
                 report_blocked=Exists(
                     self.report_recipients[1].filter(privacy_subject_id=OuterRef("pk"))
                 ),
-                own_station=F("station__short_code"),
-                home_stations=ArraySubquery(
-                    home.filter(person__privacy_subject_id=OuterRef("pk"), person__active=True)
-                    .order_by("station__short_code")
-                    .values("station__short_code")
-                    .distinct()
-                ),
-                phone_stations=ArraySubquery(
-                    contacts.filter(station__isnull=False)
-                    .order_by("station__short_code")
-                    .values("station__short_code")
-                    .distinct()
-                ),
+                **self.subject_stations(),
                 has_duplicate=Exists(
                     reviews.filter(Q(first_id=OuterRef("pk")) | Q(second_id=OuterRef("pk")))
                 ),
@@ -813,17 +824,8 @@ class PrivacyOverview:
                 RowKind.PHONEBOOK: "Telefonbuch",
             }[kind]
             name = f"{prefix} · {data['id'].hex[:8]}"
-        return name, tuple(
-            dict.fromkeys(
-                filter(
-                    None,
-                    (
-                        data["own_station"],
-                        *(data["home_stations"] or ()),
-                        *(data["phone_stations"] or ()),
-                    ),
-                )
-            )
+        return name, station_codes(
+            data["own_station"], data["home_stations"], data["phone_stations"]
         )
 
     def row(self, data: dict[str, Any]) -> OverviewRow:

@@ -620,6 +620,9 @@ def test_roles_tenant_and_csrf(client, tenant, enabled):
         for path in (
             _url(department, "matching"),
             _url(department, "matching-detail", "subject", subject.pk),
+            _url(department, "access-action", subject.pk, "correct"),
+            _url(department, "access-action", subject.pk, "release"),
+            _url(department, "access-action", subject.pk, "readmit"),
             _url(department, "identity-action", "select", "subject", subject.pk),
             _url(department, "identity-action", "consolidate", "subject", subject.pk),
         ):
@@ -635,6 +638,7 @@ def test_roles_tenant_and_csrf(client, tenant, enabled):
     for route in ("overview", "invitations", "matching"):
         assert csrf.get(_url(foreign, route), HTTP_HX_REQUEST="true").status_code == 404
     assert csrf.post(overview, {"q": "abc"}, HTTP_HX_REQUEST="true").status_code == 403
+    assert csrf.post(_url(department, "access-action", subject.pk, "correct")).status_code == 403
     assert csrf.post(reconcile).status_code == 403
     assert csrf.post(reconcile, HTTP_X_CSRFTOKEN=csrf.cookies["csrftoken"].value).status_code == 302
     assert csrf.get(_url(department, "detail", "subject", foreign_subject.id)).status_code == 404
@@ -1516,3 +1520,89 @@ def test_subject_picker_carried(client, tenant):
     assert client.get(home).context["total"] == 0
     client.post(picker, {**payload, "action": "add", "selection": [last["token"]] * 2})
     assert client.get(home).context["total"] == 1
+
+
+def test_subject_picker_station_context(client, tenant):
+    actor, department, subject = tenant
+    _active_member(department, subject).save()
+    _publish(tenant, _version(tenant))
+    activate(tenant)
+    client.force_login(actor)
+    url = _url(department, "admit-select", "subject")
+    response = client.get(url)
+    assert response.context["records"][0]["stations"] == [subject.station.short_code]
+    home, phone = [
+        Station.objects.create(department=department, name=code, short_code=code)
+        for code in ("HOME", "TEL")
+    ]
+    person = Person.objects.create(department=department, privacy_subject=subject, first_name="Ada")
+    assignment = PersonnelStationAssignment.objects.create(
+        person=person,
+        station=home,
+        assignment_type="HOME",
+        valid_from=timezone.now(),
+        created_by=actor,
+    )
+    subject.station = None
+    subject.save()
+    assert client.get(url).context["records"][0]["stations"] == ["HOME"]
+    payload = {"revision": response.context["revision"], "answers": "all"}
+
+    def filter_by(station, **extra):
+        return client.post(url, {**payload, "station": station.pk, **extra}, HTTP_HX_REQUEST="true")
+
+    counts = []
+    members = [subject]
+    for size in (1, 100):
+        if size > 1:
+            members = PrivacySubject.objects.bulk_create(
+                [
+                    _active_member(
+                        department,
+                        PrivacySubject(department=department, email=f"test{i}@example.test"),
+                    )
+                    for i in range(size - 1)
+                ]
+            )
+        PhonebookEntry.objects.bulk_create(
+            [
+                PhonebookEntry(
+                    department=department, privacy_subject=member, station=station, first_name="Ada"
+                )
+                for member in members
+                for station in (phone, home, phone)
+            ]
+        )
+        for fragment in (False, True):
+            start = perf_counter()
+            with CaptureQueriesContext(connection) as queries:
+                result = (
+                    filter_by(phone)
+                    if fragment
+                    else client.post(url, {**payload, "station": phone.pk})
+                )
+            print("picker", size, fragment, len(queries), round(1000 * (perf_counter() - start), 1))
+            counts.append(len(queries))
+            records = result.context["records"]
+            assert len(records) == size and all(
+                row["stations"] == ["HOME", "TEL"] for row in records
+            )
+            assert result.content.count(b"HOME, TEL") == size
+    assert counts[:2] == counts[2:]
+    own = Station.objects.create(department=department, name="Other", short_code="OWN")
+    subject.station = own
+    subject.save()
+    [first] = filter_by(own).context["records"]
+    for station in (own, home, phone):
+        rows = filter_by(station, selection=first["token"]).context["records"]
+        [checked] = [row for row in rows if row["checked"]]
+        assert checked["stations"] == ["OWN", "HOME", "TEL"]
+    PhonebookEntry.objects.filter(privacy_subject=subject, station=home).delete()
+    assignment.valid_until = timezone.now()
+    assignment.save()
+    assert filter_by(own).context["records"][0]["stations"] == ["OWN", "TEL"]
+    subject.station = None
+    subject.save()
+    assert next(
+        row for row in filter_by(phone).context["records"] if row["candidate"].pk == subject.pk
+    )["stations"] == ["TEL"]

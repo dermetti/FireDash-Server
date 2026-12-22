@@ -80,6 +80,11 @@ def test_central_offboard_closes_family_and_reduces_evidence(client, tenant, ent
     }
     name, record_id = keys[entry_point]
     url = reverse(name, args=(department.id, record_id))
+    if entry_point == "subject":
+        client.force_login(actor)
+        assert client.get(url).status_code == 409
+        assert not PrivacySubject.objects.get(pk=subject.pk).closed_at
+        url = reverse("personnel-offboard", args=(department.id, person.pk))
     response = confirmed_offboard(client, actor, url)
     assert response.status_code == 302
     for identity in (subject, member):
@@ -169,6 +174,9 @@ def test_stale_confirmation_functional_contact_and_unresolved_match(client, tena
     functional_url = reverse(
         "reference-data-phonebook-offboard", args=(department.id, functional.pk)
     )
+    detail = client.get(reverse("reference-data-phonebook-detail", args=(functional.pk,)))
+    assert functional_url not in detail.content.decode()
+    assert "Dienstliche E-Mail-Adresse ändern" not in detail.content.decode()
     assert client.get(functional_url).status_code == 404
     assert (
         client.post(functional_url, {"confirmation": token, "confirmed": "on"}).status_code == 404

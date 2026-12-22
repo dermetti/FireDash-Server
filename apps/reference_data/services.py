@@ -126,9 +126,7 @@ def update_phonebook_entry(*, actor, entry: PhonebookEntry, **values) -> Phonebo
             or entry.personal_email != entry.privacy_subject.email
         )
     ):
-        raise ValidationError(
-            "Ändern oder entfernen Sie die verknüpfte E-Mail-Adresse in der Datenschutzverwaltung."
-        )
+        raise ValidationError("Nutzen Sie „Dienstliche E-Mail-Adresse ändern“ auf der Detailseite.")
     changes = [field for field, value in original.items() if getattr(entry, field) != value]
     if changes:
         gate = operational_consent(entry.department)

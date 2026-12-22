@@ -29,7 +29,7 @@ def confirmation(request, department_id, record_id, kind):
         back = reverse("reference-data-phonebook-detail", args=(record_id,))
         destination = reverse("reference-data-phonebook", args=(department_id,))
     else:
-        back = reverse("privacy-detail", args=(department_id, "subject", record_id))
+        back = reverse("privacy-matching-detail", args=(department_id, "subject", record_id))
         destination = reverse("privacy-compliance", args=(department_id,))
     error = ""
     if request.method == "POST":

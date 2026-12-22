@@ -904,7 +904,8 @@ def test_detail_rejects_changed_reference(client, enabled, change, existing):
         else:
             assert subject.access_revoked_at
     elif change == "close":
-        url = _url(department, "subject-offboard", subject.pk)
+        contact = PhonebookEntry.objects.get(privacy_subject=subject)
+        url = reverse("reference-data-phonebook-offboard", args=(department.id, contact.pk))
         page = client.get(url)
         client.post(url, {"confirmed": "on", "confirmation": page.context["token"]})
         subject.refresh_from_db()

@@ -290,6 +290,11 @@ def phonebook_edit_modal(request: HttpRequest, entry_id) -> HttpResponse:
     if entry.station is not None and entry.station.retired_at is not None:
         raise PermissionDenied("Retired Station entries are historical records.")
     form = PhonebookEntryForm(request.POST or None, instance=entry, department=entry.department)
+    if entry.privacy_subject_id and entry.personal_email:
+        form.fields["personal_email"].widget.attrs["readonly"] = True
+        form.fields[
+            "personal_email"
+        ].help_text = "Nutzen Sie „Dienstliche E-Mail-Adresse ändern“ auf der Detailseite."
     if request.method == "POST" and form.is_valid():
         values = form.cleaned_data.copy()
         if "personal_email" not in request.POST:

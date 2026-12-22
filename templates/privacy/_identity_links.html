@@ -2,7 +2,7 @@
 {% load privacy_display %}
   {% if subject %}
     <section class="mb-4">
-      <h2 class="h5">Verknüpfte Datensätze</h2>
+      <h2 class="h5" id="linked-records">Verknüpfte Datensätze</h2>
       <h3 class="h6">Personal</h3>
       {% if matching_detail and not in_personnel %}<a href="{% url 'privacy-identity-action' department.id 'select' 'subject' subject.id %}?kind=person">Personal suchen</a>{% endif %}
       <ul>

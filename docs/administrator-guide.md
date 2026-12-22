@@ -153,13 +153,14 @@ are included when they meet these conditions. Removing eligibility retains the
 email address. Department Administrators manage personnel contact data and can
 review the **Report delivery** status in the Commander card.
 
-**Offboard** opens the same irreversible confirmation used by **Endgültiges
-Ausscheiden** on personal phonebook and privacy identity records. A Department
+Open **Endgültiges Ausscheiden** on the active personnel record or personal
+phonebook entry. For people with neither, use **Datenabgleich → Alle** and
+select the person. A Department
 Administrator must reauthenticate, review the affected records, and explicitly
 confirm. The action removes personnel data, assignments and confirmed personal
 phonebook entries, ends commander eligibility, and closes the linked privacy
 identity family. A later admission starts with new identifiers. Ordinary
-phonebook **Delete** still removes only the selected entry.
+phonebook **Eintrag löschen** removes only the selected entry.
 
 In **Datenschutzeinstellungen**, use **Datenbereinigung und Nachweise** to review
 outstanding refusal cleanup and the retained evidence of closed identities.
@@ -248,10 +249,25 @@ Receipt and reading are unknown. Members request their own login links.
 An invitation does not submit a declaration or grant consent.
 
 For deliberate repeat invitations use the central invitation workflow.
-Address and access administration and permanent departure have left ordinary
-privacy detail. For linked address corrections use the personnel or phonebook
-record. See [the transition limits](PRIVACY-17.md) for privacy-only records,
-reserved addresses and revoked access.
+**Weitere Personen** shows all matching people's station codes even when
+you filter by one station.
+
+### Correct an address or restore access
+
+Choose **Dienstliche E-Mail-Adresse ändern** on the linked personnel or
+personal phonebook record. For a person without either record, open
+**Datenabgleich → Alle**, select the person and choose the same action.
+Enter the address and choose **Änderung prüfen**. Check the portal address,
+personnel record and each contact before confirming. Empty phonebook addresses
+stay empty. Reauthenticate when prompted and review again. Previous sign-in
+links and sessions expire. Never use an invitation to change master data.
+
+If a mailbox changes hands, verify the previous holder under **Datenabgleich**.
+Use **E-Mail-Adresse freigeben** on the current or former entry only after
+checking the affected records. The new holder needs a separate person record.
+Historical evidence stays with the original holder. For previously revoked
+access, check the address first and choose **Portalzugang wieder zulassen**.
+This sends no mail and cannot reopen a permanently closed membership.
 
 ### Review identities in Datenabgleich
 

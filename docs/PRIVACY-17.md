@@ -33,21 +33,24 @@ and consequences visible.
   safe, manual filtering appears without JavaScript and native picker actions
   preserve selection during reset. With HTMX alone missing, use Enter.
 
-## 17.2 · Approved responsibilities awaiting implementation
+## 17.2 · Implemented ownership and exceptions
 
-- **D1 A** Personnel owns master data, assignments, functions and official
-  addresses. Phonebook owns contact maintenance. Existing linked correction
-  links remain. Coordinated updates with consequence review are pending.
-- **D2 A** Provide controlled privacy-only address correction in Datenabgleich.
-- **D3 A** Operational records own departure. Provide exceptional privacy-only
-  departure in Datenabgleich. Routine manual revocation is no longer intended.
+- **D1 A** Personnel owns master data, functions, assignments and personnel
+  addresses. Phonebook owns contact data. Both open one protected correction
+  review for linked addresses. Empty phonebook addresses remain empty.
+  Einladungen retains draft completion only.
+- **D2 A** Datenabgleich restores the missing 17.1 entry points for correction
+  without operational records, release of current and reserved former
+  addresses, and recovery of previously revoked access with a valid address.
+- **D3 A** Start permanent departure from personnel or a personal contact.
+  Datenabgleich offers it only without operational records. The server checks
+  ownership again at confirmation. Routine revocation stays out of the UI.
+- **F01** Weitere Personen shows the same distinct station codes as inventory,
+  including current home assignments and personal phonebook stations, even
+  when filtered by a single station.
 
-Ordinary detail no longer provides correction, release, revocation, readmission
-or departure controls. Protected endpoints and automatic invalidation remain.
-There is temporarily no dedicated detail entry for privacy-only correction or
-departure, restoring previously revoked access or releasing reserved addresses
-including retired identities. Resolve these transitions in 17.2. Invitation
-and matching redesigns are deferred.
+Browser review of [these workflows](acceptance.md#integrated-privacy-management-alpha-acceptance)
+is outstanding. Invitation redesign remains deferred to 17.3.
 
 ## Approved matching decisions · deferred
 
