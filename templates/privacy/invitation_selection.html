@@ -4,16 +4,17 @@
 {% block content %}
 <div hx-history="false">
 <h2 class="h4">{% if kind == "person" %}Personal{% else %}Telefonbuch{% endif %} auswählen</h2>
-  <form method="post" id="selection" x-data="{}" autocomplete="off" hx-post="{{ request.path }}"
-        hx-trigger="submit, input target:#id_q delay:300ms, change target:select" hx-sync="this:replace"
-        hx-target="#selection-results" hx-swap="outerHTML" hx-disabled-elt="#selection-fields">
+  {# Keep submit native for reset. Disable it whenever checked controls would be omitted. #}
+  <form method="post" id="selection" autocomplete="off" hx-sync="this:replace"
+        hx-target="#selection-results" hx-swap="outerHTML" hx-disabled-elt="#selection-fields, #selection-reset">
     {% csrf_token %}{% include "privacy/_draft_fields.html" %}
-    <div class="row g-2">
+    <div class="row g-2" hx-post="{{ request.path }}"
+         hx-trigger="input target:#id_q delay:300ms, change target:select">
       {% for field in filter_form %}<div class="col-sm-6 col-lg-3">{% include "components/_form_field.html" %}</div>{% endfor %}
     </div>
-    <button class="btn btn-outline-secondary mb-3">Filtern</button>
+    <button class="btn btn-outline-secondary mb-3" hx-post="{{ request.path }}">Filtern</button>
     <button class="btn btn-outline-secondary mb-3" name="action" value="reset"
-            x-on:click="$dispatch('selection-reset')" formnovalidate>Filter zurücksetzen</button>
+            id="selection-reset" formnovalidate>Filter zurücksetzen</button>
     {% include "privacy/_invitation_selection.html" %}
   </form>
   <a href="{% url 'privacy-invitations' department.id %}">Zurück zur Einladungsliste</a>

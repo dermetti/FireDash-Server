@@ -1206,8 +1206,17 @@ def test_selection_filter_reset(client, enabled, kind, model, address):
     )
     first = client.get(url)
     assert "Filter zurücksetzen" in first.content.decode()
-    assert b"$dispatch('selection-reset')" in first.content
-    assert first.content.count(b"x-on:selection-reset.window=") == 4
+    picker = first.content.split(b'<form method="post" id="selection"', 1)[1].split(b"</form>")[0]
+    assert b"hx-post" not in picker.split(b">", 1)[0]
+    assert b"x-on:" not in picker
+    assert b'hx-disabled-elt="#selection-fields, #selection-reset"' in picker
+    assert b"input target:#id_q delay:300ms, change target:select" in picker
+    for button in picker.split(b"<button")[1:]:
+        attrs = button.split(b">", 1)[0]
+        if b'value="reset"' in attrs:
+            assert b'id="selection-reset"' in attrs and b"hx-post" not in attrs
+        else:
+            assert f'hx-post="{url}"'.encode() in attrs
     assert b'hx-sync="this:replace"' in first.content
     revision = first.context["revision"]
     a, b = first.context["records"][:2]
@@ -1225,6 +1234,11 @@ def test_selection_filter_reset(client, enabled, kind, model, address):
     )
     [visible] = narrowed.context["records"]
     assert visible["checked"]
+    assert b"1 Treffer" in narrowed.content and b'id="id_q"' in narrowed.content
+    live = client.post(
+        url, {"revision": revision, "q": b["candidate"].email}, HTTP_HX_REQUEST="true"
+    )
+    assert b"1 Treffer" in live.content and b'id="id_q"' not in live.content
     # Uncheck b, then check d on the last page. Only a and c are carried.
     last = client.post(
         url, {"revision": revision, "page": 2, "selection": narrowed.context["carried"]}
@@ -1273,3 +1287,19 @@ def test_selection_filter_reset(client, enabled, kind, model, address):
         c["candidate"].email,
         d["candidate"].email,
     }
+
+    # Reproduce F03 from a server-rendered filtered page, then submit the reset controls.
+    revision = _revision(client, department)
+    criteria = {"q": b["candidate"].email, "declared": "no", "address": "yes"}
+    filtered = client.post(url, {"revision": revision, **criteria})
+    assert filtered.context["page"].paginator.count == 1
+    restored = client.post(url, {"action": "reset", "revision": revision, **criteria})
+    assert b"102 Treffer" in restored.content
+    controls = restored.context["filter_form"]
+    assert not controls["q"].value() and b["candidate"].email not in str(controls["q"])
+    for name in ("station", "declared", "address"):
+        assert '<option value="" selected>' in str(controls[name])
+    defaults = {field.name: field.value() or "" for field in controls}
+    assert defaults == dict.fromkeys(("q", "station", "declared", "address"), "")
+    client.post(url, {"action": "all", "revision": revision, **defaults})
+    assert client.get(home).context["total"] == 103

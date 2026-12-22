@@ -6,9 +6,9 @@
   <fieldset id="selection-fields">
     <legend class="visually-hidden">Personen für den Entwurf auswählen</legend>
     <div class="d-flex gap-2 flex-wrap mb-2">
-      <button class="btn btn-outline-primary" name="action" value="page">Diese Seite auswählen</button>
-      <button class="btn btn-outline-secondary" name="action" value="clear">Auswahl aufheben</button>
-      <button class="btn btn-outline-primary" name="action" value="all">Alle gefilterten Personen aufnehmen ({{ page.paginator.count }})</button>
+      <button hx-post="{{ request.path }}" class="btn btn-outline-primary" name="action" value="page">Diese Seite auswählen</button>
+      <button hx-post="{{ request.path }}" class="btn btn-outline-secondary" name="action" value="clear">Auswahl aufheben</button>
+      <button hx-post="{{ request.path }}" class="btn btn-outline-primary" name="action" value="all">Alle gefilterten Personen aufnehmen ({{ page.paginator.count }})</button>
     </div>
     <div class="table-responsive"><table class="table table-hover align-middle">
       <thead><tr><th scope="col">Person</th><th scope="col">Wache</th><th scope="col">E-Mail</th><th scope="col">Erklärung</th></tr></thead>
@@ -22,7 +22,7 @@
         <td>{% if row.declared %}Vorhanden{% elif row.candidate.subject_id %}Keine Erklärung{% else %}Nicht verknüpft{% endif %}</td></tr>
       {% empty %}<tr><td colspan="4">Keine passenden Personen gefunden.</td></tr>{% endfor %}</tbody>
     </table></div>
-    {% include "privacy/_invitation_pages.html" with form_id="selection" %}
-    <button class="btn btn-primary mb-3" name="action" value="add">Ausgewählte Personen übernehmen</button>
+    {% include "privacy/_invitation_pages.html" with form_id="selection" page_post=request.path %}
+    <button hx-post="{{ request.path }}" class="btn btn-primary mb-3" name="action" value="add">Ausgewählte Personen übernehmen</button>
   </fieldset>
 </div>

@@ -133,7 +133,6 @@ class SelectionFilters(forms.Form):
         field.queryset = department.stations.filter(active=True).order_by("name", "pk")
         for name, filter_field in self.fields.items():
             filter_field.widget.attrs["class"] = "form-control" if name == "q" else "form-select"
-            filter_field.widget.attrs["x-on:selection-reset.window"] = "$el.value = ''"
             filter_field.error_messages["invalid_choice"] = "Bitte wählen Sie eine gültige Option."
 
 

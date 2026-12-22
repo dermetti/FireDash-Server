@@ -192,3 +192,13 @@ Local automated runs passed (106 in 82.70 s and an overlapping 8 in 16.08 s). Ea
 **Browser BLOCKED** for both findings. No supported local browser or automation runtime was available. With synthetic records, check both pickers across pages, hide and uncheck choices, delay live requests, reset repeatedly and type immediately. Verify focus, final criteria, results and exact selected records. Follow every summary link by keyboard on a long invalid declaration, check sticky progress clearance and correct the errors. Repeat both workflows without JavaScript.
 
 Independent source review and Hosted CI for both changes are pending. Practical Alpha remains NOT RUN. A12, A14 and integrated acceptance remain open.
+
+## PRIVACY-16.5.2 follow-up
+
+**F03 · Low · A04/A14.** At `86f1d403689c924cb46fc28f641553143684f2d9`, HTMX could refresh results while missing Alpine left the filters unchanged. A subsequent bulk action could therefore take only the old subset. Hosted CI #365 and independent F02 acceptance apply to that earlier baseline.
+
+Reset now posts the original form through native navigation. Django renders all four defaults and page one together, preserving signed choices and revision. HTMX remains on live filters and individual non-reset actions. Reset is disabled alongside the selection fieldset during requests to prevent omission of checked controls. A pending debounce cannot change a submitted navigation payload or update the new document.
+
+Local HTTP and markup checks passed for both sources (2 in 11.19 s, included in the separate 66-test draft suite in 50.64 s). Filtering to one of 102, resetting and adding all produced 103 draft recipients including one existing manual entry. Each reset used 26 SQL statements for full HTML and 25 for a directly requested fragment.
+
+**Browser BLOCKED.** Repeat with both libraries, each alone and neither. Filter by name and station, carry selections across pages, uncheck one, reset from page two and verify defaults, count, bulk membership and independent clearing. With HTMX, delay requests, reset during debounce and after controls re-enable, repeat reset and type immediately on return. Check focus and late responses. Independent review and Hosted CI for this change remain pending. Alpha NOT RUN. A12, A14 and overall acceptance remain open.
