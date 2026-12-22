@@ -202,3 +202,13 @@ Reset now posts the original form through native navigation. Django renders all 
 Local HTTP and markup checks passed for both sources (2 in 11.19 s, included in the separate 66-test draft suite in 50.64 s). Filtering to one of 102, resetting and adding all produced 103 draft recipients including one existing manual entry. Each reset used 26 SQL statements for full HTML and 25 for a directly requested fragment.
 
 **Browser BLOCKED.** Repeat with both libraries, each alone and neither. Filter by name and station, carry selections across pages, uncheck one, reset from page two and verify defaults, count, bulk membership and independent clearing. With HTMX, delay requests, reset during debounce and after controls re-enable, repeat reset and type immediately on return. Check focus and late responses. Independent review and Hosted CI for this change remain pending. Alpha NOT RUN. A12, A14 and overall acceptance remain open.
+
+## PRIVACY-16.5.3 follow-up
+
+**F04 · Medium · A04/A14.** At `3fc5bb0bfb5b9a2d66a6e82a13cd005e2c0c61b4`, a pending search timer could start an HTMX request that replaced a later explicit picker request, including selection clearing or a draft mutation.
+
+Only automatic search (300 ms) and select changes use HTMX now. All buttons use native POST, including pagination. A timer may still fire in the old document, but cannot replace the navigation through HTMX synchronization or change its submitted choices. During live requests HTMX disables the selection fieldset, reset and the first submitter (Filtern, also the Enter default) together so disabled choices cannot be omitted. Search stays editable. F01 and F03 retain signed selections, revision and Alpine-independent reset. F02 member validation is unchanged.
+
+Both local HTTP and markup cases passed in 10.86 s, including live fragments followed by page selection with changed search text and carried choices. The overlapping draft suite passed 66 tests in 47.88 s. Both sources retained 26 SQL statements per native reset and 25 per directly requested fragment.
+
+**Browser BLOCKED.** With both libraries, each alone and neither, check both pickers, reset and immediate new input, pagination and exact draft membership. With HTMX, type then immediately clear, select the displayed page, paginate or add. Delay, replace and fail live requests. Check Enter, disabled controls, recovery and focus. Independent review and Hosted CI for this change are pending. Alpha NOT RUN. A12, A14 and overall acceptance remain open.

@@ -15,6 +15,7 @@ from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import close_old_connections, connection, transaction
 from django.test import Client
+from django.test.html import parse_html
 from django.urls import reverse
 from django.utils import timezone
 
@@ -1183,6 +1184,65 @@ def test_detail_refresh_at_capacity(client, enabled):
     assert _revision(client, department) == revision and client.get(home).context["total"] == 500
 
 
+def _elements(node):
+    yield node
+    for child in node.children:
+        if not isinstance(child, str):
+            yield from _elements(child)
+
+
+def _assert_picker(response, url, *, fragment=False, destination="2"):
+    root = parse_html(response.content.decode())
+    if fragment:
+        assert dict(root.attributes)["id"] == "selection-results"
+    else:
+        [root] = [e for e in _elements(root) if dict(e.attributes).get("id") == "selection"]
+        form = dict(root.attributes)
+        assert root.name == "form" and form["method"] == "post"
+        assert "hx-trigger" not in form and form["hx-sync"] == "this:replace"
+        assert form["hx-target"] == "#selection-results" and form["hx-swap"] == "outerHTML"
+        assert set(form["hx-disabled-elt"].split(", ")) == {
+            "#selection-fields",
+            "#selection-filter",
+            "#selection-reset",
+        }
+        inputs = {
+            dict(e.attributes).get("name"): dict(e.attributes).get("value")
+            for e in _elements(root)
+            if e.name == "input"
+        }
+        assert inputs["csrfmiddlewaretoken"] and inputs["revision"] == response.context["revision"]
+
+    requests = []
+    buttons = []
+    for element in _elements(root):
+        attrs = dict(element.attributes)
+        assert not any(key.startswith("x-on:") for key in attrs)
+        if attrs.keys() & {"hx-post", "hx-get", "hx-put", "hx-delete", "hx-patch", "hx-boost"}:
+            requests.append((element.name, attrs.get("hx-post"), attrs.get("hx-trigger")))
+        if element.name == "button":
+            assert attrs.get("type", "submit") == "submit"
+            assert attrs.get("form", "selection") == "selection"
+            buttons.append((attrs.get("name"), attrs.get("value"), attrs.get("id")))
+    if fragment:
+        assert not requests
+    else:
+        assert requests == [("div", url, "input target:#id_q delay:300ms, change target:select")]
+        # Enter uses the first submitter, which filters without an action.
+        assert buttons[:2] == [
+            (None, None, "selection-filter"),
+            ("action", "reset", "selection-reset"),
+        ]
+        buttons = buttons[2:]
+    assert buttons == [
+        ("action", "page", None),
+        ("action", "clear", None),
+        ("action", "all", None),
+        ("page", destination, None),
+        ("action", "add", None),
+    ]
+
+
 @pytest.mark.parametrize(
     ("kind", "model", "address"),
     [("person", Person, "email"), ("phonebook", PhonebookEntry, "personal_email")],
@@ -1206,24 +1266,18 @@ def test_selection_filter_reset(client, enabled, kind, model, address):
     )
     first = client.get(url)
     assert "Filter zurücksetzen" in first.content.decode()
-    picker = first.content.split(b'<form method="post" id="selection"', 1)[1].split(b"</form>")[0]
-    assert b"hx-post" not in picker.split(b">", 1)[0]
-    assert b"x-on:" not in picker
-    assert b'hx-disabled-elt="#selection-fields, #selection-reset"' in picker
-    assert b"input target:#id_q delay:300ms, change target:select" in picker
-    for button in picker.split(b"<button")[1:]:
-        attrs = button.split(b">", 1)[0]
-        if b'value="reset"' in attrs:
-            assert b'id="selection-reset"' in attrs and b"hx-post" not in attrs
-        else:
-            assert f'hx-post="{url}"'.encode() in attrs
-    assert b'hx-sync="this:replace"' in first.content
+    _assert_picker(first, url)
     revision = first.context["revision"]
     a, b = first.context["records"][:2]
     second = client.post(
         url, {"revision": revision, "selection": [a["token"], b["token"]], "page": 2}
     )
+    _assert_picker(second, url, destination="1")
     c, d = second.context["records"]
+    back = client.post(
+        url, {"revision": revision, "selection": second.context["carried"], "page": 1}
+    )
+    assert [r["checked"] for r in back.context["records"]] == [True, True] + [False] * 98
     narrowed = client.post(
         url,
         {
@@ -1239,6 +1293,29 @@ def test_selection_filter_reset(client, enabled, kind, model, address):
         url, {"revision": revision, "q": b["candidate"].email}, HTTP_HX_REQUEST="true"
     )
     assert b"1 Treffer" in live.content and b'id="id_q"' not in live.content
+    # F04: a live fragment still offers native actions. Select exactly the displayed
+    # page even when the next search has already been typed but has not fired.
+    refreshed = client.post(
+        url, {"revision": revision, "q": "Demo", "selection": c["token"]}, HTTP_HX_REQUEST="true"
+    )
+    _assert_picker(refreshed, url, fragment=True)
+    assert refreshed.context["carried"] == [c["token"]]
+    shown = [r["token"] for r in refreshed.context["records"]]
+    marked = client.post(
+        url,
+        {
+            "action": "page",
+            "revision": revision,
+            "visible": shown,
+            "selection": refreshed.context["carried"],
+            "q": d["candidate"].email,
+        },
+    )
+    assert b'id="id_q"' in marked.content
+    assert marked.context["carried"] == [c["token"], *shown]
+    [unseen] = marked.context["records"]
+    assert not unseen["checked"]
+
     # Uncheck b, then check d on the last page. Only a and c are carried.
     last = client.post(
         url, {"revision": revision, "page": 2, "selection": narrowed.context["carried"]}
