@@ -3,24 +3,36 @@
 {% block title %}Versand prüfen · Datenschutzverwaltung{% endblock %}
 {% block content %}
 <div hx-history="false">
-<h2 class="h4">Versand prüfen · {{ group|length }} Einladungen</h2>
-  <p>{{ remaining }} weitere versandbereite Personen benötigen eine separate Bestätigung. Diese Vorschau gilt 15 Minuten.</p>
+  <h2 class="h4">Versand prüfen</h2>
+  <section class="card card-body mb-3 text-break">
+  <h3 class="h5">Nachricht</h3>
   <dl><dt>Absender</dt><dd>{{ sender.display_name }} &lt;{{ sender.email }}&gt;</dd>
     <dt>Formularversion</dt><dd>{{ version.version_number }}</dd>
-    <dt>Betreff</dt><dd>{{ title }}</dd><dt>Nachricht</dt><dd class="text-break">{{ body|linebreaksbr }}</dd>
+    <dt>Betreff</dt><dd>{{ title }}</dd><dt>Text</dt><dd class="text-break">{{ body|linebreaksbr }}</dd>
   </dl>
-  <h3 class="h5">Empfänger dieser Versandgruppe</h3>
+  </section>
+  <section class="card card-body mb-3 text-break">
+  <h3 class="h5">Empfänger dieser Versandgruppe ({{ group|length }})</h3>
   <ol>{% for row in group %}<li class="text-break">{{ row.name }} · {{ row.admission.email }}{% if row.repeat %} · Erneute Einladung{% if row.subject.invitation_state == 'UNKNOWN' %} (früherer Versand unklar, doppelte Nachricht möglich){% endif %}{% endif %}</li>{% endfor %}</ol>
+  {% if remaining %}
+    <p>Separat zu bestätigen: {{ remaining }} weitere versandbereite Person{{ remaining|pluralize:"en" }}.</p>
+  {% endif %}
+  {% if excluded %}
   <details class="mb-3"><summary>Zurückgestellt ({{ excluded|length }})</summary>
-    <a href="{% url 'privacy-matching' department.id %}">Zuordnungen im Datenabgleich prüfen</a>
     <ul>{% for row in excluded %}<li>{{ row.name }} · {{ row.display_reason }}</li>{% endfor %}</ul>
   </details>
+  {% endif %}
+  </section>
+  <section class="card card-body">
+  <h3 class="h5">Versand bestätigen</h3>
+  <p>Diese Vorschau gilt 15 Minuten.</p>
   <form method="post" action="{% url 'privacy-send-invitations' department.id %}">
     {% csrf_token %}{% include "privacy/_draft_fields.html" %}
     <input type="hidden" name="preview" value="{{ nonce }}">
     {% include "privacy/_admission_confirm.html" with confirm_address="Ich bestätige, dass die angezeigten E-Mail-Adressen aktuell und den jeweiligen Personen persönlich zugeordnet sind." %}
-    <button class="btn btn-primary">{{ group|length }} Einladungen versenden</button>
-    <a class="btn btn-link" href="{% url 'privacy-invitations' department.id %}">Liste bearbeiten</a>
+    <button class="btn btn-primary">{{ group|length }} Einladung{{ group|length|pluralize:"en" }} versenden</button>
+    <a class="ms-2" href="{% url 'privacy-invitations' department.id %}">Liste bearbeiten</a>
   </form>
+  </section>
 </div>
 {% endblock %}

@@ -6,7 +6,7 @@
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from time import time
+from time import perf_counter, time
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -16,6 +16,7 @@ from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, close_old_connections, connection, transaction
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
@@ -231,6 +232,8 @@ def test_manual_admission_is_explicit_normalized_and_separate_from_delivery(
     assert not PrivacyInvitation.objects.exists()
     assert not PrivacyAccessGrant.objects.exists()
     assert b"member@example.test" in review.content
+    assert b"1 Einladung versenden" in review.content
+    assert b"Separat zu" not in review.content
     send = _url(department, "send-invitations")
     client.post(send, {**_confirmation(review), "confirm": ""})
     assert not PrivacySubject.objects.exists()
@@ -288,20 +291,20 @@ def test_csv_preview_station_validation_partial_import_and_replay(client, enable
         },
         follow=True,
     )
-    assert b"1 Zeilen ausgelassen" in result.content
+    assert b"1 Zeile ausgelassen" in result.content
     assert not PrivacySubject.objects.exists() and result.context["total"] == 1
 
 
 @pytest.mark.parametrize(
     ("change", "disposition"),
     [
-        ("release", "Vorhandene Datenschutzidentität"),
-        ("reassignment", "Vorhandene Datenschutzidentität"),
-        ("creation", "Neue Datenschutzidentität"),
-        ("admission", "Vorhandene Datenschutzidentität"),
+        ("release", "Vorhandene Person"),
+        ("reassignment", "Vorhandene Person"),
+        ("creation", "Neue Person"),
+        ("admission", "Vorhandene Person"),
         ("revocation", "Bereits aufgenommen"),
-        ("consolidation", "Vorhandene Datenschutzidentität"),
-        ("conflict", "Vorhandene Datenschutzidentität"),
+        ("consolidation", "Vorhandene Person"),
+        ("conflict", "Vorhandene Person"),
     ],
 )
 def test_csv_confirmation_rejects_changed_identity_but_imports_unchanged_rows(
@@ -912,6 +915,11 @@ def test_consolidation_cancels_both_families_access_without_moving_credentials(
         in client.get(matching).content.decode()
     )
     assert client.get(_url(department, "access-action", source.pk, "correct")).status_code == 404
+    collision = client.post(
+        _url(department, "access-action", survivor.pk, "correct"),
+        {"action": "review", "email": source.email},
+    )
+    assert matching in collision.content.decode() and not collision.context["expected"]
     assert _change(client, department, source, "release").url == matching
     assert _admit(enabled, "old@example.test", first_name="Other").pk not in (
         source.pk,
@@ -1438,7 +1446,10 @@ def test_access_review_binding(client, scope):
         )
         return {"expected": response.context["expected"], "confirm": "yes", "email": email}
 
-    data = review("fresh@example.test")
+    start = perf_counter()
+    with CaptureQueriesContext(connection) as queries:
+        data = review("fresh@example.test")
+    print("preflight", 1 + len(contacts), len(queries), round(1000 * (perf_counter() - start), 1))
     assert client.post(url, data).url.startswith("/accounts/reauthenticate/")
     _reauth(client)
     for payload in ({"email": "different@example.test"}, {"confirm": ""}, {"expected": ""}):
@@ -1455,8 +1466,33 @@ def test_access_review_binding(client, scope):
     assert other.post(url, data)["Location"] == url
     PhonebookEntry.objects.filter(pk=contacts[-1].pk).update(station=stations[1])
     assert client.post(url, data).url == url
+
+    def blocked(label, destination=None):
+        response = client.post(url, {"action": "review", "email": data["email"]})
+        assert response.status_code == 200 and not response.context["expected"]
+        html = response.content.decode()
+        assert label in html and (destination or matching) in html and data["email"] in html
+        assert 'name="expected"' not in html and 'name="confirm"' not in html
+
+    fresh = review(data["email"])
+    outsider = Person.objects.create(department=department, email=data["email"], first_name="Other")
+    blocked("Personal", reverse("personnel-detail", args=(department.id, outsider.pk)))
+    assert client.post(url, fresh).url == url
+    Person.objects.filter(pk=outsider.pk).update(email=None)
+    external = PhonebookEntry.objects.create(
+        department=department, personal_email=data["email"], first_name="Other"
+    )
+    blocked("Telefonbuch", reverse("reference-data-phonebook-detail", args=(external.pk,)))
+    PhonebookEntry.objects.filter(pk=external.pk).update(privacy_subject=reserved)
+    blocked("Telefonbuch", reverse("reference-data-phonebook-detail", args=(external.pk,)))
+    PhonebookEntry.objects.filter(pk=external.pk).update(personal_email=None)
+    Person.objects.filter(pk=person.pk).update(email="different@example.test")
+    blocked("Personal")
+    Person.objects.filter(pk=person.pk).update(email=subject.email)
+    fresh = review(data["email"])
     PhonebookEntry.objects.filter(pk=contacts[0].pk).update(personal_email="conflict@example.test")
-    assert client.post(url, review(data["email"])).url == url
+    blocked("Telefonbuch")
+    assert client.post(url, fresh).url == url
     subject.refresh_from_db()
     person.refresh_from_db()
     assert subject.email == person.email == "member@example.test"

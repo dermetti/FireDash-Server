@@ -3,21 +3,26 @@
 {% block title %}Einladungen · Datenschutzverwaltung{% endblock %}
 {% block content %}
 <div hx-history="false">
-<h2 class="h4">Einladungen vorbereiten</h2>
   {% if privacy_enabled %}
-    <div class="d-flex flex-wrap gap-2 my-3">
-      <a class="btn btn-outline-primary" href="{% url 'privacy-admit-select' department.id 'person' %}">Personal auswählen</a>
-      <a class="btn btn-outline-primary" href="{% url 'privacy-admit-select' department.id 'phonebook' %}">Telefonbuch auswählen</a>
-      <a class="btn btn-outline-primary" href="{% url 'privacy-admit-manual' department.id %}">Manuell hinzufügen</a>
-      <a class="btn btn-outline-primary" href="{% url 'privacy-admit-csv' department.id %}">CSV importieren</a>
-      <a class="btn btn-outline-secondary" href="{% url 'privacy-csv-template' department.id %}" download>CSV-Vorlage herunterladen</a>
+  <section class="card card-body mb-3">
+    <h2 class="h5">Empfänger hinzufügen</h2>
+    <div class="d-flex flex-wrap gap-3">
+      <a href="{% url 'privacy-admit-select' department.id 'person' %}">Personal auswählen</a>
+      <a href="{% url 'privacy-admit-select' department.id 'phonebook' %}">Telefonbuch auswählen</a>
+      <a href="{% url 'privacy-admit-select' department.id 'subject' %}">Weitere Personen auswählen</a>
+      <a href="{% url 'privacy-admit-manual' department.id %}">Manuell hinzufügen</a>
+      <div><a href="{% url 'privacy-admit-csv' department.id %}">CSV importieren</a>
+        <a class="d-block small link-secondary" href="{% url 'privacy-csv-template' department.id %}" download>CSV-Vorlage herunterladen</a></div>
     </div>
-    <p><a href="{% url 'privacy-admit-select' department.id 'subject' %}">Weitere Personen auswählen</a></p>
-    <p class="text-body-secondary">Bis zu 500 Personen. Nach zwei Stunden ohne Aktivität oder bei Abmeldung verfällt die Liste. Erst die Versandbestätigung erlaubt die Aufnahme und den Portalzugang.</p>
-    <h3 class="h5">Geplante Einladungen</h3>
-    <form method="post" id="draft-filter" class="row g-2 align-items-end mb-3" autocomplete="off"
-          hx-post="{{ request.path }}" hx-trigger="submit, input target:#draft-q delay:300ms, change target:select"
-          hx-sync="this:replace" hx-target="#draft-results" hx-swap="outerHTML">
+    <p class="small text-body-secondary mt-2 mb-0">Bis zu 500 Personen. Die Liste verfällt nach zwei Stunden ohne Aktivität oder bei Abmeldung. Aufnahme und Portalzugang erst nach Versandbestätigung.</p>
+  </section>
+  <section class="card card-body">
+    <h2 class="h5">Geplante Einladungen</h2>
+    {% if total %}
+    <form method="post" id="draft-filter" autocomplete="off">
+      <div class="row g-2 align-items-end mb-3" hx-post="{{ request.path }}"
+           hx-trigger="input target:#draft-q delay:300ms, change target:select"
+           hx-sync="this:replace" hx-target="#draft-results" hx-swap="outerHTML">
       {% csrf_token %}
       <div class="col-md-5"><label class="form-label" for="draft-q">Name oder E-Mail</label>
         <input type="search" class="form-control" id="draft-q" name="q" maxlength="255" value="{{ q }}"></div>
@@ -27,10 +32,16 @@
           <option value="missing"{% if status == 'missing' %} selected{% endif %}>E-Mail fehlt</option>
           <option value="check"{% if status == 'check' %} selected{% endif %}>Zu prüfen</option>
         </select></div>
-      <div class="col-auto"><button class="btn btn-outline-secondary">Filtern</button></div>
-      <div class="col-auto"><a class="btn btn-link" href="{{ request.path }}">Zurücksetzen</a></div>
+      <button hidden>Filtern</button>
+      <noscript class="col-auto"><button class="btn btn-outline-secondary">Filtern</button></noscript>
+      <div class="col-auto"><a href="{{ request.path }}">Zurücksetzen</a></div>
+      </div>
     </form>
     {% include "privacy/_invitation_list.html" %}
+    {% else %}
+      <p class="mb-0">Noch keine Einladungen geplant.</p>
+    {% endif %}
+  </section>
   {% else %}
     <p>Bei deaktiviertem Portal sind Aufnahme und Versand gesperrt. Prüfen Sie die <a href="{% url 'portal-department-privacy' department.id %}">Datenschutzeinstellungen</a>.</p>
   {% endif %}

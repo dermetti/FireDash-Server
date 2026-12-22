@@ -1,9 +1,12 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
 <div id="draft-results" hx-history="false">
-  <p role="status">{{ page.paginator.count }} von {{ total }} · {{ counts.ready }} versandbereit · {{ counts.missing }} ohne E-Mail · {{ counts.check }} zu prüfen</p>
+  <p role="status">{{ total }} Person{{ total|pluralize:"en" }}{% if counts.ready %} · {{ counts.ready }} versandbereit{% endif %}{% if counts.missing %} · {{ counts.missing }} ohne E-Mail{% endif %}{% if counts.check %} · {{ counts.check }} zu prüfen{% endif %}
+    {% if q or status %}<br>Gefiltert: {{ page.paginator.count }} von {{ total }}{% endif %}
+  </p>
+  {% if page.object_list %}
   <div class="table-responsive">
-    <table class="table table-hover align-middle">
-      <thead><tr><th scope="col">Person</th><th scope="col">Wache</th><th scope="col">E-Mail</th><th scope="col">Herkunft</th><th scope="col">Status</th><th scope="col">Aktionen</th></tr></thead>
+    <table class="table table-hover align-middle text-break">
+      <thead><tr><th scope="col">Person</th><th scope="col">Wache</th><th scope="col">E-Mail-Adresse</th><th scope="col">Herkunft</th><th scope="col">Status</th><th scope="col">Aktionen</th></tr></thead>
       <tbody>{% for row in page %}
         <tr>
           <th scope="row" class="fw-normal">{{ row.name }}
@@ -21,8 +24,10 @@
             {% endif %}
           </td>
           <td>{{ row.origin }}</td>
-          <td>{% if row.ready %}<span class="badge text-bg-success">Bereit</span>{% if row.repeat %} Erneute Einladung{% if row.subject.invitation_state == 'UNKNOWN' %} · Früherer Versand unklar{% endif %}{% endif %}
-              {% else %}{{ row.display_reason }}{% if not row.intent and row.reason != 'E-Mail fehlt' %} {% if row.subject and not row.subject.closed_at %}<a href="{% url 'privacy-matching-detail' department.id 'subject' row.subject.merged_into_id|default:row.subject.id %}">Datenabgleich</a>{% else %}<a href="{% url 'privacy-matching' department.id %}">Datenabgleich</a>{% endif %}{% endif %}{% endif %}</td>
+          <td>{% if row.ready %}<span class="badge text-bg-success">{% if row.repeat %}Erneute Einladung{% else %}Versandbereit{% endif %}</span>{% if row.repeat and row.subject.invitation_state == 'UNKNOWN' %} Früherer Versand unklar. Doppelte Nachricht möglich.{% endif %}
+              {% else %}<span class="badge text-bg-warning">{% if row.reason == 'E-Mail fehlt' %}E-Mail fehlt{% else %}Zu prüfen{% endif %}</span>
+              {% if row.reason != 'E-Mail fehlt' %}{{ row.display_reason }}{% endif %}
+              {% if row.needs_matching %} {% if row.subject and not row.subject.closed_at %}<a href="{% url 'privacy-matching-detail' department.id 'subject' row.subject.merged_into_id|default:row.subject.id %}">Datenabgleich</a>{% else %}<a href="{% url 'privacy-matching' department.id %}">Datenabgleich</a>{% endif %}{% endif %}{% endif %}</td>
           <td>
             <form method="post" class="d-flex flex-wrap gap-2">{% csrf_token %}{% include "privacy/_draft_fields.html" %}
               <input type="hidden" name="entry" value="{{ row.entry.id }}">
@@ -34,22 +39,23 @@
             </form>
           </td>
         </tr>
-      {% empty %}<tr><td colspan="6">{% if total %}Keine Treffer. Ändern Sie die Filter.{% else %}Noch keine Einladungen geplant. Wählen Sie oben eine Quelle aus.{% endif %}</td></tr>{% endfor %}</tbody>
+      {% endfor %}</tbody>
     </table>
   </div>
   {% include "privacy/_invitation_pages.html" with form_id="draft-filter" %}
+  {% else %}
+    <p>Keine Treffer. Ändern Sie die Filter.</p>
+  {% endif %}
   {% if total %}
+    {% if q or status %}<p class="small">Leeren und Versandprüfung gelten für die gesamte Liste, auch für ausgeblendete Personen.</p>{% endif %}
     <div class="d-flex justify-content-between gap-3 flex-wrap">
-      <details><summary>Liste leeren</summary>
-        <form method="post">{% csrf_token %}{% include "privacy/_draft_fields.html" %}
-          <label><input type="checkbox" name="clear" value="yes" required> Alle {{ total }} Einträge entfernen</label>
-          <button class="btn btn-outline-danger" name="action" value="clear">Liste leeren</button>
-        </form>
-      </details>
+      <form method="post">{% csrf_token %}{% include "privacy/_draft_fields.html" %}
+        <input type="hidden" name="action" value="clear">
+        <button class="btn btn-outline-danger" name="clear" value="yes">Liste leeren</button>
+      </form>
       {% if batch_size %}
         <form method="post">{% csrf_token %}{% include "privacy/_draft_fields.html" %}
           <button class="btn btn-primary" name="action" value="preview">Versand prüfen ({{ batch_size }})</button>
-          <p class="small">Aus der gesamten Liste, unabhängig vom Filter.</p>
         </form>
       {% endif %}
     </div>

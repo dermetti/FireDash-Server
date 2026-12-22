@@ -142,6 +142,7 @@ def test_bulk_fixed_group_and_cost(client, enabled, provider, size):
         assert len(queries) < 65
         assert len(preview.context["group"]) == group_size
         assert preview.context["remaining"] == remaining
+        assert (b"Separat zu" in preview.content) == bool(remaining)
         assert preview.content.count(b'name="confirm"') == 1
         assert b"sender@example.test" in preview.content and b"Exact invitation" in preview.content
         payload = _confirmation(preview)
@@ -351,9 +352,10 @@ def test_confirmed_duplicates_conflicts_and_mixed_resend(client, enabled, provid
     )
     home = _url(department, "invitations")
     for kind in ("person", "phonebook"):
+        url = _url(department, "admit-select", kind)
+        assert not client.get(url).context["records"]
         client.post(
-            _url(department, "admit-select", kind),
-            {"action": "all", "revision": _revision(client, department)},
+            url, {"action": "all", "answers": "all", "revision": _revision(client, department)}
         )
     manual(client, department)
     page = client.get(home)
@@ -372,6 +374,7 @@ def test_confirmed_duplicates_conflicts_and_mixed_resend(client, enabled, provid
     )
     review = _review(client, department)
     assert [r.repeat for r in review.context["group"]] == [True, False]
+    assert "doppelte Nachricht möglich" in review.content.decode()
     send = _url(department, "send-invitations")
     client.post(send, _confirmation(review))
     assert PrivacyInvitation.objects.count() == 2
@@ -507,6 +510,8 @@ def test_selection_rechecks_revocation_and_confirmation_authority(client, enable
     review = _review(client, department)
     [excluded] = review.context["excluded"]
     assert excluded.reason == "Zugang entzogen"
+    blocked = client.get(home)
+    assert _url(department, "matching-detail", "subject", subject.pk).encode() in blocked.content
     assert len(review.context["group"]) == 1
     send = _url(department, "send-invitations")
     payload = _confirmation(review)
@@ -663,10 +668,15 @@ def test_existing_group_cost(client, enabled, provider):
     assert PrivacyInvitation.objects.count() == 100
 
 
-def select_source(client, department, kind="person", query=""):
+def select_source(client, department, kind="person", query="", *, answers=""):
     return client.post(
         _url(department, "admit-select", kind),
-        {"revision": _revision(client, department), "action": "all", "q": query},
+        {
+            "revision": _revision(client, department),
+            "action": "all",
+            "q": query,
+            "answers": answers,
+        },
     )
 
 
@@ -788,7 +798,7 @@ def test_pending_and_reviewed_assignment(client, enabled, provider):
     client.post(
         home, {"action": "clear", "clear": "yes", "revision": _revision(client, department)}
     )
-    select_source(client, department)
+    select_source(client, department, answers="all")
     preview = _review(client, department)
     assert preview.context["group"][0].subject.pk == subject.pk
     client.post(_url(department, "send-invitations"), _confirmation(preview))
@@ -1387,16 +1397,68 @@ def test_selection_filter_reset(client, enabled, kind, model, address):
 
     # Reproduce F03 from a server-rendered filtered page, then submit the reset controls.
     revision = _revision(client, department)
-    criteria = {"q": b["candidate"].email, "declared": "no", "address": "yes"}
+    criteria = {"answers": "all", "q": b["candidate"].email, "declared": "no", "address": "yes"}
     filtered = client.post(url, {"revision": revision, **criteria})
     assert filtered.context["page"].paginator.count == 1
     restored = client.post(url, {"action": "reset", "revision": revision, **criteria})
     assert b"102 Treffer" in restored.content
     controls = restored.context["filter_form"]
     assert not controls["q"].value() and b["candidate"].email not in str(controls["q"])
-    for name in ("station", "declared", "address"):
+    for name in ("station", "answers", "declared", "address"):
         assert '<option value="" selected>' in str(controls[name])
     defaults = {field.name: field.value() or "" for field in controls}
-    assert defaults == dict.fromkeys(("q", "station", "declared", "address"), "")
+    assert defaults == dict.fromkeys(("q", "station", "answers", "declared", "address"), "")
     client.post(url, {"action": "all", "revision": revision, **defaults})
     assert client.get(home).context["total"] == 103
+
+
+def test_draft_filter_and_clear(client, enabled, provider):
+    actor, department = enabled
+    client.force_login(actor)
+    home = _url(department, "invitations")
+    empty = client.get(home).content.decode()
+    assert "Noch keine Einladungen geplant" in empty
+    assert _url(department, "csv-template") in empty
+    assert not any(key in empty for key in ("draft-filter", "Liste leeren", "Versand prüfen"))
+    manual(client, department)
+    manual(client, department, "second@example.test")
+    preview = _review(client, department)
+    assert "Zurückgestellt" not in preview.content.decode()
+    assert b"2 Einladungen versenden" in preview.content
+    revision = preview.context["revision"]
+    result = client.post(home, {"q": "absent"})
+    html = result.content.decode()
+    assert "Keine Treffer" in html and "Noch keine Einladungen" not in html
+    assert "Gefiltert: 0 von 2" in html and "Zurücksetzen" in html
+    assert html.count("Liste leeren") == 1
+    forms = [e for e in _elements(parse_html(html)) if e.name == "form"]
+    [filters] = [e for e in forms if dict(e.attributes).get("id") == "draft-filter"]
+    elements = list(_elements(filters))
+    assert "hidden" in dict(next(e for e in elements if e.name == "button").attributes)
+    assert any(e.name == "noscript" for e in elements)
+    assert all(dict(e.attributes).get("name") != "action" for e in elements)
+    assert [
+        dict(e.attributes)["hx-trigger"] for e in elements if "hx-post" in dict(e.attributes)
+    ] == ["input target:#draft-q delay:300ms, change target:select"]
+    [clear] = [
+        e for e in forms if any(dict(i.attributes).get("name") == "clear" for i in _elements(e))
+    ]
+    assert dict(clear.attributes)["method"] == "post"
+    controls = [dict(e.attributes) for e in _elements(clear) if e.name in ("button", "input")]
+    assert not any(c.get("type") == "checkbox" for c in controls)
+    payload = {c["name"]: c["value"] for c in controls if c["name"] != "csrfmiddlewaretoken"}
+    assert payload == {"revision": revision, "action": "clear", "clear": "yes"}
+    csrf = Client(enforce_csrf_checks=True)
+    csrf.cookies = client.cookies.copy()
+    assert csrf.post(home, payload).status_code == 403
+    other = Client()
+    other.force_login(actor)
+    other.post(home, payload)
+    client.post(home, {**payload, "revision": "old"})
+    filtered = client.post(home, {"q": "first"}, HTTP_HX_REQUEST="true")
+    assert filtered.context["total"] == 2 and filtered.context["revision"] == revision
+    assert filtered.context["page"].paginator.count == 1 and b"draft-q" not in filtered.content
+    assert client.post(home, payload).status_code == 302
+    assert not client.get(home).context["total"] and _revision(client, department) != revision
+    client.post(_url(department, "send-invitations"), _confirmation(preview))
+    assert not PrivacySubject.objects.exists() and not PrivacyInvitation.objects.exists()

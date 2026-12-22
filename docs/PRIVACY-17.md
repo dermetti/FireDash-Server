@@ -28,7 +28,6 @@ and consequences visible.
   remain in evidence.
 - **D10 A / D11 A** move bulk selection to Einladungen. Weitere Personen
   defaults to open answers and allows explicit inclusion of answered people.
-  Broader source defaults remain for 17.3.
 - **D16 A** applies live filtering to the inventory and pickers. Enter is
   safe, manual filtering appears without JavaScript and native picker actions
   preserve selection during reset. With HTMX alone missing, use Enter.
@@ -50,7 +49,22 @@ and consequences visible.
   when filtered by a single station.
 
 Browser review of [these workflows](acceptance.md#integrated-privacy-management-alpha-acceptance)
-is outstanding. Invitation redesign remains deferred to 17.3.
+is outstanding.
+
+## 17.3 · Invitation management
+
+- **Empfänger hinzufügen** groups all five sources. **Geplante Einladungen**
+  owns the temporary list, address completion, removal and individual resends.
+- **D10 A** All three pickers default to **Antwort offen**. Operational
+  sources also retain unlinked candidates. Include completed answers explicitly.
+  Reset retains checked people. Only automatic filtering uses HTMX.
+- **Liste leeren** clears the complete draft in one native POST. Dispatch
+  still requires the separate 15-minute review of the message and exact group,
+  with one address checkbox and up to 100 recipients.
+- **F02** Address proposals now check operational conflicts before issuing a
+  review. Final validation repeats under the existing locks.
+- Browser and product-owner checks remain open. Grouped matching and D18
+  member name confirmation and editing remain deferred.
 
 ## Approved matching decisions · deferred
 

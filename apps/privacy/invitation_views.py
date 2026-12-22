@@ -15,6 +15,7 @@ from django.contrib.auth.decorators import login_required
 from django.core import signing
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
+from django.db.models import Q
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.response import TemplateResponse
@@ -31,6 +32,7 @@ from apps.privacy.admission import (
     ACCESS_SALT,
     CONFIRM_ADDRESS,
     CSV_MAX_BYTES,
+    AddressConflict,
     access_change_fingerprint,
     access_review,
     can_readmit,
@@ -39,6 +41,7 @@ from apps.privacy.admission import (
     official_email,
     parse_csv,
     resolve_csv_station,
+    validate_address_change,
 )
 from apps.privacy.delivery import MAX_SELECTION
 from apps.privacy.invitation_confirmation import confirm, preview
@@ -61,6 +64,7 @@ from apps.privacy.invitation_planning import (
 )
 from apps.privacy.models import PrivacySubject
 from apps.privacy.overview import (
+    RowKind,
     normalized_search,
     overview_for_request,
     station_codes,
@@ -121,6 +125,12 @@ class SelectionFilters(forms.Form):
         empty_label="Alle Wachen",
         error_messages={**REQUIRED, "invalid_choice": "Wählen Sie eine Wache dieses Departments."},
     )
+    answers = forms.ChoiceField(
+        label="Entscheidungen",
+        required=False,
+        choices=[("", "Antwort offen"), ("all", "Alle, auch vollständig beantwortet")],
+    )
+
     declared = forms.ChoiceField(
         label="Erklärung",
         required=False,
@@ -146,16 +156,17 @@ class SubjectFilters(SelectionFilters):
         super().__init__(data, department)
         del self.fields["address"]
 
-    answers = forms.ChoiceField(
-        label="Entscheidungen",
-        required=False,
-        choices=[("", "Antwort offen"), ("all", "Alle, auch vollständig beantwortet")],
-    )
-
 
 def _picker_rows(request, department, kind, filters):
     if kind != "subject":
-        return selection_rows(department, kind, filters)
+        rows = selection_rows(department, kind, filters)
+        if filters.get("answers") == "all":
+            return rows
+        inventory = overview_for_request(request, department)
+        unanswered = inventory.branch(RowKind.SUBJECT).filter(inventory.statuses["open"])
+        return rows.filter(
+            Q(privacy_subject__isnull=True) | Q(privacy_subject_id__in=unanswered.values("pk"))
+        )
     inventory = overview_for_request(request, department)
     return (
         PrivacySubject.objects.filter(
@@ -211,25 +222,21 @@ def access_action(
         args=(department.id, "subject", subject.merged_into_id or subject.pk),
     )
     proposal = ""
-    reserved_by = None
+    conflict = None
+    review = None
     if request.method == "POST":
         try:
             if operation == "correct" and request.POST.get("action") == "review":
-                proposal = official_email(
-                    request.POST.get("email", ""),
-                    get_department_recipient_policy(department=department),
-                )
-                if proposal == subject.email:
-                    raise ValidationError("Die dienstliche E-Mail-Adresse ist unverändert.")
-                reserved_by = (
-                    PrivacySubject.objects.filter(
-                        department=department, email=proposal, closed_at__isnull=True
+                review = access_review(department, subject)
+                try:
+                    proposal = (
+                        validate_address_change(
+                            department, subject, review, request.POST.get("email", "")
+                        )
+                        or ""
                     )
-                    .only("pk", "merged_into_id")
-                    .first()
-                )
-                if reserved_by:
-                    proposal = ""
+                except AddressConflict as error:
+                    conflict = error
             else:
                 change_access(
                     request=request,
@@ -249,9 +256,8 @@ def access_action(
             _message(request, error)
             return redirect(request.path)
     expected = ""
-    review = None
     if operation != "correct" or proposal:
-        review = access_review(department, subject)
+        review = review or access_review(department, subject)
         expected = signing.dumps(
             access_change_fingerprint(request, review, operation, proposal), salt=ACCESS_SALT
         )
@@ -265,7 +271,8 @@ def access_action(
             "operation": operation,
             "expected": expected,
             "proposal": proposal,
-            "reserved_by": reserved_by,
+            "conflict": conflict,
+            "reserved_by": conflict.holder if conflict else None,
             "confirm_address": CONFIRM_ADDRESS,
             "destination": destination,
             "people": [(person, review.homes.get(person.pk, [])) for person in review.people]
@@ -386,12 +393,14 @@ def _csv_rows(department, policy, parsed):
     for (row, entry), recipient in zip(valid, plan.rows, strict=True):
         subject = recipient.subject
         row["disposition"] = (
-            "Neue Datenschutzidentität"
+            "Neue Person"
             if not subject
             else "Bereits aufgenommen"
             if subject.admitted_at
-            else "Vorhandene Datenschutzidentität"
+            else "Vorhandene Person"
         )
+        if recipient.intent:
+            row["disposition"] += " · Erneute Einladung prüfen"
         if recipient.reason and not recipient.intent:
             row["error"] = "Identitätskonflikt oder Zugang gesperrt: " + recipient.reason
         else:
@@ -434,6 +443,7 @@ def csv_admission(request, department_id):
                     csv=True,
                     rows=rows,
                     nonce=draft["csv"]["id"],
+                    accepted=len(valid),
                     skipped=len(rows) - len(valid),
                 )
             staged = draft.get("csv")
@@ -459,10 +469,12 @@ def csv_admission(request, department_id):
             add(draft, department, policy, accepted)
             advance(draft)
             skipped = staged["total"] - len(accepted)
-            messages.info(
-                request,
-                f"{skipped} Zeilen ausgelassen." + (" " + CSV_REVIEW_AGAIN if skipped else ""),
-            )
+            count = len(accepted)
+            result = f"{count} {'Zeile' if count == 1 else 'Zeilen'} verarbeitet."
+            if skipped:
+                result += f" {skipped} {'Zeile' if skipped == 1 else 'Zeilen'} ausgelassen."
+                result += " " + CSV_REVIEW_AGAIN
+            messages.info(request, result)
     except ValidationError as error:
         return _error(request, department, error)
     return _home(request, department)
@@ -745,5 +757,7 @@ def send_invitations(request, department_id):
         count = confirm(request, department)
     except ValidationError as error:
         return _error(request, department, error)
-    messages.success(request, f"{count} Einladungen zum Versand vorgemerkt.")
+    messages.success(
+        request, f"{count} {'Einladung' if count == 1 else 'Einladungen'} zum Versand vorgemerkt."
+    )
     return _home(request, department)

@@ -16,13 +16,19 @@
   <form method="post" class="card card-body text-break">
     {% csrf_token %}
     {% if not expected %}
-      {% if reserved_by %}
-        <p role="alert">Diese Adresse ist bereits vergeben.
-          <a href="{% url 'privacy-matching-detail' department.id 'subject' reserved_by.merged_into_id|default:reserved_by.pk %}">Bisherige Zuordnung prüfen</a>
+      {% if conflict %}
+        <p role="alert">{{ conflict.message }}
+          {% if reserved_by and not reserved_by.closed_at %}
+            <a href="{% url 'privacy-matching-detail' department.id 'subject' reserved_by.merged_into_id|default:reserved_by.pk %}">Bisherige Zuordnung prüfen</a>
+          {% elif conflict.person_id %}
+            <a href="{% url 'personnel-detail' department.id conflict.person_id %}">Personaldatensatz prüfen</a>
+          {% elif conflict.contact_id %}
+            <a href="{% url 'reference-data-phonebook-detail' conflict.contact_id %}">Telefonbucheintrag prüfen</a>
+          {% endif %}
         </p>
       {% endif %}
       <label for="new-official-email" class="form-label">Neue dienstliche E-Mail-Adresse</label>
-      <input id="new-official-email" class="form-control mb-3" type="email" name="email" maxlength="254" required>
+      <input id="new-official-email" class="form-control mb-3" type="email" name="email" value="{{ request.POST.email }}" maxlength="254" required>
       <div><button name="action" value="review" class="btn btn-primary">Änderung prüfen</button></div>
     {% else %}
       <input type="hidden" name="expected" value="{{ expected }}">

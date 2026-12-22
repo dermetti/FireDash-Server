@@ -523,7 +523,18 @@ production activation blocked until the separate product-owner approval.
   Verify POST-only personal search and pagination, no search URLs or HTMX
   snapshots, the 100-row limit and the 19-query fragment regression at 1 and
   225 matching people.
-- [ ] Combine the invitation sources and resends via **Weitere Personen**.
+- [ ] At 1440 × 900, 1024 × 768 and 768 × 1024 check empty and mixed drafts,
+  long station names and addresses, keyboard focus and no page overflow.
+  Repeat with scripts disabled. Delay and fail live requests, type then act
+  immediately, press Enter, page and reset with hidden selections. Verify
+  filtering never edits the draft. Clear while filtered with one click and
+  verify the whole list and old preview are gone. Confirm dispatch still
+  requires the address checkbox and shows only relevant deferred groups.
+- [ ] Check existing linked and outside address conflicts before reauthentication.
+  Verify the proposal stays editable, the relevant link works and no final
+  confirmation is available. Introduce a conflict after preview and check rollback.
+- [ ] Combine the five invitation sources. In each picker include a completed
+  member alongside a revised unanswered purpose. Test explicit resends.
   Check the open default, deliberate inclusion of answered members and reset. Test BOM CSV
   round-trip, skipped rows, missing addresses, conflict links and removal.
   Check keyboard, mobile, rapid filtering, back navigation and ordinary POST

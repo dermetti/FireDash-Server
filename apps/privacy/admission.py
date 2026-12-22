@@ -54,6 +54,7 @@ CONFIRM_ADDRESS = (
     "dieser Person zugeordnet ist."
 )
 INVALID_ADDRESS = "Geben Sie eine gültige dienstliche E-Mail-Adresse ein."
+RESERVED = "Die Adresse ist nach einer Zusammenführung weiterhin reserviert."
 IDENTITY_CONFLICT = (
     "Die Angaben widersprechen einer vorhandenen Identität. "
     "Prüfen Sie die Zuordnung in der Datenschutzverwaltung."
@@ -220,9 +221,7 @@ def _resolve_existing(
             raise ValidationError(IDENTITY_CONFLICT)
     if existing is not None:
         if existing.merged_into_id is not None:
-            raise ValidationError(
-                "Diese E-Mail-Adresse gehört zu einer stillgelegten Datenschutzidentität."
-            )
+            raise ValidationError(RESERVED)
         _assert_matches(existing, row)
     # An exact complete name with a different address is a review, not a
     # reason to overwrite an existing address or silently create a duplicate.
@@ -444,6 +443,89 @@ def access_review(
     return AccessReview(personnel, entries, homes, fingerprint)
 
 
+class AddressConflict(ValidationError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        holder: PrivacySubject | None = None,
+        person_id: UUID | None = None,
+        contact_id: UUID | None = None,
+    ):
+        super().__init__(message)
+        self.holder = holder
+        self.person_id = person_id
+        self.contact_id = contact_id
+
+
+def validate_address_change(
+    department: Department, subject: PrivacySubject, review: AccessReview, email: str | None
+) -> str | None:
+    """Check the proposal again under the mutation locks. None means release."""
+    address = None
+    if email is not None:
+        address = official_email(email, get_department_recipient_policy(department=department))
+        if address == subject.email:
+            raise ValidationError("Die dienstliche E-Mail-Adresse ist unverändert.")
+        holder = (
+            PrivacySubject.objects.filter(department=department, email=address)
+            .exclude(pk=subject.pk)
+            .only("pk", "merged_into_id", "closed_at")
+            .first()
+        )
+        if holder:
+            raise AddressConflict("Diese Adresse ist bereits vergeben.", holder=holder)
+        person_id = (
+            operational_people(department)
+            .exclude(privacy_subject=subject)
+            .filter(email__iexact=address)
+            .values_list("pk", flat=True)
+            .first()
+        )
+        if person_id:
+            raise AddressConflict(
+                "Die Adresse wird bereits im Personal verwendet.", person_id=person_id
+            )
+        contacts = (
+            personal_contacts(department)
+            .filter(personal_email__iexact=address)
+            .exclude(privacy_subject=subject)
+        )
+        known_name = _subject_identity(subject).name
+        for contact_id, owner, first, last in contacts.values_list(
+            "pk", "privacy_subject_id", "first_name", "last_name"
+        ).iterator():
+            if (
+                owner
+                or not known_name
+                or known_name != (normalize_identity_name(first), normalize_identity_name(last))
+            ):
+                raise AddressConflict(
+                    "Die Adresse wird bereits im Telefonbuch verwendet.", contact_id=contact_id
+                )
+
+    for source, values in (
+        ("Personal", [p.email for p in review.people]),
+        ("Telefonbuch", [e.personal_email for e in review.contacts]),
+    ):
+        for existing in values:
+            if not existing:
+                continue
+            try:
+                value = normalize_subject_email(existing)
+            except ValidationError:
+                raise AddressConflict(
+                    f"{source} · Ungültige Adresse im verknüpften Datensatz."
+                    " Prüfen Sie die Verknüpfung im Datenabgleich."
+                ) from None
+            if value not in (subject.email, address):
+                raise AddressConflict(
+                    f"{source} · Abweichende Adresse im verknüpften Datensatz."
+                    " Prüfen Sie die Verknüpfung im Datenabgleich."
+                )
+    return address
+
+
 def access_change_fingerprint(request, review: AccessReview, operation: str, email: str) -> str:
     return _digest(
         [str(request.user.pk), request.session.session_key, review.fingerprint, operation, email]
@@ -487,63 +569,13 @@ def change_access(
         raise ValidationError("Die Angaben wurden geändert. Prüfen Sie die Änderung erneut.")
     now = timezone.now()
     if operation in {"correct", "release"}:
-        new_address = (
-            official_email(email, get_department_recipient_policy(department=department))
-            if operation == "correct"
-            else None
+        new_address = validate_address_change(
+            department, subject, review, email if operation == "correct" else None
         )
         if new_address == subject.email:
             return
-        if (
-            new_address
-            and PrivacySubject.objects.filter(department=department, email=new_address)
-            .exclude(pk=subject.id)
-            .exists()
-        ):
-            raise ValidationError(
-                "Die Adresse ist bereits zugeordnet. Heben Sie die bisherige Zuordnung "
-                "zuerst ausdrücklich auf."
-            )
-        if (
-            new_address
-            and operational_people(department)
-            .exclude(privacy_subject=subject)
-            .filter(email__iexact=new_address)
-            .exists()
-        ):
-            raise ValidationError(IDENTITY_CONFLICT)
-        if (
-            new_address
-            and personal_contacts(department)
-            .filter(personal_email__iexact=new_address, privacy_subject__isnull=False)
-            .exclude(privacy_subject=subject)
-            .exists()
-        ):
-            raise ValidationError(IDENTITY_CONFLICT)
-        if new_address:
-            known_name = _subject_identity(subject).name
-            unlinked = (
-                personal_contacts(department)
-                .filter(privacy_subject__isnull=True, personal_email__iexact=new_address)
-                .values_list("first_name", "last_name")
-            )
-            if any(
-                not known_name
-                or known_name
-                != (normalize_identity_name(first_name), normalize_identity_name(last_name))
-                for first_name, last_name in unlinked
-            ):
-                raise ValidationError(IDENTITY_CONFLICT)
         people = review.people
         entries = tuple(e for e in review.contacts if e.personal_email)
-        for existing in [p.email for p in people] + [e.personal_email for e in entries]:
-            if existing:
-                try:
-                    value = normalize_subject_email(existing)
-                except ValidationError:
-                    raise ValidationError(IDENTITY_CONFLICT) from None
-                if value not in (subject.email, new_address):
-                    raise ValidationError(IDENTITY_CONFLICT)
         subject.email = new_address
     elif operation == "revoke":
         if subject.access_revoked_at is not None:

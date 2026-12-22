@@ -175,6 +175,9 @@ def test_scope_applicability_and_attention_share_filtered_rows(client, tenant):
     client.force_login(actor)
     attention = next(item for item in inv.attention if item.text.endswith("· Personal"))
     assert attention.count == 2
+    activate(tenant)
+    for kind in ("person", "phonebook"):
+        assert len(client.get(_url(department, "admit-select", kind)).context["records"]) == 2
     assert client.get(attention.url).context["page"].paginator.count == attention.count
     assert not any(item.text.endswith("· Telefonbuch") for item in inv.attention)
     PhonebookEntry.objects.filter(privacy_subject=subject).delete()
@@ -1326,6 +1329,7 @@ def test_detail_withdrawn_and_blocked(client, tenant):
     url = _url(department, "detail", "subject", subject.pk)
     page = client.get(url)
     assert b"Widerrufen" in page.content and b"Einladung planen" not in page.content
+    assert not client.get(_url(department, "admit-select", "person")).context["records"]
     PhonebookEntry.objects.create(department=department, privacy_subject=subject, first_name="New")
     assert b"Einladung planen" in client.get(url).content
     PrivacySubject.objects.filter(pk=subject.pk).update(invitation_state="SENDING")
@@ -1349,6 +1353,10 @@ def _active_member(department, subject):
 def test_individual_inventory(client, tenant):
     actor, department, subject = tenant
     _active_member(department, subject).save()
+    Person.objects.create(department=department, privacy_subject=subject, first_name="Linked")
+    PhonebookEntry.objects.create(
+        department=department, privacy_subject=subject, first_name="Linked"
+    )
     a, b, c = [_version(tenant, title="Fotos") for _ in range(3)]
     first = _publish(tenant, a, b)
     activate(tenant)
@@ -1379,10 +1387,13 @@ def test_individual_inventory(client, tenant):
         assert [block["definition_id"] in applicable for block in inv.individual_blocks] == [
             label != "Offen" for label in labels
         ]
-        assert (
-            len(client.get(_url(department, "admit-select", "subject")).context["records"])
-            == expected
-        )
+        for kind in ("subject", "person", "phonebook"):
+            picker = _url(department, "admit-select", kind)
+            page = client.get(picker)
+            assert len(page.context["records"]) == expected + int(kind == "person")
+            payload = {"revision": page.context["revision"], "answers": "all"}
+            expanded = client.post(picker, payload, HTTP_HX_REQUEST="true")
+            assert len(expanded.context["records"]) == 1 + int(kind == "person")
 
     check(["Offen", "Offen"])
     unlinked = client.get(_url(department, "detail", "person", person.pk))
@@ -1606,3 +1617,84 @@ def test_subject_picker_station_context(client, tenant):
     assert next(
         row for row in filter_by(phone).context["records"] if row["candidate"].pk == subject.pk
     )["stations"] == ["TEL"]
+
+
+def test_picker_decision_defaults(client, tenant):
+    actor, department, subject = tenant
+    _active_member(department, subject).save()
+    block = _version(tenant, title="Fotos")
+    portal = _publish(tenant, block)
+    activate(tenant)
+    _submit(tenant, portal, {block.definition_id: ConsentState.DECLINED})
+    client.force_login(actor)
+    members = [subject]
+    counts = []
+    for size in (1, 100):
+        members.extend(
+            PrivacySubject.objects.bulk_create(
+                [
+                    _active_member(
+                        department,
+                        PrivacySubject(department=department, email=f"other{i}@example.test"),
+                    )
+                    for i in range(len(members), size + 1)
+                ]
+            )
+        )
+        subject.refresh_from_db()
+        added = members if size == 1 else members[2:]
+        Person.objects.bulk_create(
+            [
+                Person(
+                    department=department, privacy_subject=m, first_name=m.first_name, email=m.email
+                )
+                for m in added
+            ]
+        )
+        PhonebookEntry.objects.bulk_create(
+            [
+                PhonebookEntry(
+                    department=department,
+                    privacy_subject=m,
+                    first_name=m.first_name or "Other",
+                    personal_email=m.email,
+                )
+                for m in added
+            ]
+        )
+        for kind in ("person", "phonebook", "subject"):
+            url = _url(department, "admit-select", kind)
+            start = perf_counter()
+            with CaptureQueriesContext(connection) as queries:
+                page = client.get(url)
+            print("mixed", kind, size, len(queries), round(1000 * (perf_counter() - start), 1))
+            counts.append(len(queries))
+            assert page.context["page"].paginator.count == size
+            assert b"Antwort offen" in page.content
+            payload = {"revision": page.context["revision"]}
+            expanded = client.post(url, {**payload, "answers": "all"})
+            assert expanded.context["page"].paginator.count == size + 1
+            if size == 1:
+                [token] = [
+                    r["token"]
+                    for r in expanded.context["records"]
+                    if r["candidate"].email == subject.email
+                ]
+                reset = client.post(url, {**payload, "action": "reset", "selection": token})
+                assert reset.context["carried"] == [token]
+                client.post(url, {**payload, "action": "add", "selection": token})
+                [entry] = client.get(_url(department, "invitations")).context["page"]
+                assert entry.admission.email == subject.email
+    assert counts[:3] == counts[3:]
+    home = _url(department, "invitations")
+    for kind in ("person", "phonebook", "subject"):
+        url = _url(department, "admit-select", kind)
+        revision = client.get(home).context["revision"]
+        client.post(home, {"action": "clear", "clear": "yes", "revision": revision})
+        revision = client.get(url).context["revision"]
+        client.post(url, {"action": "all", "revision": revision})
+        draft = client.get(home)
+        assert draft.context["total"] == 100
+        assert {row.admission.email for row in draft.context["page"]} == {
+            member.email for member in members[1:]
+        }

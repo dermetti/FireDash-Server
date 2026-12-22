@@ -1,28 +1,32 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
-<div id="selection-results" hx-history="false">
+<div id="selection-results" class="card card-body mb-3" hx-history="false">
   <input type="hidden" name="current_page" value="{{ page.number }}">
-  <p role="status">{{ page.paginator.count }} Treffer · {{ carried|length }} auf anderen Seiten ausgewählt</p>
+  <p role="status">{{ page.paginator.count }} Treffer{% if carried %} · {{ carried|length }} außerhalb dieser Seite ausgewählt{% endif %}</p>
   {% for token in carried %}<input type="hidden" name="selection" value="{{ token }}">{% endfor %}
   <fieldset id="selection-fields">
     <legend class="visually-hidden">Personen für den Entwurf auswählen</legend>
+    {% if records or carried %}
     <div class="d-flex gap-2 flex-wrap mb-2">
-      <button class="btn btn-outline-primary" name="action" value="page">Diese Seite auswählen</button>
+      {% if records %}<button class="btn btn-outline-primary" name="action" value="page">Diese Seite auswählen ({{ records|length }})</button>{% endif %}
       <button class="btn btn-outline-secondary" name="action" value="clear">Auswahl aufheben</button>
-      <button class="btn btn-outline-primary" name="action" value="all">Alle gefilterten Personen aufnehmen ({{ page.paginator.count }})</button>
+      {% if records %}<button class="btn btn-outline-primary ms-md-auto" name="action" value="all">Alle Treffer zur Liste hinzufügen ({{ page.paginator.count }})</button>{% endif %}
     </div>
-    <div class="table-responsive"><table class="table table-hover align-middle">
+    {% endif %}
+    {% if records %}
+    <div class="table-responsive"><table class="table table-hover align-middle text-break">
       <thead><tr><th scope="col">Person</th><th scope="col">Wache</th><th scope="col">E-Mail</th><th scope="col">Erklärung</th></tr></thead>
       <tbody>{% for row in records %}
         <tr><th scope="row" class="fw-normal">
           <input type="hidden" name="visible" value="{{ row.token }}">
           <label><input class="form-check-input" type="checkbox" name="selection" value="{{ row.token }}"{% if row.checked %} checked{% endif %}>
-            {{ row.candidate.first_name }} {{ row.candidate.last_name }}{% if not row.candidate.first_name and not row.candidate.last_name %}{% if kind == "subject" %}Ohne Namen{% else %}Datensatz {{ row.candidate.target.id|stringformat:"s"|slice:":8" }}{% endif %}{% endif %}
+            {{ row.candidate.first_name }} {{ row.candidate.last_name }}{% if not row.candidate.first_name and not row.candidate.last_name %}Ohne Namen{% endif %}
           </label>
         </th><td>{{ row.stations|join:", "|default:"—" }}</td><td class="text-break">{{ row.candidate.email|default:"Fehlt" }}</td>
         <td>{% if row.declared %}Vorhanden{% elif kind == "subject" or row.candidate.subject_id %}Keine Erklärung{% else %}Nicht verknüpft{% endif %}</td></tr>
-      {% empty %}<tr><td colspan="4">Keine passenden Personen gefunden.</td></tr>{% endfor %}</tbody>
+      {% endfor %}</tbody>
     </table></div>
     {% include "privacy/_invitation_pages.html" with form_id="selection" %}
-    <button class="btn btn-primary mb-3" name="action" value="add">Ausgewählte Personen übernehmen</button>
+    {% else %}<p>Keine passenden Personen gefunden.</p>{% endif %}
+    {% if records or carried %}<button class="btn btn-primary" name="action" value="add">Ausgewählte Personen übernehmen</button>{% endif %}
   </fieldset>
 </div>

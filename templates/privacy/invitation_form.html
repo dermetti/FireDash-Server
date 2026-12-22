@@ -3,7 +3,8 @@
 {% block title %}Einladungen vorbereiten · Datenschutzverwaltung{% endblock %}
 {% block content %}
 <div hx-history="false">
-<h2 class="h4">{% if subject_token %}Einladung planen{% elif csv %}CSV importieren{% else %}Manuell hinzufügen{% endif %}</h2>
+  <section class="card card-body mb-3">
+  <h2 class="h5">{% if subject_token %}Einladung planen{% elif csv %}CSV importieren{% else %}Manuell hinzufügen{% endif %}</h2>
   <p>Die Angaben bleiben bis zur Versandbestätigung im Entwurf.</p>
   {% if subject_token %}
     <p class="text-break">{{ subject.first_name }} {{ subject.last_name }} · {{ subject.email }}</p>
@@ -13,6 +14,7 @@
       <button class="btn btn-primary" name="action" value="add_subject">Zur Liste hinzufügen</button>
     </form>
   {% elif csv %}
+    <p><a href="{% url 'privacy-csv-template' department.id %}" download>CSV-Vorlage herunterladen</a></p>
     <p>UTF-8, Semikolon oder Komma, bis 64 KiB und 100 Zeilen. Spalten: email und optional station (Name oder Kürzel).</p>
     <form method="post" enctype="multipart/form-data" class="mb-3">
       {% csrf_token %}{% include "privacy/_draft_fields.html" %}
@@ -21,16 +23,21 @@
       <button class="btn btn-outline-primary" name="action" value="preview">Import prüfen</button>
     </form>
     {% if rows %}
+      </section>
+      <section class="card card-body mb-3">
+      <h3 class="h5">Import prüfen</h3>
+      <p>{{ accepted }} gültig{% if skipped %} · {{ skipped }} ausgeschlossen{% endif %}</p>
       <div class="table-responsive"><table class="table">
         <thead><tr><th>Zeile</th><th>E-Mail</th><th>Wache</th><th>Prüfung</th></tr></thead>
         <tbody>{% for row in rows %}<tr><th scope="row">{{ row.number }}</th><td class="text-break">{{ row.email }}</td><td>{{ row.station }}</td>
           <td>{{ row.disposition }}{% if row.error %} · Ausgeschlossen: {{ row.error }}{% endif %}</td></tr>{% endfor %}</tbody>
       </table></div>
-      <p>{{ skipped }} Zeilen werden ausgelassen.</p>
+      {% if accepted %}
       <form method="post">{% csrf_token %}{% include "privacy/_draft_fields.html" %}
         <input type="hidden" name="preview" value="{{ nonce }}">
         <button class="btn btn-primary" name="action" value="import">Gültige Zeilen übernehmen</button>
       </form>
+      {% endif %}
     {% endif %}
   {% else %}
     <form method="post" action="{{ request.path }}">{% csrf_token %}{% include "privacy/_draft_fields.html" %}
@@ -38,6 +45,7 @@
       <button class="btn btn-primary">Zur Liste hinzufügen</button>
     </form>
   {% endif %}
-  <a class="btn btn-link" href="{% url 'privacy-invitations' department.id %}">Zurück zur Einladungsliste</a>
+  </section>
+  <a href="{% url 'privacy-invitations' department.id %}">Zurück zur Einladungsliste</a>
 </div>
 {% endblock %}

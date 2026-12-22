@@ -685,7 +685,12 @@ unadmitted and are never admitted by the schema migration.
 The [draft transaction](architecture.md#administrative-invitation-drafts)
 is shared by initial invitations and resends. Legacy admission routes now
 prepare draft entries only. Active personnel and personal contacts include
-records without addresses. Selection carries signed, revision-bound references
+records without addresses. The picker default includes unlinked operational
+candidates and uses the inventory open-answer predicate for linked people.
+Explicit selections are revalidated independently of that display filter.
+Including completed decisions never approves a resend. Clearing rotates
+the draft revision and discards any review in one protected POST.
+Selection carries signed, revision-bound references
 through POST filters and pagination. The server verifies source fingerprints,
 scope and eligibility and resolves all-filtered additions itself. Linked
 identities share a recipient. Matching names or addresses alone never merge
@@ -737,6 +742,10 @@ Consolidation retains the old address on the retired identity until deliberately
 released. A released or retired address never redirects authentication or
 moves consent evidence to the next mailbox holder.
 
+Before signing a correction, the same read-only checks used at commit
+validate recipient policy, reservations, conflicting personnel and contact
+addresses and compatibility of the linked records. A known conflict leaves
+the proposal editable without a confirmation token or reauthentication.
 The signed review expires after 15 minutes. Its digest binds actor, login,
 department, operation, proposed address and reviewed person and record state.
 The service rechecks the digest under the existing source and row locks.

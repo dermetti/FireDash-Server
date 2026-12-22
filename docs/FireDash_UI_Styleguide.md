@@ -1005,7 +1005,9 @@ with text, including gray **Nicht erforderlich** and yellow **Offen**.
 Keep operational links separate. Only Einladungen owns bulk selection.
 
 **Einladungen** keeps personnel, phonebook, Weitere Personen, manual entry, CSV import and
-template download visible above **Geplante Einladungen**. Use a responsive
+a subordinate template download in **Empfänger hinzufügen** above **Geplante
+Einladungen**. Hide list controls only for an empty draft. Keep **Liste leeren**
+as a separate native POST outside the live filter form. Use a responsive
 table with person, station, address, source, status and actions. Show readiness,
 declaration and individual resend state in text. Keep search inputs mounted
 during POST fragment updates. Preserve selection across pages and distinguish

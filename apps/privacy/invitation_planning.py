@@ -19,6 +19,8 @@ from apps.outbound_mail.services import get_department_recipient_policy
 from apps.personnel.models import Person
 from apps.privacy.access import eligible, fingerprint
 from apps.privacy.admission import (
+    IDENTITY_CONFLICT,
+    RESERVED,
     Admission,
     Candidate,
     _resolve_existing,
@@ -60,10 +62,13 @@ ORIGINS = {
     "phonebook": "Telefonbuch",
     "manual": "Manuell",
     "csv": "CSV",
-    "subject": "Personen & Einwilligungen",
+    "subject": "Weitere Personen",
 }
 CHANGED = "Zuordnung geändert. Entfernen Sie den Eintrag und wählen Sie die Person erneut aus."
 MISSING = "E-Mail fehlt"
+NO_ADDRESS = "Zugangsadresse fehlt."
+REVOKED = "Zugang entzogen"
+CHECK_ADDRESS = "Zugangsadresse prüfen"
 CONFLICT = "Identitätskonflikt. Prüfen Sie die Zuordnung im Datenabgleich."
 STALE_SOURCE = "Die Auswahl hat sich geändert. Bitte laden Sie die Seite neu."
 
@@ -206,6 +211,17 @@ class Recipient:
     evidence: str = ""
     repeat: bool = False
     intent: str = ""
+
+    @property
+    def needs_matching(self):
+        return self.reason in {
+            CONFLICT,
+            IDENTITY_CONFLICT,
+            RESERVED,
+            NO_ADDRESS,
+            REVOKED,
+            CHECK_ADDRESS,
+        }
 
     @property
     def display_reason(self):
@@ -439,9 +455,7 @@ class Plan:
             if station and station not in self.stations:
                 raise ValidationError("Wache nicht mehr verfügbar.")
             if not admission.email:
-                raise ValidationError(
-                    MISSING if source and not source.subject_id else "Zugangsadresse fehlt."
-                )
+                raise ValidationError(MISSING if source and not source.subject_id else NO_ADDRESS)
             row.admission = checked_admission(admission, self.recipients, source)
             email = row.admission.email
             existing = self.addresses.get(email)
@@ -499,11 +513,11 @@ class Plan:
             self.check_identity(row, source)
             if existing:
                 if existing.access_revoked_at:
-                    raise ValidationError("Zugang entzogen")
+                    raise ValidationError(REVOKED)
                 if existing.admitted_at and not eligible(
                     existing, self.department, self.policy, recipients=self.recipients
                 ):
-                    raise ValidationError("Zugangsadresse prüfen")
+                    raise ValidationError(CHECK_ADDRESS)
                 if existing.busy or existing.invitation_state == InvitationState.SENDING:
                     raise ValidationError("Versand läuft bereits")
                 if existing.invitation_state != InvitationState.UNSENT:

@@ -210,9 +210,12 @@ without activity, and never outlives the login. Reload if another tab changed it
 
 1. Choose **Personal auswählen**, **Telefonbuch auswählen**, **Manuell
    hinzufügen** or **CSV importieren**. Use **Weitere Personen auswählen** for
-   admitted people, including those without operational records. It starts
-   with **Antwort offen**. Choose **Alle, auch vollständig beantwortet** for
-   deliberate reinvitations. Checkboxes survive filter changes, reset and paging.
+   admitted people, including those without operational records. All three
+   pickers start with **Antwort offen**. A previous declaration can still
+   leave new questions open. Personnel and phonebook also show unlinked
+   candidates, including those without an address. For deliberate reinvitations
+   choose **Alle, auch vollständig beantwortet**.
+   Checkboxes survive filter changes, reset and paging.
    Adding all filtered results takes a fixed selection across pages. Narrow
    the filter if the entire selection will not fit.
    When **Antwort offen** applies, **Einladung planen** on a person’s detail
@@ -231,13 +234,15 @@ without activity, and never outlives the login. Reload if another tab changed it
 3. Check **Geplante Einladungen**. Fill in missing addresses here. Completion
    leaves personnel and phonebook addresses unchanged. Use the protected
    address correction or **Datenabgleich** to resolve conflicts. Removing
-   entries or clearing the list changes only the draft. For a previous attempt
+   one entry affects only that recipient. **Liste leeren** immediately clears
+   the whole temporary list, including hidden results. **Zurücksetzen** only
+   resets filters. Search runs automatically or with Enter. For a previous attempt
    explicitly choose **Erneut einladen** for that person. An uncertain outcome
    means another message could arrive twice.
 4. Choose **Versand prüfen**. This reviews the first 100 ready entries across
    the whole list, including any hidden by filters. Review excluded entries
-   in **Datenabgleich**. They remain in the list when the ready group is
-   confirmed. Check recipients, sender,
+   in the list and follow **Datenabgleich** for identity conflicts. Excluded
+   entries remain after confirmation. Check recipients, sender,
    version, subject, text and general portal address. Confirm the personal
    assignment of the addresses once and submit within 15 minutes. A stale
    group requires a new review. Review remaining groups separately.
@@ -261,6 +266,11 @@ Enter the address and choose **Änderung prüfen**. Check the portal address,
 personnel record and each contact before confirming. Empty phonebook addresses
 stay empty. Reauthenticate when prompted and review again. Previous sign-in
 links and sessions expire. Never use an invitation to change master data.
+
+Address correction checks reservations and conflicting personnel and contact
+addresses before confirmation. Follow the link to the affected record or
+**Datenabgleich** to verify ownership. Submit a corrected proposal. A new
+conflict still blocks final confirmation.
 
 If a mailbox changes hands, verify the previous holder under **Datenabgleich**.
 Use **E-Mail-Adresse freigeben** on the current or former entry only after
