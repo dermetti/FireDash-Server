@@ -402,7 +402,7 @@ def _csv_rows(department, policy, parsed):
         if recipient.intent:
             row["disposition"] += " · Erneute Einladung prüfen"
         if recipient.reason and not recipient.intent:
-            row["error"] = "Identitätskonflikt oder Zugang gesperrt: " + recipient.reason
+            row["error"] = recipient.reason
         else:
             staged.append([entry, row["station"], recipient.stamp])
     return rows, staged

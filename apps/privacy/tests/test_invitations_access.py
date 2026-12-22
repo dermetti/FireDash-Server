@@ -391,6 +391,38 @@ def test_csv_confirmation_rejects_changed_identity_but_imports_unchanged_rows(
     assert not PrivacyInvitation.objects.exists()
 
 
+def test_csv_preview_excludes_ongoing_delivery_without_identity_warning(client, enabled):
+    actor, department = enabled
+    subject = _admit(enabled)
+    _publish_invitation(enabled)
+    client.force_login(actor)
+    review = _review(client, department, subject)
+    assert (
+        client.post(_url(department, "send-invitations"), _confirmation(review)).status_code == 302
+    )
+    invitation = PrivacyInvitation.objects.get()
+    for state in (DeliveryState.PENDING, DeliveryState.SENDING):
+        if state == DeliveryState.SENDING:
+            assert delivery._claim_invitation(invitation.pk, department.pk)
+        response = client.post(
+            _url(department, "admit-csv"),
+            {
+                "revision": _revision(client, department),
+                "action": "preview",
+                "csv": SimpleUploadedFile("admission.csv", b"email\nmember@example.test\n"),
+            },
+        )
+        html = response.content.decode()
+        assert "Ausgeschlossen: Versand läuft bereits" in html
+        assert "Identitätskonflikt" not in html
+        assert "Zugang gesperrt" not in html
+        assert "Zugang entzogen" not in html
+        assert response.context["accepted"] == 0
+        assert response.context["skipped"] == 1
+        assert PrivacyInvitation.objects.get().delivery == state
+        assert PrivacySubject.objects.get() == subject
+
+
 def test_csv_preview_shows_conflicts_revocation_and_invalid_rows_without_writes(client, enabled):
     actor, department = enabled
     revoked = _admit(enabled, "revoked@example.test")
@@ -413,8 +445,16 @@ def test_csv_preview_shows_conflicts_revocation_and_invalid_rows_without_writes(
             ),
         },
     )
-    for label in ("Zugang entzogen", "Identitätskonflikt", "Ungültige Angaben"):
-        assert label in response.content.decode()
+    assert response.context["accepted"] == 0
+    assert response.context["skipped"] == 3
+    html = response.content.decode()
+    assert "Ausgeschlossen: Zugang entzogen" in html
+    assert "Ausgeschlossen: Die Angaben widersprechen einer vorhandenen Identität." in html
+    assert (
+        "Ungültige Angaben · Ausgeschlossen: Geben Sie eine gültige dienstliche E-Mail-Adresse ein."
+        in html
+    )
+    assert not PrivacyInvitation.objects.exists()
     assert PrivacySubject.objects.count() == 2
     assert AuditEvent.objects.filter(action="privacy.identity_admitted").count() == 2
 
