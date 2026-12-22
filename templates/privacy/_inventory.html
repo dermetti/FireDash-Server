@@ -2,24 +2,19 @@
   <div class="table-responsive">
     <table class="table table-hover align-middle">
       <thead>
-        <tr><th scope="col">Person</th><th scope="col">Wache</th><th scope="col">Einladung</th>
-          <th scope="col">Personal</th><th scope="col">Telefonbuch</th><th scope="col">Berichte</th></tr>
+        <tr><th scope="col">Person</th><th scope="col">Wache</th><th scope="col">Status</th><th scope="col">Einwilligungen</th></tr>
       </thead>
       <tbody>
         {% for row in rows %}
           <tr>
             <th scope="row" class="fw-normal text-break">
               <a href="{{ row.detail_url }}">{{ row.name }}</a>
-              {% if row.kind != "subject" %}<div class="small text-body-secondary">{% if row.kind == 'person' %}Nicht verknüpfter Personaldatensatz{% else %}Nicht verknüpfter Telefonbucheintrag{% endif %}</div>{% endif %}
             </th>
-            <td>{{ row.stations|join:", "|default:"—" }}</td>
-            <td>
-              <span class="badge text-bg-secondary">{{ row.invitation_status }}</span>
-              {% if row.prerequisite %}<div class="small">{{ row.prerequisite }}</div>{% endif %}
-            </td>
-            {% for status in row.scopes %}<td>{% include "privacy/_scope_status.html" with inventory_table=True %}</td>{% endfor %}
+            <td class="text-break">{{ row.stations|join:", "|default:"—" }}</td>
+            <td>{{ row.status }}{% if row.hint %}<div class="small">{{ row.hint }}</div>{% endif %}</td>
+            <td>{% if row.summary_color %}<span class="badge text-bg-{{ row.summary_color }}">{{ row.summary }}</span>{% else %}—{% endif %}</td>
           </tr>
-        {% empty %}<tr><td colspan="6" class="text-body-secondary">Keine Datensätze für die gewählten Filter.</td></tr>{% endfor %}
+        {% empty %}<tr><td colspan="4" class="text-body-secondary">Keine Datensätze für die gewählten Filter.</td></tr>{% endfor %}
       </tbody>
     </table>
   </div>

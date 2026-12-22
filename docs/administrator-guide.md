@@ -194,15 +194,27 @@ answer is required. Earlier versions remain in **Erklärungen und Nachweise**.
 Search and paging use POST. Filters update automatically. Use Enter if
 HTMX is unavailable or **Filter anwenden** with JavaScript disabled.
 
-- **Alle Personen** counts rows. Shared names and addresses can occur on
-  separate rows.
-- **Erklärung vorhanden** includes submitted declarations from merged identities.
-  A previous answer may no longer cover a revised purpose.
-- **Antwort offen** means at least one currently expected decision is missing.
-  Active portal members also need to answer each current individual purpose.
-  An applicable refusal or withdrawal answers that purpose.
-- **Versandproblem** covers a failed or uncertain last attempt. Check an
-  uncertain outcome before explicitly authorizing another send.
+The columns show Person, Wache (all relevant codes), Status and
+Einwilligungen. Combine status with consent to distinguish **Teilweise**
+with answers still due from a completed mix of grants and negative decisions.
+**Vollständig** means positive answers throughout. With no grant, any refusal
+takes precedence over withdrawals. A dash means no applicable answer.
+Dashboard links can add criteria shown under **Aktiv**. **Zurücksetzen**
+clears all criteria.
+
+- **Personen** counts separate rows, even with shared names or addresses.
+- **Geantwortet** counts submitted, complete responses including those from
+  merged records. An active or failed repeat attempt can take display priority.
+- **Antworten offen** includes missing addresses, people awaiting their first
+  invitation, outstanding replies and newly required answers. Active members
+  also need current individual purposes. Refusals and withdrawals count as answers.
+- **Versandprobleme** covers relevant failed or uncertain attempts. Check
+  uncertain delivery before explicitly authorizing another send.
+
+A completed mixed response offers **Erneute Einladung planen** on detail.
+It opens the usual preparation flow. The person stays out of automatic
+open-answer selection. Follow specific review links for conflicts and
+**Blockierte Datenbereinigung prüfen** for cleanup issues.
 
 Open **Einladungen** to prepare up to 500 recipients. The list belongs to
 your current login and department. It expires on logout or after two hours

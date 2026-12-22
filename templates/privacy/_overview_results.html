@@ -1,24 +1,29 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
 <div id="privacy-results" hx-history="false">
   {% if fragment %}{% include "privacy/_overview_controls.html" %}{% endif %}
-  <details class="mb-3"{% if active_filters %} open{% endif %}>
-    <summary id="advanced-summary">Weitere Filter{% if active_filters %} · Aktiv: {{ active_filters|join:", " }}{% endif %}</summary>
-    <div class="row g-2 mt-1">
-      {% for field in advanced %}<div class="col-sm-6 col-lg-4">{% include "components/_form_field.html" %}</div>{% endfor %}
+  <section class="card" aria-label="Personen">
+    <div class="card-body">
+      <div id="privacy-metrics" class="d-flex flex-wrap gap-2 mb-2">
+        {% for key, label, count in metrics %}
+          {% if not forloop.first %}<span aria-hidden="true">·</span>{% endif %}
+          <button class="btn btn-link p-0" name="quick" value="{{ key }}">{{ count|default_if_none:"—" }}
+            {% if count == 1 and key == "all" %}Person{% elif count == 1 and key == "open" %}Antwort offen{% elif count == 1 and key == "problem" %}Versandproblem{% else %}{{ label }}{% endif %}
+          </button>
+        {% endfor %}
+      </div>
+      {% if advanced %}
+        <p class="small">Aktiv: {% for field, label in advanced %}{{ field.label }} · {{ label }}{{ field.as_hidden }}{% if not forloop.last %}, {% endif %}{% endfor %}</p>
+      {% endif %}
+      {% if filter_form.errors %}<p role="alert" class="alert alert-danger">Bitte prüfen Sie die Filter.</p>{% endif %}
+      <p role="status">Anzeige {{ page.start_index }}–{{ page.end_index }} von {{ page.paginator.count }} Datensätzen.</p>
+      {% include "privacy/_inventory.html" %}
+      {% if page.has_other_pages %}
+        <nav aria-label="Seitennavigation" class="d-flex gap-2 align-items-center flex-wrap">
+          {% if page.has_previous %}<button class="btn btn-outline-primary" id="previous" name="page" value="{{ page.previous_page_number }}">Zurück</button>{% endif %}
+          Seite {{ page.number }} von {{ page.paginator.num_pages }}
+          {% if page.has_next %}<button class="btn btn-outline-primary" id="next" name="page" value="{{ page.next_page_number }}">Weiter</button>{% endif %}
+        </nav>
+      {% endif %}
     </div>
-  </details>
-  <div class="d-flex flex-wrap gap-2 mb-3">
-    <noscript><button class="btn btn-outline-primary" id="filter-apply">Filter anwenden</button></noscript>
-    <button class="btn btn-outline-secondary" id="filter-reset" name="reset" value="1" x-on:click="$dispatch('privacy-reset')" formnovalidate>Zurücksetzen</button>
-  </div>
-  {% if filter_form.errors %}<p role="alert" class="alert alert-danger">Bitte prüfen Sie die Filter.</p>{% endif %}
-  <p role="status">Anzeige {{ page.start_index }}–{{ page.end_index }} von {{ page.paginator.count }} Datensätzen.</p>
-  {% include "privacy/_inventory.html" %}
-  {% if page.has_other_pages %}
-    <nav aria-label="Seitennavigation" class="d-flex gap-2 align-items-center flex-wrap">
-      {% if page.has_previous %}<button class="btn btn-outline-primary" id="previous" name="page" value="{{ page.previous_page_number }}">Zurück</button>{% endif %}
-      Seite {{ page.number }} von {{ page.paginator.num_pages }}
-      {% if page.has_next %}<button class="btn btn-outline-primary" id="next" name="page" value="{{ page.next_page_number }}">Weiter</button>{% endif %}
-    </nav>
-  {% endif %}
+  </section>
 </div>

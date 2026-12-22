@@ -3,39 +3,21 @@
 {% block title %}Personen &amp; Einwilligungen · Datenschutzverwaltung{% endblock %}
 {% block content %}
 <div hx-history="false">
-  <h2 class="h4">Personen &amp; Einwilligungen</h2>
-    <div class="mb-3">
-      {% if publication %}
-        <a href="{% url 'privacy-portal-version' department.id publication.id %}">Veröffentlichtes Formular {{ publication.version_number }}</a>
-      {% else %}
-        <span class="text-body-secondary">Kein Formular veröffentlicht</span>
-      {% endif %}
-    </div>
-    {% if not privacy_enabled %}<p class="small text-body-secondary mb-4">Einladungen und Anmeldung sind bei deaktiviertem Portal nicht verfügbar.</p>{% endif %}
-
-    {% if privacy_attention %}
-      <section class="mb-4" aria-labelledby="privacy-attention-heading">
-        <h2 class="h5" id="privacy-attention-heading">Handlungsbedarf</h2>
-        <ul class="list-group">
-          {% for item in privacy_attention %}
-            <li class="list-group-item d-flex align-items-baseline gap-2 flex-wrap">
-              <span class="badge text-bg-{{ item.level }}">{{ item.count }}</span>
-              <a href="{{ item.url }}">{{ item.text }}</a>
-              <span class="small text-body-secondary">{{ item.description }}</span>
-            </li>
-          {% endfor %}
-        </ul>
-      </section>
-    {% endif %}
-
-    <form id="privacy-filter-form" method="post" action="{{ overview_url }}"
-          hx-post="{{ overview_url }}" hx-target="#privacy-results" hx-swap="outerHTML"
-          hx-trigger="submit, input target:#id_q delay:300ms, change target:select"
-          x-data="{ searchInvalid: false }" hx-sync="this:replace" autocomplete="off">
-      {% csrf_token %}
-      <button hidden>Filter anwenden</button>
-      {% include "privacy/_overview_controls.html" %}
-      {% include "privacy/_overview_results.html" %}
-    </form>
+  {% if cleanup_blocked %}<p class="alert alert-warning"><a href="{% url 'privacy-compliance' department.id %}?view=cleanup">Blockierte Datenbereinigung prüfen</a></p>{% endif %}
+  {% if privacy_enabled and missing_mappings %}<p class="alert alert-warning"><a href="{% url 'privacy-portal-builder' department.id %}">Fehlende Einwilligungen im Formular prüfen</a></p>{% endif %}
+  <form id="privacy-filter-form" method="post" action="{{ overview_url }}"
+        hx-post="{{ overview_url }}" hx-target="#privacy-results" hx-swap="outerHTML"
+        hx-trigger="submit, input target:#id_q delay:300ms, change target:select"
+        x-data="{ searchInvalid: false }" hx-sync="this:replace" autocomplete="off">
+    {% csrf_token %}
+    <button hidden>Filter anwenden</button>
+    <section class="card mb-3">
+      <div class="card-body">
+        <h2 class="h5">Suche und Filter</h2>
+        {% include "privacy/_overview_controls.html" %}
+      </div>
+    </section>
+    {% include "privacy/_overview_results.html" %}
+  </form>
 </div>
 {% endblock %}

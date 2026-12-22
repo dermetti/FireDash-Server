@@ -35,7 +35,9 @@ from apps.accounts.models import User
 from apps.assignments.models import PersonnelStationAssignment, effective_personnel_assignment_at
 from apps.authorization.services import require_department_admin
 from apps.organizations.models import Department
+from apps.outbound_mail.models import DepartmentRecipientDomain, DepartmentRecipientPolicy
 from apps.outbound_mail.recipients import RegexpReplace, report_recipient_inventory
+from apps.outbound_mail.services import _effective_recipient_policy, get_department_recipient_policy
 from apps.personnel.models import Person
 from apps.privacy.decisions import (
     current_individual_decisions,
@@ -94,10 +96,29 @@ INVITATION_LABELS = {
 
 
 METRICS = {
-    "all": "Alle Personen",
-    "declared": "Erklärung vorhanden",
-    "open": "Antwort offen",
+    "all": "Personen",
+    "complete": "geantwortet",
+    "open": "Antworten offen",
+    "problem": "Versandprobleme",
+}
+
+ADMIN_STATUS = {
+    "missing": "E-Mail fehlt",
+    "never": "Nicht eingeladen",
+    "pending": "Versand ausstehend",
+    "waiting": "Antwort offen",
+    "renew": "Erneute Antwort erforderlich",
+    "answered": "Geantwortet",
     "problem": "Versandproblem",
+    "neutral": "Nicht erforderlich",
+}
+
+SUMMARIES = {
+    "full": ("Vollständig", "success"),
+    "partial": ("Teilweise", "warning"),
+    "declined": ("Abgelehnt", "danger"),
+    "withdrawn": ("Widerrufen", "danger"),
+    "none": ("Ohne Entscheidung", ""),
 }
 
 
@@ -139,6 +160,10 @@ class OverviewRow:
     work: tuple[str, ...]
     invitation_status: str
     prerequisite: str
+    status: str
+    summary: str
+    summary_color: str
+    hint: str
 
 
 def record_name():
@@ -333,15 +358,7 @@ class PrivacyOverview:
                 individual_open = active & ~Exists(complete)
             name, email = record_name(), F("email")
             annotations.update(
-                has_submission=Exists(
-                    PrivacyDeclaration.objects.filter(
-                        department=department,
-                        subject__department=department,
-                        kind=DeclarationKind.SUBMISSION,
-                    ).filter(
-                        Q(subject_id=OuterRef("pk")) | Q(subject__merged_into_id=OuterRef("pk"))
-                    )
-                ),
+                has_submission=Exists(self._submissions()),
                 delivery_status=Coalesce(
                     Subquery(
                         PrivacyInvitation.objects.filter(
@@ -442,6 +459,84 @@ class PrivacyOverview:
                 )
             )
         )
+
+    def _submissions(self):
+        return PrivacyDeclaration.objects.filter(
+            department=self.department,
+            subject__department=self.department,
+            kind=DeclarationKind.SUBMISSION,
+        ).filter(Q(subject_id=OuterRef("pk")) | Q(subject__merged_into_id=OuterRef("pk")))
+
+    def decision_flags(self, kind: RowKind):
+        """Existence, not the number of scopes covered by a grant, determines the mix."""
+        if kind != RowKind.SUBJECT:
+            return dict(positive=Value(False), refusal=Value(False), withdrawal=Value(False))
+        positive = Q()
+        for scope in DataScope:
+            positive |= Q(**{f"state_{scope.value}": ConsentState.GRANTED})
+        # Negative scope projections survive replacement, just as in scope_state_expression.
+        scopes = EffectiveScopeConsent.objects.filter(subject_id=OuterRef("pk"))
+        refusal = Q(Exists(scopes.filter(event__kind=ConsentEventKind.CONSENT_DECLINED)))
+        withdrawal = Q(Exists(scopes.filter(event__kind=ConsentEventKind.CONSENT_WITHDRAWN)))
+        if self.individual_blocks:
+            current = current_individual_decisions(self.individual_blocks).filter(
+                subject_id=OuterRef("pk")
+            )
+            positive |= Q(Exists(current.filter(event__kind=ConsentEventKind.CONSENT_GRANTED)))
+            refusal |= Q(Exists(current.filter(event__kind=ConsentEventKind.CONSENT_DECLINED)))
+            withdrawal |= Q(Exists(current.filter(event__kind=ConsentEventKind.CONSENT_WITHDRAWN)))
+        return dict(positive=positive, refusal=refusal, withdrawal=withdrawal)
+
+    def delivery_problem(self, kind: RowKind):
+        if kind != RowKind.SUBJECT:
+            return Value(False)
+        later = self._submissions().filter(recorded_at__gte=OuterRef("invitation_attempted_at"))
+        return self.statuses["problem"] & (
+            (Q(invitation_attempted_at__isnull=True) & ~self.statuses["complete"])
+            | (Q(invitation_attempted_at__isnull=False) & ~Exists(later))
+        )
+
+    def _inventory(self, kind, filters):
+        base = self._population(kind, filters).alias(
+            **self.decision_flags(kind), relevant_failure=self.delivery_problem(kind)
+        )
+        unanswered = self.statuses["open"]
+        return base.annotate(
+            dispatch=Case(
+                When(
+                    delivery_status__in=(DeliveryState.PENDING, DeliveryState.SENDING),
+                    then=Value("pending"),
+                ),
+                When(relevant_failure=True, then=Value("problem")),
+            ),
+            response_status=Case(
+                When(
+                    unanswered,
+                    then=Case(
+                        When(has_submission=True, then=Value("renew")),
+                        When(invitation="NO_EMAIL", then=Value("missing")),
+                        When(delivery_status=InvitationState.SENT, then=Value("waiting")),
+                        default=Value("never"),
+                    ),
+                ),
+                When(has_submission=True, then=Value("answered")),
+                default=Value("neutral"),
+            ),
+            consent_summary=Case(
+                When(
+                    positive=True,
+                    then=Case(
+                        When(
+                            Q(refusal=True) | Q(withdrawal=True) | unanswered, then=Value("partial")
+                        ),
+                        default=Value("full"),
+                    ),
+                ),
+                When(refusal=True, then=Value("declined")),
+                When(withdrawal=True, then=Value("withdrawn")),
+                default=Value("none"),
+            ),
+        ).alias(admin_status=Coalesce("dispatch", "response_status"))
 
     def _station(self, kind: RowKind, station_id: UUID) -> Q:
         homes = home_assignments(self.department, self.at).filter(station_id=station_id)
@@ -550,6 +645,7 @@ class PrivacyOverview:
             "all": Q(),
             "declared": Q(has_submission=True),
             "open": unanswered,
+            "complete": Q(has_submission=True) & ~unanswered,
             "problem": Q(delivery_status__in=(InvitationState.FAILED, InvitationState.UNKNOWN)),
             "unsent": Q(delivery_status=InvitationState.UNSENT),
             "action": unanswered | Q(has_case=True) | Q(has_duplicate=True),
@@ -572,7 +668,15 @@ class PrivacyOverview:
         return Q(**{field: state})
 
     def _criteria(self, filters: dict[str, Any]) -> Q:
-        criteria = self.statuses[filters.get("status") or "all"]
+        status = filters.get("status") or "all"
+        if status == "problem":
+            criteria = Q(relevant_failure=True)
+        elif status in ADMIN_STATUS:
+            criteria = Q(admin_status=status)
+        else:
+            criteria = self.statuses[status]
+        if summary := filters.get("consent"):
+            criteria &= Q(consent_summary=summary)
         if invitation := filters.get("invitation"):
             if invitation in {"NO_EMAIL", "REVOKED", "NOT_ADMITTED", "UNBOUND"}:
                 criteria &= Q(invitation=invitation)
@@ -627,18 +731,35 @@ class PrivacyOverview:
             criteria &= match
         return criteria
 
+    @cached_property
+    def recipients(self):
+        return get_department_recipient_policy(department=self.department)
+
     def totals(self, filters: dict[str, Any]) -> dict[str, int]:
         # One aggregate row per disjoint branch, including the paginator count.
-        counts = {key: Count("pk", filter=self.statuses[key]) for key in METRICS}
+        metrics = {key: self._criteria({"status": key}) for key in METRICS}
+        counts = {key: Count("pk", filter=condition) for key, condition in metrics.items()}
         criteria = self._criteria(filters)
-        matching_metric = next((key for key in METRICS if self.statuses[key] == criteria), None)
+        matching_metric = next((key for key in METRICS if metrics[key] == criteria), None)
         if not matching_metric:
             counts["hits"] = Count("pk", filter=criteria)
+        # Fetch the domain policy once per branch aggregate for page-local hints.
+        policy = DepartmentRecipientPolicy.objects.filter(department=self.department)
+        domains = DepartmentRecipientDomain.objects.filter(policy__department=self.department)
         branches = [
-            self._population(kind, filters).order_by().values("row_kind").annotate(**counts)
+            self._inventory(kind, filters)
+            .order_by()
+            .values("row_kind")
+            .annotate(
+                **counts,
+                restricted=Exists(policy.filter(restriction_enabled=True)),
+                domains=ArraySubquery(domains.values("domain")),
+            )
             for kind in RowKind
         ]
         rows = list(branches[0].union(*branches[1:], all=True))
+        if rows:
+            self.recipients = _effective_recipient_policy(rows[0]["restricted"], rows[0]["domains"])
         totals = {key: sum(row[key] for row in rows) for key in counts}
         if matching_metric:
             totals["hits"] = totals[matching_metric]
@@ -707,6 +828,9 @@ class PrivacyOverview:
             "row_kind",
             "row_name",
             "row_email",
+            "dispatch",
+            "response_status",
+            "consent_summary",
             "invitation",
             "delivery_status",
             *(f"withdrawn_{scope.value}" for scope in DataScope),
@@ -721,12 +845,10 @@ class PrivacyOverview:
             "report_blocked",
             "has_case",
             "has_duplicate",
-            "no_need_personnel",
-            "no_need_phonebook",
             *(f"state_{scope.value}" for scope in DataScope),
         )
         branches = [
-            self._population(kind, filters)
+            self._inventory(kind, filters)
             .filter(self._criteria(filters))
             .order_by()
             .values(*fields)
@@ -886,6 +1008,25 @@ class PrivacyOverview:
             work.append("Dublettenprüfung")
         kind = RowKind(data["row_kind"])
         name, stations = self.row_heading(data)
+        response = data.get("response_status", "")
+        status = data.get("dispatch") or response
+        summary, color = SUMMARIES[data.get("consent_summary", "none")]
+        hint = ""
+        if data["invitation"] in ("REVOKED", "UNBOUND"):
+            hint = INVITATION_LABELS[data["invitation"]]
+        elif data["invitation"] == "NO_EMAIL" and status not in ("missing", "neutral"):
+            hint = ADMIN_STATUS["missing"]
+        elif (
+            status
+            and self.policy.portal_enabled
+            and data["row_email"]
+            and not self.recipients.allows(data["row_email"])
+        ):
+            hint = "E-Mail-Adresse nicht zugelassen"
+        if data.get("dispatch") and response in ("renew", "answered"):
+            hint = " · ".join(filter(None, (ADMIN_STATUS[response], hint)))
+        if status == "problem" and data["delivery_status"] == InvitationState.UNKNOWN:
+            hint = " · ".join(filter(None, ("Versand unklar", hint)))
         return OverviewRow(
             kind,
             data["id"],
@@ -897,6 +1038,10 @@ class PrivacyOverview:
             tuple(work),
             INVITATION_LABELS[data["delivery_status"]],
             INVITATION_LABELS.get(data["invitation"], ""),
+            ADMIN_STATUS.get(status, ""),
+            summary if color else "—",
+            color,
+            hint,
         )
 
 

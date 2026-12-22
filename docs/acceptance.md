@@ -515,6 +515,14 @@ remaining exceptions. Run the enabled member workflows in an isolated Alpha
 test configuration with disposable contacts and routed test mail. Keep
 production activation blocked until the separate product-owner approval.
 
+- [ ] PRIVACY-17.3.2 · Browser verification remains open. At 1440 × 900,
+  1024 × 768 and 768 × 1024 inspect both inventory cards, long names, multiple
+  station codes, four columns and single badges without page overflow. Check
+  visible keyboard focus, delayed search, combined filters, quick counts,
+  contextual dashboard links, reset and paging with and without scripts.
+  Compare full grants, mixed complete answers and revised open purposes on
+  detail. Verify repeat preparation reaches review without automatic sending,
+  generic matching links or empty action cards. Check blocked cleanup links.
 - [ ] Check PRIVACY-16.1 on desktop and mobile with keyboard, rapid input,
   history restore and JavaScript disabled. Check all three subsections, active
   detail links, System Settings separation and direct/HTMX role denials.

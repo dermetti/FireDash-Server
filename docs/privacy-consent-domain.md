@@ -541,16 +541,35 @@ Inventory search, quick filters and pagination share a CSRF-protected POST
 with a full HTML fallback. GET supports non-personal filters and ignores search
 text. Sensitive results opt out of caching and HTMX history snapshots.
 
-The four counts use the same predicates as their filters, after search and
-station matching and before status, advanced criteria and pagination. All rows
-count independently. Declaration existence requires a departmental SUBMISSION
-on the canonical subject or a consolidated predecessor. Open responses count
-each row once across expected, applicable undecided scopes while enabled.
-Failed and unknown last attempts count as delivery problems independently of
-current admission or access. An unfinished invitation supplies the pending or
-sending state. Completed outcomes survive technical cleanup on the subject.
-A changed purpose can leave the same row in both declaration and open counts.
-Handlungsbedarf combines missing responses and records in open reviews.
+The four quick filters share the branch aggregates after search and station
+matching. Each clears other criteria and pagination. They count rows, complete
+responses, open answers and actionable delivery problems. The latter can
+overlap either response category. A complete response requires a departmental
+SUBMISSION on the canonical person or a consolidated predecessor and no
+currently expected missing decision. The open count uses the existing
+enabled-portal predicate across technical and individual purposes. Legacy
+review, transfer and scope criteria remain visible when applied.
+
+Status precedence, also used by the primary filter, is as follows.
+
+1. Pending or sending delivery shows **Versand ausstehend**.
+2. Failed or uncertain delivery shows **Versandproblem** until a subsequent
+   submission. Without an attempt time a complete response takes precedence.
+   A failed repeat after a response remains visible. Uncertain delivery,
+   missing addresses and access restrictions can add secondary hints.
+3. With an open requirement, a prior submission gives **Erneute Antwort
+   erforderlich**. Otherwise a missing address gives **E-Mail fehlt**, a sent
+   invitation **Antwort offen**, and the remaining cases **Nicht eingeladen**.
+4. Otherwise a submission gives **Geantwortet** and no submission gives
+   **Nicht erforderlich**.
+
+The summary tests for the existence of applicable decisions across effective
+technical scopes and current individual purposes. Combined blocks confer
+no extra weight. A grant with any negative or missing answer is **Teilweise**,
+other grants are **Vollständig**. Without grants, a refusal gives **Abgelehnt**,
+only withdrawals give **Widerrufen**, and no decision gives a dash.
+A completed mixed answer permits signed repeat preparation on detail without
+creating an open requirement or authorizing a resend.
 
 The effective scope event distinguishes refusal from withdrawal in display and
 filtering. Both remain DECLINED for domain evaluation. The applicability query
@@ -651,8 +670,8 @@ Continuous publication preserves answers including refusals and withdrawals.
 Removal ends continuity. These checks confer no operational permissions.
 
 Person detail paginates linked records, cases and
-declaration histories. It uses the inventory's open-response predicate for
-contextual invitations. Unlinked sources use the same signed selection and
+declaration histories. Contextual preparation covers open responses and
+the completed mixed responses described above. Unlinked sources use the same signed selection and
 revision as matching detail. Only matching detail lists retired identities. History is retrieved from the original
 subjects in the canonical family. Evidence detail and downloads verify the
 stored SHA-256 digest and use the exact immutable declaration snapshot. The HTML

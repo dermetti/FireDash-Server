@@ -9,7 +9,7 @@ from typing import cast
 from django import forms
 
 from apps.organizations.models import Station
-from apps.privacy.overview import ATTENTION, INVITATION_LABELS, METRICS
+from apps.privacy.overview import ADMIN_STATUS, ATTENTION, INVITATION_LABELS, SUMMARIES
 from apps.privacy.templatetags.privacy_display import privacy_label
 from apps.privacy.types import DataScope
 
@@ -21,6 +21,11 @@ class StationFilter(forms.ModelChoiceField):  # type: ignore[type-arg]
             return super().to_python(value)
         except forms.ValidationError as error:
             raise forms.ValidationError("Bitte eine gültige Wache auswählen.") from error
+
+
+class InventoryStationFilter(StationFilter):
+    def label_from_instance(self, obj):
+        return obj.short_code
 
 
 class OverviewFilters(forms.Form):
@@ -38,17 +43,14 @@ class OverviewFilters(forms.Form):
             }
         ),
     )
-    station = StationFilter(label="Wache", queryset=None, required=False, empty_label="Alle Wachen")
-    status = forms.ChoiceField(
+    station = InventoryStationFilter(
+        label="Wache", queryset=None, required=False, empty_label="Alle Wachen"
+    )
+    status = forms.ChoiceField(required=False, choices=[("", "Alle"), *ADMIN_STATUS.items()])
+    consent = forms.ChoiceField(
+        label="Einwilligungen",
         required=False,
-        choices=[
-            ("", "Alle"),
-            ("unsent", INVITATION_LABELS["UNSENT"]),
-            ("open", METRICS["open"]),
-            ("declared", METRICS["declared"]),
-            ("action", "Handlungsbedarf"),
-            ("problem", METRICS["problem"]),
-        ],
+        choices=[("", "Alle"), *((key, label) for key, (label, _) in SUMMARIES.items())],
     )
     scope = forms.ChoiceField(
         label="Verarbeitungszweck",
@@ -75,7 +77,7 @@ class OverviewFilters(forms.Form):
         required=False,
         choices=[
             ("", "Alle Identitäten"),
-            ("linked", "Datenschutzidentität"),
+            ("linked", "Person mit Datenschutzakte"),
             ("admitted", "Aufgenommen mit bestätigtem Zugang"),
             ("unlinked", "Nicht verknüpfter Datensatz"),
             ("review", "Prüfung erforderlich"),
@@ -108,8 +110,22 @@ class OverviewFilters(forms.Form):
 
     def __init__(self, data, *, department):
         super().__init__(data)
+        contextual = {
+            "unsent": INVITATION_LABELS["UNSENT"],
+            "open": "Alle offenen Antworten",
+            "complete": "Alle mit vollständiger Antwort",
+            "declared": "Erklärung vorhanden",
+            "action": "Handlungsbedarf",
+        }
+        status = data.get("status")
+        if status in contextual:
+            cast(forms.ChoiceField, self.fields["status"]).choices = [
+                ("", "Alle"),
+                *ADMIN_STATUS.items(),
+                (status, contextual[status]),
+            ]
         station = cast("forms.ModelChoiceField[Station]", self.fields["station"])
-        station.queryset = department.stations.order_by("name", "pk")
+        station.queryset = department.stations.order_by("short_code", "pk")
         for name, field in self.fields.items():
             field.widget.attrs["x-on:privacy-reset.window"] = "$el.value = ''"
             field.widget.attrs["class"] = "form-control" if name == "q" else "form-select"

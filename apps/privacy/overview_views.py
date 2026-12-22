@@ -94,7 +94,11 @@ def overview(request: HttpRequest, department_id: UUID) -> HttpResponse:
     paginator.count = totals.get("hits", 0)
     page = paginator.get_page(data.get("page"))
     rows = [inventory.row(row) for row in page]
-    advanced = list(form)[3:]
+    advanced = [
+        (field, dict(cast(Any, field.field).choices)[field.value()])
+        for field in list(form)[4:]
+        if form.cleaned_data.get(field.name)
+    ]
     context = {
         "department": department,
         "overview_url": reverse(OVERVIEW, args=(department.id,)),
@@ -103,7 +107,6 @@ def overview(request: HttpRequest, department_id: UUID) -> HttpResponse:
         "metrics": [(key, label, totals.get(key)) for key, label in METRICS.items()],
         "filter_form": form,
         "advanced": advanced,
-        "active_filters": [field.label for field in advanced if field.value()],
         "fragment": is_fragment(request),
         "privacy_enabled": inventory.policy.portal_enabled,
     }
@@ -114,13 +117,10 @@ def overview(request: HttpRequest, department_id: UUID) -> HttpResponse:
         "privacy/overview.html",
         {
             **context,
-            "privacy_attention": [
-                item
-                for item in inventory.attention
-                if inventory.policy.portal_enabled
-                or item.description in {"Prüffälle", "Bereinigung"}
-            ],
-            "publication": inventory.publication,
+            "cleanup_blocked": OperationalCleanup.objects.filter(
+                subject__department=department, status__in=("FAILED", "CONFLICT")
+            ).exists(),
+            "missing_mappings": inventory.missing_mappings,
         },
     )
 
@@ -199,9 +199,10 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
     )
     if not matching_detail:
         statuses = inventory.statuses
-        branch = branch.annotate(
+        branch = branch.alias(**inventory.decision_flags(row_kind)).annotate(
+            mixed=Q(positive=True) & (Q(refusal=True) | Q(withdrawal=True)),
             unanswered=Case(When(statuses["open"], then=True), default=False),
-            delivery_problem=Case(When(statuses["problem"], then=True), default=False),
+            delivery_problem=inventory.delivery_problem(row_kind),
         )
         if row_kind == RowKind.PERSON:
             branch = branch.annotate(home_stations=homes)
@@ -265,12 +266,19 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
     revision = None
     row = inventory.row(data)
     review = data["has_case"] or data["has_duplicate"]
-    offer = not matching_detail and data["unanswered"] and not review
+    offer = (
+        not matching_detail
+        and not review
+        and inventory.policy.portal_enabled
+        and (data["unanswered"] or (data["has_submission"] and data["mixed"]))
+    )
     busy = data["delivery_status"] in (DeliveryState.PENDING, DeliveryState.SENDING)
     reference = ""
     address_blocked = False
     if offer and subject and subject.email and not subject.access_revoked_at and not busy:
-        if subject.admitted_at and not eligible(subject, department, inventory.policy):
+        if (subject.admitted_at and not eligible(subject, department, inventory.policy)) or (
+            not subject.admitted_at and not inventory.recipients.allows(subject.email)
+        ):
             address_blocked = True
         else:
             reference = subject_token(request, subject)
@@ -291,8 +299,7 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
             "row": row,
             "report_issue": next((s.context for s in row.scopes if s.restriction), ""),
             "delivery_problem": data.get("delivery_problem"),
-            "show_matching": not review
-            and (not subject or not (data["in_personnel"] or data["in_phonebook"]) or offer),
+            "repeat": offer and not data["unanswered"],
             "own_station": data["own_station"],
             "person_name": data["row_name"] if "@" not in (data["row_name"] or "") else "",
             "matching_detail": matching_detail,

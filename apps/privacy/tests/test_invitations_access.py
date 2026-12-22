@@ -1430,6 +1430,7 @@ def test_inventory_selection_and_delivery_outcomes(client, enabled, provider):
         PrivacyInvitation.objects.filter(subject=subject).update(delivery=state)
         [row] = client.post(url, {"invitation": state}).context["rows"]
         assert row.invitation_status == label
+        assert row.status == "Versand ausstehend"
         assert not client.post(picker, {**data, "revision": _revision(client, department)}).context[
             "records"
         ]

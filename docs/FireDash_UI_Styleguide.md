@@ -993,8 +993,13 @@ sidebars and in a wrapping navigation row under the shared department header.
 Mark only the current subsection in each list. The parent opens **Personen &
 Einwilligungen**. Builder and configuration belong to System Settings.
 
-For this six-column inventory, allow horizontal scrolling within the table
-container. Keep the name as the detail link and omit email addresses from the
+Use two inventory cards. Group search, station code, status, consent and
+reset under **Suche und Filter**. Place one line of link-style quick counts
+above Person, Wache, Status and Einwilligungen in the second card. Show all
+distinct station codes, plain administrative status and at most one consent
+badge (green Vollständig, yellow Teilweise, red Abgelehnt or Widerrufen).
+Use a plain dash without a decision. Show contextual criteria explicitly.
+Keep horizontal scrolling inside the table container. Keep the name as the detail link and omit email addresses from the
 table. Use CSRF-protected POST even without JavaScript, 300 ms text debounce,
 immediate select changes and POST pagination. Keep the search field stable,
 disable HTMX history and keep personal criteria out of links.

@@ -1,12 +1,7 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
-<div id="privacy-metrics" class="d-flex flex-wrap gap-2 mb-3"{% if fragment %} hx-swap-oob="true"{% endif %}>
-  {% for key, label, count in metrics %}
-    <button class="btn btn-outline-primary" id="metric-{{ key }}" name="quick" value="{{ key }}">{{ label }} <strong>{{ count|default_if_none:"—" }}</strong></button>
-  {% endfor %}
-</div>
 {% if not fragment %}
 <div class="row g-2">
-  <div id="privacy-search" class="col-md-4 mb-3">
+  <div id="privacy-search" class="col-xl-3">
     <label class="form-label" for="{{ filter_form.q.id_for_label }}">{{ filter_form.q.label }}</label>
     {{ filter_form.q }}
 {% endif %}
@@ -15,10 +10,15 @@
       {% for error in filter_form.q.errors %}<div>{{ error }}</div>{% endfor %}
     </div>
 {% if not fragment %}</div>{% endif %}
-  <div id="privacy-options" class="col-md-8"{% if fragment %} hx-swap-oob="true"{% endif %}>
+  <div id="privacy-options" class="col-xl-9"{% if fragment %} hx-swap-oob="true"{% endif %}>
     <div class="row g-2">
-      <div class="col-sm-6">{% include "components/_form_field.html" with field=filter_form.station %}</div>
-      <div class="col-sm-6">{% include "components/_form_field.html" with field=filter_form.status %}</div>
+      <div class="col-md">{% include "components/_form_field.html" with field=filter_form.station %}</div>
+      <div class="col-md-4">{% include "components/_form_field.html" with field=filter_form.status %}</div>
+      <div class="col-md">{% include "components/_form_field.html" with field=filter_form.consent %}</div>
+      <div class="col-auto align-self-end mb-3">
+        <noscript><button class="btn btn-outline-primary" id="filter-apply">Filter anwenden</button></noscript>
+        <button class="btn btn-outline-secondary" id="filter-reset" name="reset" value="1" x-on:click="$dispatch('privacy-reset')" formnovalidate>Zurücksetzen</button>
+      </div>
     </div>
   </div>
 {% if not fragment %}</div>{% endif %}

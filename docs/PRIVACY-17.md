@@ -10,7 +10,7 @@ and consequences visible.
 - **D5** uses Personen & Einwilligungen → Einladungen → Datenabgleich in both
   sidebars and the module header. The inventory remains the landing page.
 - **D6 revised** shows all three technical decisions, operational links and family evidence in
-  compact information cards. The inventory keeps its fixed comparison columns.
+  compact information cards. See 17.3.2 for the current inventory.
   Review cases belong to matching. Settings own activation and configuration.
 - **D4 A** uses Antwort offen for contextual preparation. Existing identities
   use a signed reference. Unlinked operational records use signed selection
@@ -65,6 +65,33 @@ is outstanding.
   review. Final validation repeats under the existing locks.
 - Browser and product-owner checks remain open. Grouped matching and D18
   member name confirmation and editing remain deferred.
+
+## 17.3.2 · People inventory
+
+- **D19 A / D20 A / D21 A** Person, Wache, Status and Einwilligungen separate
+  administrative progress from the [current consent summary](privacy-consent-domain.md#pm-05-privacy-overview-and-administrative-identity-workflows).
+  Individual decisions remain on detail. **D26 A** uses distinct station
+  codes in the inventory, its selector and person detail.
+- **D22 B** Inline counts retain search and station. The open count covers
+  all expected missing answers. Delivery issues can overlap response counts.
+  The Department dashboard retains its privacy attention and destinations.
+- **D23 A** A completed mix of grants and refusals or withdrawals allows
+  deliberate repeat preparation on detail. The open predicate, picker defaults,
+  resend approval and dispatch confirmation remain unchanged.
+
+## Approved follow-ups · deferred
+
+- **17.3.3 · D24 A, D25 A, D26 A** One picker with origin filtering and one
+  row per reliably established person. Keep unresolved records independent.
+  Show existing draft recipients as **Bereits hinzugefügt** and disable their
+  selection. Use station codes throughout selection and draft presentation.
+- **17.4** retains the grouped matching decisions below. **17.5 · D18** owns
+  member name confirmation and editing.
+- **ADMIN-03 · D27 A, D28 B, D29 A** Use a yellow Attention control without
+  a count when tasks exist, otherwise the neutral control. Include expected
+  outstanding responses with all other relevant tasks. Share one compact
+  dashboard card with contextual counts and links across modules, scoped to
+  the authorized role and department.
 
 ## Approved matching decisions · deferred
 

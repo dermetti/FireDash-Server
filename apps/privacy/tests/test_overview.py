@@ -38,6 +38,7 @@ from apps.privacy.models import (
     IdentityReconciliation,
     OperationalCleanup,
     PrivacyDeclaration,
+    PrivacyInvitation,
     PrivacyPolicy,
     PrivacySubject,
     SubjectDuplicateReview,
@@ -88,6 +89,13 @@ def test_inventory_read_only_and_rendered_filters(client, tenant):
     assert b"Unlinked Person" in response.content
     assert b"Dispatch" not in response.content
     assert b"delay:300ms" in response.content
+    assert b"Suche und Filter" in response.content
+    assert response.content.count(b'id="privacy-metrics"') == 1
+    assert b"privacy-attention-heading" not in response.content
+    assert b"privacy-pick" not in response.content
+    assert all(
+        r.status == "Nicht erforderlich" and r.summary == "—" for r in response.context["rows"]
+    )
     fragment = client.post(url, {"q": "Second"}, HTTP_HX_REQUEST="true")
     assert fragment.status_code == 200
     assert b"Initial Name" in fragment.content
@@ -189,7 +197,7 @@ def test_scope_applicability_and_attention_share_filtered_rows(client, tenant):
     response = client.get(_url(department, "detail", "subject", subject.id))
     assert b"Scope-free" in response.content
     assert "Zweck im veröffentlichten Formular".encode() not in response.content
-    assert b"Abgelehnt" in response.content and b"Einladung planen" not in response.content
+    assert b"Abgelehnt" in response.content and b"Erneute Einladung planen" in response.content
 
 
 def test_operational_population_search_station_and_same_email_isolation(client, tenant):
@@ -707,6 +715,12 @@ def test_review_and_configuration_attention_in_department_navigation(client, ten
     identity = attention["Offene Identitätszuordnungen"]
     assert identity.url.startswith(_url(department, "matching"))
     legacy = client.get(_url(department), {"attention": "identity"})
+    assert "Aktiv: Hinweise · Offene Identitätszuordnungen" in legacy.content.decode()
+    assert b'name="attention" value="identity"' in legacy.content
+    assert (
+        b"Offene Identit"
+        not in client.post(_url(department), {"attention": "identity", "reset": 1}).content
+    )
     assert {row.id for row in legacy.context["rows"]} == {person.id, subject.id, other.id}
     assert client.post(_url(department), {"status": "open"}).context["page"].paginator.count == 1
     action = client.post(_url(department), {"status": "action"})
@@ -778,10 +792,16 @@ def test_prospective_records_are_distinct_from_attention_and_authorization(clien
     assert status.context == ("Datensatz vorhanden" if case == "present" else "Kein Datensatz")
     links = [
         item
-        for item in response.context["privacy_attention"]
+        for item in client.get(reverse("dashboard")).context.get("privacy_attention", [])
         if "attention=transfer_PERSONNEL" in item.url
     ]
     if case == "cleanup":
+        assert b"Blockierte Datenbereinigung" not in response.content
+        for state in ("CONFLICT", "FAILED"):
+            OperationalCleanup.objects.filter(subject=subject).update(status=state)
+            blocked = client.get(url)
+            assert b"Blockierte Datenbereinigung" in blocked.content
+            assert (_url(department, "compliance") + "?view=cleanup").encode() in blocked.content
         dashboard = client.get(reverse("dashboard"))
         cleanup = next(
             item
@@ -980,10 +1000,8 @@ def test_post_filter_privacy_and_anonymous_references(client, tenant):
         assert re.findall(rb'<th scope="col">([^<]+)', table) == [
             b"Person",
             b"Wache",
-            b"Einladung",
-            b"Personal",
-            b"Telefonbuch",
-            b"Berichte",
+            b"Status",
+            b"Einwilligungen",
         ]
     foreign = Station.objects.create(department=_other(actor), name="Other", short_code="OT")
     for key, value in (("station", foreign.pk), ("status", "bad"), ("q", "a" * 256)):
@@ -1009,9 +1027,7 @@ def test_only_full_pages_render_the_search_input(client, tenant):
     assert b'aria-describedby="id_q_error"' in full.content
     assert b"input target:#id_q delay:300ms, change target:select" in full.content
     assert b"$dispatch('privacy-reset')" in full.content
-    assert full.content.count(b"x-on:privacy-reset.window=") == len(
-        full.context["filter_form"].fields
-    )
+    assert full.content.count(b"x-on:privacy-reset.window=") == 4
     for data in (
         {"reset": "1", "q": subject.email, "status": "open", "page": 2},
         {"q": "x" * 256},
@@ -1066,8 +1082,12 @@ def test_overlapping_metrics_and_advanced_decisions(client, tenant):
     url = _url(department)
     before = client.post(url, {"station": subject.station_id})
     assert before.context["rows"][0].scopes[0].label == "Eingewilligt"
+    assert before.context["rows"][0].status == "Geantwortet"
+    assert before.context["rows"][0].summary == "Teilweise"
     answered = client.get(_url(department, "detail", "subject", subject.pk))
-    assert b"Einladung planen" not in answered.content and b"Abgelehnt" in answered.content
+    assert b"Erneute Einladung planen" in answered.content and b"Abgelehnt" in answered.content
+    assert before.context["rows"][0].stations == (subject.station.short_code,)
+    assert subject.station.name not in before.content.decode().split('id="privacy-options"', 1)[1]
     assert not client.post(url, {"status": "open", "station": subject.station_id}).context["rows"]
     _publish(tenant, _version(tenant, DataScope.PERSONNEL, previous=version, title="Revised"))
     revised = client.get(_url(department, "detail", "subject", subject.pk))
@@ -1079,10 +1099,13 @@ def test_overlapping_metrics_and_advanced_decisions(client, tenant):
     assert not response.context["rows"]
     assert len(response.context["metrics"]) == 4
     for key, _, count in response.context["metrics"]:
-        assert count == 1
+        assert count == int(key != "complete")
         quick = client.post(url, {**filters, "quick": key, "page": 3}, HTTP_HX_REQUEST="true")
         assert quick.context["page"].number == 1
         assert quick.context["page"].paginator.count == count
+        if not count:
+            assert not quick.context["rows"]
+            continue
         [row] = quick.context["rows"]
         assert row.id == subject.id
         assert [item.label for item in row.scopes] == ["Offen", "Abgelehnt", "Nicht erforderlich"]
@@ -1278,7 +1301,7 @@ def test_reference_details(client, tenant):
         assert page.context["row"].id == source.pk
         assert b"Einladung planen" in page.content
         assert page.content.count(b">Offen<") == (2 if kind == "person" else 1)
-        assert _url(department, "matching-detail", kind, source.pk).encode() in page.content
+        assert _url(department, "matching-detail", kind, source.pk).encode() not in page.content
         assert "Erklärungen und Nachweise".encode() not in page.content
         assert all(
             f">{scope}<" in page.content.decode()
@@ -1365,6 +1388,7 @@ def test_individual_inventory(client, tenant):
     url = _url(department, "detail", "subject", subject.pk)
 
     def check(labels):
+        applicable_before = PrivacyDeclaration.objects.exists()
         inv = PrivacyOverview(actor=actor, department=department)
         expected = int("Offen" in labels)
         assert inv.totals({})["open"] == expected
@@ -1382,7 +1406,16 @@ def test_individual_inventory(client, tenant):
         assert [item["id"] for item in inv.queryset({"attention": "individual"})] == [
             subject.pk
         ] * expected
-        assert (b"Einladung planen" in response.content) == bool(expected)
+        mixed = "Eingewilligt" in labels and any(
+            label in labels for label in ("Abgelehnt", "Widerrufen")
+        )
+        assert (b"Einladung planen" in response.content) == bool(expected or mixed)
+        summary = "partial" if mixed else "declined" if "Abgelehnt" in labels else "none"
+        [item] = inv.queryset({"consent": summary, "identity": "linked"})
+        assert item["id"] == subject.pk
+        assert item["response_status"] == (
+            "renew" if expected and applicable_before else "never" if expected else "answered"
+        )
         applicable = _applicable_purpose_decisions(subject, inv.blocks)
         assert [block["definition_id"] in applicable for block in inv.individual_blocks] == [
             label != "Offen" for label in labels
@@ -1483,6 +1516,9 @@ def test_individual_family_and_full_withdrawal(client, tenant):
         assert response.content.count(f">{label}<".encode()) == 2
         assert _url(department, "evidence", subject.pk, declaration.pk).encode() in response.content
         assert not PrivacyOverview(actor=actor, department=department).totals({})["open"]
+        [row] = client.post(_url(department), {"quick": "complete"}).context["rows"]
+        assert row.summary == ("Vollständig" if label == "Eingewilligt" else label)
+        assert not response.context["subject_token"]
         if label == "Eingewilligt":
             _withdraw(tenant)
     declaration.refresh_from_db()
@@ -1698,3 +1734,160 @@ def test_picker_decision_defaults(client, tenant):
         assert {row.admission.email for row in draft.context["page"]} == {
             member.email for member in members[1:]
         }
+
+
+def test_response_status_and_repeats(client, tenant):
+    actor, department, subject = tenant
+    _active_member(department, subject).save()
+    a, b = [_version(tenant, title="Fotos") for _ in range(2)]
+    portal = _publish(tenant, a, b)
+    activate(tenant)
+    client.force_login(actor)
+    url = _url(department)
+    detail = _url(department, "detail", "subject", subject.pk)
+
+    def verify(status, consent, label, badge):
+        response = client.post(url, {"status": status, "consent": consent}, HTTP_HX_REQUEST="true")
+        assert response.context["page"].paginator.count == 1
+        [row] = response.context["rows"]
+        assert (row.status, row.summary) == (label, badge)
+        assert label in response.content.decode() and badge in response.content.decode()
+        return row
+
+    verify("never", "none", "Nicht eingeladen", "—")
+    subjects = PrivacySubject.objects.filter(pk=subject.pk)
+    subjects.update(invitation_state="SENT")
+    verify("waiting", "none", "Antwort offen", "—")
+    subjects.update(invitation_state="UNKNOWN", invitation_attempted_at=timezone.now())
+    assert verify("problem", "none", "Versandproblem", "—").hint == "Versand unklar"
+    first = _submit(tenant, portal, {v.definition_id: ConsentState.GRANTED for v in (a, b)})
+    verify("answered", "full", "Geantwortet", "Vollständig")
+    assert not client.get(detail).context["subject_token"]
+    assert not client.post(url, {"quick": "problem"}).context["rows"]
+    _withdraw(tenant, ConsentPurpose(a.definition_id, a.purpose_revision))
+    verify("answered", "partial", "Geantwortet", "Teilweise")
+    assert not client.post(url, {"quick": "open"}).context["rows"]
+    response = client.get(detail)
+    assert b"Erneute Einladung planen" in response.content
+    assert not client.get(_url(department, "admit-select", "subject")).context["records"]
+    assert "Datenabgleich öffnen" not in response.content.decode()
+    home = _url(department, "invitations")
+    token = response.context["subject_token"]
+    assert (
+        client.post(home, {"action": "prepare_subject", "reference": token + "!"}).status_code
+        == 302
+    )
+    prepared = client.post(home, {"action": "prepare_subject", "reference": token})
+    assert prepared.context["subject_token"] and client.get(home).context["total"] == 0
+    assert PrivacyDeclaration.objects.get(pk=first.pk).evidence_digest == first.evidence_digest
+    apply_state(tenant, False)
+    assert not client.get(detail).context["subject_token"]
+    apply_state(tenant, True)
+    subjects.update(invitation_state="FAILED", invitation_attempted_at=timezone.now())
+    assert verify("problem", "partial", "Versandproblem", "Teilweise").hint == "Geantwortet"
+    assert client.post(url, {"quick": "complete"}).context["page"].paginator.count == 1
+    assert client.post(home, {"action": "prepare_subject", "reference": token}).status_code == 302
+    assert not PrivacyInvitation.objects.exists()
+    subjects.update(invitation_state="SENDING")
+    verify("pending", "partial", "Versand ausstehend", "Teilweise")
+    assert not client.get(detail).context["subject_token"]
+    subjects.update(
+        invitation_state="SENT", access_revoked_at=timezone.now(), access_email_digest=None
+    )
+    assert verify("answered", "partial", "Geantwortet", "Teilweise").hint == "Zugang entzogen"
+    assert not client.get(detail).context["subject_token"]
+    subjects.update(email=None)
+    assert verify("answered", "partial", "Geantwortet", "Teilweise").hint == "E-Mail fehlt"
+    assert not client.get(detail).context["subject_token"]
+
+
+def test_inventory_mixed_population(client, tenant):
+    actor, department, subject = tenant
+    _expected(department, actor)
+    _active_member(department, subject).save()
+    block = _version(tenant, DataScope.PERSONNEL, DataScope.PHONEBOOK)
+    other = _version(tenant, title="Fotos")
+    portal = _publish(tenant, block, other)
+    activate(tenant)
+    client.force_login(actor)
+    for i in range(45):
+        member = (
+            subject
+            if not i
+            else _active_member(
+                department, PrivacySubject(department=department, email=f"mix{i}@example.test")
+            )
+        )
+        if i:
+            member.save()
+        case = (actor, department, member)
+        _submit(
+            case,
+            portal,
+            {
+                block.definition_id: ConsentState.GRANTED if i % 4 != 1 else ConsentState.DECLINED,
+                other.definition_id: ConsentState.DECLINED
+                if i % 4 in (1, 2)
+                else ConsentState.GRANTED,
+            },
+        )
+        if i % 4 == 3:
+            _withdraw(case)
+        if i % 4 == 0:
+            Person.objects.create(department=department, privacy_subject=member)
+    Person.objects.bulk_create(
+        [Person(department=department, first_name="Person") for _ in range(90)]
+    )
+    PhonebookEntry.objects.bulk_create(
+        [
+            PhonebookEntry(
+                department=department,
+                first_name="Kontakt",
+                personal_email=f"contact{i}@example.test",
+            )
+            for i in range(90)
+        ]
+    )
+    url = _url(department)
+    for filters, expected in (
+        ({}, 225),
+        ({"status": "missing", "consent": "none"}, 90),
+        ({"status": "never", "consent": "none"}, 90),
+        ({"status": "answered", "consent": "partial"}, 11),
+        ({"consent": "full"}, 12),
+        ({"consent": "declined"}, 11),
+        ({"consent": "withdrawn"}, 11),
+        ({"quick": "open"}, 180),
+        ({"quick": "complete"}, 45),
+    ):
+        start = perf_counter()
+        with CaptureQueriesContext(connection) as queries:
+            response = client.post(url, filters, HTTP_HX_REQUEST="true")
+        print("Mixed", filters, len(queries), round(1000 * (perf_counter() - start), 1))
+        assert len(queries) == 19
+        assert response.context["page"].paginator.count == expected
+        assert len(response.context["rows"]) == min(100, expected)
+        assert {k: n for k, _, n in response.context["metrics"]} == {
+            "all": 225,
+            "open": 180,
+            "complete": 45,
+            "problem": 0,
+        }
+    set_department_recipient_policy(
+        actor=actor,
+        department=department,
+        restriction_enabled=True,
+        approved_domains=["other.test"],
+    )
+    blocked = client.post(url, {"status": "never"})
+    assert all(r.hint == "E-Mail-Adresse nicht zugelassen" for r in blocked.context["rows"])
+    assert len(blocked.context["rows"]) == 90
+    _publish(tenant, block, other, _version(tenant, title="Fotos"))
+    renewed = client.post(url, {"status": "renew", "consent": "partial"})
+    assert renewed.context["page"].paginator.count == 23
+    assert all(
+        r.status == "Erneute Antwort erforderlich" and r.summary == "Teilweise"
+        for r in renewed.context["rows"]
+    )
+    detail = client.get(_url(department, "detail", "subject", subject.pk))
+    assert detail.context["address_blocked"] and not detail.context["subject_token"]

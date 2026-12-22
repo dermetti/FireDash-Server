@@ -35,8 +35,8 @@
           {% if lists.cleanup %}<li><a href="{% url 'privacy-compliance' department.id %}?view=cleanup">Offene Datenbereinigungen</a></li>{% endif %}
           {% if report_issue %}<li>{{ report_issue }}</li>{% endif %}
           {% if delivery_problem %}<li><a href="{% url 'privacy-invitations' department.id %}">Einladung prüfen</a> · {{ row.invitation_status }}</li>{% endif %}
-          {% if address_blocked %}<li>Zugangsadresse prüfen</li>{% endif %}
-          {% if subject.access_revoked_at %}<li>Portalzugang entzogen</li>{% endif %}
+          {% if address_blocked %}<li><a href="{% url 'privacy-matching-detail' department.id row.kind row.id %}">Zugangsadresse prüfen</a></li>{% endif %}
+          {% if subject.access_revoked_at %}<li>Portalzugang entzogen · <a href="{% url 'privacy-matching-detail' department.id row.kind row.id %}">Zugang prüfen</a></li>{% endif %}
         </ul>
         {% include "privacy/_pagination.html" with page=lists.cases page_query="list=cases" %}
         {% include "privacy/_pagination.html" with page=lists.duplicates page_query="list=duplicates" %}
@@ -110,7 +110,7 @@
     </section>
   {% endif %}
 
-  {% if subject_token or selection or show_matching or transfer_dispositions %}
+  {% if subject_token or selection or transfer_dispositions %}
     <section class="card mb-3">
       <div class="card-body">
         <h3 class="h5">Aktionen</h3>
@@ -118,7 +118,7 @@
           {% if subject_token %}
             <form method="post" action="{% url 'privacy-invitations' department.id %}">
               {% csrf_token %}<input type="hidden" name="reference" value="{{ subject_token }}">
-              <button class="btn btn-primary" name="action" value="prepare_subject">Einladung planen</button>
+              <button class="btn btn-primary" name="action" value="prepare_subject">{% if repeat %}Erneute Einladung planen{% else %}Einladung planen{% endif %}</button>
             </form>
           {% elif selection %}
             <form method="post" action="{% url 'privacy-admit-select' department.id row.kind %}">
@@ -126,7 +126,6 @@
               <button class="btn btn-primary" name="action" value="add">Einladung planen</button>
             </form>
           {% endif %}
-          {% if show_matching %}<a href="{% url 'privacy-matching-detail' department.id row.kind row.id %}">Datenabgleich öffnen</a>{% endif %}
           {% for scope, dismissed in transfer_dispositions %}
             <form method="post" action="{% url 'privacy-operational-need' department.id subject.id %}">
               {% csrf_token %}<input type="hidden" name="scope" value="{{ scope }}">
