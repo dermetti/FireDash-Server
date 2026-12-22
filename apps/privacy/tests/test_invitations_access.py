@@ -485,10 +485,15 @@ def test_authority_csrf_and_cross_department_selection(enabled):
     system = User.objects.create_user("system@example.test", "System")
     SystemRole.objects.create(user=system, role=SystemRole.Role.SYSTEM_ADMIN, created_by=other)
     url = _url(department, "admit-manual")
+    picker = _url(department, "admit-select", "subject")
     for actor in (other, station_user, system):
         browser = Client()
         browser.force_login(actor)
         assert browser.get(url).status_code in (403, 404)
+        assert browser.post(picker, {"action": "all"}, HTTP_HX_REQUEST="true").status_code in (
+            403,
+            404,
+        )
         assert browser.post(url, {"email": "x@example.test", "confirm": "yes"}).status_code in (
             403,
             404,
@@ -496,6 +501,7 @@ def test_authority_csrf_and_cross_department_selection(enabled):
     browser = Client(enforce_csrf_checks=True)
     browser.force_login(enabled[0])
     assert browser.post(url, {"email": "x@example.test", "confirm": "yes"}).status_code == 403
+    assert browser.post(picker, {"action": "all"}).status_code == 403
     assert Client().get(url).status_code == 302
     assert not PrivacySubject.objects.exists()
 
@@ -1328,19 +1334,34 @@ def test_inventory_selection_and_delivery_outcomes(client, enabled, provider):
         assert _url(department, "admit-select", kind).encode() in entry.content
     subject = _admit(enabled)
     url = _url(department, "overview")
-    assert b"?identity=admitted" in entry.content
+    picker = _url(department, "admit-select", "subject")
+    assert picker.encode() in entry.content
     selection = client.post(url, {"select": "1", "identity": "admitted"})
-    assert b'id="privacy-filter-form"' not in selection.content
-    assert b'form="privacy-invitation-selection"' in selection.content
-    assert str(subject.id).encode() in selection.content
+    assert b'id="privacy-filter-form"' in selection.content
+    assert b"privacy-invitation-selection" not in selection.content
+    assert b"privacy-pick" not in selection.content and "revision" not in selection.context
+    assert b"<noscript>" in selection.content
+    assert not client.get(picker).context["records"]
+    revision = entry.context["revision"]
+    data = {"revision": revision, "answers": "all"}
+    [row] = client.post(picker, data).context["records"]
+    assert row["candidate"].pk == subject.pk
+    for invalid in ({"selection": row["token"] + "!"}, {"revision": "old"}):
+        client.post(picker, {**data, "action": "add", "selection": row["token"], **invalid})
+        assert _revision(client, department) == revision
+    client.post(picker, {**data, "action": "add", "selection": row["token"]})
+    assert not PrivacyInvitation.objects.exists()
     send = _url(department, "send-invitations")
-    review = _review(client, department, subject)
+    review = _review(client, department)
     assert review.context["nav_privacy"][1]["active"]
     assert client.post(send, _confirmation(review)).status_code == 302
     for state, label in (("PENDING", "Vorgemerkt"), ("SENDING", "Im Versand")):
         PrivacyInvitation.objects.filter(subject=subject).update(delivery=state)
         [row] = client.post(url, {"invitation": state}).context["rows"]
-        assert row.invitation_status == label and not row.can_invite
+        assert row.invitation_status == label
+        assert not client.post(picker, {**data, "revision": _revision(client, department)}).context[
+            "records"
+        ]
     PrivacyInvitation.objects.filter(subject=subject).delete()
     for state, label in (
         ("FAILED", "Fehlgeschlagen"),
@@ -1352,6 +1373,8 @@ def test_inventory_selection_and_delivery_outcomes(client, enabled, provider):
         )
         [row] = client.post(url, {"invitation": state}).context["rows"]
         assert row.invitation_status == label and row.prerequisite == "Zugang entzogen"
-        assert not row.can_invite
+        assert not client.post(picker, {**data, "revision": _revision(client, department)}).context[
+            "records"
+        ]
         problems = client.post(url, {"status": "problem"})
         assert len(problems.context["rows"]) == int(state != "SENT")

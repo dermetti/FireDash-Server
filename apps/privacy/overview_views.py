@@ -44,7 +44,6 @@ from apps.privacy.invitation_planning import (
 )
 from apps.privacy.models import (
     DeliveryState,
-    EffectiveConsent,
     OperationalCleanup,
     PrivacyDeclaration,
     PrivacySubject,
@@ -100,23 +99,13 @@ def overview(request: HttpRequest, department_id: UUID) -> HttpResponse:
         "overview_url": reverse(OVERVIEW, args=(department.id,)),
         "page": page,
         "rows": rows,
-        "can_select": inventory.policy.portal_enabled and any(row.can_invite for row in rows),
         "metrics": [(key, label, totals.get(key)) for key, label in METRICS.items()],
         "filter_form": form,
         "advanced": advanced,
         "active_filters": [field.label for field in advanced if field.value()],
         "fragment": is_fragment(request),
-        "selecting": valid
-        and inventory.policy.portal_enabled
-        and "select" in request.POST
-        and not is_fragment(request),
         "privacy_enabled": inventory.policy.portal_enabled,
     }
-    if context["selecting"]:
-        from apps.privacy.invitation_drafts import locked_draft
-
-        with locked_draft(request, department) as (draft, _, _):
-            context["revision"] = draft["revision"]
     if is_fragment(request):
         return render(request, "privacy/_overview_results.html", context)
     return render(
@@ -250,10 +239,6 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
             contacts=subject.phonebook_records.filter(department=department)
             .select_related("station")
             .order_by("last_name", "first_name", "pk"),
-            purposes=EffectiveConsent.objects.filter(subject=subject, event__scopes=[])
-            .select_related("event__definition_version")
-            .defer("event__definition_version__markdown_body")
-            .order_by("definition_id", "purpose_revision"),
             history=PrivacyDeclaration.objects.filter(department=department, subject__in=family)
             .only("id", "kind", "recorded_at")
             .order_by("-recorded_at", "id"),
@@ -275,18 +260,6 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
         )
         for name, records in related.items()
     }
-    current = {
-        (b["definition_id"], b["purpose_revision"]) for b in inventory.blocks if not b["scopes"]
-    }
-    purposes = [
-        {
-            "decision": purpose,
-            "currently_displayed": (str(purpose.definition_id), purpose.purpose_revision)
-            in current,
-        }
-        for purpose in lists.get("purposes", ())
-    ]
-
     selection = None
     revision = None
     row = inventory.row(data)
@@ -308,14 +281,14 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
         )
         with locked_draft(request, department) as (draft, _, _):
             revision = draft["revision"]
-        selection = selection_token(kind, revision, source)
+        selection = selection_token(kind, revision, source.target.id, source.fingerprint)
     return render(
         request,
         "privacy/matching_detail.html" if matching_detail else "privacy/detail.html",
         {
             "department": department,
             "row": row,
-            "detail_scopes": [status for status in row.scopes if status.relevant],
+            "report_issue": next((s.context for s in row.scopes if s.restriction), ""),
             "delivery_problem": data.get("delivery_problem"),
             "show_matching": not review
             and (not subject or not (data["in_personnel"] or data["in_phonebook"]) or offer),
@@ -333,7 +306,9 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
             "busy": busy and offer,
             "subject": subject,
             "lists": lists,
-            "purposes": purposes,
+            "purposes": []
+            if matching_detail
+            else inventory.individual_rows(subject, data["individual_required"]),
             "privacy_enabled": inventory.policy.portal_enabled,
             "transfer_dispositions": [
                 (scope, data.get(f"no_need_{scope.lower()}", False))

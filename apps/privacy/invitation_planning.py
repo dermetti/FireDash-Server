@@ -144,10 +144,8 @@ def candidate(record):
     )
 
 
-def selection_token(kind, revision, source):
-    return signing.dumps(
-        [str(source.target.id), source.fingerprint], salt="privacy.selection." + kind + revision
-    )
+def selection_token(kind, revision, pk, stamp):
+    return signing.dumps([str(pk), stamp], salt="privacy.selection." + kind + revision)
 
 
 def reference(kind, source):

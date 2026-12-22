@@ -626,8 +626,12 @@ Rules:
 - preserve selected filters during pagination;
 - typing, paste, and clearing must all refresh the server-side result set;
 - preserve filters after relevant mutations where practical;
-- Reset remains available;
-- a separate Filter/Submit button is usually unnecessary when HTMX live filtering is used;
+- show one **Zurücksetzen** action and the result count;
+- apply live filters automatically. Keep a safe first submitter for Enter and
+  expose manual application only in `noscript`. If scripting works but HTMX
+  fails, Enter and the remaining native controls provide the limited fallback;
+- in privacy pickers use HTMX only for automatic filtering. Explicit actions
+  use native POST. Disable submitters together with pending selections;
 - do not load the entire dataset into JavaScript and filter client-side.
 
 Historical/inactive records should normally remain hidden until explicitly selected.
@@ -995,7 +999,12 @@ table. Use CSRF-protected POST even without JavaScript, 300 ms text debounce,
 immediate select changes and POST pagination. Keep the search field stable,
 disable HTMX history and keep personal criteria out of links.
 
-**Einladungen** keeps personnel, phonebook, manual entry, CSV import and
+Always show Personal, Telefonbuch and Berichtsempfänger on person detail,
+then current individual purposes in publication order. Use compact badges
+with text, including gray **Nicht erforderlich** and yellow **Offen**.
+Keep operational links separate. Only Einladungen owns bulk selection.
+
+**Einladungen** keeps personnel, phonebook, Weitere Personen, manual entry, CSV import and
 template download visible above **Geplante Einladungen**. Use a responsive
 table with person, station, address, source, status and actions. Show readiness,
 declaration and individual resend state in text. Keep search inputs mounted

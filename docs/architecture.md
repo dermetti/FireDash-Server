@@ -381,8 +381,8 @@ identity on success, preventing replay.
 
 ### Administrative invitation drafts
 
-The invitation page, personnel and phonebook selection, CSV import, manual
-entry and inventory selection share one draft per active administrator login
+The invitation page, its personnel, phonebook and Weitere Personen pickers,
+CSV import, manual entry and contextual detail actions share one draft per active administrator login
 and department. Preparation writes only temporary session data. The existing
 database session backend stores a separately signed record in a reserved key
 namespace. Django's ordinary authentication session never contains draft data.

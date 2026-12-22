@@ -10,8 +10,23 @@ from uuid import UUID, uuid4
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Case, Exists, Expression, OuterRef, Q, Subquery, Value, When
-from django.db.models.functions import Coalesce
+from django.db.models import (
+    BooleanField,
+    Case,
+    Exists,
+    Expression,
+    F,
+    Func,
+    IntegerField,
+    JSONField,
+    OuterRef,
+    Q,
+    Subquery,
+    TextField,
+    Value,
+    When,
+)
+from django.db.models.functions import Cast, Coalesce, Concat
 from django.utils import timezone
 
 from apps.accounts.models import User
@@ -278,6 +293,66 @@ def _record_decisions(
             retry_pending=identity_changed or refusal,
         )
     return declaration
+
+
+def purpose_window():
+    # A submission records the published block. A standalone withdrawal
+    # records the original grant block at the withdrawal event's position.
+    # Only continuous publication preserves the same applicability start.
+    return Func(
+        F("event__declaration__evidence_snapshot"),
+        Value("decisions"),
+        Cast(F("event__position") - 1, TextField()),
+        Value("block"),
+        Value("applicable_since"),
+        function="jsonb_extract_path",
+        output_field=JSONField(),
+    )
+
+
+def current_individual_decisions(blocks):
+    """Set-based scope-free part of _applicable_purpose_decisions.
+
+    One lookup map per publication. Only standalone withdrawals need the
+    original block's scalar window, never return evidence to the inventory.
+    """
+    starts = {
+        f"{block['definition_id']}:{block['purpose_revision']}": block["applicable_since"]
+        for block in blocks
+        if not block["scopes"]
+    }
+    key = Concat(
+        Cast("definition_id", TextField()),
+        Value(":", output_field=TextField()),
+        Cast("purpose_revision", TextField()),
+    )
+    start = Func(
+        Value(starts, output_field=JSONField()),
+        key,
+        function="jsonb_extract_path",
+        output_field=JSONField(),
+    )
+    return (
+        EffectiveConsent.objects.filter(event__scopes=[])
+        .alias(required_start=start)
+        .filter(
+            Case(
+                When(
+                    event__declaration__portal_version__isnull=True,
+                    then=Q(
+                        event__kind=ConsentEventKind.CONSENT_WITHDRAWN,
+                        required_start=purpose_window(),
+                    ),
+                ),
+                output_field=BooleanField(),
+                default=Q(
+                    event__declaration__portal_version__version_number__gte=Cast(
+                        "required_start", IntegerField()
+                    )
+                ),
+            )
+        )
+    )
 
 
 def _purpose_decisions(subject: PrivacySubject) -> dict[ConsentPurpose, ConsentEvent]:

@@ -1117,13 +1117,12 @@ def test_bulk_cannot_downgrade_detail(client, enabled):
     home = _url(department, "invitations")
 
     def bulk():
+        picker = _url(department, "admit-select", "subject")
+        page = client.get(picker)
+        [choice] = page.context["records"]
         client.post(
-            home,
-            {
-                "action": "subjects",
-                "subjects": [subject.pk],
-                "revision": _revision(client, department),
-            },
+            picker,
+            {"action": "add", "selection": choice["token"], "revision": page.context["revision"]},
         )
         [row] = client.get(home).context["page"]
         return row
@@ -1245,12 +1244,15 @@ def _assert_picker(response, url, *, fragment=False, destination="2"):
         assert not requests
     else:
         assert requests == [("div", url, "input target:#id_q delay:300ms, change target:select")]
+        assert "hidden" in dict(next(e for e in _elements(root) if e.name == "button").attributes)
+        assert any(e.name == "noscript" for e in _elements(root))
         # Enter uses the first submitter, which filters without an action.
-        assert buttons[:2] == [
+        assert buttons[:3] == [
             (None, None, "selection-filter"),
+            (None, None, None),
             ("action", "reset", "selection-reset"),
         ]
-        buttons = buttons[2:]
+        buttons = buttons[3:]
     assert buttons == [
         ("action", "page", None),
         ("action", "clear", None),
@@ -1282,7 +1284,7 @@ def test_selection_filter_reset(client, enabled, kind, model, address):
         ]
     )
     first = client.get(url)
-    assert "Filter zurücksetzen" in first.content.decode()
+    assert "Zurücksetzen" in first.content.decode()
     _assert_picker(first, url)
     revision = first.context["revision"]
     a, b = first.context["records"][:2]

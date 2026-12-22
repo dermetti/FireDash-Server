@@ -187,14 +187,19 @@ for the address, current decisions, linked records, reviews and evidence.
 A grant without a record does not transfer data. Check report eligibility
 separately. Follow an open case directly or use **Datenabgleich → Alle** to
 find and correct a relationship. Historical family evidence stays with the person.
-Search and paging use POST. Use **Filter anwenden** without JavaScript.
+Person detail always shows Personal, Telefonbuch and Berichtsempfänger,
+then current individual purposes. Gray **Nicht erforderlich** means no
+answer is required. Earlier versions remain in **Erklärungen und Nachweise**.
+Search and paging use POST. Filters update automatically. Use Enter if
+HTMX is unavailable or **Filter anwenden** with JavaScript disabled.
 
 - **Alle Personen** counts rows. Shared names and addresses can occur on
   separate rows.
 - **Erklärung vorhanden** includes submitted declarations from merged identities.
   A previous answer may no longer cover a revised purpose.
 - **Antwort offen** means at least one currently expected decision is missing.
-  A refusal or withdrawal answers that purpose.
+  Active portal members also need to answer each current individual purpose.
+  An applicable refusal or withdrawal answers that purpose.
 - **Versandproblem** covers a failed or uncertain last attempt. Check an
   uncertain outcome before explicitly authorizing another send.
 
@@ -203,8 +208,10 @@ your current login and department. It expires on logout or after two hours
 without activity, and never outlives the login. Reload if another tab changed it.
 
 1. Choose **Personal auswählen**, **Telefonbuch auswählen**, **Manuell
-   hinzufügen** or **CSV importieren**. You can also select admitted people
-   in **Personen & Einwilligungen**. Checkboxes survive filter and page changes.
+   hinzufügen** or **CSV importieren**. Use **Weitere Personen auswählen** for
+   admitted people, including those without operational records. It starts
+   with **Antwort offen**. Choose **Alle, auch vollständig beantwortet** for
+   deliberate reinvitations. Checkboxes survive filter changes, reset and paging.
    Adding all filtered results takes a fixed selection across pages. Narrow
    the filter if the entire selection will not fit.
    When **Antwort offen** applies, **Einladung planen** on a person’s detail

@@ -523,7 +523,8 @@ production activation blocked until the separate product-owner approval.
   Verify POST-only personal search and pagination, no search URLs or HTMX
   snapshots, the 100-row limit and the 19-query fragment regression at 1 and
   225 matching people.
-- [ ] Combine all four invitation sources and inventory resends. Test BOM CSV
+- [ ] Combine the invitation sources and resends via **Weitere Personen**.
+  Check the open default, deliberate inclusion of answered members and reset. Test BOM CSV
   round-trip, skipped rows, missing addresses, conflict links and removal.
   Check keyboard, mobile, rapid filtering, back navigation and ordinary POST
   fallback. Verify no admission, links, access or attempts before confirmation.

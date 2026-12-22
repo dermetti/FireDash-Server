@@ -54,11 +54,13 @@ from apps.privacy.invitation_planning import (
     selection_token,
     subject_salt,
     subject_token,
+    submitted,
 )
 from apps.privacy.models import PrivacySubject
 from apps.privacy.overview import (
     OVERVIEW,
     normalized_search,
+    overview_for_request,
 )
 from apps.privacy.overview_forms import StationFilter
 from apps.privacy.overview_views import is_fragment
@@ -134,6 +136,31 @@ class SelectionFilters(forms.Form):
         for name, filter_field in self.fields.items():
             filter_field.widget.attrs["class"] = "form-control" if name == "q" else "form-select"
             filter_field.error_messages["invalid_choice"] = "Bitte wählen Sie eine gültige Option."
+
+
+class SubjectFilters(SelectionFilters):
+    def __init__(self, data, department):
+        super().__init__(data, department)
+        del self.fields["address"]
+
+    answers = forms.ChoiceField(
+        label="Entscheidungen",
+        required=False,
+        choices=[("", "Antwort offen"), ("all", "Alle, auch vollständig beantwortet")],
+    )
+
+
+def _picker_rows(request, department, kind, filters):
+    if kind != "subject":
+        return selection_rows(department, kind, filters)
+    inventory = overview_for_request(request, department)
+    return (
+        PrivacySubject.objects.filter(
+            department=department, pk__in=inventory.invitation_subjects(filters)
+        )
+        .annotate(declared=submitted(department, "pk"))
+        .order_by("last_name", "first_name", "pk")
+    )
 
 
 def _invitation_department(request: HttpRequest, department_id: UUID):
@@ -434,14 +461,20 @@ def _selection_entries(records, kind, selected, remaining):
     seen = set()
     entries = []
     for record in records.iterator(chunk_size=200):
-        source = candidate(record)
-        if selected is not None and selected[str(record.pk)][0] != source.fingerprint:
+        source = record if kind == "subject" else candidate(record)
+        stamp = identity_stamp(source) if kind == "subject" else source.fingerprint
+        if selected is not None and selected[str(record.pk)][0] != stamp:
             raise ValidationError(STALE)
-        key = ("linked", source.subject_id) if source.subject_id else ("source", record.pk)
+        owner = record.pk if kind == "subject" else source.subject_id
+        key = ("linked", owner) if owner else ("source", record.pk)
         seen.add(key)
         if len(seen) > LIMIT:
             raise capacity(remaining)
-        entries.append(item(**reference(kind, source)))
+        entries.append(
+            item("subject", pk=str(record.pk))
+            if kind == "subject"
+            else item(**reference(kind, source))
+        )
     if not entries or (selected is not None and len(selected) != len(entries)):
         raise ValidationError("Wählen Sie verfügbare Personen aus.")
     return entries
@@ -454,12 +487,12 @@ def _selection_entries(records, kind, selected, remaining):
 @sensitive_post_parameters()
 def select_records(request, department_id, kind):
     department = _invitation_department(request, department_id)
-    if kind not in ("person", "phonebook"):
+    if kind not in ("person", "phonebook", "subject"):
         raise Http404
     action = request.POST.get("action")
     # Keep signed choices and revision on the original request, even on reset.
     filters = {} if action == "reset" else request.POST
-    form = SelectionFilters(filters, department)
+    form = (SubjectFilters if kind == "subject" else SelectionFilters)(filters, department)
     try:
         with locked_draft(request, department, mutate=action in ("all", "add")) as (
             draft,
@@ -474,13 +507,14 @@ def select_records(request, department_id, kind):
                 raise ValidationError(
                     "Bitte prüfen Sie die Filter und laden Sie die Auswahl erneut."
                 )
-            records = selection_rows(department, kind, form.cleaned_data)
+            criteria = {"answers": "all"} if action == "add" else form.cleaned_data
+            records = _picker_rows(request, department, kind, criteria)
             if action in ("all", "add"):
                 if action == "all":
                     selection = None
                 else:
                     selection = selected
-                    records = selection_rows(department, kind, {}).filter(pk__in=selected)
+                    records = records.filter(pk__in=selected)
                 entries = _selection_entries(records, kind, selection, len(draft["items"]))
                 add(draft, department, policy, entries)
                 advance(draft)
@@ -490,18 +524,25 @@ def select_records(request, department_id, kind):
             stations = dict(department.stations.values_list("pk", "name"))
             visible = []
             for record in page:
-                source = candidate(record)
+                if kind == "subject":
+                    source = record
+                    stamp = identity_stamp(record)
+                    station_ids = [record.station_id] if record.station_id else []
+                else:
+                    source = candidate(record)
+                    stamp = source.fingerprint
+                    station_ids = source.station_ids
                 previous = selected.pop(str(record.pk), None)
-                if previous and previous[0] != source.fingerprint:
+                if previous and previous[0] != stamp:
                     raise ValidationError(STALE)
-                token = selection_token(kind, draft["revision"], source)
+                token = selection_token(kind, draft["revision"], record.pk, stamp)
                 visible.append(
                     {
                         "candidate": source,
                         "token": token,
                         "checked": bool(previous),
                         "declared": record.declared,
-                        "stations": [stations.get(pk) for pk in source.station_ids],
+                        "stations": [stations.get(pk) for pk in station_ids],
                     }
                 )
             return _screen(

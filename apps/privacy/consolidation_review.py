@@ -12,15 +12,18 @@ from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
-from django.db.models import Case, F, Func, JSONField, Q, TextField, Value, When
-from django.db.models.functions import Cast
+from django.db.models import Case, Q, When
 from django.http import HttpResponse
 from django.shortcuts import redirect, render
 
 from apps.accounts.reauth import require_recent_reauthentication
 from apps.personnel.models import Person
 from apps.privacy.access import eligible, fingerprint
-from apps.privacy.decisions import _applicable_scope_state, _family_projection_events
+from apps.privacy.decisions import (
+    _applicable_scope_state,
+    _family_projection_events,
+    purpose_window,
+)
 from apps.privacy.identities import (
     _lock_consolidation_family,
     _open_duplicate_reviews,
@@ -51,22 +54,10 @@ BLOCKED = "Klären Sie den Konflikt der beiden aktiven Personaldatensätze vor d
 
 
 def _individual_purposes(pair, blocks, winners, cards):
-    # A submission records the published block. A standalone withdrawal
-    # records the original grant block at the withdrawal event's position.
-    # Only continuous publication preserves the same applicability start.
-    start = Func(
-        F("event__declaration__evidence_snapshot"),
-        Value("decisions"),
-        Cast(F("event__position") - 1, TextField()),
-        Value("block"),
-        Value("applicable_since"),
-        function="jsonb_extract_path",
-        output_field=JSONField(),
-    )
     projections = list(
         EffectiveConsent.objects.filter(subject_id__in=pair)
         .order_by("pk")
-        .annotate(window=Case(When(event__scopes=[], then=start)))
+        .annotate(window=Case(When(event__scopes=[], then=purpose_window())))
         .values_list(
             "subject_id", "event_id", "event__kind", "window", "definition_id", "purpose_revision"
         )

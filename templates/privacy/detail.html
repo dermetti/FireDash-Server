@@ -20,7 +20,7 @@
     </div>
   </section>
 
-  {% if lists.cases or lists.duplicates or lists.cleanup or delivery_problem or address_blocked or subject.access_revoked_at %}
+  {% if lists.cases or lists.duplicates or lists.cleanup or delivery_problem or address_blocked or subject.access_revoked_at or report_issue %}
     <section class="card mb-3">
       <div class="card-body">
         <h3 class="h5">Handlungsbedarf</h3>
@@ -33,6 +33,7 @@
           {% endfor %}
           {% for job in lists.cleanup %}<li>{{ job.scope|privacy_label }} · Verarbeitung gesperrt · Bereinigung · {{ job.get_status_display }}</li>{% endfor %}
           {% if lists.cleanup %}<li><a href="{% url 'privacy-compliance' department.id %}?view=cleanup">Offene Datenbereinigungen</a></li>{% endif %}
+          {% if report_issue %}<li>{{ report_issue }}</li>{% endif %}
           {% if delivery_problem %}<li><a href="{% url 'privacy-invitations' department.id %}">Einladung prüfen</a> · {{ row.invitation_status }}</li>{% endif %}
           {% if address_blocked %}<li>Zugangsadresse prüfen</li>{% endif %}
           {% if subject.access_revoked_at %}<li>Portalzugang entzogen</li>{% endif %}
@@ -44,34 +45,26 @@
     </section>
   {% endif %}
 
-  {% if detail_scopes or purposes %}
     <section class="card mb-3">
       <div class="card-body">
         <h3 class="h5">Einwilligungen</h3>
         <table class="table table-sm mb-0">
           <thead><tr><th scope="col">Datenbereich oder Zweck</th><th scope="col">Entscheidung</th></tr></thead>
           <tbody>
-            {% for status in detail_scopes %}
+            {% for status in row.scopes %}
               <tr><th scope="row" class="fw-normal">{{ status.scope|privacy_label }}</th>
-                <td><span class="badge text-bg-{{ status.color }}">{{ status.label }}</span>
-                  {% if status.show_context %}<div class="small text-body-secondary">{{ status.context|default:"Keine Empfangsberechtigung" }}</div>{% endif %}
-                </td>
+                <td>{% include "privacy/_scope_status.html" %}</td>
               </tr>
             {% endfor %}
-            {% for entry in purposes %}{% with purpose=entry.decision %}
-              <tr>
-                <th scope="row" class="fw-normal">{{ purpose.event.definition_version.title }}
-                  <div class="small text-body-secondary">{% if entry.currently_displayed %}Zweck im veröffentlichten Formular{% else %}Historischer Zweck{% endif %} · Revision {{ purpose.purpose_revision }}</div>
-                </th>
-                <td>{{ purpose.event.kind|privacy_label }} · <a href="{% url 'privacy-evidence' department.id subject.id purpose.event.declaration_id %}">Nachweis</a></td>
+            {% for title, label, color in purposes %}
+              <tr><th scope="row" class="fw-normal text-break">{{ title }}</th>
+                <td><span class="badge text-bg-{{ color }}">{{ label }}</span></td>
               </tr>
-            {% endwith %}{% endfor %}
+            {% endfor %}
           </tbody>
         </table>
-        {% include "privacy/_pagination.html" with page=lists.purposes page_query="list=purposes" %}
       </div>
     </section>
-  {% endif %}
 
   {% if not subject or lists.people or lists.contacts %}
     <section class="card mb-3">

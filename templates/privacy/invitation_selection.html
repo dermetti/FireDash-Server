@@ -3,7 +3,7 @@
 {% block title %}Personen auswählen · Datenschutzverwaltung{% endblock %}
 {% block content %}
 <div hx-history="false">
-<h2 class="h4">{% if kind == "person" %}Personal{% else %}Telefonbuch{% endif %} auswählen</h2>
+<h2 class="h4">{% if kind == "person" %}Personal{% elif kind == "subject" %}Weitere Personen{% else %}Telefonbuch{% endif %} auswählen</h2>
   {# Keep the default submitter first and disable it with the checkboxes, including for Enter. #}
   <form method="post" id="selection" autocomplete="off" hx-sync="this:replace"
         hx-target="#selection-results" hx-swap="outerHTML" hx-disabled-elt="#selection-fields, #selection-filter, #selection-reset">
@@ -12,9 +12,10 @@
          hx-trigger="input target:#id_q delay:300ms, change target:select">
       {% for field in filter_form %}<div class="col-sm-6 col-lg-3">{% include "components/_form_field.html" %}</div>{% endfor %}
     </div>
-    <button class="btn btn-outline-secondary mb-3" id="selection-filter">Filtern</button>
+    <button hidden id="selection-filter">Filtern</button>
+    <noscript><button class="btn btn-outline-secondary mb-3">Filtern</button></noscript>
     <button class="btn btn-outline-secondary mb-3" name="action" value="reset"
-            id="selection-reset" formnovalidate>Filter zurücksetzen</button>
+            id="selection-reset" formnovalidate>Zurücksetzen</button>
     {% include "privacy/_invitation_selection.html" %}
   </form>
   <a href="{% url 'privacy-invitations' department.id %}">Zurück zur Einladungsliste</a>

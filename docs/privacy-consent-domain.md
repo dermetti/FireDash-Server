@@ -582,7 +582,7 @@ reconciliation is needed.
 The consent read query uses the current published scope block and the canonical
 projection, including the grant's minimum applicable publication. A refusal
 remains visible even without an operational record or current block. A missing
-expected decision requires relevant current operational processing, an enabled
+expected technical decision requires relevant current operational processing, an enabled
 consent expectation and an implicit or effective UNDECIDED state. The same
 predicate drives the attention aggregate and table filter. Consent attention
 counts canonical identities and individual unlinked records. Review attention
@@ -640,7 +640,17 @@ survivor and confirming the change. Correction and consolidation require recent
 reauthentication and a new deliberate POST after any reauthentication redirect.
 These workflows preserve operational lifecycle and historical consent evidence.
 
-Person detail paginates linked records, cases, scope-free decisions and
+For enabled portals, admitted canonical members with a bound, unrevoked
+address also owe an answer for each published scope-free block. The inventory
+counts each member once across all missing answers. Individual attention
+counts affected members. Unlinked operational records have only technical
+expectations. Current EffectiveConsent events must match definition, revision,
+empty scopes and publication window. For standalone withdrawals PostgreSQL
+reads only the original block's applicability start at the event position.
+Continuous publication preserves answers including refusals and withdrawals.
+Removal ends continuity. These checks confer no operational permissions.
+
+Person detail paginates linked records, cases and
 declaration histories. It uses the inventory's open-response predicate for
 contextual invitations. Unlinked sources use the same signed selection and
 revision as matching detail. Only matching detail lists retired identities. History is retrieved from the original

@@ -16,14 +16,8 @@
             <td>
               <span class="badge text-bg-secondary">{{ row.invitation_status }}</span>
               {% if row.prerequisite %}<div class="small">{{ row.prerequisite }}</div>{% endif %}
-              {% if selecting and row.can_invite %}
-                <div class="form-check mt-2">
-                  <input type="checkbox" class="form-check-input" id="invite-{{ row.id }}" name="subjects" value="{{ row.id }}" form="privacy-invitation-selection">
-                  <label class="form-check-label" for="invite-{{ row.id }}"><span class="visually-hidden">{{ row.name }} für den </span>Versand auswählen</label>
-                </div>
-              {% endif %}
             </td>
-            {% for status in row.scopes %}<td>{% include "privacy/_scope_status.html" %}</td>{% endfor %}
+            {% for status in row.scopes %}<td>{% include "privacy/_scope_status.html" with inventory_table=True %}</td>{% endfor %}
           </tr>
         {% empty %}<tr><td colspan="6" class="text-body-secondary">Keine Datensätze für die gewählten Filter.</td></tr>{% endfor %}
       </tbody>

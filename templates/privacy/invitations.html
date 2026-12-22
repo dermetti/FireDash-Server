@@ -12,7 +12,7 @@
       <a class="btn btn-outline-primary" href="{% url 'privacy-admit-csv' department.id %}">CSV importieren</a>
       <a class="btn btn-outline-secondary" href="{% url 'privacy-csv-template' department.id %}" download>CSV-Vorlage herunterladen</a>
     </div>
-    <p><a href="{% url 'privacy-overview' department.id %}?identity=admitted">Bereits aufgenommene Personen auswählen</a></p>
+    <p><a href="{% url 'privacy-admit-select' department.id 'subject' %}">Weitere Personen auswählen</a></p>
     <p class="text-body-secondary">Bis zu 500 Personen. Nach zwei Stunden ohne Aktivität oder bei Abmeldung verfällt die Liste. Erst die Versandbestätigung erlaubt die Aufnahme und den Portalzugang.</p>
     <h3 class="h5">Geplante Einladungen</h3>
     <form method="post" id="draft-filter" class="row g-2 align-items-end mb-3" autocomplete="off"
