@@ -354,6 +354,32 @@ record identifiers only.
 offboarding and the operational lifecycle. Automatic linking uses the
 reconciliation service and remains subject to consent enforcement.
 
+### PRIVACY-17.4 · Grouped administrative review
+
+Datenabgleich derives connected cases from the reconciliation inventory,
+confirmed links, review pairs and exact complete normalized operational names.
+Filtering follows grouping. Manual selections expand to the same context.
+Local numbers never persist. A signed 30-minute comparison binds actor,
+department, records, assignments already fixed by links, and review evidence.
+Confirmation locks sources, rechecks persisted authority, locks the referenced
+rows and reconstructs the comparison. Ordinary compatible links, rejection
+fingerprints, audit and operational consequences commit together. Detachment
+and consolidation retain their separate protected workflows.
+
+Explicit full reconciliation can introduce an unadmitted subject for one
+unique personnel/contact pair matching both name and personal address,
+with compatible stations and no competing or previously contested evidence.
+The normal automatic resolver checks each link. A reviewed group can also
+start without an email. Only this locked creation path permits an initially
+null address. It creates no access binding, invitation or declaration.
+
+Migration `privacy.0016_operational_separation` adds a department-scoped pair
+of typed operational references and a fingerprint for a negative decision
+where neither side has a subject. Missing or changed evidence cannot suppress
+new review. Current records are resolved only within the authorized inventory.
+Existing subject/record and subject/subject decisions continue to use
+`IdentityReconciliation` and `SubjectDuplicateReview`.
+
 ## Canonical subject families
 
 An active subject is its own canonical identity. A retired subject holds a

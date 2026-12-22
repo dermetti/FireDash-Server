@@ -195,19 +195,26 @@ def _insert_subject_locked(
     *,
     actor: User,
     department: Department,
-    email: str,
+    email: str | None,
     first_name: str,
     last_name: str,
     station: Station | None,
 ) -> PrivacySubject:
     """Insert after authorization, source locking, station and ownership checks."""
-    subject = PrivacySubject.objects.create(
+    subject = PrivacySubject(
         department=department,
         email=email,
         first_name=first_name,
         last_name=last_name,
         station=station,
     )
+    if email is None:
+        # Only a reviewed operational group can start without a mailbox.
+        # Keep normal creation and portal admission subject to the email guard.
+        subject.full_clean(exclude={"email"}, validate_unique=False, validate_constraints=False)
+        PrivacySubject.objects.bulk_create([subject])
+    else:
+        subject.save(force_insert=True)
     record_event(
         action="privacy.subject_created",
         actor_user=actor,

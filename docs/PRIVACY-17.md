@@ -130,7 +130,7 @@ the cost of identity assessments even when SQL counts stay bounded.
 
 ## Approved follow-ups · deferred
 
-- **17.4** retains the grouped matching decisions below. **17.5 · D18** owns
+- **17.5 · D18** owns
   member name confirmation and editing.
 - **ADMIN-03 · D27 A, D28 B, D29 A** Use a yellow Attention control without
   a count when tasks exist, otherwise the neutral control. Include expected
@@ -138,7 +138,7 @@ the cost of identity assessments even when SQL counts stay bounded.
   dashboard card with contextual counts and links across modules, scoped to
   the authorized role and department.
 
-## Approved matching decisions · deferred
+## 17.4 · Grouped matching decisions
 
 - **D7 A / D8 A** Allow direct operational linkage before invitation.
   Automatic linkage requires a unique conflict-free match with identical
@@ -153,6 +153,20 @@ the cost of identity assessments even when SQL counts stay bounded.
   Offer more numbers as needed. Require complete grouping before confirmation.
   No permanent numbering or identity creation control. Keep protected
   consolidation and correction.
+
+The worklist and matching attention links count connected cases. Search and
+station filters retain all related cards. **Datensätze vergleichen** opens
+the same comparison for manual selections. **Entschieden** revisits resolved
+cases. Unlinked negative decisions use the additive pair record described in
+the [domain contract](privacy-consent-domain.md#privacy-174--grouped-administrative-review).
+Operational links can precede admission. No sign-in or consent follows.
+
+Local synthetic full-page measurements used 24 SQL statements for 1, 150
+and 500 cases (32.9, 39.7 and 55.9 ms respectively). Statement counts
+are bounded. In-memory grouping scales with the department inventory.
+The overview HTMX contract remains 19 statements. Browser verification
+is **BLOCKED** locally. See the [five practical checks](acceptance.md#privacy-174--practical-alpha-checks-blocked-locally).
+Independent review, hosted CI and owner acceptance remain open.
 
 ## Practical review
 

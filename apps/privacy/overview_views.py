@@ -2,7 +2,6 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
-from types import SimpleNamespace
 from typing import Any, cast
 from urllib.parse import urlencode
 from uuid import UUID
@@ -43,6 +42,7 @@ from apps.privacy.invitation_planning import (
     selection_token,
     subject_token,
 )
+from apps.privacy.matching import Comparison, confirm_comparison
 from apps.privacy.models import (
     DeliveryState,
     OperationalCleanup,
@@ -133,16 +133,44 @@ def overview(request: HttpRequest, department_id: UUID) -> HttpResponse:
 def matching(request: HttpRequest, department_id: UUID) -> HttpResponse:
     department = _department_or_403(request, department_id)
     inventory = overview_for_request(request, department)
-    data = (
-        request.POST
-        if request.method == "POST"
-        else {"status": request.GET.get("attention", "open")}
-    )
+    manual = request.GET.get("manual") == "1"
+    if "decision" in request.POST:
+        try:
+            confirm_comparison(request.user, department, request.POST)
+        except ValidationError as error:
+            messages.error(request, error.messages[0])
+        else:
+            messages.success(request, "Zuordnung geprüft.")
+        return redirect("privacy-matching", department_id)
+    work = inventory.worklist
+    selected = list(dict.fromkeys(request.POST.getlist("selected")))
+    if "case" in request.GET or "compare" in request.POST:
+        refs = [request.GET["case"]] if "case" in request.GET else selected
+        try:
+            comparison = Comparison(work, refs)
+        except ValidationError as error:
+            raise Http404 from error
+        if len(comparison.cards) < 2:
+            messages.error(request, "Bitte mindestens zwei Datensätze auswählen.")
+        else:
+            return render(
+                request,
+                "privacy/comparison.html",
+                {
+                    "department": department,
+                    "comparison": comparison,
+                    "review": comparison.token(request.user),
+                },
+            )
+    data = request.POST.copy()
+    if "reset" in data:
+        data.clear()
+        selected = []
     form = MatchingFilters(data, department)
-    records = inventory.matching(form.cleaned_data) if form.is_valid() else []
-    page = Paginator(records, PAGE_SIZE).get_page(request.POST.get("page"))
-    for entry in page:
-        entry["name"], entry["stations"] = inventory.row_heading(entry)
+    attention = request.GET.get("attention", "") if request.method == "GET" else ""
+    rows = work.filtered(form.cleaned_data, attention, manual) if form.is_valid() else []
+    page = Paginator(rows, PAGE_SIZE).get_page(data.get("page"))
+    carried = set(selected) - {row.ref for row in page}
     return render(
         request,
         "privacy/_matching_results.html" if is_fragment(request) else "privacy/matching.html",
@@ -150,10 +178,11 @@ def matching(request: HttpRequest, department_id: UUID) -> HttpResponse:
             "department": department,
             "filter_form": form,
             "page": page,
-            "rows": [SimpleNamespace(**entry) for entry in page],
-            "identity_count": inventory.identity_cases.count(),
-            "duplicate_count": inventory.duplicate_reviews.count(),
-            "unlinked_count": inventory.matching({"status": "unlinked"}).count(),
+            "rows": list(page),
+            "manual": manual,
+            "selected": selected,
+            "carried": sorted(carried),
+            "attention": attention,
         },
     )
 
@@ -165,13 +194,9 @@ def matching(request: HttpRequest, department_id: UUID) -> HttpResponse:
 def reconcile(request: HttpRequest, department_id: UUID) -> HttpResponse:
     department = _department_or_403(request, department_id)
     actor = cast(User, request.user)
-    cases = reconcile_identities(actor=actor, department=department)
-    duplicates = reconcile_duplicate_subjects(actor=actor, department=department)
-    messages.success(
-        request,
-        f"Abgleich abgeschlossen. Offene Zuordnungen: {len(cases)}. "
-        f"Offene Dublettenprüfungen: {len(duplicates)}.",
-    )
+    reconcile_identities(actor=actor, department=department)
+    reconcile_duplicate_subjects(actor=actor, department=department)
+    messages.success(request, "Abgleich abgeschlossen.")
     return redirect("privacy-matching", department_id)
 
 

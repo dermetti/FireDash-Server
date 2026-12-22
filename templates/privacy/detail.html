@@ -25,12 +25,9 @@
       <div class="card-body">
         <h3 class="h5">Handlungsbedarf</h3>
         <ul class="mb-0">
-          {% for case in lists.cases %}
-            <li><a href="{% url 'privacy-identity-review' department.id case.id %}">Zuordnung prüfen · {{ case.basis|privacy_label }}{% if case.conflict %} · {{ case.conflict|privacy_label }}{% endif %}</a></li>
-          {% endfor %}
-          {% for review in lists.duplicates %}
-            <li><a href="{% url 'privacy-identity-action' department.id 'duplicate' 'subject' review.id %}">Mögliche Dublette prüfen · {% if review.first_id == subject.id %}{{ review.second.email|default:review.second.last_name }}{% else %}{{ review.first.email|default:review.first.last_name }}{% endif %}</a></li>
-          {% endfor %}
+          {% if lists.cases or lists.duplicates %}
+            <li><a href="{% url 'privacy-matching' department.id %}?case={{ row.kind }}:{{ row.id }}">Zuordnung prüfen</a></li>
+          {% endif %}
           {% for job in lists.cleanup %}<li>{{ job.scope|privacy_label }} · Verarbeitung gesperrt · Bereinigung · {{ job.get_status_display }}</li>{% endfor %}
           {% if lists.cleanup %}<li><a href="{% url 'privacy-compliance' department.id %}?view=cleanup">Offene Datenbereinigungen</a></li>{% endif %}
           {% if report_issue %}<li>{{ report_issue }}</li>{% endif %}
@@ -38,8 +35,6 @@
           {% if address_blocked %}<li><a href="{% url 'privacy-matching-detail' department.id row.kind row.id %}">Zugangsadresse prüfen</a></li>{% endif %}
           {% if subject.access_revoked_at %}<li>Portalzugang entzogen · <a href="{% url 'privacy-matching-detail' department.id row.kind row.id %}">Zugang prüfen</a></li>{% endif %}
         </ul>
-        {% include "privacy/_pagination.html" with page=lists.cases page_query="list=cases" %}
-        {% include "privacy/_pagination.html" with page=lists.duplicates page_query="list=duplicates" %}
         {% include "privacy/_pagination.html" with page=lists.cleanup page_query="list=cleanup" %}
       </div>
     </section>

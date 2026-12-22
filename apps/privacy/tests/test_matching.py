@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from time import perf_counter, time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from django.db import close_old_connections, connection
@@ -66,17 +67,19 @@ def test_worklist_and_links(client, tenant):
     ]
     home = _url(department, "matching")
     assert client.get(home).context["page"].paginator.count == 0
-    unlinked = client.get(home, {"attention": "unlinked"})
-    assert unlinked.context["unlinked_count"] == 4
-    assert {r.id for r in unlinked.context["rows"]} == {
+    unlinked = client.get(home, {"manual": "1"})
+    assert unlinked.context["page"].paginator.count == 4
+    assert {r.source.pk for r in unlinked.context["rows"]} == {
         subject.pk,
         person.pk,
         contacts[0].pk,
         contacts[1].pk,
     }
     assert [
-        r.id
-        for r in client.post(home, {"status": "all", "station": subject.station_id}).context["rows"]
+        r.source.pk
+        for r in client.post(
+            home + "?manual=1", {"status": "all", "station": subject.station_id}
+        ).context["rows"]
     ] == [subject.pk]
     assert not IdentityReconciliation.objects.exists()
     detail = _url(department, "matching-detail", "subject", subject.pk)
@@ -92,12 +95,16 @@ def test_worklist_and_links(client, tenant):
         assert client.post(url, _confirmation(client, url)).status_code == 302
         record.refresh_from_db()
         assert record.privacy_subject_id == subject.pk
-    page = client.post(home, {"status": "linked"})
+    page = client.post(home, {"status": "decided"})
     [row] = page.context["rows"]
-    assert row.id == subject.pk and row.phones == 2 and row.in_personnel
-    assert (
-        page.context["unlinked_count"] == 0 and b"Personal suchen" not in client.get(detail).content
-    )
+    assert {c.source.pk for c in row.cards} == {
+        subject.pk,
+        person.pk,
+        contacts[0].pk,
+        contacts[1].pk,
+    }
+    assert all(c.owner == subject.pk for c in row.cards)
+    assert b"Personal suchen" not in client.get(detail).content
     _reauth(client)
     url = _url(department, "identity-action", "correct", "phonebook", contacts[0].pk) + "?detach=1"
     assert client.post(url, _confirmation(client, url)).status_code == 302
@@ -106,7 +113,10 @@ def test_worklist_and_links(client, tenant):
     assert IdentityReconciliation.objects.filter(
         status="REJECTED", phonebook_entry=contacts[0]
     ).exists()
-    assert client.post(home, {"status": "unlinked"}).context["rows"][0].id == contacts[0].pk
+    assert any(
+        c.source.pk == contacts[0].pk and not c.owner
+        for c in client.post(home, {"status": "decided"}).context["rows"][0].cards
+    )
 
 
 def test_proposals_and_conflicts(client, tenant):
@@ -119,8 +129,9 @@ def test_proposals_and_conflicts(client, tenant):
     )
     home = _url(department, "matching")
     client.post(_url(department, "reconcile"))
-    proposal = client.post(home, {"status": "proposal"})
-    assert {r.id for r in proposal.context["rows"]} == {subject.pk, record.pk}
+    proposal = client.post(home, {"status": "open"})
+    assert len(proposal.context["rows"]) == 1
+    assert {r.source.pk for r in proposal.context["rows"][0].cards} == {subject.pk, record.pk}
     second = PrivacySubject.objects.create(
         department=department,
         first_name=subject.first_name,
@@ -128,14 +139,15 @@ def test_proposals_and_conflicts(client, tenant):
         email="another@example.test",
     )
     client.post(_url(department, "reconcile"))
-    conflicts = client.post(home, {"status": "conflict"})
-    assert conflicts.context["duplicate_count"] == 1 and conflicts.context["identity_count"] == 2
-    assert conflicts.context["rows"] and all(r.conflict for r in conflicts.context["rows"])
-    assert len(client.get(home).context["rows"]) == 3
+    [row] = client.get(home).context["rows"]
+    assert row.duplicate and "Konflikt" in row.reasons and len(row.cards) == 3
+    assert IdentityReconciliation.objects.filter(status="CONFLICT").count() == 2
     review = SubjectDuplicateReview.objects.get()
     url = _url(department, "identity-action", "duplicate", "subject", review.pk)
     ordinary = client.get(_url(department, "detail", "subject", subject.pk))
-    assert b"Handlungsbedarf" in ordinary.content and url.encode() in ordinary.content
+    comparison_url = _url(department, "matching") + f"?case=subject:{subject.pk}"
+    assert b"Handlungsbedarf" in ordinary.content and comparison_url.encode() in ordinary.content
+    assert client.get(comparison_url).context["comparison"]
     assert b"Einladung planen" not in ordinary.content
     assert (
         client.post(url, {**_compare(client, url, second), "action": "reject"}).status_code == 302
@@ -260,16 +272,18 @@ def test_search_privacy_and_bounds(client, tenant):
             assert not any("pg_advisory_xact_lock(" in query["sql"] for query in queries)
             assert counts.setdefault(label, len(queries)) == len(queries)
             if label == "default":
-                assert response.context["page"].paginator.count == size + 1
-                assert len(response.context["rows"]) == min(size + 1, 100)
-                assert response.context["identity_count"] == size
+                assert response.context["page"].paginator.count == 1
+                assert len(response.context["rows"][0].cards) == size + 1
+                assert IdentityReconciliation.objects.count() == size
             if label == "consequences":
                 assert response.context["kept"]["subject"] == subject
             if label in ("filtered", "candidates"):
                 assert data is not None
-                assert response.context["page"].paginator.count == size
+                assert response.context["page"].paginator.count == (
+                    size if label == "candidates" else 1
+                )
                 assert b"?q=" not in response.content
-                if size > 100:
+                if size > 100 and label == "candidates":
                     page = client.post(url, {**data, "page": 2}, HTTP_HX_REQUEST="true")
                     assert page.context["page"].number == 2 and b"<html" not in page.content
                     assert b'name="q"' not in page.content
@@ -605,3 +619,333 @@ def test_reintroduced_individual_purpose_requires_fresh_answer(client, tenant):
         assert stage.context["individual"] == [("2. Fotos · Zweckrevision 1", None)]
         assert stage.context["cards"][0]["historical"] == 1
         assert stage.context["cards"][0]["individual"][0][1] is None
+
+
+def comparison_page(client, department, status="open"):
+    home = _url(department, "matching")
+    [case] = client.post(home, {"status": status}).context["rows"]
+    page = client.get(home, {"case": case.ref})
+    assert b"Datenschutzidentit" not in page.content
+    assert b"Datensatz-ID" not in page.content
+    return page
+
+
+def test_pre_admission_pair(client, tenant):
+    actor, dept, subject = tenant
+    client.force_login(actor)
+    home = _url(dept, "matching")
+    p = Person.objects.create(department=dept, first_name="Oliver", last_name="Wendt")
+    entry = PhonebookEntry.objects.create(department=dept, first_name="OLIVER", last_name="Wendt")
+    client.post(_url(dept, "reconcile"))
+    page = comparison_page(client, dept)
+    assert b"Gleiche Person" in page.content and b"Verschiedene Personen" in page.content
+    assert not IdentityReconciliation.objects.exists()
+    post = {"review": page.context["review"], "decision": "different"}
+    client.post(home, post)
+    client.post(_url(dept, "reconcile"))
+    assert not client.get(home).context["rows"]
+    assert PrivacySubject.objects.get() == subject
+    page = comparison_page(client, dept, "decided")
+    client.post(home, {**post, "decision": "same"})
+    assert not IdentityReconciliation.objects.exists()
+    client.post(home, {"review": page.context["review"], "decision": "same"})
+    p.refresh_from_db()
+    entry.refresh_from_db()
+    assert p.privacy_subject_id and p.privacy_subject_id == entry.privacy_subject_id
+    assert p.privacy_subject is not None
+    assert not p.privacy_subject.email and not p.privacy_subject.admitted_at
+    assert not PrivacyInvitation.objects.exists() and not PrivacyDeclaration.objects.exists()
+    assert not client.get(home).context["rows"]
+    assert len(client.get(_url(dept)).context["rows"]) == 2
+    _publish(tenant)
+    activate(tenant)
+    picker = client.get(_url(dept, "admit-select", "people"))
+    picker = client.post(
+        _url(dept, "admit-select", "people"),
+        {"answers": "all", "revision": picker.context["revision"]},
+    )
+    assert len(picker.context["records"]) == 1
+
+
+@pytest.mark.parametrize("accept", [True, False])
+def test_existing_proposal_group(client, tenant, accept):
+    actor, dept, subject = tenant
+    client.force_login(actor)
+    subject.first_name = "Jan Torben"
+    subject.last_name = "Delitz"
+    subject.station = None
+    subject.save()
+    names = dict(department=dept, first_name=subject.first_name, last_name=subject.last_name)
+    person = Person.objects.create(**names, privacy_subject=subject, email=subject.email)
+    phone = PhonebookEntry.objects.create(**names)
+    home = _url(dept, "matching")
+    before = comparison_page(client, dept)
+    assert len(before.context["comparison"].visible) == 2
+    assert not IdentityReconciliation.objects.exists()
+    client.post(_url(dept, "reconcile"))
+    page = comparison_page(client, dept)
+    assert len(page.context["comparison"].visible) == 2
+    for ref in (f"person:{person.pk}", f"phonebook:{phone.pk}"):
+        assert (
+            client.get(home, {"case": ref}).context["comparison"].stamp()
+            == page.context["comparison"].stamp()
+        )
+    client.post(
+        home, {"review": page.context["review"], "decision": "same" if accept else "different"}
+    )
+    phone.refresh_from_db()
+    assert phone.privacy_subject_id == (subject.pk if accept else None)
+    client.post(_url(dept, "reconcile"))
+    assert not client.get(home).context["rows"]
+    assert comparison_page(client, dept, "decided").status_code == 200
+
+
+def test_confirm_different_portal_spelling(client, tenant):
+    actor, dept, subject = tenant
+    client.force_login(actor)
+    subject.first_name = "Mathias"
+    subject.last_name = "Bauster"
+    subject.admitted_at = timezone.now()
+    subject.save()
+    purpose = _version(tenant, DataScope.PERSONNEL)
+    _submit(
+        tenant,
+        _publish(tenant, purpose),
+        {purpose.definition_id: ConsentState.GRANTED},
+        first_name="Mathias",
+        last_name="Bauster",
+    )
+    evidence = list(PrivacyDeclaration.objects.values())
+    subject.refresh_from_db()
+    names = dict(
+        department=dept, privacy_subject=subject, first_name="Mathias", last_name="Baustert"
+    )
+    Person.objects.create(**names, email=subject.email)
+    PhonebookEntry.objects.create(**names, personal_email=subject.email)
+    client.post(_url(dept, "reconcile"))
+    page = comparison_page(client, dept)
+    assert len(page.context["comparison"].visible) == 3 and b"Abweichender Name" in page.content
+    client.post(_url(dept, "matching"), {"review": page.context["review"], "decision": "assign"})
+    client.post(_url(dept, "reconcile"))
+    assert not client.get(_url(dept, "matching")).context["rows"]
+    assert list(PrivacyDeclaration.objects.values()) == evidence
+    assert PrivacySubject.objects.get().last_name == "Bauster"
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_numbered_assignment(client, tenant, count):
+    from apps.organizations.models import Station
+
+    actor, dept, subject = tenant
+    client.force_login(actor)
+    home = _url(dept, "matching")
+    fields = dict(first_name="Max", last_name="Müller", department=dept)
+    people = [Person.objects.create(**fields) for i in range(count)]
+    contacts = [
+        PhonebookEntry.objects.create(
+            **fields,
+            station=Station.objects.create(
+                department=dept, short_code=f"F{i}", name=f"Station {i}"
+            ),
+            function="Dienst",
+        )
+        for i in range(count)
+    ]
+    filtered = client.post(
+        home, {"station": contacts[0].station_id, "q": "Müller"}, HTTP_HX_REQUEST="true"
+    )
+    assert len(filtered.context["rows"][0].cards) == count * 2
+    page = comparison_page(client, dept)
+    assert b"Dienst" in page.content and b"Gleiche Person" not in page.content
+    post = {"review": page.context["review"], "decision": "assign"}
+    choices = {f"group_{i + count}": str(i + 1) for i in range(count)}
+    for invalid in ({}, {**choices, "group_0": "1"}, {**choices, f"group_{count}": "99"}):
+        client.post(home, {**post, **invalid})
+        assert not IdentityReconciliation.objects.exists() and PrivacySubject.objects.count() == 1
+    if count == 2:
+        # Duplicate rejection follows creation and linkage of both groups.
+        before = AuditEvent.objects.count()
+        with (
+            patch(
+                "apps.privacy.identities.record_event", side_effect=RuntimeError("audit failure")
+            ),
+            pytest.raises(RuntimeError, match="audit failure"),
+        ):
+            client.post(home, {**post, **choices})
+        assert not IdentityReconciliation.objects.exists()
+        assert not SubjectDuplicateReview.objects.exists()
+        assert PrivacySubject.objects.get() == subject
+        assert not Person.objects.exclude(privacy_subject=None).exists()
+        assert not PhonebookEntry.objects.exclude(privacy_subject=None).exists()
+        assert AuditEvent.objects.count() == before
+    client.post(home, {**post, **choices})
+    assert len(set(Person.objects.values_list("privacy_subject_id", flat=True))) == count
+    for i, person in enumerate(sorted(people, key=lambda p: p.pk)):
+        person.refresh_from_db()
+        contacts[i].refresh_from_db()
+        assert (
+            person.privacy_subject_id
+            and person.privacy_subject_id == contacts[i].privacy_subject_id
+        )
+    client.post(_url(dept, "reconcile"))
+    assert not client.get(home).context["rows"]
+    assert b"Zusammenf" in comparison_page(client, dept, "decided").content
+
+
+def test_manual_comparison_stale_and_conflicting(client, tenant):
+    from apps.organizations.models import Department, Station
+
+    actor, dept, subject = tenant
+    client.force_login(actor)
+    home = _url(dept, "matching")
+    person = Person.objects.create(
+        department=dept, first_name="Anna", last_name="Winter", email="a@example.test"
+    )
+    station = Station.objects.create(department=dept, short_code="F25", name="Other")
+    contacts = [
+        PhonebookEntry.objects.create(
+            department=dept, first_name="Anne", last_name="Winters", station=s
+        )
+        for s in (station, subject.station)
+    ]
+    manual = home + "?manual=1"
+    refs = [f"person:{person.pk}", *(f"phonebook:{p.pk}" for p in contacts)]
+    foreign = Department.objects.create(name="Foreign", short_code="BAD", created_by=actor)
+    other = Person.objects.create(department=foreign, first_name="Anna")
+    assert (
+        client.post(manual, {"selected": [*refs, f"person:{other.pk}"], "compare": 1}).status_code
+        == 404
+    )
+    assert client.post(manual, {"selected": refs, "q": "missing"}).context["carried"] == sorted(
+        refs
+    )
+
+    def prepare():
+        page = client.post(manual, {"selected": refs, "compare": 1})
+        assert b"F25" in page.content and b"STA" in page.content
+        return {
+            "decision": "assign",
+            "review": page.context["review"],
+            "group_1": "1",
+            "group_2": "1",
+        }
+
+    post = prepare()
+    client.post(home, {**post, "review": post["review"] + "!"})
+    contacts[0].personal_email = "b@example.test"
+    contacts[0].save()
+    client.post(home, post)
+    client.post(home, prepare())
+    assert not IdentityReconciliation.objects.exists()
+    contacts[0].personal_email = None
+    contacts[0].save()
+    client.post(home, prepare())
+    person.refresh_from_db()
+    assert (
+        person.privacy_subject_id
+        and PhonebookEntry.objects.filter(privacy_subject=person.privacy_subject).count() == 2
+    )
+    assert person.privacy_subject is not None
+    assert not person.privacy_subject.admitted_at and not PrivacyInvitation.objects.exists()
+
+
+def test_grouped_query_budget_and_reset(client, tenant):
+    actor, dept, subject = tenant
+    client.force_login(actor)
+    home = _url(dept, "matching")
+    previous = 0
+    count = None
+    for size in (1, 150, 500):
+        names = [
+            dict(department=dept, first_name="Pair", last_name=f"{i:04}")
+            for i in range(previous, size)
+        ]
+        Person.objects.bulk_create([Person(**row) for row in names])
+        PhonebookEntry.objects.bulk_create([PhonebookEntry(**row) for row in names])
+        previous = size
+        start = perf_counter()
+        with CaptureQueriesContext(connection) as queries:
+            page = client.get(home)
+        print("grouped", size, len(queries), round((perf_counter() - start) * 1000, 1))
+        assert page.context["page"].paginator.count == size
+        assert len(page.context["rows"]) == min(size, 100)
+        if count is None:
+            count = len(queries)
+        assert count == len(queries)
+    assert b'form="matching-reset"' in page.content and b"delay:300ms" in page.content
+    data = {"q": "Pair", "page": 2}
+    second = client.post(home, data, HTTP_HX_REQUEST="true")
+    assert second.context["page"].number == 2 and b'name="q"' not in second.content
+    assert not {r.ref for r in page.context["rows"]} & {r.ref for r in second.context["rows"]}
+    reset = client.post(home, {**data, "q": "missing", "status": "decided", "reset": 1})
+    assert reset.context["page"].number == 1 and reset.context["page"].paginator.count == 500
+
+
+@pytest.mark.parametrize("mode", ["unique", "rejected", "ambiguous", "other_station"])
+def test_direct_automatic_boundaries(client, tenant, mode):
+    from apps.assignments.models import PersonnelStationAssignment
+    from apps.organizations.models import Station
+
+    actor, dept, subject = tenant
+    client.force_login(actor)
+    person = Person.objects.create(
+        department=dept, first_name="Ada", last_name="Winter", email="ADA@example.test"
+    )
+    entry = PhonebookEntry.objects.create(
+        department=dept,
+        first_name="Ada",
+        last_name="WINTER",
+        personal_email="ada@example.test",
+        station=subject.station,
+    )
+    if mode == "ambiguous":
+        Person.objects.create(department=dept, first_name="Ada", last_name="Winter")
+    if mode == "other_station":
+        PersonnelStationAssignment.objects.create(
+            person=person,
+            assignment_type="HOME",
+            valid_from=timezone.now(),
+            created_by=actor,
+            station=Station.objects.create(department=dept, name="South", short_code="F25"),
+        )
+    page = comparison_page(client, dept)
+    assert PrivacySubject.objects.count() == 1
+    if mode == "rejected":
+        client.post(
+            _url(dept, "matching"), {"review": page.context["review"], "decision": "different"}
+        )
+    client.post(_url(dept, "reconcile"))
+    person.refresh_from_db()
+    entry.refresh_from_db()
+    if mode == "unique":
+        assert person.privacy_subject and person.privacy_subject_id == entry.privacy_subject_id
+        assert not person.privacy_subject.admitted_at
+        assert AuditEvent.objects.filter(action="privacy.identity_match_auto_linked").count() == 2
+    else:
+        assert not person.privacy_subject_id and not entry.privacy_subject_id
+        assert PrivacySubject.objects.count() == 1
+    assert not PrivacyInvitation.objects.exists()
+
+
+def test_grouped_protected_subjects_and_authority(client, tenant):
+    actor, dept, subject = tenant
+    client.force_login(actor)
+    home = _url(dept, "matching")
+    other = PrivacySubject.objects.create(
+        department=dept,
+        first_name=subject.first_name,
+        last_name=subject.last_name,
+        email="other@example.test",
+    )
+    client.post(_url(dept, "reconcile"))
+    page = comparison_page(client, dept)
+    assert b"Zusammenf" in page.content
+    post = {"review": page.context["review"], "decision": "same"}
+    client.post(home, post)
+    assert not PrivacySubject.objects.filter(merged_into__isnull=False).exists()
+    assert SubjectDuplicateReview.objects.get().status == "PROPOSED"
+    DepartmentMembership.objects.filter(user=actor).delete()
+    assert client.post(home, {**post, "decision": "different"}).status_code in (403, 404)
+    assert SubjectDuplicateReview.objects.get().status == "PROPOSED"
+    other.refresh_from_db()
+    assert not other.merged_into_id

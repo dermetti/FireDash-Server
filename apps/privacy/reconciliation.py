@@ -6,6 +6,7 @@ from collections import ChainMap, defaultdict
 from collections.abc import MutableMapping
 from copy import copy
 from dataclasses import asdict, dataclass, replace
+from functools import cached_property
 from uuid import UUID
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -20,9 +21,14 @@ from apps.authorization.services import require_department_admin
 from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department
 from apps.personnel.models import Person
-from apps.privacy.models import EffectiveScopeConsent, IdentityReconciliation, PrivacySubject
+from apps.privacy.models import (
+    EffectiveScopeConsent,
+    IdentityReconciliation,
+    OperationalSeparation,
+    PrivacySubject,
+)
 from apps.privacy.portal_versions import _digest
-from apps.privacy.services import _lock_department_admin
+from apps.privacy.services import _insert_subject_locked, _lock_department_admin
 from apps.privacy.types import ConsentEventKind, DataScope
 from apps.privacy.validators import normalize_identity_name, normalize_subject_email
 from apps.reference_data.models import PhonebookEntry
@@ -47,6 +53,11 @@ class IdentityTarget:
     def __post_init__(self) -> None:
         if self.model not in (Person, PhonebookEntry):
             raise ValueError("Unsupported identity target model.")
+
+    @property
+    def ref(self) -> str:
+        kind = "person" if self.model is Person else "phonebook"
+        return f"{kind}:{self.id}"
 
     @property
     def field(self) -> str:
@@ -143,14 +154,17 @@ class _Inventory:
         *,
         people: list[Person] | None = None,
         contacts: list[PhonebookEntry] | None = None,
+        display: dict[UUID | IdentityTarget, PrivacySubject | Person | PhonebookEntry]
+        | None = None,
     ) -> None:
         self.department = department
-        self.subjects: MutableMapping[UUID, _Identity] = {
-            subject.id: _subject_identity(subject)
-            for subject in PrivacySubject.objects.filter(
-                department=department, merged_into__isnull=True, closed_at__isnull=True
-            ).only("id", "email", "first_name", "last_name", "station")
-        }
+        self.subjects: MutableMapping[UUID, _Identity] = {}
+        for subject in PrivacySubject.objects.filter(
+            department=department, merged_into__isnull=True, closed_at__isnull=True
+        ).only("id", "email", "first_name", "last_name", "station", "admitted_at", "updated_at"):
+            self.subjects[subject.id] = _subject_identity(subject)
+            if display is not None:
+                display[subject.id] = subject
         self.records: dict[IdentityTarget, _Identity] = {}
         self.by_record: MutableMapping[IdentityTarget, dict[UUID, Basis]] = defaultdict(dict)
         self.by_subject: MutableMapping[UUID, dict[IdentityTarget, Basis]] = defaultdict(dict)
@@ -188,11 +202,15 @@ class _Inventory:
                 "lifecycle_status",
                 "privacy_subject_id",
                 "active",
+                "display_name",
+                "incident_commander_eligible",
             )
             if not targeted
             else people or ()
         )
         for person in personnel:
+            if display is not None:
+                display[IdentityTarget(person.id, Person)] = person
             eligible = person.lifecycle_status != Person.LifecycleStatus.REMOVED
             self.records[IdentityTarget(person.id, Person)] = _Identity(
                 _email(person.email) if eligible else "",
@@ -216,6 +234,7 @@ class _Inventory:
                 "station__department_id",
                 "personal_email",
                 "organization_unit",
+                "function",
                 "privacy_subject_id",
             )
             if not targeted
@@ -232,6 +251,8 @@ class _Inventory:
                 or bool(entry.personal_email and not entry.organization_unit.strip())
             )
             if eligible or entry.privacy_subject_id:
+                if display is not None:
+                    display[IdentityTarget(entry.id, PhonebookEntry)] = entry
                 self.records[IdentityTarget(entry.id, PhonebookEntry)] = _Identity(
                     _email(entry.personal_email) if eligible else "",
                     first_name,
@@ -273,6 +294,31 @@ class _Inventory:
                 ).values_list("privacy_subject_id", "pk")
             )
 
+    @cached_property
+    def separations(self) -> dict[tuple[str, str], OperationalSeparation]:
+        targets = {target.ref: target for target in self.records}
+        result = {}
+        for row in OperationalSeparation.objects.filter(department=self.department):
+            if row.first in targets and row.second in targets:
+                pair = (row.first, row.second)
+                if self.separation_stamp([targets[k] for k in pair]) == row.fingerprint:
+                    result[pair] = row
+        return result
+
+    def separation_stamp(self, targets):
+        return _digest(
+            {
+                "department": str(self.department.pk),
+                "records": [
+                    (t.ref, asdict(replace(self.records[t], linked_subject=""))) for t in targets
+                ],
+            }
+        )
+
+    @cached_property
+    def separated_records(self) -> set[str]:
+        return {ref for pair in self.separations for ref in pair}
+
     def include_created_subject(self, subject: PrivacySubject) -> None:
         """Extend the locked batch inventory after a new admission, before linking."""
         identity = _subject_identity(subject)
@@ -293,6 +339,9 @@ class _Inventory:
     def prospective(self, subject: PrivacySubject) -> "_Inventory":
         """Overlay only the new subject's edges. Never mutate the shared indexes."""
         identity = _subject_identity(subject)
+        # A batch of prospective admissions shares the same rejection snapshot.
+        if self.by_address.get(identity.email):
+            _ = self.separated_records
         view = copy(self)
         view.subjects = ChainMap({subject.pk: identity}, self.subjects)
         edges: dict[IdentityTarget, Basis] = {}
@@ -575,6 +624,7 @@ def reconcile_identities(
         subject_id=subject_id,
         target=target,
         allow_automatic=True,
+        direct_pairs=subject_id is None and target is None,
     )
     from apps.privacy.operations import remove_invalid_commander_eligibility
 
@@ -605,6 +655,7 @@ def _can_auto_link(
         assessment.basis == Basis.EMAIL
         and not assessment.conflict
         and not contested
+        and record.ref not in inventory.separated_records
         and inventory.subjects[candidate_id].name is not None
         and inventory.subjects[candidate_id].name == inventory.records[record].name
         and not any(
@@ -615,6 +666,47 @@ def _can_auto_link(
     )
 
 
+def _prepare_direct_pairs(actor, inventory, reviewed):
+    """Only explicit full reconciliation can introduce an operational anchor.
+
+    Require a unique personnel/contact pair in both indexes. The normal
+    assessment and auto-link path below still decides each target.
+    """
+    for email, targets in inventory.by_address.items():
+        if len(targets) != 2 or email in inventory.emails or email in inventory.retired_emails:
+            continue
+        if {t.model for t in targets} != {Person, PhonebookEntry}:
+            continue
+        if any(
+            t in reviewed
+            or inventory.by_record.get(t)
+            or inventory.records[t].linked_subject
+            or t.ref in inventory.separated_records
+            for t in targets
+        ):
+            continue
+        person = next(t for t in targets if t.model is Person)
+        name = inventory.records[person].name
+        if (
+            not name
+            or inventory.by_name[name] != targets
+            or len({s for t in targets for s in inventory.records[t].station_ids}) > 1
+        ):
+            continue
+        source = Person.objects.select_for_update().get(
+            department=inventory.department, pk=person.id
+        )
+        subject = _insert_subject_locked(
+            actor=actor,
+            department=inventory.department,
+            email=email,
+            first_name=source.first_name or "",
+            last_name=source.last_name or "",
+            station=None,
+        )
+        inventory.include_created_subject(subject)
+
+
 def _refresh_identity_cases(
     *,
     actor: User | None,
@@ -622,6 +714,7 @@ def _refresh_identity_cases(
     subject_id: UUID | None = None,
     target: IdentityTarget | None = None,
     allow_automatic: bool = False,
+    direct_pairs: bool = False,
     changed_targets: frozenset[IdentityTarget] = frozenset(),
     only_changed_targets: bool = False,
     affected_subject_ids: set[UUID] | None = None,
@@ -651,6 +744,8 @@ def _refresh_identity_cases(
     if affected_subject_ids is not None:
         cases = cases.filter(subject_id__in=affected_subject_ids)
     existing = {(case.subject_id, _target(case)): case for case in cases}
+    if direct_pairs and allow_automatic and actor is not None:
+        _prepare_direct_pairs(actor, inventory, {record for _, record in existing})
     pairs = {
         (candidate_id, record)
         for candidate_id, candidates in inventory.by_subject.items()

@@ -141,7 +141,7 @@ class MatchingFilters(forms.Form):
             attrs={"type": "search", "class": "form-control", "autocomplete": "off"}
         ),
     )
-    station = StationFilter(
+    station = InventoryStationFilter(
         label="Wache",
         queryset=None,
         required=False,
@@ -149,19 +149,10 @@ class MatchingFilters(forms.Form):
         widget=forms.Select(attrs={"class": "form-select"}),
     )
     status = forms.ChoiceField(
-        label="Prüfstatus",
+        label="Status",
         required=False,
         widget=forms.Select(attrs={"class": "form-select"}),
-        choices=[
-            ("open", "Offene Prüfungen"),
-            ("identity", "Zuordnungen prüfen"),
-            ("proposal", "Vorschläge"),
-            ("conflict", "Konflikte"),
-            ("duplicates", "Duplikate"),
-            ("unlinked", "Ohne Zuordnung"),
-            ("linked", "Verknüpft"),
-            ("all", "Alle"),
-        ],
+        choices=[("open", "Offen"), ("decided", "Entschieden"), ("all", "Alle")],
         error_messages={"invalid_choice": "Bitte einen gültigen Prüfstatus wählen."},
     )
 

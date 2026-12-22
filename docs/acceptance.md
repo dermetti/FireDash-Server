@@ -637,6 +637,20 @@ production activation blocked until the separate product-owner approval.
 - [ ] Confirm the draft only offers missing-address completion. Filter Weitere
   Personen by each linked station with and without HTMX. Verify all distinct
   codes, checked and carried choices, reset and explicit addition.
+### PRIVACY-17.4 · Practical Alpha checks (BLOCKED locally)
+
+Use synthetic records on desktop and tablet. Check wrapping, side-by-side
+and stacked cards, visible keyboard focus, search, reset and native POST
+with scripts disabled.
+
+- [ ] Delitz · One case. Compare both sources and accept or reject a contact without email.
+- [ ] Wendt · Keep two unlinked records separate. Reconcile, reopen under **Entschieden**, link and verify one invitation choice without admission.
+- [ ] Baustert · Check the portal spelling difference and unchanged evidence after confirmation.
+- [ ] Additional role · Filter one station, see both and assign or separate the second contact.
+- [ ] Müller · Resolve four entries into two people. Reopen, inspect protected correction and check that stale changes fail.
+
+### Earlier matching checks (worklist presentation superseded by 17.4)
+
 - [ ] In Datenabgleich verify the default open reviews, case counts versus
   affected rows, and both directions of **Ohne Zuordnung**. Check that
   searching and paging never link records. Test rapid changes, keyboard

@@ -154,7 +154,7 @@ email address. Department Administrators manage personnel contact data and can
 review the **Report delivery** status in the Commander card.
 
 Open **Endgültiges Ausscheiden** on the active personnel record or personal
-phonebook entry. For people with neither, use **Datenabgleich → Alle** and
+phonebook entry. For people with neither, use **Datenabgleich → Datensätze vergleichen → Details** and
 select the person. A Department
 Administrator must reauthenticate, review the affected records, and explicitly
 confirm. The action removes personnel data, assignments and confirmed personal
@@ -186,7 +186,7 @@ use a count to narrow the results. Counts can overlap. Selecting one keeps the
 search and station, clears other criteria and returns to page one. Open a name
 for the address, current decisions, linked records, reviews and evidence.
 A grant without a record does not transfer data. Check report eligibility
-separately. Follow an open case directly or use **Datenabgleich → Alle** to
+separately. Follow an open case directly or use **Datenabgleich → Datensätze vergleichen → Details** to
 find and correct a relationship. Historical family evidence stays with the person.
 Person detail always shows Personal, Telefonbuch and Berichtsempfänger,
 then current individual purposes. Gray **Nicht erforderlich** means no
@@ -281,7 +281,7 @@ and clears search, filters and contextual restrictions together.
 
 Choose **Dienstliche E-Mail-Adresse ändern** on the linked personnel or
 personal phonebook record. For a person without either record, open
-**Datenabgleich → Alle**, select the person and choose the same action.
+**Datenabgleich → Datensätze vergleichen → Details**, select the person and choose the same action.
 Enter the address and choose **Änderung prüfen**. Check the portal address,
 personnel record and each contact before confirming. Empty phonebook addresses
 stay empty. Reauthenticate when prompted and review again. Previous sign-in
@@ -301,18 +301,24 @@ This sends no mail and cannot reopen a permanently closed membership.
 
 ### Review identities in Datenabgleich
 
-Open **Datenabgleich** to see outstanding reviews. Choose **Alle** to browse
-the full inventory. The first two metrics count open assignment cases and
-duplicate pairs across the department. The result count shows affected rows.
-**Ohne Zuordnung** includes identities without operational data and personnel
-or personal phonebook records without identities. An absent link can be correct.
+**Offen** lists one case per related set of records. A name or station
+filter finds the whole case. Open the name to see every relevant station,
+function and address. A missing link alone needs no action. Use
+**Datensätze vergleichen** to select records across searches, including
+different spellings or stations. **Details** opens existing recovery actions.
 
-Use **Daten abgleichen** to run matching explicitly. Unambiguous records can
-be linked automatically. Open a name to compare evidence, confirm or reject a
-proposal, search for a link or correct an existing one. You can link one active
-personnel record and several individual phonebook entries. Check the specific
-entry before detaching or replacing it. **Zur Einladung vormerken** adds an
-unlinked record to the invitation draft. Review and send separately.
+Choose **Gleiche Person** or **Verschiedene Personen** for a pair. In larger
+comparisons give entries for the same person the same number. Active personnel
+have separate fixed numbers. Assign every remaining entry before choosing
+**Zuordnung bestätigen**. Numbers apply only to this comparison. Correct
+conflicting addresses at their source first. A missing phonebook address is
+allowed. Matching never admits or invites anyone.
+
+**Daten abgleichen** refreshes proposals and can link unique, conflict-free
+matches with identical personal email and complete names. A shared name alone
+only suggests review. Use **Entschieden** to revisit decisions, including
+rejections. To undo a link open **Bestehende Zuordnungen prüfen und korrigieren**
+and check the specific entry before detaching or replacing it.
 
 For a proposed duplicate or a manually selected second identity, compare
 addresses, stations, access, records, earlier identities and decisions. Choose

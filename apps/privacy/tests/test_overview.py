@@ -394,7 +394,9 @@ def test_reconcile_match_review_modal_reject_and_confirm(client, tenant):
     case = IdentityReconciliation.objects.get()
     url = _url(department, "identity-review", case.id)
     ordinary = client.get(_url(department, "detail", "person", record.pk))
-    assert b"Handlungsbedarf" in ordinary.content and url.encode() in ordinary.content
+    comparison_url = _url(department, "matching") + f"?case=person:{record.pk}"
+    assert b"Handlungsbedarf" in ordinary.content and comparison_url.encode() in ordinary.content
+    assert client.get(comparison_url).context["comparison"]
     response = client.get(url, HTTP_HX_REQUEST="true")
     assert b'aria-labelledby="privacy-match-title"' in response.content
     assert b'data-bs-dismiss="modal"' in response.content
@@ -727,15 +729,19 @@ def test_review_and_configuration_attention_in_department_navigation(client, ten
     assert client.post(_url(department), {"status": "open"}).context["page"].paginator.count == 1
     action = client.post(_url(department), {"status": "action"})
     assert action.context["page"].paginator.count == 3
-    assert identity.count == IdentityReconciliation.objects.count() == 2
-    assert {row.id for row in client.get(identity.url).context["rows"]} == {
+    assert identity.count == 1 and IdentityReconciliation.objects.count() == 2
+    assert {row.source.pk for row in client.get(identity.url).context["rows"][0].cards} == {
         person.id,
         subject.id,
         other.id,
     }
     duplicates = attention["Offene Prüfungen doppelter Datenschutzidentitäten"]
     assert duplicates.count == SubjectDuplicateReview.objects.count() == 1
-    assert {row.id for row in client.get(duplicates.url).context["rows"]} == {subject.id, other.id}
+    assert {row.source.pk for row in client.get(duplicates.url).context["rows"][0].cards} == {
+        subject.id,
+        other.id,
+        person.id,
+    }
     mapping = attention["Erwartete Einwilligungen ohne veröffentlichten Block"]
     assert mapping.count == 3
     assert mapping.url == reverse("privacy-portal-builder", args=(department.id,))

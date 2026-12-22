@@ -202,8 +202,18 @@ def reject_subject_duplicate(
         return review
     if review.status != ReviewStatus.PROPOSED:
         raise ReconciliationChanged("This duplicate identity review has already been resolved.")
+    return _reject_duplicate_locked(actor, department, review, current)
+
+
+def _reject_duplicate_locked(
+    actor: User, department: Department, review: SubjectDuplicateReview, fingerprint: str
+) -> SubjectDuplicateReview:
+    """Persist the fingerprint of the final links under the locked review."""
+    if review.status == ReviewStatus.REJECTED and review.identity_fingerprint == fingerprint:
+        return review
+    review.identity_fingerprint = fingerprint
     review.status = ReviewStatus.REJECTED
-    review.save(update_fields=("status", "updated_at"))
+    review.save()
     record_event(
         action="privacy.subject_duplicate_rejected",
         actor_user=actor,

@@ -1,0 +1,68 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "privacy/admin_base.html" %}
+{% block title %}Datenabgleich · Datenschutzverwaltung{% endblock %}
+{% block content %}
+<div hx-history="false">
+  <h2 class="h4 text-break">Datenabgleich · {{ comparison.review.name }}</h2>
+  {% if comparison.different %}<p><strong>Abweichender Name</strong> · Angaben der einzelnen Quellen prüfen.</p>{% endif %}
+  {% if comparison.review.decided and comparison.binary %}<p>Bisherige Entscheidung · Verschiedene Personen</p>{% endif %}
+  <form method="post" action="{{ request.path }}" autocomplete="off">
+    {% csrf_token %}
+    <input type="hidden" name="review" value="{{ review }}">
+    <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3 mb-3">
+      {% for card in comparison.visible %}
+        <div class="col">
+          <section class="card card-body h-100 text-break">
+            <h3 class="h5">{{ card.origin }}</h3>
+            <dl class="mb-1">
+              <dt>Name</dt><dd>{{ card.name }}</dd>
+              {% if card.stations %}<dt>Wache</dt><dd>{{ card.stations|join:", " }}</dd>{% endif %}
+              <dt>E-Mail</dt><dd>{{ card.email|default:"Nicht hinterlegt" }}</dd>
+              {% if card.role %}<dt>Funktion</dt><dd>{{ card.role }}</dd>{% endif %}
+            </dl>
+            {% if not comparison.binary %}
+              <div class="mt-auto">
+                {% if card.number %}Zuordnung · Person {{ card.number }}
+                {% elif card.follows %}Wie Eintrag {{ card.follows }} (bereits verknüpft)
+                {% else %}
+                  <label for="group_{{ forloop.counter0 }}">Zuordnung</label>
+                  <select class="form-select" name="group_{{ forloop.counter0 }}" id="group_{{ forloop.counter0 }}" required>
+                    <option value="">Bitte wählen</option>
+                    {% for n in comparison.options %}<option value="{{ n }}">Person {{ n }}</option>{% endfor %}
+                  </select>
+                {% endif %}
+              </div>
+            {% endif %}
+          </section>
+        </div>
+      {% endfor %}
+    </div>
+    <section class="card card-body mb-3">
+      <h3 class="h5">Zuordnung</h3>
+      {% if comparison.protected %}<p>Bestehende Zuordnungen zuerst prüfen. Zwei aktive Personaldatensätze bleiben getrennt.</p>{% endif %}
+      <div class="d-flex flex-wrap gap-2">
+        {% if comparison.binary %}
+          {% if not comparison.protected %}<button class="btn btn-primary" name="decision" value="same">Gleiche Person</button>{% endif %}
+          <button class="btn btn-outline-primary" name="decision" value="different">Verschiedene Personen</button>
+        {% else %}
+          <button class="btn btn-primary" name="decision" value="assign">Zuordnung bestätigen</button>
+        {% endif %}
+      </div>
+      {% if comparison.subjects %}
+        <details class="mt-2">
+          <summary>Bestehende Zuordnungen prüfen und korrigieren</summary>
+          <ul class="mb-0">
+            {% for card in comparison.subjects %}
+              <li><a href="{% url 'privacy-matching-detail' department.id 'subject' card.source.pk %}">{{ card.name }} · {{ card.email|default:"Ohne E-Mail" }}</a></li>
+            {% endfor %}
+            {% for a,b in comparison.pairs %}
+              <li><a href="{% url 'privacy-identity-action' department.id 'consolidate' 'subject' a.source.pk %}?candidate={{ b.source.pk }}">Zusammenführung prüfen · {{ a.name }} und {{ b.name }}</a></li>
+            {% endfor %}
+          </ul>
+        </details>
+      {% endif %}
+    </section>
+  </form>
+  <a href="{{ request.path }}">Zurück zu den Prüffällen</a>
+</div>
+{% endblock %}

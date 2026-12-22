@@ -931,3 +931,20 @@ class OperationalCleanup(models.Model):
                 name="privacy_cleanup_scope_valid",
             ),
         ]
+
+
+class OperationalSeparation(models.Model):
+    """Negative evidence between two operational records without subject anchors."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name="+")
+    first = models.CharField(max_length=46)
+    second = models.CharField(max_length=46)
+    fingerprint = models.CharField(max_length=64)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("department", "first", "second"), name="privacy_separate_pair"
+            ),
+        ]

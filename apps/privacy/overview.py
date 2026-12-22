@@ -814,62 +814,11 @@ class PrivacyOverview:
             totals["hits"] = totals[matching_metric]
         return totals
 
-    def matching(self, filters):
-        """One row per inventory identity, including both ends of open cases."""
-        linked = Q(row_kind="subject") & (Q(in_personnel=True) | Q(in_phonebook=True))
-        criteria = {
-            "open": Q(has_case=True) | Q(has_duplicate=True),
-            "identity": Q(has_case=True),
-            "duplicates": Q(has_duplicate=True),
-            "proposal": Q(proposal=True),
-            "conflict": Q(conflict=True),
-            "linked": linked,
-            "unlinked": ~linked,
-            "all": Q(),
-        }
-        branches = []
-        for kind in RowKind:
-            cases = self._row_cases(kind)
-            if kind == RowKind.SUBJECT:
-                contacts = personal_contacts(self.department).filter(
-                    privacy_subject_id=OuterRef("pk")
-                )
-                phones: Any = Coalesce(
-                    Subquery(
-                        contacts.order_by()
-                        .values("privacy_subject_id")
-                        .annotate(n=Count("pk"))
-                        .values("n")
-                    ),
-                    Value(0),
-                )
-            else:
-                phones = Value(int(kind == RowKind.PHONEBOOK))
-            branches.append(
-                self._population(kind, filters)
-                .annotate(
-                    proposal=Exists(cases.filter(status="PROPOSED")),
-                    conflict=Exists(cases.filter(status="CONFLICT")),
-                    phones=phones,
-                )
-                .filter(criteria[filters.get("status") or "open"])
-                .order_by()
-                .values(
-                    "id",
-                    "row_kind",
-                    "sort_name",
-                    "row_name",
-                    "own_station",
-                    "home_stations",
-                    "phone_stations",
-                    "in_personnel",
-                    "phones",
-                    "proposal",
-                    "conflict",
-                    "has_duplicate",
-                )
-            )
-        return branches[0].union(*branches[1:], all=True).order_by("sort_name", "row_kind", "id")
+    @cached_property
+    def worklist(self):
+        from apps.privacy.matching import Worklist
+
+        return Worklist(self.department)
 
     def queryset(self, filters: dict[str, Any]):
         fields = (
@@ -928,7 +877,8 @@ class PrivacyOverview:
                 for scope in self.expected:
                     counts[scope.value] += totals[scope.value]
         counts.update(
-            identity=self.identity_cases.count(), duplicates=self.duplicate_reviews.count()
+            identity=sum(row.identity for row in self.worklist.rows),
+            duplicates=sum(row.duplicate for row in self.worklist.rows),
         )
         items = [
             AttentionItem(

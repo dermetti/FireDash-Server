@@ -3,24 +3,37 @@
 {% block title %}Datenabgleich · Datenschutzverwaltung{% endblock %}
 {% block content %}
 <div hx-history="false">
-  <h2 class="h4">Datenabgleich</h2>
-  <form method="post" action="{% url 'privacy-reconcile' department.id %}">
+  <h2 class="h4">{% if manual %}Datensätze vergleichen{% else %}Datenabgleich{% endif %}</h2>
+  <form method="post" id="matching-reset" hx-disable>{% csrf_token %}</form>
+  <form method="post" hx-target="#matching-results" hx-swap="outerHTML" hx-sync="this:replace"
+        autocomplete="off" hx-disabled-elt="#matching-fields, #matching-apply">
     {% csrf_token %}
-    <p>Der Abgleich kann eindeutige Treffer automatisch verknüpfen. Unklare Zuordnungen und Duplikate erfordern eine Prüfung.</p>
-    <button class="btn btn-primary">Daten abgleichen</button>
-  </form>
-  <form method="post" action="{% url 'privacy-matching' department.id %}"
-        hx-post="{% url 'privacy-matching' department.id %}" hx-target="#matching-results" hx-swap="outerHTML"
-        hx-trigger="submit, input target:#id_q delay:300ms, change target:select" hx-sync="this:replace">
-    {% csrf_token %}
-    <div class="row g-2 align-items-end my-3">
-      {% for field in filter_form %}<div class="col-md">{{ field.label_tag }}{{ field }}</div>{% endfor %}
-      <div class="col-md-auto">
-        <button class="btn btn-outline-primary">Filtern</button>
-        <a class="btn btn-outline-secondary" href="{% url 'privacy-matching' department.id %}">Zurücksetzen</a>
+    <button hidden id="matching-apply">Filtern</button>
+    <section class="card card-body mb-3">
+      <h3 class="h5">Suche und Filter</h3>
+      <div class="row g-2 align-items-end" hx-post="{{ request.path }}{% if manual %}?manual=1{% endif %}"
+           hx-trigger="input target:#id_q delay:300ms, change target:select">
+        {% for field in filter_form %}
+          {% if not manual or field.name != "status" %}
+            <div class="col-md">{{ field.label_tag }}{{ field }}</div>
+          {% endif %}
+        {% endfor %}
+        <div class="col-auto">
+          <noscript><button class="btn btn-outline-primary">Filtern</button></noscript>
+          <button class="btn btn-outline-secondary" form="matching-reset" formnovalidate name="reset" value="1">Zurücksetzen</button>
+        </div>
       </div>
-    </div>
+    </section>
     {% include "privacy/_matching_results.html" %}
   </form>
+  {% if manual %}
+    <a href="{{ request.path }}">Zurück zu den Prüffällen</a>
+  {% else %}
+    <form method="post" class="d-flex flex-wrap gap-2" action="{% url 'privacy-reconcile' department.id %}">
+      {% csrf_token %}
+      <a class="btn btn-primary" href="?manual=1">Datensätze vergleichen</a>
+      <button class="btn btn-outline-primary">Daten abgleichen</button>
+    </form>
+  {% endif %}
 </div>
 {% endblock %}
