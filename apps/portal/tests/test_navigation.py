@@ -37,6 +37,17 @@ def _ctx(user, path="/"):
 
 
 @pytest.mark.django_db
+def test_no_administrative_scope_has_no_attention(client):
+    user = User.objects.create_user("unassigned@example.test", "Unassigned")
+    client.force_login(user)
+    page = client.get(reverse("dashboard"))
+    assert page.context["nav_role"] is None
+    assert page.context["attention"] == []
+    assert b"Open Overview." not in page.content
+    assert not hasattr(page.wsgi_request, "_firedash_privacy_overview")
+
+
+@pytest.mark.django_db
 def test_system_admin_nav_has_no_department_operational_links(nav_roles):
     system_admin, _, _, _, _, _ = nav_roles
     context = _ctx(system_admin)

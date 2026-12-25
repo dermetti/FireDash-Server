@@ -4,6 +4,7 @@
 
 # ruff: noqa: E501
 from dataclasses import dataclass
+from functools import cache
 from typing import Any, cast
 
 from django.contrib import messages
@@ -323,6 +324,19 @@ PRIVACY_SECTIONS = (
 )
 
 
+def _attention_context(request, *, department=None, station=None):
+    # Django resolves zero-argument callables only on template lookup. Keep the
+    # list in the canonical request cache and memoize its numeric sum here.
+    def items():
+        return attention_for_request(request, department=department, station=station)
+
+    @cache
+    def total():
+        return attention_total(items())
+
+    return {"nav_attention": items, "nav_attention_total": total}
+
+
 def _build_nav_context(request):
     """Build the centralized, role-aware navigation context for the shell.
 
@@ -339,7 +353,6 @@ def _build_nav_context(request):
         scope = None
         station_ambiguous = True
     if scope is not None and scope.department is None:
-        attention = attention_for_request(request)
         sections: list[dict[str, object]] = [
             {"label": "Overview", "url": reverse("dashboard")},
             {"label": "Departments", "url": reverse("portal-system-departments")},
@@ -360,8 +373,7 @@ def _build_nav_context(request):
             "nav_role": "system",
             "nav_sections": sections,
             "nav_scope_label": "FireDash Server / System",
-            "nav_attention": attention,
-            "nav_attention_total": attention_total(attention),
+            **_attention_context(request),
         }
 
     if scope is not None and scope.department is not None and scope.station is None:
@@ -445,10 +457,7 @@ def _build_nav_context(request):
             "nav_sections": sections,
             "nav_department": department,
             "nav_scope_label": department.name,
-            "nav_attention": attention_for_request(request, department=department),
-            "nav_attention_total": attention_total(
-                attention_for_request(request, department=department)
-            ),
+            **_attention_context(request, department=department),
         }
 
     # Station Administrator (station-only). Resolve the single authorized
@@ -485,10 +494,7 @@ def _build_nav_context(request):
                 if station is not None
                 else "Station administrator (inconsistent configuration)"
             ),
-            "nav_attention": attention_for_request(request, station=station) if station else [],
-            "nav_attention_total": attention_total(
-                attention_for_request(request, station=station) if station else []
-            ),
+            **(_attention_context(request, station=station) if station else {}),
         }
 
     return {
@@ -589,11 +595,13 @@ def scoped_selector(request: HttpRequest, department_id, kind: str) -> HttpRespo
 @never_cache
 def dashboard(request: HttpRequest) -> HttpResponse:
     context = _nav_context(request)
-    context["attention"] = context.get("nav_attention", [])
+    context["attention"] = context.get("nav_attention", list)()
     if context.get("nav_role") == "department":
         department = context["nav_department"]
         if portal_is_enabled(department):
-            context["privacy_attention"] = overview_for_request(request, department).attention
+            privacy = overview_for_request(request, department).attention
+            context["privacy_attention"] = privacy
+            context["privacy_warning"] = any(item.level == "warning" for item in privacy)
         context["operational_summary"] = operational_summary(department=department)
     elif context.get("nav_role") == "station" and context.get("nav_station") is not None:
         context["operational_summary"] = operational_summary(station=context["nav_station"])

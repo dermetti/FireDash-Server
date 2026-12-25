@@ -270,7 +270,40 @@ def test_overview_and_topbar_share_cached_role_scoped_attention(
     request = RequestFactory().get(reverse("dashboard"))
     request.user = admin
     context = _nav_context(request)
-    assert attention_for_request(request, department=department) is context["nav_attention"]
+    again = _nav_context(request)
+    assert not calls
+    assert context["nav_attention_total"]() == 1
+    assert calls == [department.id]
+    items = again["nav_attention"]()
+    assert items is attention_for_request(request, department=department)
+    assert context["nav_attention"]() is items
+    assert again["nav_attention_total"]() == sum(item.count for item in items)
     assert calls == [department.id]
 
     client.force_login(station_admin)
+    page = client.get(reverse("dashboard"))
+    assert page.context["attention"] == []
+    assert "privacy_attention" not in page.context
+    assert calls == [department.id]
+
+
+def test_station_fragments_skip_attention(client, overview_scope, monkeypatch):
+    from apps.portal import overview
+
+    admin, department = overview_scope
+    station = Station.objects.create(department=department, name="One", short_code="ONE")
+    client.force_login(admin)
+    url = reverse("portal-station-edit", args=(station.pk,))
+
+    def unexpected(*args):
+        pytest.fail("Unused general attention on a fragment")
+
+    monkeypatch.setattr(overview, "department_attention", unexpected)
+    monkeypatch.setattr(overview, "_legal_attention", unexpected)
+    for response in (
+        client.get(url, HTTP_HX_REQUEST="true"),
+        client.post(url, {}, HTTP_HX_REQUEST="true"),
+        client.get(reverse("portal-stations", args=(department.pk,)), HTTP_HX_REQUEST="true"),
+    ):
+        assert response.status_code == 200
+        assert b'aria-label="Top bar"' not in response.content

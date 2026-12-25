@@ -19,25 +19,26 @@
           {% endif %}
         {% endfor %}
       </div>
-    {% elif privacy_attention %}
-      <p class="mb-0 text-body-secondary">No general attention items require action.</p>
-    {% else %}
+    {% elif not privacy_attention %}
       <div class="alert alert-success mb-0" role="status">No current attention items require action.</div>
     {% endif %}
-  </section>
-  {% if privacy_attention %}
-    <section class="mb-4" aria-labelledby="privacy-attention-heading">
-      <h2 class="h4" id="privacy-attention-heading">Datenschutz</h2>
-      <div class="vstack gap-2">
-        {% for item in privacy_attention %}
-          <div class="alert alert-{{ item.level }} mb-0">
-            <a class="alert-link" href="{{ item.url }}"><strong>{{ item.count }}</strong> &mdash; {{ item.text }}</a>
-            {% if item.description %}<p class="small mb-0">{{ item.description }}</p>{% endif %}
-          </div>
+    {% if privacy_attention %}
+      <section class="alert {% if privacy_warning %}alert-warning{% else %}alert-info{% endif %} mb-0{% if attention %} mt-2{% endif %} text-break" aria-labelledby="privacy-attention-heading">
+        <h3 class="h5" id="privacy-attention-heading">Datenschutz</h3>
+        {% regroup privacy_attention by description as groups %}
+        {% for group in groups %}
+          <ul class="list-unstyled mb-0{% if not forloop.first %} mt-2{% endif %}">
+            {% for item in group.list %}
+              <li>
+                <a class="alert-link d-block py-1" href="{{ item.url }}">{% if item.level == "info" %}Hinweis · {% else %}<span class="visually-hidden">Warnung · </span>{% endif %}<strong>{{ item.count }}</strong> · {{ item.text }}</a>
+              </li>
+            {% endfor %}
+          </ul>
+          {% if group.grouper %}<p class="small mb-0">{{ group.grouper }}</p>{% endif %}
         {% endfor %}
-      </div>
-    </section>
-  {% endif %}
+      </section>
+    {% endif %}
+  </section>
 {% endif %}
 <section class="card shadow-sm" aria-labelledby="operational-state-heading"><div class="card-body">
   {% if nav_role == "system" %}

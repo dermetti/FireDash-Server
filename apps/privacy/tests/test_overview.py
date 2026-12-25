@@ -356,7 +356,7 @@ def test_stable_pagination_and_bounded_queries(client, tenant):
         first = client.post(url, {"q": "same"}, HTTP_HX_REQUEST="true")
     print("Fragment", 225, len(large), perf_counter() - start)
     measure_full(225)
-    assert len(large) == len(small) == 19  # Shared navigation no longer runs privacy attention.
+    assert len(large) == len(small) == 12  # No general attention on fragments.
     assert [row.id for row in first.context["rows"]] == ids[:100]
     second = client.post(url, {"q": "same", "page": 2})
     assert [row.id for row in second.context["rows"]] == ids[100:200]
@@ -375,6 +375,12 @@ def test_stable_pagination_and_bounded_queries(client, tenant):
     )
     restore = client.get(url, HTTP_HX_REQUEST="true", HTTP_HX_HISTORY_RESTORE_REQUEST="true")
     assert b'id="privacy-filter-form"' in restore.content
+    for page in (second, restored, restore):
+        assert (
+            f'btn-warning" href="{reverse("dashboard")}" '
+            'aria-label="1 general item requires attention. Open Overview."'
+        ).encode() in page.content
+        assert b'<span class="badge text-bg-dark">1</span>' in page.content
 
 
 def test_reconcile_match_review_modal_reject_and_confirm(client, tenant):
@@ -716,7 +722,7 @@ def test_review_and_configuration_attention_in_department_navigation(client, ten
         "Legal",
     ]
     attention = {item.text: item for item in dashboard.context["privacy_attention"]}
-    assert not any(item.text in attention for item in dashboard.context["nav_attention"])
+    assert not any(item.text in attention for item in dashboard.context["nav_attention"]())
     identity = attention["Offene Identitätszuordnungen"]
     assert identity.url.startswith(_url(department, "matching"))
     legacy = client.get(_url(department), {"attention": "identity"})
@@ -744,6 +750,13 @@ def test_review_and_configuration_attention_in_department_navigation(client, ten
         person.id,
     }
     mapping = attention["Erwartete Einwilligungen ohne veröffentlichten Block"]
+    html = dashboard.content.decode()
+    assert html.count('id="privacy-attention-heading"') == 1
+    group_html = html.split('id="privacy-attention-heading"')[1].split("</section>")[0]
+    for item in attention.values():
+        assert f'href="{item.url}"' in group_html
+        assert f"<strong>{item.count}</strong> · {item.text}" in group_html
+    assert group_html.count("Prüffälle") == 1
     assert mapping.count == 3
     assert mapping.url == reverse("privacy-portal-builder", args=(department.id,))
     assert not PrivacyDeclaration.objects.exists()
@@ -799,9 +812,10 @@ def test_prospective_records_are_distinct_from_attention_and_authorization(clien
     status = next(item for item in row.scopes if item.scope == scope)
     assert status.state == ConsentState.GRANTED
     assert status.context == ("Datensatz vorhanden" if case == "present" else "Kein Datensatz")
+    dashboard = client.get(reverse("dashboard"))
     links = [
         item
-        for item in client.get(reverse("dashboard")).context.get("privacy_attention", [])
+        for item in dashboard.context.get("privacy_attention", [])
         if "attention=transfer_PERSONNEL" in item.url
     ]
     if case == "cleanup":
@@ -821,6 +835,11 @@ def test_prospective_records_are_distinct_from_attention_and_authorization(clien
         assert cleanup.url == _url(department, "compliance") + "?view=cleanup"
     assert bool(links) == (case == "available")
     if links:
+        html = dashboard.content.decode()
+        before, group = html.split('aria-labelledby="privacy-attention-heading"')
+        assert "alert-warning" in before.split("<section")[-1]
+        assert f'href="{links[0].url}">Hinweis · ' in html
+        assert "Warnung · " in group
         assert links[0].level == "info" and "Übernahmebedarf prüfen" in links[0].text
         assert [r.id for r in client.get(links[0].url).context["rows"]] == [subject.id]
     for purpose in (scope, DataScope.PHONEBOOK):
@@ -1144,6 +1163,68 @@ def test_overlapping_metrics_and_advanced_decisions(client, tenant):
     )
 
 
+def test_overlapping_consent_rows_share_one_dashboard_group(client, tenant, monkeypatch):
+    actor, department, subject = tenant
+    _expected(department, actor)
+    _publish(tenant)
+    activate(tenant)
+    Person.objects.create(department=department, privacy_subject=subject)
+    Person.objects.create(department=department, first_name="Unlinked")
+    PhonebookEntry.objects.create(
+        department=department, privacy_subject=subject, first_name="Contact"
+    )
+    client.force_login(actor)
+
+    inventories = []
+    original = PrivacyOverview.__init__
+
+    def tracked(self, **kwargs):
+        original(self, **kwargs)
+        inventories.append(self)
+
+    monkeypatch.setattr(PrivacyOverview, "__init__", tracked)
+    dashboard = client.get(reverse("dashboard"))
+    (inventory,) = inventories
+    assert dashboard.context["privacy_attention"] is inventory.attention
+    html = dashboard.content.decode()
+    assert html.count('id="privacy-attention-heading"') == 1
+    group = html.split('id="privacy-attention-heading"')[1].split("</section>")[0]
+    assert group.count("Verknüpfte Identitäten und nicht verknüpfte Datensätze") == 1
+    for scope, count in (("PERSONNEL", 2), ("PHONEBOOK", 1)):
+        href = f'href="{_url(department)}?attention={scope}">'
+        assert href in group
+        link = group.split(href)[1].split("</a>")[0]
+        assert f"<strong>{count}</strong>" in link
+    assert "1 general item requires attention." in html
+
+
+def test_privacy_fragments_skip_general_attention(client, tenant, monkeypatch):
+    from apps.portal import overview
+
+    actor, department, _ = tenant
+    _publish(tenant)
+    activate(tenant)
+    client.force_login(actor)
+    picker = _url(department, "admit-select", "people")
+    revision = client.get(picker).context["revision"]
+
+    def unexpected(*args):
+        pytest.fail("Unused general attention on a privacy fragment")
+
+    monkeypatch.setattr(overview, "department_attention", unexpected)
+    monkeypatch.setattr(overview, "_legal_attention", unexpected)
+    for url, data in (
+        (_url(department), {"q": "same", "page": 2}),
+        (_url(department), {"quick": "open"}),
+        (_url(department, "matching"), {"q": "same"}),
+        (_url(department, "matching") + "?manual=1", {"q": "same"}),
+        (picker, {"revision": revision, "answers": "all"}),
+    ):
+        page = client.post(url, data, HTTP_HX_REQUEST="true")
+        assert page.status_code == 200
+        assert b'aria-label="Top bar"' not in page.content
+
+
 def test_badge_routes(client, tenant, monkeypatch):
     from apps.portal import overview
 
@@ -1192,13 +1273,13 @@ def test_badge_routes(client, tenant, monkeypatch):
         with CaptureQueriesContext(connection) as queries:
             page = client.get(url)
         assert page.status_code == 200
-        print(route, len(queries), page.context["nav_attention_total"])
+        print(route, len(queries))
         assert calls == [department.pk]
         calls.clear()
-        general = page.context["nav_attention"]
+        general = page.context["nav_attention"]()
         assert [item.count for item in general] == [2, 1]
         assert "Supplementary" in general[1].text
-        assert page.context["nav_attention_total"] == 3
+        assert page.context["nav_attention_total"]() == 3
         html = page.content.decode()
         assert (
             'btn-warning" href="'
@@ -1213,13 +1294,13 @@ def test_badge_routes(client, tenant, monkeypatch):
             assert page.context["privacy_attention"] is inventory.attention
             (mapping,) = inventory.attention
             assert mapping.count == 3
-            before, privacy = html.split(
-                '<h2 class="h4" id="privacy-attention-heading">Datenschutz</h2>'
-            )
+            before, privacy = html.split('aria-labelledby="privacy-attention-heading"')
             assert general[0].text in before and mapping.text not in before
             privacy = privacy.split("</section>")[0]
-            assert f'href="{mapping.url}"><strong>3</strong> &mdash; {mapping.text}' in privacy
-            assert mapping.description in privacy and "alert-warning" in privacy
+            assert f'href="{mapping.url}"' in privacy
+            assert f"<strong>3</strong> · {mapping.text}" in privacy
+            assert mapping.description in privacy
+            assert "alert-warning" in before.split("<section")[-1]
         elif not route.startswith("privacy-"):
             assert not hasattr(page.wsgi_request, "_firedash_privacy_overview")
             assert "privacy-attention-heading" not in html
@@ -1253,17 +1334,20 @@ def test_zero_general_attention(client, legal_case, kind):
     activate(tenant)
     client.force_login(actor)
     page = client.get(reverse("dashboard"))
-    assert page.context["nav_attention_total"] == 0
+    assert page.context["nav_attention_total"]() == 0
     assert page.context["attention"] == []
     html = page.content.decode()
-    assert "No general items require attention. Open Overview." in html
+    assert (
+        f'btn-outline-light" href="{reverse("dashboard")}" '
+        'aria-label="No general items require attention. Open Overview."' in html
+    )
     assert "badge text-bg-dark" not in html.split("</nav>")[0]
     items = page.context["privacy_attention"]
     if kind == "none":
         assert not items and "privacy-attention-heading" not in html
         assert "No current attention items require action." in html
     else:
-        assert "No general attention items require action." in html
+        assert "No general attention items require action." not in html
         assert "No current attention items require action." not in html
         assert "privacy-attention-heading" in html
         (item,) = items
@@ -1515,7 +1599,7 @@ def test_individual_budget(client, tenant):
             with CaptureQueriesContext(connection) as queries:
                 result = client.post(_url(department), {"q": "initial"}, HTTP_HX_REQUEST="true")
             print("Individual", size, n, len(queries), round(1000 * (perf_counter() - start), 1))
-            assert len(queries) == 19
+            assert len(queries) == 12
             metrics = {k: v for k, _, v in result.context["metrics"]}
             assert metrics["all"] == size
             assert metrics["open"] == (size - 1 if n else 0)
@@ -1897,7 +1981,7 @@ def test_inventory_mixed_population(client, tenant):
         with CaptureQueriesContext(connection) as queries:
             response = client.post(url, filters, HTTP_HX_REQUEST="true")
         print("Mixed", filters, len(queries), round(1000 * (perf_counter() - start), 1))
-        assert len(queries) == 19
+        assert len(queries) == 12
         assert response.context["page"].paginator.count == expected
         assert len(response.context["rows"]) == min(100, expected)
         assert {k: n for k, _, n in response.context["metrics"]} == {

@@ -406,7 +406,7 @@ def test_legal_navigation_and_reminders_only_for_appropriate_administrators(brow
             assert group["children"][-2]["label"] == "Audit Logs"
             assert feedback_links[0]["url"] == reverse("feedback", args=(case.department.pk,))
     assert bool(legal_links) is (role != "station")
-    assert any("Supplementary" in item.text for item in page.context["nav_attention"]) is (
+    assert any("Supplementary" in item.text for item in page.context["nav_attention"]()) is (
         role != "station"
     )
 

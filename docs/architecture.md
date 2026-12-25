@@ -340,11 +340,16 @@ The sidebar and horizontal links share one navigation definition. Opening an
 unrelated page requires no inventory queries. The module stays available when
 member access is disabled.
 
-The shell and Overview share one request-local general attention list for
-the effective administrative scope. The badge sums its item counts on every
-route. Only the Department dashboard with member access enabled adds a
-separate **Datenschutz** section for visible privacy items. Their counts
-can overlap and stay outside the badge.
+Under ADMIN-03.1 (D31 A), navigation resolves the effective administrative
+scope before rendering. The first consumer of general Attention triggers
+the calculation. The shell and Overview reuse the list and numeric total
+within that request. Fragments without a consumer skip this work. Full
+responses, including history restores, keep the normal topbar. Mandatory
+authorization, safety and legal checks run independently.
+
+Only the Department Administrator dashboard with member access enabled
+adds the **Datenschutz** group. Its overlapping counts stay outside the
+general badge. No privacy attention state persists between requests.
 
 The existing [PrivacyOverview](privacy-consent-domain.md#pm-05-privacy-overview-and-administrative-identity-workflows)
 serves the inventory and the reconciliation worklist. A CSRF-protected POST to

@@ -645,14 +645,16 @@ expected technical decision requires relevant current operational processing, an
 consent expectation and an implicit or effective UNDECIDED state. The same
 predicate drives the attention aggregate and table filter. Consent attention
 counts canonical identities and individual unlinked records. Review attention
-counts persisted open cases. A review filter shows the related inventory
+counts connected cases from the matching worklist. A review filter shows the related inventory
 records, so one case may be visible on multiple detail pages. Mapping attention
 counts expected scopes absent from the published form and points to Portal
 Builder. Prospective transfer opportunities appear as informational items.
 These categories can overlap and do not represent a total of distinct people.
 
 With member access enabled, Department Overview shows the authorized
-Department's privacy items separately under **Datenschutz**. The privacy
+Department's privacy items in one **Datenschutz** group with a count and
+destination per category. Informational transfers remain labelled even
+alongside warnings. The privacy
 overview retains its own visibility rules. Both use the request-local
 inventory. The global Attention badge sums general administrative counts
 only. Shared navigation never computes privacy aggregates. Publication

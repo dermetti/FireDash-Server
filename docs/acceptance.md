@@ -146,10 +146,13 @@ separately approved operator validation.
   consistent general Attention totals across pages and the quiet empty state.
   Test suspend/reinstate/revoke for department and station roles,
   unauthorized and cross-tenant access, and last-effective-admin protection.
-- [ ] With the member portal enabled, verify separate Department Overview
-  **Datenschutz** counts and destinations, including informational transfers.
-  Overlapping privacy items leave the badge unchanged even at zero. Disable
-  member access and verify that the dashboard hides privacy items.
+- [ ] ADMIN-03.1 (D31 A) · Check the numeric general badge after full loads,
+  native fallback and history restore. Check live filters and modal validation.
+  With member access enabled, verify one Department Overview **Datenschutz**
+  group with individual links and counts. Check wrapping and keyboard access,
+  including informational transfers alongside warnings. Privacy alone leaves
+  the control neutral and hides the all-clear. Clear both lists to see it.
+  Disable member access and verify that the dashboard hides privacy items.
 - [ ] Deactivate a stale Tablet. Check that management retains its health,
   unassigned attention remains independent and only ACTIVE assets warn for
   stale installations. Reactivate, then restore healthy check-in. Verify the
@@ -542,7 +545,7 @@ production activation blocked until the separate product-owner approval.
 - [ ] Compare all four counts against filters on linked, unlinked and merged
   records, including refusal, withdrawal, changed purposes and delivery issues.
   Verify POST-only personal search and pagination, no search URLs or HTMX
-  snapshots, the 100-row limit and the 19-query fragment regression at 1 and
+  snapshots, the 100-row limit and the 12-query fragment regression at 1 and
   225 matching people.
 - [ ] At 1440 × 900, 1024 × 768 and 768 × 1024 check empty and mixed drafts,
   long station names and addresses, keyboard focus and no page overflow.

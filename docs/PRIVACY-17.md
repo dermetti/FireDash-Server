@@ -132,11 +132,16 @@ the cost of identity assessments even when SQL counts stay bounded.
 
 - **17.5 · D18** owns
   member name confirmation and editing.
-- **ADMIN-03 · D27 A, D28 B, D29 A** Use a yellow Attention control without
-  a count when tasks exist, otherwise the neutral control. Include expected
-  outstanding responses with all other relevant tasks. Share one compact
-  dashboard card with contextual counts and links across modules, scoped to
-  the authorized role and department.
+
+## ADMIN-03.1 · D31 A
+
+D31 A supersedes D27 A, D28 B and D29 A for Attention. The numeric control
+counts general items only and stays neutral for privacy-only work. Rendering
+uses the request-local general result on demand. The authorized Department
+dashboard groups privacy items under **Datenschutz** with individual counts,
+severity and links when member access is enabled. No status is stored across
+requests. The people overview fragment budget is now exactly 12 statements
+for pagination, individual purposes and mixed populations.
 
 ## 17.4 · Grouped matching decisions
 
@@ -164,7 +169,7 @@ Operational links can precede admission. No sign-in or consent follows.
 Local synthetic full-page measurements used 24 SQL statements for 1, 150
 and 500 cases (32.9, 39.7 and 55.9 ms respectively). Statement counts
 are bounded. In-memory grouping scales with the department inventory.
-The overview HTMX contract remains 19 statements. Browser verification
+At 17.4 the overview HTMX regression measured 19 statements. Browser verification
 is **BLOCKED** locally. See the [five practical checks](acceptance.md#privacy-174--practical-alpha-checks-blocked-locally).
 Independent review, hosted CI and owner acceptance remain open.
 

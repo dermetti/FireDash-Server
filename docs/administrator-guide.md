@@ -577,9 +577,10 @@ reauthentication. [File Libraries](file-libraries.md#shared-explorer-routes-and-
 The top-bar **Attention** count sums general administrative items for your
 current scope on every page. **Requires attention** on Overview uses the same
 request-cached list. When the member portal is enabled, Department Administrators
-also see **Datenschutz** if their Department has privacy items. Categories
-can overlap and do not contribute to the badge. A zero badge can therefore
-coexist with privacy work. Operational state and management links follow.
+also see one **Datenschutz** group if their Department has privacy items.
+Follow each count and label to review that category. **Hinweis** marks an
+informational opportunity. Categories can overlap and do not contribute
+to the badge. The control stays neutral when only privacy work remains. Operational state and management links follow.
 
 Only an active Tablet in the ACTIVE state generates a stale installation
 warning. An INACTIVE Tablet keeps its technical health visible in tablet

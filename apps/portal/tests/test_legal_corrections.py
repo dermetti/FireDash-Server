@@ -426,13 +426,13 @@ def test_system_legal_attention_clears_after_acceptance(browser, case, monkeypat
     assert first.content.count(b"Supplementary EULA not accepted") == 1
     assert b"Acceptance is recommended but voluntary." in first.content
     assert b"Run the installer interactively to acknowledge" in first.content
-    assert first.context["nav_attention_total"] == sum(
+    assert first.context["nav_attention_total"]() == sum(
         item.count for item in first.context["attention"]
     )
     status = accepted
     later = browser.get(dashboard)
     assert b"Supplementary EULA not accepted" not in later.content
-    assert later.context["nav_attention_total"] == first.context["nav_attention_total"] - 1
+    assert later.context["nav_attention_total"]() == first.context["nav_attention_total"]() - 1
 
 
 @pytest.mark.safety_onboarding
@@ -569,14 +569,14 @@ def test_infrastructure_scope_attention_counts_once_and_follows_confirmation(
 
     def verify(expected):
         page = browser.get(reverse("dashboard"))
-        items = page.context["nav_attention"]
+        items = page.context["nav_attention"]()
         coverage = [
             item
             for item in items
             if item.text == "Infrastructure department coverage requires confirmation"
         ]
         assert page.context["attention"] == items
-        assert page.context["nav_attention_total"] == attention_total(items)
+        assert page.context["nav_attention_total"]() == attention_total(items)
         assert len(coverage) == expected
         if coverage:
             assert coverage[0].count == 1
