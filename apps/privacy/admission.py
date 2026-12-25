@@ -376,6 +376,22 @@ def can_readmit(department: Department, subject: PrivacySubject) -> bool:
     return True
 
 
+def access_subjects(department: Department, operation: str):
+    identities = PrivacySubject.objects.filter(department=department, closed_at__isnull=True)
+    if operation == "release":
+        return (
+            identities.select_related("merged_into")
+            .filter(
+                merged_into__department=department,
+                merged_into__closed_at__isnull=True,
+                merged_into__merged_into__isnull=True,
+                email__isnull=False,
+            )
+            .exclude(email="")
+        )
+    return identities.filter(merged_into__isnull=True)
+
+
 ACCESS_SALT = "privacy.access-review"
 
 
@@ -417,6 +433,15 @@ def access_review(
             subject.last_name,
             subject.email,
             str(subject.merged_into_id),
+            *(
+                [
+                    subject.merged_into.first_name,
+                    subject.merged_into.last_name,
+                    subject.merged_into.email,
+                ]
+                if subject.merged_into
+                else []
+            ),
             str(subject.admitted_at),
             str(subject.access_changed_at),
             str(subject.access_revoked_at),
@@ -548,17 +573,9 @@ def change_access(
     require_department_admin(actor, department)
     require_recent_reauthentication(request, return_url=return_url)
     department = _lock_inventory_department(actor, department)
-    subject = (
-        PrivacySubject.objects.select_for_update()
-        .filter(department=department, pk=subject_id)
-        .first()
-    )
-    if (
-        confirm is not True
-        or subject is None
-        or subject.closed_at is not None
-        or (subject.merged_into_id and operation != "release")
-    ):
+    identities = access_subjects(department, operation)
+    subject = identities.select_for_update().filter(pk=subject_id).first()
+    if confirm is not True or subject is None or (operation == "correct" and not email):
         raise ValidationError("Bestätigen Sie die Änderung für eine zugelassene Person.")
     review = access_review(department, subject, lock=True)
     try:

@@ -100,7 +100,7 @@ def test_worklist_and_links(client, tenant):
     assert not IdentityReconciliation.objects.exists()
     detail = _url(department, "matching-detail", "subject", subject.pk)
     page = client.get(detail)
-    assert page.context["nav_privacy"][2]["active"] and b"Personal suchen" in page.content
+    assert page.context["nav_privacy"][2]["active"] and b"Personal zuordnen" in page.content
     records: list[Person | PhonebookEntry] = [person, *contacts]
     for record in records:
         kind = "person" if record == person else "phonebook"
@@ -120,7 +120,7 @@ def test_worklist_and_links(client, tenant):
         contacts[1].pk,
     }
     assert all(c.owner == subject.pk for c in row.cards)
-    assert b"Personal suchen" not in client.get(detail).content
+    assert b"Personal zuordnen" not in client.get(detail).content
     _reauth(client)
     url = _url(department, "identity-action", "correct", "phonebook", contacts[0].pk) + "?detach=1"
     assert client.post(url, _confirmation(client, url)).status_code == 302
@@ -163,6 +163,10 @@ def test_proposals_and_conflicts(client, tenant):
     ordinary = client.get(_url(department, "detail", "subject", subject.pk))
     comparison_url = _url(department, "matching") + f"?case=subject:{subject.pk}"
     assert b"Handlungsbedarf" in ordinary.content and comparison_url.encode() in ordinary.content
+    assert url.encode() in ordinary.content
+    for case in IdentityReconciliation.objects.all():
+        link = _url(department, "identity-review", case.pk).encode()
+        assert (link in ordinary.content) == (case.subject_id == subject.pk)
     assert client.get(comparison_url).context["comparison"]
     assert b"Einladung planen" not in ordinary.content
     assert (
@@ -184,14 +188,12 @@ def test_draft_reference(client, tenant, kind):
     ordinary = _url(department, "detail", kind, record.pk)
     _expected(department, actor)
     assert b"Einladung planen" not in client.get(ordinary).content
-    assert b"Zur Einladung" not in client.get(detail).content
+    assert b"Einladung planen" not in client.get(detail).content
     _publish(tenant)
     activate(tenant)
     for path in (ordinary, detail, detail):
         view = client.get(path)
-        assert (
-            b"Einladung planen" if path == ordinary else b"Zur Einladung vormerken"
-        ) in view.content
+        assert b"Einladung planen" in view.content
         assert (
             select.encode() in view.content and view.context["selection"].encode() in view.content
         )
@@ -1007,7 +1009,7 @@ def test_manual_confirmed_candidates_and_insufficient_selection(client, tenant):
     result = client.post(manual, {"q": "Hübner"})
     rows = result.context["rows"]
     unlinked = result.content.decode().split(f'value="phonebook:{phone.pk}"')[-1].split("</th>")[0]
-    destination = _url(dept, "detail", "phonebook", phone.pk)
+    destination = _url(dept, "detail", "phonebook", phone.pk) + "?manual=1"
     assert f'<a href="{destination}">André Hübner</a>' in unlinked
     assert (
         f'href="{_url(dept, "matching-detail", "subject", subject.pk)}"' in result.content.decode()
@@ -1059,8 +1061,8 @@ def test_manual_navigation(client, tenant):
     phone = PhonebookEntry.objects.create(**names)
     destinations = {
         f"subject:{subject.pk}": _url(dept, "matching-detail", "subject", subject.pk),
-        f"person:{person.pk}": _url(dept, "detail", "person", person.pk),
-        f"phonebook:{phone.pk}": _url(dept, "detail", "phonebook", phone.pk),
+        f"person:{person.pk}": _url(dept, "detail", "person", person.pk) + "?manual=1",
+        f"phonebook:{phone.pk}": _url(dept, "detail", "phonebook", phone.pk) + "?manual=1",
     }
     audit = AuditEvent.objects.count()
     for page in (
@@ -1086,7 +1088,10 @@ def test_manual_navigation(client, tenant):
             assert (" checked" in cell) == (row.ref in page.context["selected"])
             assert f'<a href="{destinations[row.ref]}">{row.name}</a>' in cell
     for url in destinations.values():
-        assert client.get(url).status_code == 200
+        detail = client.get(url)
+        assert detail.status_code == 200
+        assert detail.context["nav_privacy"][2]["active"]
+        assert b"Zur Arbeitsliste" in detail.content
     assert PrivacySubject.objects.filter(department=dept).count() == 1
     assert not Person.objects.filter(pk=person.pk, privacy_subject__isnull=False).exists()
     assert not PhonebookEntry.objects.filter(pk=phone.pk, privacy_subject__isnull=False).exists()

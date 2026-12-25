@@ -6,14 +6,14 @@
 }
 .member-personal .form-label {
   margin-bottom: .25rem;
-  color: var(--bs-secondary-color);
-  font-size: .875rem;
-  font-weight: 400;
+  color: var(--bs-body-color);
+  font-size: 1rem;
+  font-weight: 700;
 }
 .member-personal .form-control-plaintext {
   padding-block: 0;
   border: 0;
-  font-weight: 500;
+  font-weight: var(--bs-body-font-weight);
 }
 .member-declaration progress {
   display: block;

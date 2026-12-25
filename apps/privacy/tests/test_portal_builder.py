@@ -461,6 +461,12 @@ def test_preview_is_escaped_interactive_and_uses_saved_draft(client, scope):
     )
     assert b">alex.example@example.invalid</dd>" in response.content
     assert response.content.count(b"member-personal") == 1
+    assert response.content.count(b"bg-body-tertiary border rounded-3 p-3 p-md-4") == 3
+    assert response.content.count(b'class="form-label') == 4
+    assert b'href="#purpose-1"' in response.content
+    assert b'fw-bold text-success">Ja</span>' in response.content
+    assert b'fw-bold text-danger">Nein</span>' in response.content
+    assert b'fw-bold text-warning-emphasis">Antwort fehlt</span>' in response.content
     assert response.content.count(b"form-control-plaintext") == 2
     assert b">Beispielwache (B01)</dd>" in response.content
     assert b"id_station" not in response.content

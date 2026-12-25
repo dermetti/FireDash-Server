@@ -11,15 +11,17 @@
       <dt>Bisherige dienstliche E-Mail-Adresse</dt><dd>{{ subject.email|default:"Keine Adresse" }}</dd>
       {% if proposal %}<dt>Neue dienstliche E-Mail-Adresse</dt><dd>{{ proposal }}</dd>{% endif %}
     </dl>
-    <a href="{{ destination }}">Datenabgleich öffnen</a>
+    <a href="{{ destination }}">Zur Person</a>
   </section>
   <form method="post" class="card card-body text-break">
     {% csrf_token %}
     {% if not expected %}
       {% if conflict %}
         <p role="alert">{{ conflict.message }}
-          {% if reserved_by and not reserved_by.closed_at %}
-            <a href="{% url 'privacy-matching-detail' department.id 'subject' reserved_by.merged_into_id|default:reserved_by.pk %}">Bisherige Zuordnung prüfen</a>
+          {% if reserved_by.merged_into_id and not reserved_by.closed_at %}
+            <a href="{% url 'privacy-access-action' department.id reserved_by.pk 'release' %}">Frühere Adressreservierung aufheben</a>
+          {% elif reserved_by and not reserved_by.closed_at %}
+            <a href="{% url 'privacy-matching-detail' department.id 'subject' reserved_by.pk %}">Bisherige Zuordnung prüfen</a>
           {% elif conflict.person_id %}
             <a href="{% url 'personnel-detail' department.id conflict.person_id %}">Personaldatensatz prüfen</a>
           {% elif conflict.contact_id %}
@@ -35,12 +37,12 @@
       {% if proposal %}<input type="hidden" name="email" value="{{ proposal }}">{% endif %}
       <h3 class="h5">Persönlicher Portalzugang</h3>
       {% if operation == "release" %}
-        <p>Die bisherige Zuordnung zur Adresse entfällt.{% if subject.merged_into_id %} Der Zugang der verbleibenden Person bleibt unverändert.{% endif %} Wer das Postfach übernimmt, braucht einen eigenen Personeneintrag. Ohne Adresse ist keine Anmeldung möglich.</p>
+        <p>Die frühere Adresse wird freigegeben. Die aktuelle Adresse und der Zugang von {{ subject.merged_into.first_name }} {{ subject.merged_into.last_name }} ({{ subject.merged_into.email|default:"Keine Adresse" }}) bleiben unverändert.</p>
       {% elif operation == "correct" %}
         <p>Die neue Adresse ersetzt die bisherige Zuordnung.{% if subject.access_revoked_at %} Der Zugang bleibt gesperrt.{% elif not subject.admitted_at %} Die Änderung erteilt keinen Zugang.{% else %} Künftige Anmeldungen verwenden die neue Adresse.{% endif %}</p>
       {% elif operation == "readmit" %}<p>Die Sperre wird aufgehoben. Es wird keine E-Mail versendet.</p>
       {% else %}<p>Der Zugang wird gesperrt.</p>{% endif %}
-      <p>Bisherige Anmeldelinks und Sitzungen werden ungültig. Erklärungen und Nachweise bleiben bei der ursprünglichen Person.</p>
+      <p>{% if operation != "release" %}Bisherige Anmeldelinks und Sitzungen werden ungültig. {% endif %}Erklärungen und Nachweise bleiben bei der ursprünglichen Person.</p>
       {% if operation == "correct" or operation == "release" %}
         {% if people or contacts %}
           <h3 class="h5">Verknüpfte Datensätze</h3>

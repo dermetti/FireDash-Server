@@ -34,10 +34,10 @@
     {% endif %}
     <dl class="mb-0">
       <dt class="form-label">Dienstliche E-Mail-Adresse</dt>
-      <dd class="fw-medium text-break mb-0">{% if preview %}alex.example@example.invalid{% else %}{{ subject.email }}{% endif %}</dd>
+      <dd class="fw-normal text-break mb-0">{% if preview %}alex.example@example.invalid{% else %}{{ subject.email }}{% endif %}</dd>
       {% if preview or assigned_station %}
         <dt class="form-label mt-3">Wache</dt>
-        <dd class="fw-medium text-break mb-0">{% if preview %}Beispielwache (B01){% else %}{{ assigned_station.name }} ({{ assigned_station.short_code }}){% endif %}</dd>
+        <dd class="fw-normal text-break mb-0">{% if preview %}Beispielwache (B01){% else %}{{ assigned_station.name }} ({{ assigned_station.short_code }}){% endif %}</dd>
       {% endif %}
     </dl>
     {% if not preview and not assigned_station %}
@@ -45,8 +45,8 @@
     {% endif %}
   </section>
 
-  <section class="border-top py-4">
-    <h2 class="h5">Datenschutzinformationen</h2>
+  <section class="mb-4">
+    <h2 class="h5 fw-semibold mb-3">Datenschutzinformationen</h2>
     <p class="small text-body-secondary">Version {{ content.privacy_information_version }}</p>
     <details>
       <summary>Vollständige Datenschutzinformationen lesen</summary>
@@ -55,60 +55,64 @@
     </details>
   </section>
 
-  <section class="border-top py-4">
-    <h2 class="h5">Meine Einwilligungen</h2>
+  <section class="mb-4">
+    <h2 class="h5 fw-semibold mb-3">Meine Einwilligungen</h2>
     {% for row in blocks %}
       {% with block=row.block n=forloop.counter %}
-        <fieldset class="border rounded p-3 mt-3" id="purpose-{{ n }}" tabindex="-1"
+        <div class="bg-body-tertiary border rounded-3 p-3 p-md-4 mb-3">
+          <fieldset id="purpose-{{ n }}" tabindex="-1"
                   x-data="{expanded:{{ row.selected|yesno:'false,true,true' }}}"
                   {% if row.answer_field.errors %}aria-describedby="error-{{ n }}"{% endif %}
                   {% if 'REPORT_RECIPIENT' in block.scopes and 'PERSONNEL' not in block.scopes and personnel_position %}
                     x-effect="a{{ n }} = a{{ personnel_position }} != 'GRANTED' && a{{ n }} == 'GRANTED' ? '' : a{{ n }}"
                   {% endif %}>
-          <legend class="float-none h6 fw-bold">{{ block.title|default:"Einwilligungsblock ohne Titel" }}</legend>
-          {% if row.label %}<p class="small">Bisherige Entscheidung · {{ row.label }}</p>{% endif %}
-          <details class="mb-3" {% if not row.selected %}open{% endif %} x-bind:open="expanded" x-on:toggle="expanded = $el.open">
-            <summary>Einwilligungstext lesen</summary>
-            {{ block.markdown_body|linebreaks }}
-          </details>
-          {% if "REPORT_RECIPIENT" in block.scopes %}
-            <p class="small">Der Empfang von Einsatzberichten setzt die Einwilligung zur digitalen Personalverwaltung voraus.</p>
-          {% endif %}
-          <div class="form-check">
-            <input id="grant-{{ n }}" name="{{ row.answer_field.html_name|default:'preview-' }}{% if preview %}{{ n }}{% endif %}" type="radio" class="form-check-input"
-                   value="GRANTED" required {% if row.selected == 'GRANTED' %}checked{% endif %}
-                   x-model="a{{ n }}" x-on:change="expanded = false"
-                   {% if 'REPORT_RECIPIENT' in block.scopes and 'PERSONNEL' not in block.scopes %}
-                     {% if personnel_position %}x-bind:disabled="a{{ personnel_position }} != 'GRANTED'"
-                     {% elif form.personnel_refused %}disabled{% endif %}
-                   {% endif %}>
-            <label class="form-check-label pb-2" for="grant-{{ n }}">{{ block.accept_label }}</label>
-          </div>
-          <div class="form-check">
-            <input id="decline-{{ n }}" name="{{ row.answer_field.html_name|default:'preview-' }}{% if preview %}{{ n }}{% endif %}" type="radio" class="form-check-input"
-                   value="DECLINED" required {% if row.selected == 'DECLINED' %}checked{% endif %}
-                   x-model="a{{ n }}" x-on:change="expanded = false">
-            <label class="form-check-label pb-2" for="decline-{{ n }}">{{ block.decline_label }}</label>
-          </div>
-          {% if row.answer_field.errors %}
-            <div class="invalid-feedback d-block" id="error-{{ n }}" role="alert">{{ row.answer_field.errors }}</div>
-          {% endif %}
-        </fieldset>
+            <legend class="float-none w-100 h6 fw-bold mb-2">{{ block.title|default:"Einwilligungsblock ohne Titel" }}</legend>
+            {% if row.label %}<p class="small text-body-secondary mb-2">Bisherige Entscheidung · {{ row.label }}</p>{% endif %}
+            <details class="mb-3" {% if not row.selected %}open{% endif %} x-bind:open="expanded" x-on:toggle="expanded = $el.open">
+              <summary>Einwilligungstext lesen</summary>
+              {{ block.markdown_body|linebreaks }}
+            </details>
+            {% if "REPORT_RECIPIENT" in block.scopes %}
+              <p class="small">Der Empfang von Einsatzberichten setzt die Einwilligung zur digitalen Personalverwaltung voraus.</p>
+            {% endif %}
+            <div class="form-check">
+              <input id="grant-{{ n }}" name="{{ row.answer_field.html_name|default:'preview-' }}{% if preview %}{{ n }}{% endif %}" type="radio" class="form-check-input"
+                     value="GRANTED" required {% if row.selected == 'GRANTED' %}checked{% endif %}
+                     x-model="a{{ n }}" x-on:change="expanded = false"
+                     {% if 'REPORT_RECIPIENT' in block.scopes and 'PERSONNEL' not in block.scopes %}
+                       {% if personnel_position %}x-bind:disabled="a{{ personnel_position }} != 'GRANTED'"
+                       {% elif form.personnel_refused %}disabled{% endif %}
+                     {% endif %}>
+              <label class="form-check-label pb-2" for="grant-{{ n }}">{{ block.accept_label }}</label>
+            </div>
+            <div class="form-check">
+              <input id="decline-{{ n }}" name="{{ row.answer_field.html_name|default:'preview-' }}{% if preview %}{{ n }}{% endif %}" type="radio" class="form-check-input"
+                     value="DECLINED" required {% if row.selected == 'DECLINED' %}checked{% endif %}
+                     x-model="a{{ n }}" x-on:change="expanded = false">
+              <label class="form-check-label pb-2" for="decline-{{ n }}">{{ block.decline_label }}</label>
+            </div>
+            {% if row.answer_field.errors %}
+              <div class="invalid-feedback d-block" id="error-{{ n }}" role="alert">{{ row.answer_field.errors }}</div>
+            {% endif %}
+          </fieldset>
+        </div>
       {% endwith %}
     {% empty %}
       <p>Keine Einwilligungsblöcke vorhanden.</p>
     {% endfor %}
   </section>
 
-  <section class="border-top pt-4">
-    <h2 class="h5">Erklärung abschließen</h2>
-    <ul class="list-group mb-3">
+  <section class="bg-body-tertiary border rounded-3 p-3 p-md-4">
+    <h2 class="h5 fw-semibold mb-3">Erklärung abschließen</h2>
+    <ul class="list-unstyled mb-3">
       {% for row in blocks %}
-        <li class="list-group-item">
+        <li class="d-flex flex-column flex-sm-row justify-content-between gap-1 gap-sm-3 border-bottom py-2">
           <a href="#purpose-{{ forloop.counter }}">{{ row.block.title }}</a>
-          <span hidden x-bind:hidden="a{{ forloop.counter }} != 'GRANTED'">· {{ row.block.accept_label }}</span>
-          <span hidden x-bind:hidden="a{{ forloop.counter }} != 'DECLINED'">· {{ row.block.decline_label }}</span>
-          <strong hidden x-bind:hidden="a{{ forloop.counter }} != ''" class="text-warning-emphasis">· Antwort fehlt</strong>
+          <span class="flex-shrink-0 text-sm-end" aria-live="polite">
+            <span hidden x-bind:hidden="a{{ forloop.counter }} != 'GRANTED'" class="fw-bold text-success">Ja</span>
+            <span hidden x-bind:hidden="a{{ forloop.counter }} != 'DECLINED'" class="fw-bold text-danger">Nein</span>
+            <span hidden x-bind:hidden="a{{ forloop.counter }} != ''" class="fw-bold text-warning-emphasis">Antwort fehlt</span>
+          </span>
         </li>
       {% endfor %}
     </ul>

@@ -379,6 +379,9 @@ def _build_nav_context(request):
     if scope is not None and scope.department is not None and scope.station is None:
         department = scope.department
         route = request.resolver_match.url_name if request.resolver_match else None
+        # Unlinked manual candidates use the operational privacy detail route.
+        if route == "privacy-detail" and request.GET.get("manual") == "1":
+            route = "privacy-matching-detail"
         privacy_links = [
             {
                 "label": label,

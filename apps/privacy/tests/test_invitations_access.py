@@ -29,7 +29,7 @@ from apps.outbound_mail.runtime import MailAddress, MailSendResult, MessageRejec
 from apps.outbound_mail.services import set_department_recipient_policy
 from apps.personnel.models import Person
 from apps.privacy import access, delivery
-from apps.privacy.admission import Admission, admit_one
+from apps.privacy.admission import Admission, admit_one, change_access
 from apps.privacy.identities import (
     consolidate_privacy_subjects,
     get_subject_consolidation_fingerprint,
@@ -352,7 +352,7 @@ def test_csv_preview_station_validation_partial_import_and_replay(client, enable
 @pytest.mark.parametrize(
     ("change", "disposition"),
     [
-        ("release", "Vorhandene Person"),
+        ("correction", "Vorhandene Person"),
         ("reassignment", "Vorhandene Person"),
         ("creation", "Neue Person"),
         ("admission", "Vorhandene Person"),
@@ -385,8 +385,13 @@ def test_csv_confirmation_rejects_changed_identity_but_imports_unchanged_rows(
         },
     )
     assert disposition in preview.content.decode()
-    if change in {"release", "reassignment"}:
-        assert _change(client, department, subject, "release").status_code == 302
+    if change in {"correction", "reassignment"}:
+        assert (
+            _change(
+                client, department, subject, "correct", email="corrected@example.test"
+            ).status_code
+            == 302
+        )
         if change == "reassignment":
             create_privacy_subject(actor=actor, department=department, email=address)
     elif change == "creation":
@@ -784,7 +789,7 @@ def test_out_of_order_delivery_does_not_replace_newer_success(enabled, provider)
     assert access.redeem(department.id, later[2])
 
 
-def test_release_reassignment_preserves_original_evidence_and_revokes(client, enabled, provider):
+def test_correction_reassignment_preserves_original_evidence_and_revokes(client, enabled, provider):
     actor, department = enabled
     subject = _admit(enabled, first_name="Tessa", last_name="Nord")
     tenant = (actor, department, subject)
@@ -814,18 +819,21 @@ def test_release_reassignment_preserves_original_evidence_and_revokes(client, en
     assert key
     _request(department)
     client.force_login(actor)
-    assert _change(client, department, subject, "release").url.startswith(
-        "/accounts/reauthenticate/"
-    )
+    assert _change(
+        client, department, subject, "correct", email="corrected@example.test"
+    ).url.startswith("/accounts/reauthenticate/")
     _reauth(client)
-    assert _change(client, department, subject, "release").status_code == 302
+    assert (
+        _change(client, department, subject, "correct", email="corrected@example.test").status_code
+        == 302
+    )
     subject.refresh_from_db()
-    assert subject.email is None and not subject.access_email_digest
+    assert subject.email == "corrected@example.test" and subject.access_email_digest
     person.refresh_from_db()
     with_address.refresh_from_db()
     no_address.refresh_from_db()
-    assert person.email is None
-    assert with_address.personal_email is None and no_address.personal_email is None
+    assert person.email == subject.email
+    assert with_address.personal_email == subject.email and no_address.personal_email is None
     assert (
         PrivacyPortalSession.objects.get().revoked_at and not PrivacyAccessRequest.objects.exists()
     )
@@ -878,7 +886,7 @@ def _operational_identity(scope, subject):
     return person, stations, contacts
 
 
-def test_email_correction_preserves_sources_and_release_changes_digital_eligibility(client, scope):
+def test_email_correction_preserves_sources_and_digital_eligibility(client, scope):
     actor, department = scope
     subject = _admit(scope)
     person, stations, contacts = _operational_identity(scope, subject)
@@ -898,13 +906,8 @@ def test_email_correction_preserves_sources_and_release_changes_digital_eligibil
     initial_revisions = [item.source_revision for item in personnel_scopes]
     client.force_login(actor)
     _reauth(client)
-    for operation, address in (
-        ("correct", "new@example.test"),
-        ("release", None),
-    ):
-        assert (
-            _change(client, department, subject, operation, email=address or "").status_code == 302
-        )
+    for address in ("new@example.test", "another@example.test"):
+        assert _change(client, department, subject, "correct", email=address).status_code == 302
         subject.refresh_from_db()
         person.refresh_from_db()
         for entry in contacts:
@@ -917,7 +920,7 @@ def test_email_correction_preserves_sources_and_release_changes_digital_eligibil
         assert person.incident_commander_eligible
         for item, initial_revision in zip(personnel_scopes, initial_revisions, strict=True):
             item.refresh_from_db()
-            assert item.source_revision == initial_revision + (operation == "release")
+            assert item.source_revision == initial_revision
             payload = build_source_payload(
                 definition=get_dataset_definition("station_personnel"),
                 department=department,
@@ -927,7 +930,7 @@ def test_email_correction_preserves_sources_and_release_changes_digital_eligibil
                 {
                     "id": str(person.pk),
                     "display_name": person.display_name,
-                    "incident_commander_eligible": operation == "correct",
+                    "incident_commander_eligible": True,
                 }
             ]
         assert [
@@ -1006,6 +1009,9 @@ def test_consolidation_cancels_both_families_access_without_moving_credentials(
     assert source.access_email_digest is None and source.email == "old@example.test"
 
     client.force_login(actor)
+    assert _change(client, department, source, "release").url.startswith(
+        "/accounts/reauthenticate/"
+    )
     _reauth(client)
     matching = _url(department, "matching-detail", "subject", survivor.pk)
     assert (
@@ -1018,7 +1024,22 @@ def test_consolidation_cancels_both_families_access_without_moving_credentials(
         {"action": "review", "email": source.email},
     )
     assert matching in collision.content.decode() and not collision.context["expected"]
+    release = _url(department, "access-action", source.pk, "release")
+    assert release.encode() in collision.content
+    stale = client.get(release).context["expected"]
+    foreign = Department.objects.create(name="Foreign", short_code="FOR", created_by=actor)
+    foreign_url = _url(foreign, "access-action", source.pk, "release")
+    assert client.get(foreign_url).status_code in (403, 404)
+    assert client.post(foreign_url, {"expected": stale, "confirm": "yes"}).status_code in (403, 404)
+    assert client.post(release, {"expected": stale + "!", "confirm": "yes"}).url == release
+    PrivacySubject.objects.filter(pk=survivor.pk).update(first_name="Changed")
+    assert client.post(release, {"expected": stale, "confirm": "yes"}).url == release
+    assert PrivacySubject.objects.get(pk=source.pk).email == "old@example.test"
     assert _change(client, department, source, "release").url == matching
+    survivor.refresh_from_db()
+    assert survivor.email == "member@example.test"
+    assert client.get(release).status_code == 404
+    assert client.post(release, {"expected": stale, "confirm": "yes"}).status_code == 404
     assert _admit(enabled, "old@example.test", first_name="Other").pk not in (
         source.pk,
         survivor.pk,
@@ -1394,7 +1415,7 @@ def test_access_change_rolls_back_credentials_and_addresses_on_audit_failure(
 
     monkeypatch.setattr(f"{audit}.record_event", fail)
     with pytest.raises(RuntimeError, match="Synthetic audit failure"):
-        _change(client, department, subject, "release")
+        _change(client, department, subject, "correct", email="corrected@example.test")
     subject.refresh_from_db()
     assert subject.email == "member@example.test"
     person.refresh_from_db()
@@ -1533,7 +1554,7 @@ def test_access_review_binding(client, scope):
     ):
         assert client.get(edit).context["form"].fields[field].widget.attrs["readonly"]
     assert not client.get(url).context["expected"]
-    for invalid in ("invalid", "test@invalid.test", subject.email):
+    for invalid in ("", "invalid", "test@invalid.test", subject.email):
         assert client.post(url, {"action": "review", "email": invalid}).url == url
 
     def review(email):
@@ -1610,6 +1631,34 @@ def test_access_review_binding(client, scope):
     )
 
 
+@pytest.mark.parametrize("linked", [True, False])
+def test_current_address_cannot_be_released(client, scope, linked):
+    actor, department = scope
+    subject = _admit(scope)
+    if linked:
+        _operational_identity(scope, subject)
+    client.force_login(actor)
+    _reauth(client)
+    url = _url(department, "access-action", subject.pk, "release")
+    assert client.get(url).status_code == 404
+    assert client.post(url, {"confirm": "yes"}).status_code == 404
+    page = client.get(_url(department, "detail", "subject", subject.pk))
+    assert url.encode() not in page.content
+    for operation in ("correct", "release"):
+        with pytest.raises(ValidationError, match="Bestätigen"):
+            change_access(
+                request=page.wsgi_request,
+                department=department,
+                subject_id=subject.pk,
+                operation=operation,
+                expected="",
+                confirm=True,
+                return_url=url,
+            )
+    subject.refresh_from_db()
+    assert subject.email == "member@example.test"
+
+
 def test_exceptional_actions(client, scope):
     actor, department = scope
     subject = _admit(scope)
@@ -1624,7 +1673,8 @@ def test_exceptional_actions(client, scope):
     assert "Zugang entziehen" not in html and "Zugangsberechtigt" not in html
     assert _change(client, department, subject, "revoke").url == matching
     assert recovery in client.get(matching).content.decode()
-    assert _change(client, department, subject, "release").url == matching
+    # Legacy revoked identity with no current address.
+    PrivacySubject.objects.filter(pk=subject.pk).update(email=None)
     assert recovery not in client.get(matching).content.decode()
     assert client.get(recovery).status_code == 404
     PhonebookEntry.objects.create(department=department, privacy_subject=subject, first_name="Ada")

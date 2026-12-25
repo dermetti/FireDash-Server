@@ -833,6 +833,14 @@ def test_prospective_records_are_distinct_from_attention_and_authorization(clien
         )
         assert cleanup.count == 1
         assert cleanup.url == _url(department, "compliance") + "?view=cleanup"
+    detail = client.get(_url(department, "matching-detail", "subject", subject.pk))
+    if case == "cleanup":
+        assert cleanup.url.encode() in detail.content
+        assert (scope, False) not in detail.context["transfer_dispositions"]
+    elif case == "available":
+        assert b"Derzeit kein Bedarf" in detail.content
+    elif case == "dismissed":
+        assert b"Bedarf wieder anzeigen" in detail.content
     assert bool(links) == (case == "available")
     if links:
         html = dashboard.content.decode()
@@ -1380,13 +1388,37 @@ def test_reference_details(client, tenant):
     client.force_login(actor)
 
     def visit(label, kind, record):
-        start = perf_counter()
-        with CaptureQueriesContext(connection) as queries:
-            response = client.get(_url(department, "detail", kind, record.pk))
-        print(label, len(queries), round((perf_counter() - start) * 1000, 1))
-        assert response.status_code == 200
+        for route in ("detail", "matching-detail"):
+            with CaptureQueriesContext(connection) as queries:
+                response = client.get(_url(department, route, kind, record.pk))
+            budgets = {
+                "privacy": 32,
+                "reservation": 34,
+                "complete": 35,
+                "history": 35,
+                "person": 36,
+                "phonebook": 25,
+            }
+            assert len(queries) <= budgets[label]
+            assert "privacy/detail.html" in [template.name for template in response.templates]
+            assert response.context["nav_privacy"][2 if route == "matching-detail" else 0]["active"]
+            assert (
+                b"Zur Arbeitsliste" if route == "matching-detail" else b"Zur Personenliste"
+            ) in response.content
+            for target in ("detail", "matching-detail"):
+                destination = _url(department, target, kind, record.pk)
+                assert f'href="{destination}"'.encode() not in response.content
+            assert response.status_code == 200
         return response
 
+    other = PrivacySubject.objects.create(department=department, email="other@example.test")
+    only = visit("privacy", "subject", other)
+    assert b"Mitgliedschaft beenden" in only.content and b"Handlungsbedarf" not in only.content
+    assert b">Aktion</th>" not in only.content
+    former = PrivacySubject.objects.create(department=department, email="former@example.test")
+    _merge((actor, department, other), former)
+    reservation = visit("reservation", "subject", other)
+    assert _url(department, "access-action", former.pk, "release").encode() in reservation.content
     complete = visit("complete", "subject", subject)
     PhonebookEntry.objects.create(
         department=department, privacy_subject=subject, first_name="Other", station=subject.station
@@ -1406,6 +1438,7 @@ def test_reference_details(client, tenant):
         ("phonebook", PhonebookEntry.objects.create(department=department, first_name="Another")),
     ):
         page = visit(kind, kind, source)
+        assert "Identität suchen" in page.content.decode()
         assert page.context["row"].id == source.pk
         assert b"Einladung planen" in page.content
         assert page.content.count(b">Offen<") == (2 if kind == "person" else 1)
@@ -1417,6 +1450,9 @@ def test_reference_details(client, tenant):
         )
         assert page.content.count(b">Nicht erforderlich<") == (1 if kind == "person" else 2)
     html = complete.content.decode()
+    assert html.count("Zuordnung korrigieren") == 2
+    assert "Weitere Identität suchen und vergleichen" in html and ">Aktionen<" in html
+    assert "Personal zuordnen" not in html and "Telefonbucheintrag zuordnen" in html
     assert html.count(">Eingewilligt<") == 3
     assert "Berechtigter Berichtsempfänger" not in html
     assert "Zugeordnete Datensätze" in html and "Erklärungen und Nachweise" in html
@@ -1428,7 +1464,6 @@ def test_reference_details(client, tenant):
         label in html
         for label in (
             "Handlungsbedarf",
-            ">Aktionen<",
             "Einladung planen",
             "Portalzugang aktiv",
             "Identität und Kontext",
@@ -1445,6 +1480,31 @@ def test_reference_details(client, tenant):
     assert str(subject.pk) not in re.sub("<[^>]+>", "", html)
     assert b"Other" in history.content and b"Abteilungsweit" in history.content
     assert history.context["lists"]["history"].paginator.count == 2
+    assert html.count(subject.email) == 1
+    assert _url(department, "identity-action", "correct", "phonebook", contact.pk) in html
+    assert _url(department, "identity-action", "correct", "person", person.pk) in html
+    assert _url(department, "identity-action", "consolidate", "subject", subject.pk) in html
+    PhonebookEntry.objects.bulk_create(
+        [
+            PhonebookEntry(
+                department=department,
+                privacy_subject=subject,
+                first_name="Contact",
+                function=f"Role {n}",
+                personal_email="distinct@example.test",
+            )
+            for n in range(20)
+        ]
+    )
+    url = _url(department, "matching-detail", "subject", subject.pk)
+    first = client.get(url)
+    last = client.get(url, {"list": "contacts", "page": 2})
+    assert b"Role " in first.content and b"distinct@example.test" in first.content
+    assert (
+        len(first.context["lists"]["contacts"]) == 20
+        and len(last.context["lists"]["contacts"]) == 2
+    )
+    assert last.context["lists"]["history"].number == 1
 
 
 def test_detail_withdrawn_and_blocked(client, tenant):

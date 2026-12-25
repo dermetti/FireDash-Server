@@ -1279,7 +1279,7 @@ def test_report_first_separate_and_combined(member):
     assert _scope_state(subject, PERSONNEL) == _scope_state(subject, REPORT) == GRANTED
 
 
-def test_member_page_query_scaling(member):
+def test_member_page_query_scaling(member, client):
     tenant, versions, portal, browser, _ = member
     _, department, _ = tenant
     previous = None
@@ -1305,6 +1305,17 @@ def test_member_page_query_scaling(member):
                 assert response.content.count(b">Eingewilligt<") == size
             else:
                 assert len(_checked_answers(response)) == size
+    actor, _, subject = tenant
+    client.force_login(actor)
+    detail = _url(department, "matching-detail", "subject", subject.pk)
+    first = client.get(detail)
+    second = client.get(detail, {"list": "history", "page": 2})
+    assert previous is not None
+    assert len(first.context["purposes"]) == sum(not version.scopes for version in versions)
+    assert len(first.context["lists"]["history"]) == 20
+    assert first.context["lists"]["history"][0].pk == previous.pk
+    assert len(second.context["lists"]["history"]) == 6
+    assert second.context["lists"]["history"][0].pk != previous.pk
 
 
 def test_report_rechecks_changed_personnel_requirement(member):
@@ -1421,7 +1432,27 @@ def test_prefill_correction_and_signed_name_state(member):
     assert action.endswith("Name korrigieren</button> </div> ")
     assert action.rsplit("<div", 1)[1].split(">", 1)[1].startswith(' <button type="submit"')
     assert '<dt class="form-label">Dienstliche E-Mail-Adresse</dt>' in email
-    assert '<dd class="fw-medium ' in email
+    assert panel.count('class="form-label') == 4
+    assert email.count('<dd class="fw-normal ') == 2
+    assert html.count("bg-body-tertiary border rounded-3 p-3 p-md-4") >= len(versions) + 2
+    for i, version in enumerate(versions, 1):
+        fieldset = html.split(f'<fieldset id="purpose-{i}"')[1].split("</fieldset>")[0]
+        assert fieldset.split(">", 1)[1].strip().startswith("<legend ")
+        assert version.title + "</legend>" in fieldset
+        assert version.accept_label in fieldset and version.decline_label in fieldset
+    final = html.split("Erklärung abschließen</h2>")[1].split("</section>")[0]
+    summary = final.split("</ul>")[0]
+    assert 'name="confirm"' in final and 'type="submit"' in final
+    assert "Ich stimme zu" not in summary and "Nein danke" not in summary
+    for i in range(1, len(versions) + 1):
+        assert f'href="#purpose-{i}"' in summary
+    for color, word in (
+        ("success", "Ja"),
+        ("danger", "Nein"),
+        ("warning-emphasis", "Antwort fehlt"),
+    ):
+        assert summary.count(f'class="fw-bold text-{color}">{word}</span>') == len(versions)
+    assert summary.count("hidden x-bind:hidden") == 3 * len(versions)
     data = {
         "presentation": page.context["presentation"],
         "first_name": "Mathias",

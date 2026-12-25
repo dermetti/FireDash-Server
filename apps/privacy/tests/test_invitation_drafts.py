@@ -883,7 +883,7 @@ def test_detail_reference(client, enabled, provider, state):
     "change",
     [
         "correct",
-        "release",
+        "reassignment",
         "revoke",
         "close",
         "merge",
@@ -910,12 +910,18 @@ def test_detail_rejects_changed_reference(client, enabled, change, existing):
         return Session.objects.get(session_key__startswith="iv:").session_data
 
     original = stored()
-    if change in ("correct", "release", "revoke"):
-        _change(client, department, subject, change, email="other@example.test")
+    if change in ("correct", "reassignment", "revoke"):
+        _change(
+            client,
+            department,
+            subject,
+            "correct" if change == "reassignment" else change,
+            email="other@example.test",
+        )
         subject.refresh_from_db()
-        if change == "release":
-            assert subject.email is None
-            _admit(enabled)
+        if change == "reassignment":
+            assert subject.email == "other@example.test"
+            assert _admit(enabled).pk != subject.pk
         elif change == "correct":
             assert subject.email == "other@example.test"
         else:
@@ -1090,7 +1096,7 @@ def test_detail_first_post_rejects_reassigned_address(client, enabled):
     csrf = Client(enforce_csrf_checks=True)
     csrf.cookies = client.cookies.copy()
     assert csrf.post(home, payload).status_code == 403
-    _change(client, department, subject, "release")
+    _change(client, department, subject, "correct", email="new@example.test")
     assert _admit(enabled).pk != subject.pk
     assert client.post(home, payload).status_code == 302
     assert not Session.objects.filter(session_key__startswith="iv:").exists()

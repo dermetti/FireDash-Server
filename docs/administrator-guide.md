@@ -154,8 +154,7 @@ email address. Department Administrators manage personnel contact data and can
 review the **Report delivery** status in the Commander card.
 
 Open **Endgültiges Ausscheiden** on the active personnel record or personal
-phonebook entry. For people with neither, open the linked person name under
-**Datenabgleich → Manuell vergleichen**. A Department
+phonebook entry. For people with neither, open **Mitgliedschaft beenden** in person details. A Department
 Administrator must reauthenticate, review the affected records, and explicitly
 confirm. The action removes personnel data, assignments and confirmed personal
 phonebook entries, ends commander eligibility, and closes the linked privacy
@@ -186,9 +185,10 @@ use a count to narrow the results. Counts can overlap. Selecting one keeps the
 search and station, clears other criteria and returns to page one. Open a name
 for the address, current decisions, linked records, reviews and evidence.
 A grant without a record does not transfer data. Check report eligibility
-separately. Follow an open case directly or open the linked person name under
-**Datenabgleich → Manuell vergleichen** to
-find and correct a relationship. Historical family evidence stays with the person.
+separately. Open individual reviews under **Handlungsbedarf**. Under **Zugeordnete
+Datensätze**, open the record name to edit source data or choose **Zuordnung
+korrigieren** to review the relationship. Use **Aktionen → Weitere Identität
+suchen und vergleichen** for protected comparison. Historical family evidence stays with the person.
 Person detail always shows Personal, Telefonbuch and Berichtsempfänger,
 then current individual purposes. Gray **Nicht erforderlich** means no
 answer is required. Earlier versions remain in **Erklärungen und Nachweise**.
@@ -285,8 +285,8 @@ and clears search, filters and contextual restrictions together.
 ### Correct an address or restore access
 
 Choose **Dienstliche E-Mail-Adresse ändern** on the linked personnel or
-personal phonebook record. For a person without either record, open
-**Datenabgleich → Manuell vergleichen**, open the linked person name and choose the same action.
+personal phonebook record. For a person without either record, choose the same
+action under **Adresse und Zugang** in person details.
 Enter the address and choose **Änderung prüfen**. Check the portal address,
 personnel record and each contact before confirming. Empty phonebook addresses
 stay empty. Reauthenticate when prompted and review again. Previous sign-in
@@ -297,9 +297,12 @@ addresses before confirmation. Follow the link to the affected record or
 **Datenabgleich** to verify ownership. Submit a corrected proposal. A new
 conflict still blocks final confirmation.
 
-If a mailbox changes hands, verify the previous holder under **Datenabgleich**.
-Use **E-Mail-Adresse freigeben** on the current or former entry only after
-checking the affected records. The new holder needs a separate person record.
+Keep current addresses assigned until correction or **Endgültiges Ausscheiden**.
+Completed departure releases the family's addresses. A new holder needs a new
+person record. For a conflict with an address retained after consolidation,
+check both people and the affected address before choosing **Frühere
+Adressreservierung aufheben** from the conflict or **Adresse und Zugang**.
+Reauthenticate and confirm. The current address and access stay unchanged.
 Historical evidence stays with the original holder. For previously revoked
 access, check the address first and choose **Portalzugang wieder zulassen**.
 This sends no mail and cannot reopen a permanently closed membership.
@@ -311,10 +314,8 @@ filter finds the whole case. Open the name to see every relevant station,
 function and address. A missing link alone needs no action. Use
 **Manuell vergleichen** to select records across searches, including
 different spellings or stations. Select records with the checkboxes. Every name
-opens details independently of selection. Existing privacy identities open
-protected matching details, including correction and departure actions.
-Unlinked personnel and personal phonebook entries open the corresponding
-privacy person details without creating a link.
+opens details independently of selection. Both lists use the same person details.
+Unlinked records offer **Identität suchen**. Opening a record does not link it.
 
 Select at least two different people or independent records. Confirmed
 links share one selectable row. Search any linked name or address and use

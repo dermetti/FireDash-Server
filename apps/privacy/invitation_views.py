@@ -35,6 +35,7 @@ from apps.privacy.admission import (
     AddressConflict,
     access_change_fingerprint,
     access_review,
+    access_subjects,
     can_readmit,
     change_access,
     csv_stations,
@@ -312,7 +313,7 @@ def _message(request, error: ValidationError) -> None:
 
 ACCESS_ACTIONS = {
     "correct": "Dienstliche E-Mail-Adresse ändern",
-    "release": "E-Mail-Adresse freigeben",
+    "release": "Frühere Adressreservierung aufheben",
     "revoke": "Zugang entziehen",
     "readmit": "Portalzugang wieder zulassen",
 }
@@ -328,13 +329,8 @@ def access_action(
     department = _department_or_403(request, department_id)
     if operation not in ACCESS_ACTIONS:
         raise Http404
-    identities = PrivacySubject.objects.filter(department=department, closed_at__isnull=True)
-    if operation != "release":
-        identities = identities.filter(merged_into__isnull=True, closed_at__isnull=True)
-    subject = get_object_or_404(identities, pk=subject_id)
+    subject = get_object_or_404(access_subjects(department, operation), pk=subject_id)
     if operation == "readmit" and not can_readmit(department, subject):
-        raise Http404
-    if operation == "release" and not subject.email:
         raise Http404
     destination = reverse(
         "privacy-matching-detail",

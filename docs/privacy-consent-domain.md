@@ -809,12 +809,15 @@ distinct. Consolidation requires the separate reviewed identity workflow.
 
 ### Protected access changes
 
-Official address correction, release, access revocation and readmission use
+Official address correction, former reservation release, access revocation and readmission use
 deliberate CSRF-protected POSTs and recent reauthentication. Correction checks
 the reviewed evidence under locks and updates the subject, linked active Person,
 and linked personal phonebook entries that already carry an address. Conflicting
-current assignments require review. Release removes the address from those
-records and allows a different UUID to be admitted for a new mailbox holder.
+current assignments require review. D23 A restricts separate release to a retained
+address on an open merged predecessor of a current same-department identity.
+The locked mutation checks eligibility again and binds the displayed survivor
+to confirmation. Current addresses require nonempty correction or offboarding.
+Completed departure releases family reservations for clean admission.
 Consolidation retains the old address on the retired identity until deliberately
 released. A released or retired address never redirects authentication or
 moves consent evidence to the next mailbox holder.
@@ -1148,9 +1151,8 @@ disabled.
 Phonebook forms and CSV can capture optional official addresses for named
 contacts. An absent CSV value preserves the existing address. Duplicate review
 surfaces contradictory addresses without changing which operational signals
-qualify a pair for review. Ordinary operational edits that would change or
-release an assigned linked address require the existing reauthenticated privacy
-correction. The specialized operational synchronization helpers accept only
+qualify a pair for review. Changing an assigned linked address requires the reauthenticated privacy
+correction. Clearing it through ordinary operational edits is prohibited. The specialized operational synchronization helpers accept only
 the address currently established on the linked subject, within the same
 transaction as credential and invitation invalidation. An empty linked record
 can be filled with the same existing subject address without changing its

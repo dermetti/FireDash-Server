@@ -225,7 +225,22 @@ tests). Practical Alpha review identified the following presentation changes.
 - F12 groups personal information in one neutral panel with smaller labels
   and emphasized values in both the declaration and its synthetic preview.
 
-17.5.3 awaits independent review, Hosted CI and practical Alpha acceptance.
+17.5.3 passed independent review and Hosted CI #380. Practical Alpha review
+identified the refinements below.
+
+## 17.5.4 · Shared person details and declaration cards
+
+- **D22 B** Both detail routes render one card layout with contextual return
+  navigation. Reviews, consent, linked records, evidence and eligible actions
+  use the same Department-scoped data and permissions on both routes.
+- **D23 A** supersedes routine current-address release in D2 A. Correct the
+  current address or complete departure. Only retained former reservations
+  after consolidation permit separate protected release.
+- **F13** Live declarations and synthetic previews use bold personal labels,
+  regular values, separate shaded purpose cards and one confirmation card.
+  Its linked summary shows **Ja**, **Nein** or **Antwort fehlt** with Alpine.
+
+Independent review, Hosted CI and practical Alpha acceptance remain pending.
 
 ## Practical review
 

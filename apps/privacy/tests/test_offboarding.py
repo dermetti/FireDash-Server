@@ -129,6 +129,20 @@ def test_central_offboard_closes_family_and_reduces_evidence(client, tenant, ent
         == 404
     )
 
+    former_holder = admit_one(
+        actor=actor, department=department, row=Admission("former@example.test"), confirm=True
+    )
+    assert former_holder.pk not in {subject.pk, member.pk, replacement.pk}
+    assert _scope_state(former_holder, PERSONNEL) == UNDECIDED
+    assert (
+        client.get(
+            reverse("privacy-evidence", args=(department.id, former_holder.pk, history.pk))
+        ).status_code
+        == 404
+    )
+    release = reverse("privacy-access-action", args=(department.id, member.pk, "release"))
+    assert client.get(release).status_code == 404 and client.post(release).status_code == 404
+
     for change in (
         lambda: PrivacySubject.objects.filter(pk=subject.pk).update(closed_at=None),
         lambda: PrivacySubject.objects.filter(pk=member.pk).update(merged_into=replacement),

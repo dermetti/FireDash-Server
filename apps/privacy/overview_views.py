@@ -12,7 +12,7 @@ from django.contrib.postgres.expressions import ArraySubquery
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Case, OuterRef, Q, QuerySet, When
+from django.db.models import Case, Exists, OuterRef, Q, QuerySet, When
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -229,15 +229,22 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
         .values("station__short_code")
         .distinct()
     )
-    if not matching_detail:
-        statuses = inventory.statuses
-        branch = branch.alias(**inventory.decision_flags(row_kind)).annotate(
-            mixed=Q(positive=True) & (Q(refusal=True) | Q(withdrawal=True)),
-            unanswered=Case(When(statuses["open"], then=True), default=False),
-            delivery_problem=inventory.delivery_problem(row_kind),
-        )
-        if row_kind == RowKind.PERSON:
-            branch = branch.annotate(home_stations=homes)
+    statuses = inventory.statuses
+    branch = branch.alias(**inventory.decision_flags(row_kind)).annotate(
+        mixed=Q(positive=True) & (Q(refusal=True) | Q(withdrawal=True)),
+        unanswered=Case(When(statuses["open"], then=True), default=False),
+        delivery_problem=inventory.delivery_problem(row_kind),
+    )
+    if row_kind == RowKind.PERSON:
+        branch = branch.annotate(home_stations=homes)
+    elif row_kind == RowKind.SUBJECT:
+        reservations = PrivacySubject.objects.filter(
+            department=department,
+            merged_into_id=record_id,
+            closed_at__isnull=True,
+            email__isnull=False,
+        ).exclude(email="")
+        branch = branch.annotate(has_reservations=Exists(reservations))
     data = get_object_or_404(branch.values(), pk=record_id)
     cases = inventory.identity_cases.select_related("subject", "person", "phonebook_entry")
     related: dict[str, QuerySet[Any]] = {}
@@ -259,49 +266,51 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
             | Q(phonebook_entry__privacy_subject_id=record_id)
         )
         cleanup = OperationalCleanup.objects.filter(subject__in=family)
-        if matching_detail:
-            related["retired"] = family.exclude(pk=record_id).order_by("email", "pk")
-        elif inventory.policy.portal_enabled and (
-            not data["in_personnel"] or not data["in_phonebook"]
-        ):
-            pending_scopes.update(cleanup.values_list("scope", flat=True).distinct())
+        if data["has_reservations"]:
+            related["retired"] = reservations.order_by("email", "pk")
         related.update(
             cleanup=cleanup.order_by("scope", "pk"),
-            people=subject.person_records.filter(department=department).order_by(
-                "-active", "display_name", "pk"
-            ),
+            people=subject.person_records.filter(department=department)
+            .annotate(homes=homes)
+            .order_by("-active", "display_name", "pk"),
             contacts=subject.phonebook_records.filter(department=department)
             .select_related("station")
             .order_by("last_name", "first_name", "pk"),
             history=PrivacyDeclaration.objects.filter(department=department, subject__in=family)
             .only("id", "kind", "recorded_at")
             .order_by("-recorded_at", "id"),
-            duplicates=inventory.duplicate_reviews.filter(
-                Q(first_id=record_id) | Q(second_id=record_id)
-            ).select_related("first", "second"),
         )
+        if data["has_duplicate"]:
+            related["duplicates"] = inventory.duplicate_reviews.filter(
+                Q(first_id=record_id) | Q(second_id=record_id)
+            ).select_related("first", "second")
     else:
         subject = None
         cases = cases.filter(
             **{"person_id" if row_kind == RowKind.PERSON else "phonebook_entry_id": record_id}
         )
-    if subject and not matching_detail:
-        related["people"] = related["people"].annotate(homes=homes)
-    related["cases"] = cases.order_by("created_at", "pk")
+    if data["has_case"]:
+        related["cases"] = cases.order_by("created_at", "pk")
     lists = {
         name: Paginator(records, 20).get_page(
             request.GET.get("page") if request.GET.get("list") == name else None
         )
         for name, records in related.items()
     }
+    if (
+        subject
+        and inventory.policy.portal_enabled
+        and lists["cleanup"].paginator.count
+        and (not data["in_personnel"] or not data["in_phonebook"])
+    ):
+        pending_scopes.update(cleanup.values_list("scope", flat=True).distinct())
     already_added = False
     selection = None
     revision = None
     row = inventory.row(data)
     review = data["has_case"] or data["has_duplicate"]
     offer = (
-        not matching_detail
-        and not review
+        not review
         and inventory.policy.portal_enabled
         and (data["unanswered"] or (data["has_submission"] and data["mixed"]))
     )
@@ -315,7 +324,7 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
             address_blocked = True
         else:
             reference = subject_token(request, subject)
-    if (matching_detail or offer) and not subject and inventory.policy.portal_enabled:
+    if offer and not subject:
         source = candidate(
             get_object_or_404(selection_rows(department, kind), pk=record_id, privacy_subject=None)
         )
@@ -328,19 +337,19 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
             selection = selection_token(kind, revision, source.target.id, source.fingerprint)
     return render(
         request,
-        "privacy/matching_detail.html" if matching_detail else "privacy/detail.html",
+        "privacy/detail.html",
         {
             "department": department,
             "row": row,
             "report_issue": next((s.context for s in row.scopes if s.restriction), ""),
             "delivery_problem": data.get("delivery_problem"),
             "repeat": offer and not data["unanswered"],
-            "own_station": data["own_station"],
+            "phonebook_function": data.get("function"),
             "person_name": data["row_name"] if "@" not in (data["row_name"] or "") else "",
             "matching_detail": matching_detail,
-            "can_readmit": matching_detail and subject and can_readmit(department, subject),
-            "privacy_only": matching_detail
-            and subject
+            "manual_entry": request.GET.get("manual") == "1",
+            "can_readmit": subject and can_readmit(department, subject),
+            "privacy_only": subject
             and not lists["people"].paginator.count
             and not lists["contacts"].paginator.count,
             "already_added": already_added,
@@ -352,9 +361,7 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
             "busy": busy and offer,
             "subject": subject,
             "lists": lists,
-            "purposes": []
-            if matching_detail
-            else inventory.individual_rows(subject, data["individual_required"]),
+            "purposes": inventory.individual_rows(subject, data["individual_required"]),
             "privacy_enabled": inventory.policy.portal_enabled,
             "transfer_dispositions": [
                 (scope, data.get(f"no_need_{scope.lower()}", False))
@@ -363,7 +370,7 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
                 and not data[present]
                 and data[f"state_{scope}"] == "GRANTED"
             ]
-            if subject and inventory.policy.portal_enabled and not matching_detail
+            if subject and inventory.policy.portal_enabled
             else [],
         },
     )

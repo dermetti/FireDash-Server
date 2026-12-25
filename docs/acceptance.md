@@ -641,6 +641,18 @@ production activation blocked until the separate product-owner approval.
   Personen by each linked station with and without HTMX. Verify all distinct
   codes, checked and carried choices, reset and explicit addition.
 
+### PRIVACY-17.5.4 · Practical Alpha checks pending
+
+- [ ] Compare both entry routes, active navigation, return links, operational
+  roles, review reasons, independent pagination, evidence and invitation eligibility.
+- [ ] Check correction and readmission. Verify current release is unavailable.
+  Resolve a retained former reservation with reauthentication. Check the current
+  address stays intact and completed departure allows reuse without old evidence.
+- [ ] Compare live and synthetic forms at 375, 768 and 1280 px. Check bold labels,
+  long values, correction, station states, keyboard focus, purpose cards and
+  linked Ja/Nein/Antwort fehlt updates including dependent answers. Without
+  scripts verify navigation, validation and native submission.
+
 ### PRIVACY-17.5.3 · Practical Alpha checks pending
 
 - [ ] In **Manuell vergleichen**, tab between checkboxes and names after filtering.
