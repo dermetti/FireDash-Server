@@ -6,9 +6,11 @@
   {% if privacy_enabled %}
   <section class="card card-body mb-3">
     <h2 class="h5">Empfänger hinzufügen</h2>
-    <div class="d-flex flex-wrap gap-3">
-      <a class="btn btn-primary align-self-start" href="{% url 'privacy-admit-select' department.id 'people' %}">Personen auswählen</a>
-      <a href="{% url 'privacy-admit-manual' department.id %}">Manuell hinzufügen</a>
+    <div class="d-flex flex-wrap align-items-center gap-3">
+      <a class="btn btn-primary" href="{% url 'privacy-admit-select' department.id 'people' %}">Personen auswählen</a>
+      {% url 'privacy-admit-manual' department.id as manual_url %}
+      <a class="btn btn-outline-secondary" href="{{ manual_url }}" hx-get="{{ manual_url }}"
+         hx-target="#manual-invitation-container" hx-sync="this:drop" aria-haspopup="dialog">Manuell hinzufügen</a>
       <div><a href="{% url 'privacy-admit-csv' department.id %}">CSV importieren</a>
         <a class="d-block small link-secondary" href="{% url 'privacy-csv-template' department.id %}" download>CSV-Vorlage herunterladen</a></div>
     </div>
@@ -40,6 +42,7 @@
       <p class="mb-0">Noch keine Einladungen geplant.</p>
     {% endif %}
   </section>
+  {% include "components/_htmx_action_modal.html" with modal_container_id="manual-invitation-container" %}
   {% else %}
     <p>Bei deaktiviertem Portal sind Aufnahme und Versand gesperrt. Prüfen Sie die <a href="{% url 'portal-department-privacy' department.id %}">Datenschutzeinstellungen</a>.</p>
   {% endif %}

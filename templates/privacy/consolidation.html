@@ -6,7 +6,7 @@
 <div hx-history="false">
   <h2 class="h4">{% if kept %}2 · Folgen der Zusammenführung prüfen{% else %}1 · Datenschutzidentitäten vergleichen{% endif %}</h2>
   <a href="{{ back }}">Zurück zum Datenabgleich</a>
-  {% if outdated %}<p role="alert" class="alert alert-warning">Merkmale der Dublette haben sich geändert. Bitte starten Sie „Daten abgleichen“ erneut.</p>{% endif %}
+  {% if outdated %}<p role="alert" class="alert alert-warning">Merkmale der Dublette haben sich geändert. Bitte starten Sie „Automatisch abgleichen“ erneut.</p>{% endif %}
   {% if blocked %}<p role="alert" class="alert alert-warning">Klären Sie den Konflikt der beiden aktiven Personaldatensätze vor dem Zusammenführen.</p>{% endif %}
   {% if kept %}
     <section class="my-3">

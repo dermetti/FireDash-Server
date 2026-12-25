@@ -42,9 +42,9 @@
       {% endif %}
     {% endif %}
   {% else %}
-    <form method="post" action="{{ request.path }}">{% csrf_token %}{% include "privacy/_draft_fields.html" %}
-      {% for field in form %}{% include "components/_form_field.html" %}{% endfor %}
-      <button class="btn btn-primary">Zur Liste hinzufügen</button>
+    <form method="post" action="{% url 'privacy-admit-manual' department.id %}" autocomplete="off">
+      {% include "privacy/_manual_fields.html" %}
+      <button type="submit" class="btn btn-primary">Zur Liste hinzufügen</button>
     </form>
   {% endif %}
   </section>

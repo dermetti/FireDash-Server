@@ -434,6 +434,7 @@ def _screen(request, department, template, draft, **context):
 @never_cache
 @require_http_methods(["GET", "POST"])
 @sensitive_post_parameters()
+@vary_on_headers("HX-Request", "HX-History-Restore-Request")
 def manual(request, department_id):
     department = _invitation_department(request, department_id)
     form = AdmissionForm(request.POST if request.method == "POST" else None, department)
@@ -470,7 +471,10 @@ def manual(request, department_id):
                     return _home(request, department)
     except ValidationError as error:
         return _error(request, department, error)
-    return _screen(request, department, "invitation_form", draft, form=form)
+    template = "invitation_form"
+    if is_fragment(request):
+        template = "_manual_fields" if form.is_bound else "_manual_modal"
+    return _screen(request, department, template, draft, form=form)
 
 
 @login_required

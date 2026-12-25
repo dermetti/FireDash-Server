@@ -466,6 +466,9 @@ def test_preview_is_escaped_interactive_and_uses_saved_draft(client, scope):
     assert b"&lt;b&gt;Consent&lt;/b&gt;" in response.content
     assert b"alex.example@example.invalid" in response.content
     markup = Markup(response)
+    assert not markup.find("button", name="edit_name")
+    for name in ("Alex", "Example"):
+        assert "readonly" in markup.find("input", value=name)[0]
     radios = markup.find("input", type="radio")
     assert len(radios) == 2 and all(
         "checked" not in radio and "disabled" not in radio and radio["x-model"] == "a1"

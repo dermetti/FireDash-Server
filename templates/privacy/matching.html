@@ -3,7 +3,7 @@
 {% block title %}Datenabgleich · Datenschutzverwaltung{% endblock %}
 {% block content %}
 <div hx-history="false">
-  <h2 class="h4">{% if manual %}Datensätze vergleichen{% else %}Datenabgleich{% endif %}</h2>
+  <h2 class="h4">{% if manual %}Manuell vergleichen{% else %}Datenabgleich{% endif %}</h2>
   <form method="post" id="matching-reset" hx-disable>{% csrf_token %}</form>
   <form method="post" hx-target="#matching-results" hx-swap="outerHTML" hx-sync="this:replace"
         autocomplete="off" hx-disabled-elt="#matching-fields, #matching-apply">
@@ -31,8 +31,8 @@
   {% else %}
     <form method="post" class="d-flex flex-wrap gap-2" action="{% url 'privacy-reconcile' department.id %}">
       {% csrf_token %}
-      <a class="btn btn-primary" href="?manual=1">Datensätze vergleichen</a>
-      <button class="btn btn-outline-primary">Daten abgleichen</button>
+      <a class="btn btn-primary" href="?manual=1">Manuell vergleichen</a>
+      <button type="submit" class="btn btn-outline-primary">Automatisch abgleichen</button>
     </form>
   {% endif %}
 </div>

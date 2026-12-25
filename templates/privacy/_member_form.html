@@ -15,15 +15,19 @@
     <h2 class="h5">Persönliche Angaben</h2>
     {% if preview %}
       <p>Beispielhafte Mitgliedsdaten</p>
-      <label class="d-block mb-3">Vorname<input class="form-control" value="Alex" readonly></label>
-      <label class="d-block mb-3">Nachname<input class="form-control" value="Example" readonly></label>
+      <div class="row gx-3">
+        <label class="col-sm-6 mb-3">Vorname<input class="form-control" value="Alex" readonly></label>
+        <label class="col-sm-6 mb-3">Nachname<input class="form-control" value="Example" readonly></label>
+      </div>
     {% else %}
       <div class="row gx-3">
         <div class="col-sm-6">{% include "components/_form_field.html" with field=form.first_name %}</div>
         <div class="col-sm-6">{% include "components/_form_field.html" with field=form.last_name %}</div>
       </div>
       {% if form.can_correct %}
-        <button type="submit" class="btn btn-outline-secondary btn-sm mb-3" name="edit_name" value="1" formnovalidate>Name korrigieren</button>
+        <div class="mb-3">
+          <button type="submit" class="btn btn-outline-secondary btn-sm" name="edit_name" value="1" formnovalidate>Name korrigieren</button>
+        </div>
       {% elif form.name_changed %}
         <p class="alert alert-warning">Ihr Name weicht von den bisher hinterlegten Angaben ab. Bitte überprüfen Sie die Schreibweise.</p>
       {% endif %}

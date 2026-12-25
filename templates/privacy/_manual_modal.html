@@ -1,0 +1,22 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% url 'privacy-admit-manual' department.id as manual_url %}
+<div class="modal fade" tabindex="-1" aria-labelledby="manual-title" aria-hidden="true" hx-history="false">
+  <div class="modal-dialog modal-dialog-scrollable">
+    <form class="modal-content" method="post" action="{{ manual_url }}" autocomplete="off"
+          hx-post="{{ manual_url }}" hx-target="#manual-fields" hx-sync="this:drop"
+          hx-disabled-elt="find [type='submit']">
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="manual-title">Manuell hinzufügen</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Schließen"></button>
+      </div>
+      <div class="modal-body text-break">
+        <p>Die Angaben bleiben bis zur Versandbestätigung im Entwurf.</p>
+        <div id="manual-fields">{% include "privacy/_manual_fields.html" %}</div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Abbrechen</button>
+        <button type="submit" class="btn btn-primary">Zur Liste hinzufügen</button>
+      </div>
+    </form>
+  </div>
+</div>

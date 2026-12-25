@@ -1406,7 +1406,11 @@ def test_prefill_correction_and_signed_name_state(member):
     for name, value in (("first_name", "Mathias"), ("last_name", "Bauster")):
         [field] = Markup(page).find("input", name=name)
         assert "readonly" in field and field["value"] == value
-    assert b"Name korrigieren" in page.content
+    html = " ".join(page.content.decode().split())
+    action, email = html.split('<label for="member-email"')
+    assert action.endswith("Name korrigieren</button> </div> ")
+    assert '<div class="mb-3"> <button type="submit"' in action
+    assert "Dienstliche E-Mail-Adresse" in email
     data = {
         "presentation": page.context["presentation"],
         "first_name": "Mathias",

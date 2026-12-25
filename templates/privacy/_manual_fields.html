@@ -1,0 +1,11 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% csrf_token %}{% include "privacy/_draft_fields.html" %}
+{% if form.errors %}
+  <div role="alert" class="alert alert-danger">Bitte prüfen Sie die markierten Angaben.{{ form.non_field_errors }}</div>
+{% endif %}
+{% include "components/_form_field.html" with field=form.email %}
+<div class="row gx-3">
+  <div class="col-sm-6">{% include "components/_form_field.html" with field=form.first_name %}</div>
+  <div class="col-sm-6">{% include "components/_form_field.html" with field=form.last_name %}</div>
+</div>
+{% include "components/_form_field.html" with field=form.station %}

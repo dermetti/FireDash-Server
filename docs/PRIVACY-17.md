@@ -155,7 +155,7 @@ the cost of identity assessments even when SQL counts stay bounded.
   consolidation and correction.
 
 The worklist and matching attention links count connected cases. Search and
-station filters retain all related cards. **Datensätze vergleichen** opens
+station filters retain all related cards. **Manuell vergleichen** opens
 the same comparison for manual selections. **Entschieden** revisits resolved
 cases. Unlinked negative decisions use the additive pair record described in
 the [domain contract](privacy-consent-domain.md#privacy-174--grouped-administrative-review).
@@ -178,7 +178,22 @@ Independent review, hosted CI and owner acceptance remain open.
 - **F07** Explain current differences or a pending earlier review. Use half
   widths for two cards on larger screens and omit single-person numbering.
 
-Independent review, hosted CI and practical Alpha checks remain open.
+17.5 passed independent source review and hosted CI #376 at
+`ef040ba99682ace0f7884f91a62e9dbf8b04efd3`. The product owner accepted
+the Alpha functionality and assigned the layout finding and final UI requests to 17.5.1.
+
+## 17.5.1 · Final privacy UI corrections
+
+- F08 separates **Name korrigieren** from the email label. Name handling and evidence are unchanged.
+- UI-03/05 align the picker and manual actions alongside the CSV links.
+  **Manuell hinzufügen** uses the shared modal or the same full-page form
+  without scripts. Both paths check department access and draft revision.
+  Success reloads the list. Only explicit confirmation initiates sending.
+  UI-02 covers scrolling and wrapping in this new dialog only.
+- UI-04 keeps **Manuell vergleichen** as navigation and **Automatisch abgleichen**
+  as an explicit POST in **Datenabgleich**.
+
+Independent review, hosted CI and practical Alpha checks for 17.5.1 are pending.
 
 ## Practical review
 

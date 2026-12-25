@@ -637,7 +637,18 @@ production activation blocked until the separate product-owner approval.
 - [ ] Confirm the draft only offers missing-address completion. Filter Weitere
   Personen by each linked station with and without HTMX. Verify all distinct
   codes, checked and carried choices, reset and explicit addition.
-### PRIVACY-17.5 · Practical Alpha checks pending
+### PRIVACY-17.5.1 · Practical Alpha checks pending
+
+Use synthetic recipients on desktop and a narrow, short screen.
+
+- [ ] Check the name row, correction button and separate email label with known, missing and invalid names and in preview.
+- [ ] Check picker, manual and CSV actions. Open the dialog by keyboard, trigger a policy error, scroll, cancel and reopen. Check focus, fresh fields and backdrop cleanup.
+- [ ] Correct an error and add the first recipient. Check count, filters, removal and preview without sending. Repeat without scripts on the full page.
+- [ ] Verify **Manuell vergleichen** opens selection and **Automatisch abgleichen** runs only on explicit activation.
+
+### PRIVACY-17.5 · Previous Alpha checklist
+
+The product owner accepted the functionality with the layout finding and UI requests assigned to 17.5.1. Independent source review and hosted CI #376 passed for 17.5.
 
 Use synthetic data with and without scripts. Check keyboard focus and
 wrapping on phone, tablet and desktop.

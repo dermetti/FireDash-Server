@@ -66,8 +66,19 @@ def test_worklist_and_links(client, tenant):
         for n in range(2)
     ]
     home = _url(department, "matching")
-    assert client.get(home).context["page"].paginator.count == 0
+    overview = client.get(home)
+    assert overview.context["page"].paginator.count == 0
+    actions = (
+        overview.content.decode()
+        .split(f'action="{_url(department, "reconcile")}"')[1]
+        .split("</form>")[0]
+    )
+    assert 'name="csrfmiddlewaretoken"' in actions
+    assert 'href="?manual=1">Manuell vergleichen</a>' in actions
+    assert 'type="submit" class="btn btn-outline-primary">Automatisch abgleichen' in actions
+    assert client.get(_url(department, "reconcile")).status_code == 405
     unlinked = client.get(home, {"manual": "1"})
+    assert b'<h2 class="h4">Manuell vergleichen</h2>' in unlinked.content
     assert unlinked.context["page"].paginator.count == 4
     assert {r.source.pk for r in unlinked.context["rows"]} == {
         subject.pk,

@@ -208,6 +208,60 @@ def _confirmation(review):
     }
 
 
+def test_manual_modal_draft_and_fallback(client, enabled, provider):
+    actor, department = enabled
+    client.force_login(actor)
+    station = Station.objects.create(department=department, name="Nord", short_code="N")
+    foreign = Department.objects.create(name="Foreign", short_code="FOR", created_by=actor)
+    outside = Station.objects.create(department=foreign, name="Extern", short_code="E")
+    home = _url(department, "invitations")
+    url = _url(department, "admit-manual")
+    hx = {"HTTP_HX_REQUEST": "true"}
+    empty = client.get(home).content.decode()
+    assert "Noch keine Einladungen geplant" in empty
+    assert f'class="btn btn-primary" href="{_url(department, "admit-select", "people")}"' in empty
+    assert f'class="btn btn-outline-secondary" href="{url}" hx-get="{url}"' in empty
+    assert 'hx-target="#manual-invitation-container"' in empty
+    assert 'id="manual-invitation-container"' in empty
+    for route in ("admit-csv", "csv-template"):
+        assert _url(department, route) in empty
+    for page in (client.get(url), client.get(url, HTTP_HX_HISTORY_RESTORE_REQUEST="true", **hx)):
+        assert b"<body" in page.content and b"modal-dialog" not in page.content
+        assert f'action="{url}"' in page.content.decode()
+    modal = client.get(url, **hx)
+    html = modal.content.decode()
+    assert "no-store" in modal["Cache-Control"]
+    assert {"HX-Request", "HX-History-Restore-Request"} <= set(modal["Vary"].split(", "))
+    assert "<body" not in html and "modal-dialog-scrollable" in html
+    assert 'aria-labelledby="manual-title"' in html and html.count('data-bs-dismiss="modal"') == 2
+    assert f'action="{url}"' in html and f'hx-post="{url}" hx-target="#manual-fields"' in html
+    assert 'name="csrfmiddlewaretoken"' in html and str(outside.pk) not in html
+    revision = modal.context["revision"]
+    payload = {"revision": revision, "first_name": "Tessa", "station": station.pk}
+    for email, selected, error in (
+        ("", station.pk, "email"),
+        ("member@invalid.test", station.pk, "email"),
+        ("member@example.test", outside.pk, "station"),
+    ):
+        result = client.post(url, {**payload, "email": email, "station": selected}, **hx)
+        fields = result.content.decode()
+        assert result.status_code == 200 and "modal-dialog" not in fields and "<form" not in fields
+        assert error in result.context["form"].errors and "invalid-feedback" in fields
+        assert 'value="Tessa"' in fields and f'value="{revision}"' in fields
+        if error == "email":
+            assert f'value="{station.pk}" selected' in fields
+        assert "Noch keine Einladungen geplant" in client.get(home).content.decode()
+    assert b"Tessa" not in client.get(url, **hx).content
+    payload["email"] = "Member@EXAMPLE.TEST"
+    assert client.post(url, payload, **hx)["HX-Redirect"] == home
+    assert client.post(url, {**payload, "email": "stale@example.test"}, **hx)["HX-Redirect"] == home
+    updated = client.get(home).content.decode()
+    assert "1 Person" in updated and "member@example.test" in updated
+    assert "stale@example.test" not in updated and "Noch keine Einladungen geplant" not in updated
+    assert not PrivacySubject.objects.exists() and not PrivacyInvitation.objects.exists()
+    assert not PrivacyAccessGrant.objects.exists() and not provider.messages
+
+
 def test_manual_admission_is_explicit_normalized_and_separate_from_delivery(
     client, enabled, provider
 ):
@@ -536,6 +590,8 @@ def test_authority_csrf_and_cross_department_selection(enabled):
         browser = Client()
         browser.force_login(actor)
         assert browser.get(url).status_code in (403, 404)
+        assert browser.get(url, HTTP_HX_REQUEST="true").status_code in (403, 404)
+        assert browser.post(url, HTTP_HX_REQUEST="true").status_code in (403, 404)
         assert browser.post(picker, {"action": "all"}, HTTP_HX_REQUEST="true").status_code in (
             403,
             404,
@@ -567,6 +623,8 @@ def test_disabled_portal_and_publication(client, scope, provider):
     url = _url(department, "send-invitations")
     assert client.post(url, {"subjects": [subject.id]}).status_code == 403
     assert client.get(_url(department, "admit-manual")).status_code == 403
+    assert client.get(_url(department, "admit-manual"), HTTP_HX_REQUEST="true").status_code == 403
+    assert b"manual-invitation-container" not in client.get(_url(department, "invitations")).content
     assert b"Einladungen versenden" not in client.get(_url(department, "overview")).content
     assert not PrivacyInvitation.objects.exists()
     delivery.run_delivery_batch()

@@ -525,6 +525,7 @@ def test_duplicate_review_stale_checks_and_consolidation(client, tenant):
     _reauth(client)
     data = _merge_confirmation(client, url, subject)
     person = Person.objects.create(department=department, privacy_subject=duplicate)
+    assert b"Automatisch abgleichen" in client.get(url).content
     assert (
         "Merkmale der Dublette haben sich geändert".encode()
         in client.post(url, data, follow=True).content

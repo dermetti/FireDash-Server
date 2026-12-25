@@ -154,7 +154,7 @@ email address. Department Administrators manage personnel contact data and can
 review the **Report delivery** status in the Commander card.
 
 Open **Endgültiges Ausscheiden** on the active personnel record or personal
-phonebook entry. For people with neither, use **Datenabgleich → Datensätze vergleichen → Details** and
+phonebook entry. For people with neither, use **Datenabgleich → Manuell vergleichen → Details** and
 select the person. A Department
 Administrator must reauthenticate, review the affected records, and explicitly
 confirm. The action removes personnel data, assignments and confirmed personal
@@ -186,7 +186,7 @@ use a count to narrow the results. Counts can overlap. Selecting one keeps the
 search and station, clears other criteria and returns to page one. Open a name
 for the address, current decisions, linked records, reviews and evidence.
 A grant without a record does not transfer data. Check report eligibility
-separately. Follow an open case directly or use **Datenabgleich → Datensätze vergleichen → Details** to
+separately. Follow an open case directly or use **Datenabgleich → Manuell vergleichen → Details** to
 find and correct a relationship. Historical family evidence stays with the person.
 Person detail always shows Personal, Telefonbuch and Berichtsempfänger,
 then current individual purposes. Gray **Nicht erforderlich** means no
@@ -221,6 +221,10 @@ your current login and department. It expires on logout or after two hours
 without activity, and never outlives the login. Reload if another tab changed it.
 
 1. Choose **Personen auswählen**, **Manuell hinzufügen** or **CSV importieren**.
+   **Manuell hinzufügen** opens a dialog or a separate page without scripts.
+   Correct any field errors there. **Zur Liste hinzufügen** returns to the
+   updated draft without sending. **Abbrechen** closes the dialog without adding anyone.
+
    In the picker, **Herkunft** starts at **Alle**. **Personal** includes active
    personnel and **Telefonbuch** includes personal contacts. Someone in both
    appears under either filter and once in **Alle**. **Weitere Personen** covers
@@ -281,7 +285,7 @@ and clears search, filters and contextual restrictions together.
 
 Choose **Dienstliche E-Mail-Adresse ändern** on the linked personnel or
 personal phonebook record. For a person without either record, open
-**Datenabgleich → Datensätze vergleichen → Details**, select the person and choose the same action.
+**Datenabgleich → Manuell vergleichen → Details**, select the person and choose the same action.
 Enter the address and choose **Änderung prüfen**. Check the portal address,
 personnel record and each contact before confirming. Empty phonebook addresses
 stay empty. Reauthenticate when prompted and review again. Previous sign-in
@@ -304,7 +308,7 @@ This sends no mail and cannot reopen a permanently closed membership.
 **Offen** lists one case per related set of records. A name or station
 filter finds the whole case. Open the name to see every relevant station,
 function and address. A missing link alone needs no action. Use
-**Datensätze vergleichen** to select records across searches, including
+**Manuell vergleichen** to select records across searches, including
 different spellings or stations. **Details** opens existing recovery actions.
 
 Select at least two different people or independent records. Confirmed
@@ -320,7 +324,7 @@ have separate fixed numbers. Assign every remaining entry before choosing
 conflicting addresses at their source first. A missing phonebook address is
 allowed. Matching never admits or invites anyone.
 
-**Daten abgleichen** refreshes proposals and can link unique, conflict-free
+**Automatisch abgleichen** refreshes proposals and can link unique, conflict-free
 matches with identical personal email and complete names. A shared name alone
 only suggests review. Use **Entschieden** to revisit decisions, including
 rejections. To undo a link open **Bestehende Zuordnungen prüfen und korrigieren**
