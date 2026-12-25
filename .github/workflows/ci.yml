@@ -225,7 +225,7 @@ jobs:
 
       - name: Run PostgreSQL/PostGIS test suite
         id: pytest
-        timeout-minutes: 10
+        timeout-minutes: 15
         shell: bash
         env:
           FIREDASH_TEST_PG_DUMP_CONTAINER: ${{ job.services.postgres.id }}

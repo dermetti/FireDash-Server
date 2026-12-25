@@ -980,7 +980,12 @@ def test_manual_confirmed_candidates_and_insufficient_selection(client, tenant):
         [row] = page.context["rows"]
         assert row.ref == ref and row.origin == "Personal"
         assert page.context["selected"] == ([ref] if selected else [])
-        assert _url(dept, "matching-detail", "subject", subject.pk).encode() in page.content
+        destination = _url(dept, "matching-detail", "subject", subject.pk)
+        cell = " ".join(page.content.decode().split()).split('<th scope="row"')[1].split("</th>")[0]
+        assert f'aria-label="{row.name} auswählen"' in cell
+        assert f'> <a href="{destination}">{row.name}</a>' in cell
+        assert "<label" not in cell and b">Details</a>" not in page.content
+        assert (" checked" in cell) == bool(selected)
         assert b"Einsatzleitung" not in page.content and b"Zuordnung best" not in page.content
     assert AuditEvent.objects.count() == audit and not IdentityReconciliation.objects.exists()
     assert client.post(manual, {"compare": 1, "selected": ["invalid"]}).status_code == 404
@@ -994,7 +999,10 @@ def test_manual_confirmed_candidates_and_insufficient_selection(client, tenant):
     [row] = client.post(manual, {"q": "linked@example.test"}).context["rows"]
     assert row.origin == "Personal und Telefonbuch" and "ABC-Dienst" in row.role
     phone = PhonebookEntry.objects.create(**names)
-    rows = client.post(manual, {"q": "Hübner"}).context["rows"]
+    result = client.post(manual, {"q": "Hübner"})
+    rows = result.context["rows"]
+    unlinked = result.content.decode().split(f'value="phonebook:{phone.pk}"')[-1].split("</th>")[0]
+    assert "Hübner" in unlinked and "<a " not in unlinked
     assert {r.ref for r in rows} == {ref, f"phonebook:{phone.pk}"}
     page = client.post(manual, {"compare": 1, "selected": [r.ref for r in rows]})
     assert b"ABC-Dienst" in page.content and b"Einsatzleitung" not in page.content

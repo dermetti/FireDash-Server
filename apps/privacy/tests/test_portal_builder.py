@@ -459,6 +459,9 @@ def test_preview_is_escaped_interactive_and_uses_saved_draft(client, scope):
     assert (
         "Administrationsvorschau – es werden keine Daten übermittelt." in response.content.decode()
     )
+    assert b">alex.example@example.invalid</dd>" in response.content
+    assert b">Beispielwache (B01)</dd>" in response.content
+    assert b"id_station" not in response.content
     assert b"<p>Welcome.<br>Please read.</p>" in response.content
     assert b"<p>Second paragraph.</p>" in response.content
     assert b"&lt;img" in response.content and b"&lt;script&gt;" in response.content

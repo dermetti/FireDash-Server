@@ -563,9 +563,20 @@ def declaration(
     request: HttpRequest, subject: PrivacySubject, session: PrivacyPortalSession
 ) -> HttpResponse:
     portal = _current_portal(subject)
-    stations = _stations(subject)
     presented = None
     try:
+        # On POST authenticated_member holds the Department source and subject
+        # locks through _submit_consent, including station lifecycle changes.
+        stations = _stations(subject)
+        assigned = next((s for s in stations if s.pk == subject.station_id), None)
+        if (
+            subject.station_id
+            and not assigned
+            and not Station.objects.filter(
+                department_id=subject.department_id, pk=subject.station_id, active=False
+            ).exists()
+        ):
+            raise ConsentConflict(STALE)
         if request.method == "POST":
             presented = _read_presentation(request, subject, session, "submit")
             displayed = PrivacyPortalVersion.objects.filter(
@@ -582,6 +593,9 @@ def declaration(
         current = _presentation_state(
             subject, session, portal, operation="submit", stations=stations
         )
+        current["station_locked"] = assigned is not None
+        if presented and presented.get("station_locked") and "station" in request.POST:
+            raise ConsentConflict(STALE)
         names = _member_names(subject)
         current["names"] = {name: _digest(value) for name, value in names.items() if value}
         editing = presented is not None and presented.get("editing") is True
@@ -613,8 +627,14 @@ def declaration(
             )
             token = signing.dumps({**presented, "editing": True}, salt=SALT)
         else:
+            submitted: QueryDict = request.POST
+            if presented.get("station_locked"):
+                # Reconstruct the original request for exact replay. New writes
+                # must also match the locked current state in validate().
+                submitted = request.POST.copy()
+                submitted["station"] = presented["selected_station"]
             form = DeclarationForm(
-                rows=rows, stations=stations, subject=subject, data=request.POST, editing=editing
+                rows=rows, stations=stations, subject=subject, data=submitted, editing=editing
             )
             token = request.POST["presentation"]
             if form.is_valid():
@@ -626,6 +646,8 @@ def declaration(
 
                 def validate() -> None:
                     _check_presentation(presented, current)
+                    if assigned and data["station"] != str(assigned.pk):
+                        raise ConsentConflict(STALE)
                     if data["station"] != "none" and data["station"] not in {
                         str(station.id) for station in stations
                     }:
@@ -682,6 +704,7 @@ def declaration(
             personnel_position=form.blocks.index(personnel) + 1 if personnel else None,
             confirmed=form.is_bound and request.POST.getlist("confirm") == ["on"],
             form=form,
+            assigned_station=assigned,
             displayed_version=displayed.id,
             content=content,
             blocks=rows,

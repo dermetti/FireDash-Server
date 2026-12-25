@@ -6,7 +6,7 @@ import hashlib
 from base64 import b64encode
 from copy import deepcopy
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
@@ -125,7 +125,10 @@ def _form(browser, department, versions, *, value=GRANTED, **fields):
             {
                 "presentation": page.context["presentation"],
                 "edit_name": "1",
-                **{name: form[name].value() for name in ("first_name", "last_name", "station")},
+                **{name: form[name].value() for name in ("first_name", "last_name")},
+                **(
+                    {} if page.context["assigned_station"] else {"station": form["station"].value()}
+                ),
                 **_checked_answers(page),
             },
         )
@@ -134,7 +137,7 @@ def _form(browser, department, versions, *, value=GRANTED, **fields):
         "presentation": page.context["presentation"],
         "first_name": "Ada",
         "last_name": "Muster",
-        "station": "none",
+        **({} if page.context["assigned_station"] else {"station": "none"}),
         "confirm": "on",
         **{f"answer-{version.definition_id}": value for version in versions},
         **fields,
@@ -196,7 +199,7 @@ def test_admitted_member_grant_transfer_and_withdrawal(
     client.force_login(actor)
     assert client.get(transfer).status_code == 404
 
-    _, declaration, data = _form(browser, department, versions, station=str(station.id))
+    _, declaration, data = _form(browser, department, versions)
     assert _post(browser, declaration, data).status_code == 200
     assert _scope_state(subject, PERSONNEL) == GRANTED
 
@@ -257,11 +260,11 @@ def test_public_and_disabled_boundaries(client, member):
 
 def test_decline_repeat_replay_and_original_evidence(member, provider):
     (_, department, subject), versions, portal, browser, station = member
-    page, url, data = _form(browser, department, versions, value=DECLINED, station=str(station.id))
+    page, url, data = _form(browser, department, versions, value=DECLINED)
     html = page.content.decode()
     assert "privacy_contact" not in html and "Datenschutzkontakt" not in html
     assert "Verantwortliche Stelle" not in html
-    assert 'lang="de"' in html and 'for="member-email"' in html and "readonly" in html
+    assert 'lang="de"' in html and f">{subject.email}</dd>" in html and 'type="email"' not in html
     assert "Zweiter Absatz." in html and "&lt;script&gt;" in html and 'value="Alter"' in html
     assert "checked" not in html
     markup = Markup(page)
@@ -269,7 +272,7 @@ def test_decline_repeat_replay_and_original_evidence(member, provider):
     assert len(radios) == 4 and len({radio["id"] for radio in radios}) == 4
     assert all(markup.find("label", **{"for": radio["id"]}) for radio in radios)
     assert "Ich lehne ab" in html and "Ehrenamt" in html
-    assert f'value="{station.id}" selected' in html
+    assert "Nord (N)" in html and "id_station" not in html and "station:true" in html
     assert browser.post(url, data, secure=True).status_code == 403
     assert _post(browser, url, {**data, "email": "other@example.test"}).status_code == 400
     assert (
@@ -771,6 +774,8 @@ def test_publication_not_required_for_withdrawal_and_no_public_download(member):
 
 def test_identity_projection_audit_and_delivery_rollback(member, monkeypatch):
     (_, department, subject), versions, _, browser, original_station = member
+    original_station.active = False
+    original_station.save()
     target = Station.objects.create(department=department, name="Ost", short_code="OST")
     _, url, data = _form(browser, department, versions, station=str(target.id))
 
@@ -1188,6 +1193,7 @@ def _error_summary(response):
 def test_declaration_error_summary(member):
     tenant, _, _, browser, _ = member
     _, department, _ = tenant
+    PrivacySubject.objects.filter(pk=tenant[2].pk).update(station=None)
     title = "Kontakt & <Daten>"
     versions = [_version(tenant, PERSONNEL, REPORT, title=title), _version(tenant, title=title)]
     _publish(tenant, *versions, content=GERMAN)
@@ -1407,7 +1413,7 @@ def test_prefill_correction_and_signed_name_state(member):
         [field] = Markup(page).find("input", name=name)
         assert "readonly" in field and field["value"] == value
     html = " ".join(page.content.decode().split())
-    action, email = html.split('<label for="member-email"')
+    action, email = html.split('<dl class="mb-3">', 1)
     assert action.endswith("Name korrigieren</button> </div> ")
     assert '<div class="mb-3"> <button type="submit"' in action
     assert "Dienstliche E-Mail-Adresse" in email
@@ -1415,7 +1421,6 @@ def test_prefill_correction_and_signed_name_state(member):
         "presentation": page.context["presentation"],
         "first_name": "Mathias",
         "last_name": "Bauster",
-        "station": str(station.pk),
         "confirm": "on",
         **{f"answer-{v.definition_id}": DECLINED for v in versions},
     }
@@ -1454,8 +1459,12 @@ def test_prefill_correction_and_signed_name_state(member):
     assert invalid.status_code == 400 and b"#id_first_name" in invalid.content
     [field] = Markup(invalid).find("input", name="last_name")
     assert "readonly" not in field and field["value"] == "Baustert"
+    assert b"Nord (N)" in invalid.content and b"id_station" not in invalid.content
+    assert _post(browser, url, {**corrected, "station": "none"}).status_code == 409
     saved = _post(browser, url, corrected)
     assert saved.status_code == 200 and b"Schreibweise" in saved.content
+    subject.refresh_from_db()
+    assert subject.station_id == station.pk
     assert (
         verified_identity(PrivacyDeclaration.objects.get(sequence=2)).snapshot["last_name"]
         == "Baustert"
@@ -1488,9 +1497,112 @@ def test_missing_member_names(member, known):
         "presentation": page.context["presentation"],
         "first_name": "Mathias",
         "last_name": "",
-        "station": "none",
         "confirm": "on",
         **{f"answer-{v.definition_id}": DECLINED for v in versions},
     }
     assert _post(browser, url, data).status_code == 400
     assert _post(browser, url, {**data, "last_name": "Baustert"}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("month", "local"), [(12, "26.12.2026 00:10:15 CET"), (7, "26.07.2026 01:10:15 CEST")]
+)
+def test_department_local_member_evidence(member, monkeypatch, month, local):
+    tenant, versions, portal, browser, _ = member
+    _, department, _ = tenant
+    instant = datetime(2026, month, 25, 23, 10, 15, tzinfo=UTC)
+    with monkeypatch.context() as patch:
+        patch.setattr(timezone, "now", lambda: instant)
+        record = _submit(tenant, portal, {v.definition_id: GRANTED for v in versions})
+    evidence = verified_evidence(record)
+    assert evidence["recorded_at"] == instant.isoformat(timespec="microseconds")
+    detail = _url(department, "member-evidence", record.pk)
+    history = _url(department, "member-history")
+    for url in (detail, history):
+        assert local in browser.get(url, secure=True).content.decode()
+    assert local[:10] in browser.get(_url(department, "member"), secure=True).content.decode()
+    withdrawal = browser.get(_url(department, "member-withdraw-all"), secure=True)
+    assert local.replace(":15 ", " ") in withdrawal.content.decode()
+    department.timezone = "Europe/London"
+    department.save(update_fields=["timezone"])
+    london = "25.12.2026 23:10:15 GMT" if month == 12 else "26.07.2026 00:10:15 BST"
+    for url in (detail, history):
+        assert london in browser.get(url, secure=True).content.decode()
+    record.refresh_from_db()
+    assert record.recorded_at == instant and verified_evidence(record) == evidence
+
+
+def test_station_lock_stale_assignment_and_exact_replay(member):
+    (_, department, subject), versions, _, browser, station = member
+    target = Station.objects.create(department=department, name="West", short_code="W")
+    inactive = Station.objects.create(
+        department=department, name="Alt", short_code="A", active=False
+    )
+    url = _url(department, "member-declaration")
+    initial = browser.get(url, secure=True)
+    edit = {
+        "presentation": initial.context["presentation"],
+        "first_name": "Alter",
+        "last_name": "Name",
+        "edit_name": "1",
+    }
+    assert _post(browser, url, {**edit, "station": str(target.pk)}).status_code == 409
+    _, _, data = _form(browser, department, versions)
+    assert "station" not in data
+    for value in ("none", "", str(target.pk), str(inactive.pk), [str(station.pk), str(target.pk)]):
+        assert _post(browser, url, {**data, "station": value}).status_code == 409
+    subjects = PrivacySubject.objects.filter(pk=subject.pk)
+    subjects.update(station=target)
+    for payload in (edit, data):
+        assert _post(browser, url, payload).status_code == 409
+    _, _, stale = _form(browser, department, versions)
+    target.active = False
+    target.save()
+    assert _post(browser, url, stale).status_code == 409
+    subjects.update(station=None)
+    page, _, choose = _form(browser, department, versions, station=str(station.pk))
+    assert b'id="id_station"' in page.content
+    assert _post(browser, url, {**choose, "station": str(inactive.pk)}).status_code == 409
+    subjects.update(station=station)
+    assert _post(browser, url, {**choose, "station": "none"}).status_code == 409
+    subject.refresh_from_db()
+    assert (
+        subject.station_id == station.pk
+        and _scope_state(subject, PERSONNEL) == ConsentState.UNDECIDED
+    )
+    assert not PrivacyDeclaration.objects.exists() and not PrivacyConfirmation.objects.exists()
+    assert not AuditEvent.objects.filter(action="privacy.declaration_recorded").exists()
+    subjects.update(station=None)
+    assert _post(browser, url, choose).status_code == 200
+    page, _, locked = _form(browser, department, versions)
+    assert b"id_station" not in page.content and b"Nord (N)" in page.content
+    assert _post(browser, url, locked).status_code == 200
+    subjects.update(station=None, last_name="Winter")
+    for accepted in (choose, locked):
+        assert _post(browser, url, accepted).status_code == 200
+        assert _post(browser, url, {**accepted, "station": "none"}).status_code == 409
+    subject.refresh_from_db()
+    assert subject.station_id is None and subject.last_name == "Winter"
+    assert PrivacyConfirmation.objects.count() == PrivacyDeclaration.objects.count() == 2
+    for record in PrivacyDeclaration.objects.all():
+        assert verified_identity(record).snapshot["station"]["id"] == str(station.pk)
+        verified_evidence(record)
+
+
+def test_retired_station_requires_explicit_choice_and_permits_original_replay(member):
+    (_, department, subject), versions, _, browser, station = member
+    _, url, original = _form(browser, department, versions)
+    assert _post(browser, url, original).status_code == 200
+    station.active = False
+    station.retired_at = timezone.now()
+    station.save()
+    assert _post(browser, url, original).status_code == 200
+    page, _, replacement = _form(browser, department, versions)
+    assert "Bitte wählen" in page.content.decode() and b"Nord (N)" not in page.content
+    invalid = _post(browser, url, {**replacement, "station": ""})
+    assert invalid.status_code == 400 and b"#id_station" in invalid.content
+    assert _post(browser, url, {**replacement, "station": str(station.pk)}).status_code == 409
+    assert PrivacyDeclaration.objects.count() == PrivacyConfirmation.objects.count() == 1
+    assert _post(browser, url, replacement).status_code == 200
+    subject.refresh_from_db()
+    assert subject.station_id is None

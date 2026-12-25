@@ -640,7 +640,15 @@ production activation blocked until the separate product-owner approval.
 - [ ] Confirm the draft only offers missing-address completion. Filter Weitere
   Personen by each linked station with and without HTMX. Verify all distinct
   codes, checked and carried choices, reset and explicit addition.
-### PRIVACY-17.5.1 · Practical Alpha checks pending
+
+### PRIVACY-17.5.2 · Practical Alpha checks pending
+
+- [ ] Compare winter, summer and midnight dates in decisions, withdrawals and evidence with the Department timezone and UTC download.
+- [ ] On narrow screens and without scripts, check long email wrapping, fixed station during name correction and submission, and synthetic preview.
+- [ ] Try missing and inactive assignments, no station and replacement. Check subsequent locking and rejection after an administrative change.
+- [ ] Tab between checkbox and linked name. Verify independent selection and protected correction or departure access. Check unlinked candidates too.
+
+### PRIVACY-17.5.1 · Alpha review identified F09–F11
 
 Use synthetic recipients on desktop and a narrow, short screen.
 
@@ -658,7 +666,7 @@ wrapping on phone, tablet and desktop.
 
 - [ ] Submit a prefilled name unchanged. Complete partial and missing names.
 - [ ] Correct Bauster to Baustert, trigger a field error, follow the summary link and check the warning, new receipt and unchanged earlier evidence.
-- [ ] Check empty and single selections, one linked Hübner row, cross-search selection and protected **Details**.
+- [ ] Check empty and single selections, one linked Hübner row, cross-search selection and protected details via the linked name.
 - [ ] Review Baustert with differing and then matching values. Check the pending review explanation, two equal cards and no single-person numbering.
 - [ ] Repeat Delitz, Wendt, multiple stations and numbered groups below.
 

@@ -198,7 +198,22 @@ the Alpha functionality and assigned the layout finding and final UI requests to
 - UI-04 keeps **Manuell vergleichen** as navigation and **Automatisch abgleichen**
   as an explicit POST in **Datenabgleich**.
 
-Independent review, hosted CI and practical Alpha checks for 17.5.1 are pending.
+Independent source review and Hosted CI #377 passed for 17.5.1. Alpha review
+identified F09–F11. ADMIN-03.1 passed independent source review and Hosted
+CI #378. Its practical Alpha acceptance remains outstanding.
+
+## 17.5.2 · Member portal and manual comparison
+
+- F09 displays dates and times in the member Department's current timezone.
+  Canonical evidence stays in UTC.
+- F10 / D19 A displays official email and active station as text. Only missing,
+  inactive or retired assignments allow station selection.
+- F11 / D20 A opens existing protected details from linked names. Checkboxes
+  select candidates independently.
+- Both server shards now allow 15 minutes for PostgreSQL/PostGIS tests
+  within the existing 20-minute job limit.
+
+Independent review, Hosted CI and practical Alpha acceptance are pending.
 
 ## Practical review
 

@@ -244,6 +244,7 @@ def _subject_grant(
         delivery=DeliveryState.SENT,
         email_digest=subject.access_email_digest,
     ).first()
+    subject.department = department
     return (subject, grant) if grant else None
 
 

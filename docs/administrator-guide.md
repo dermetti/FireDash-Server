@@ -154,8 +154,8 @@ email address. Department Administrators manage personnel contact data and can
 review the **Report delivery** status in the Commander card.
 
 Open **Endgültiges Ausscheiden** on the active personnel record or personal
-phonebook entry. For people with neither, use **Datenabgleich → Manuell vergleichen → Details** and
-select the person. A Department
+phonebook entry. For people with neither, open the linked person name under
+**Datenabgleich → Manuell vergleichen**. A Department
 Administrator must reauthenticate, review the affected records, and explicitly
 confirm. The action removes personnel data, assignments and confirmed personal
 phonebook entries, ends commander eligibility, and closes the linked privacy
@@ -186,7 +186,8 @@ use a count to narrow the results. Counts can overlap. Selecting one keeps the
 search and station, clears other criteria and returns to page one. Open a name
 for the address, current decisions, linked records, reviews and evidence.
 A grant without a record does not transfer data. Check report eligibility
-separately. Follow an open case directly or use **Datenabgleich → Manuell vergleichen → Details** to
+separately. Follow an open case directly or open the linked person name under
+**Datenabgleich → Manuell vergleichen** to
 find and correct a relationship. Historical family evidence stays with the person.
 Person detail always shows Personal, Telefonbuch and Berichtsempfänger,
 then current individual purposes. Gray **Nicht erforderlich** means no
@@ -285,7 +286,7 @@ and clears search, filters and contextual restrictions together.
 
 Choose **Dienstliche E-Mail-Adresse ändern** on the linked personnel or
 personal phonebook record. For a person without either record, open
-**Datenabgleich → Manuell vergleichen → Details**, select the person and choose the same action.
+**Datenabgleich → Manuell vergleichen**, open the linked person name and choose the same action.
 Enter the address and choose **Änderung prüfen**. Check the portal address,
 personnel record and each contact before confirming. Empty phonebook addresses
 stay empty. Reauthenticate when prompted and review again. Previous sign-in
@@ -309,11 +310,11 @@ This sends no mail and cannot reopen a permanently closed membership.
 filter finds the whole case. Open the name to see every relevant station,
 function and address. A missing link alone needs no action. Use
 **Manuell vergleichen** to select records across searches, including
-different spellings or stations. **Details** opens existing recovery actions.
+different spellings or stations. The checkbox selects a record independently of the name link.
 
 Select at least two different people or independent records. Confirmed
 links share one selectable row. Search any linked name or address and use
-**Details** for protected corrections. Matching names alone keep separate
+the linked name for protected corrections. Matching names alone keep separate
 rows. For an open conflict, compare the displayed values. Even when current
 details agree, a previous discrepancy may still require explicit confirmation.
 
@@ -371,6 +372,12 @@ Known names appear read-only. Members can complete missing names directly
 or choose **Name korrigieren** and confirm the declaration as usual. Check
 the spelling in the receipt after a change. Earlier declarations, personnel
 and phonebook names stay unchanged.
+
+Members see their official email and active station as text. Only members
+without an active station can choose an active Department station or
+**Keine Wachzuordnung**. An inactive or retired assignment requires a choice.
+Portal dates and times use the current Department timezone. Original evidence
+timestamps remain in UTC.
 
 Members use **Meine Entscheidungen** to submit or revise the whole declaration
 and to confirm individual or complete withdrawals. Older grants remain under

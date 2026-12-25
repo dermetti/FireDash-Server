@@ -14,7 +14,8 @@
           <tr>
             <th scope="row" class="text-break">
               {% if manual %}
-                <label><input class="form-check-input" type="checkbox" name="selected" value="{{ row.ref }}"{% if row.ref in selected %} checked{% endif %}> {{ row.name }}</label>
+                <input class="form-check-input me-1" aria-label="{{ row.name }} auswählen" type="checkbox" name="selected" value="{{ row.ref }}"{% if row.ref in selected %} checked{% endif %}>
+                {% if row.subject_id %}<a href="{% url 'privacy-matching-detail' department.id 'subject' row.subject_id %}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}
               {% else %}
                 <a href="?case={{ row.ref }}">{{ row.name }}</a>
               {% endif %}
@@ -22,9 +23,7 @@
             <td>{{ row.stations|join:", "|default:"—" }}</td>
             {% if manual %}
               <td>{{ row.origin }}{% if row.role %} · {{ row.role }}{% endif %}</td>
-              <td class="text-break">{{ row.email|default:"Nicht hinterlegt" }}
-                {% if row.subject_id %}<a href="{% url 'privacy-matching-detail' department.id 'subject' row.subject_id %}">Details</a>{% endif %}
-              </td>
+              <td class="text-break">{{ row.email|default:"Nicht hinterlegt" }}</td>
             {% else %}
               <td>{{ row.origins|join:", " }}</td><td>{{ row.reason }}</td>
             {% endif %}

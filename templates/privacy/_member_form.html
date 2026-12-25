@@ -1,6 +1,6 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
 <div class="member-declaration text-break"
-     x-data="{first_name:false, last_name:false, station:false, confirmed:{{ confirmed|yesno:'true,false,false' }}, total:0{% for row in blocks %}, a{{ forloop.counter }}:'{{ row.selected }}'{% endfor %}}"
+     x-data="{first_name:false, last_name:false, station:{% if preview or assigned_station %}true{% else %}false{% endif %}, confirmed:{{ confirmed|yesno:'true,false,false' }}, total:0{% for row in blocks %}, a{{ forloop.counter }}:'{{ row.selected }}'{% endfor %}}"
      x-effect="total = 0{% for row in blocks %} + (a{{ forloop.counter }} ? 1 : 0){% endfor %}">
   {% if blocks %}
     <div hidden x-bind:hidden="false" class="sticky-top bg-body py-2 mb-3 border-bottom small">
@@ -32,11 +32,15 @@
         <p class="alert alert-warning">Ihr Name weicht von den bisher hinterlegten Angaben ab. Bitte überprüfen Sie die Schreibweise.</p>
       {% endif %}
     {% endif %}
-    <label for="member-email" class="form-label">Dienstliche E-Mail-Adresse</label>
-    <input id="member-email" class="form-control mb-3" type="email" value="{% if preview %}alex.example@example.invalid{% else %}{{ subject.email }}{% endif %}" readonly>
-    {% if preview %}
-      <label class="d-block">Wache<input class="form-control" value="Beispielwache" readonly></label>
-    {% else %}
+    <dl class="mb-3">
+      <dt class="fw-normal form-label">Dienstliche E-Mail-Adresse</dt>
+      <dd class="text-break mb-0">{% if preview %}alex.example@example.invalid{% else %}{{ subject.email }}{% endif %}</dd>
+      {% if preview or assigned_station %}
+        <dt class="fw-normal form-label mt-3">Wache</dt>
+        <dd class="mb-0">{% if preview %}Beispielwache (B01){% else %}{{ assigned_station.name }} ({{ assigned_station.short_code }}){% endif %}</dd>
+      {% endif %}
+    </dl>
+    {% if not preview and not assigned_station %}
       {% include "components/_form_field.html" with field=form.station %}
     {% endif %}
   </section>
@@ -126,7 +130,7 @@
       <div hidden x-bind:hidden="false" class="small mb-3" aria-live="polite">
         <a class="me-2" hidden x-bind:hidden="first_name" href="#id_first_name">Vorname prüfen</a>
         <a class="me-2" hidden x-bind:hidden="last_name" href="#id_last_name">Nachname prüfen</a>
-        <a class="me-2" hidden x-bind:hidden="station" href="#id_station">Wache wählen</a>
+        {% if not assigned_station %}<a class="me-2" hidden x-bind:hidden="station" href="#id_station">Wache wählen</a>{% endif %}
         <span hidden x-bind:hidden="total == {{ blocks|length }}">Bitte fehlende Antworten ergänzen.</span>
         <a hidden x-bind:hidden="confirmed" href="#id_confirm">Erklärung bestätigen</a>
       </div>

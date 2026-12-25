@@ -1030,7 +1030,14 @@ use the same CSRF and same-origin Fetch Metadata handling as link redemption.
 Each presentation has a short-lived signed context containing Department and
 canonical subject, session identifier and access epoch, publication ID and hash,
 latest declaration, effective event-set digest and operation-specific target.
-Submission additionally binds the active station choices and prior selection.
+Submission additionally binds the active station choices, prior selection and
+whether it is locked. PRIVACY-17.5.2 D19 A supersedes D-20 station preselection.
+The authenticated email and current active station are read-only, including
+during name correction. Missing assignments allow an active Department station
+or no station. Inactive or retired assignments require an explicit choice
+between those options. A newly assigned active station locks on subsequent
+declarations. Member HTML uses the current Department timezone before date
+extraction. Stored evidence and canonical UTC timestamps remain unchanged.
 The idempotency key lives in the signed context. The request fingerprint covers
 that context, explicit answers, station and confirmed names. Stale contexts
 require a fresh GET and deliberate confirmation. An authorized exact replay
