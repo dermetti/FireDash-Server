@@ -4,12 +4,12 @@
 {% block content %}
 <div hx-history="false">
   <h2 class="h4 text-break">Datenabgleich · {{ comparison.review.name }}</h2>
-  {% if comparison.different %}<p><strong>Abweichender Name</strong> · Angaben der einzelnen Quellen prüfen.</p>{% endif %}
+  {% for reason in comparison.explanations %}<p><strong>{{ reason }}</strong></p>{% endfor %}
   {% if comparison.review.decided and comparison.binary %}<p>Bisherige Entscheidung · Verschiedene Personen</p>{% endif %}
   <form method="post" action="{{ request.path }}" autocomplete="off">
     {% csrf_token %}
     <input type="hidden" name="review" value="{{ review }}">
-    <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3 mb-3">
+    <div class="row row-cols-1 row-cols-md-2 {% if comparison.visible|length > 2 %}row-cols-xl-3{% endif %} g-3 mb-3">
       {% for card in comparison.visible %}
         <div class="col">
           <section class="card card-body h-100 text-break">
@@ -20,7 +20,7 @@
               <dt>E-Mail</dt><dd>{{ card.email|default:"Nicht hinterlegt" }}</dd>
               {% if card.role %}<dt>Funktion</dt><dd>{{ card.role }}</dd>{% endif %}
             </dl>
-            {% if not comparison.binary %}
+            {% if comparison.multiple and not comparison.binary %}
               <div class="mt-auto">
                 {% if card.number %}Zuordnung · Person {{ card.number }}
                 {% elif card.follows %}Wie Eintrag {{ card.follows }} (bereits verknüpft)
@@ -44,7 +44,7 @@
         {% if comparison.binary %}
           {% if not comparison.protected %}<button class="btn btn-primary" name="decision" value="same">Gleiche Person</button>{% endif %}
           <button class="btn btn-outline-primary" name="decision" value="different">Verschiedene Personen</button>
-        {% else %}
+        {% elif comparison.can_decide %}
           <button class="btn btn-primary" name="decision" value="assign">Zuordnung bestätigen</button>
         {% endif %}
       </div>

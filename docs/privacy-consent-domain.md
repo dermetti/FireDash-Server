@@ -354,6 +354,20 @@ record identifiers only.
 offboarding and the operational lifecycle. Automatic linking uses the
 reconciliation service and remains subject to consent enforcement.
 
+### PRIVACY-17.5 · Names and manual comparison
+
+The authenticated subject supplies the declaration names. The signed
+presentation binds each known value and the explicit edit state. Switching
+to editing preserves the request key and writes no declaration. New writes
+recheck the current identity. Exact replay still precedes staleness checks
+in the consent service. Corrections enter the existing identity supplement
+and review path without rewriting earlier evidence or operational records.
+
+Only confirmed ownership collapses manual candidates. Open cases still
+expand through the review graph. A linked conflict can remain pending after
+current evidence agrees. The comparison explains that state without inferring
+a historical spelling or resolving the review.
+
 ### PRIVACY-17.4 · Grouped administrative review
 
 Datenabgleich derives connected cases from the reconciliation inventory,

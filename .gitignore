@@ -248,6 +248,7 @@ context/
 .pytest*
 .firedash-fake-ipad*/
 /.audit-cache/
+.vscode
 # Local output from the informational CI dependency scan.
 /dependency-audit/
 # Confidential FireDash signing material

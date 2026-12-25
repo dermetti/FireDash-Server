@@ -199,6 +199,7 @@
 
   {% elif screen == "saved" %}
     <p role="status">Ihre {% if declaration.kind == "WITHDRAWAL" %}Widerrufserklärung{% else %}Datenschutzerklärung{% endif %} wurde verbindlich erfasst.</p>
+    {% if name_changed %}<p class="alert alert-warning">Ihr Name weicht von den bisher hinterlegten Angaben ab. Bitte überprüfen Sie die Schreibweise im Nachweis.</p>{% endif %}
     {% if mail == "queued" %}<p>Die Bestätigungs-E-Mail ist für den Versand vorgemerkt.</p>
     {% elif mail == "quota" %}<p>Das Limit von fünf Bestätigungs-E-Mails innerhalb von 24 Stunden ist erreicht. Für diese Erklärung wird keine weitere E-Mail versendet.</p>
     {% elif mail == "unavailable" %}<p>Für diese Erklärung steht keine Bestätigungs-E-Mail zur Verfügung.</p>{% endif %}

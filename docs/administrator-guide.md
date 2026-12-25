@@ -307,6 +307,12 @@ function and address. A missing link alone needs no action. Use
 **Datensätze vergleichen** to select records across searches, including
 different spellings or stations. **Details** opens existing recovery actions.
 
+Select at least two different people or independent records. Confirmed
+links share one selectable row. Search any linked name or address and use
+**Details** for protected corrections. Matching names alone keep separate
+rows. For an open conflict, compare the displayed values. Even when current
+details agree, a previous discrepancy may still require explicit confirmation.
+
 Choose **Gleiche Person** or **Verschiedene Personen** for a pair. In larger
 comparisons give entries for the same person the same number. Active personnel
 have separate fixed numbers. Assign every remaining entry before choosing
@@ -356,6 +362,11 @@ answer labels, disclosures, progress and summary with the example member.
 For separate purposes, grant personnel consent before selecting report receipt.
 Declining personnel processing clears a pending report grant. A combined
 purpose takes one answer. Submission is disabled in this preview.
+
+Known names appear read-only. Members can complete missing names directly
+or choose **Name korrigieren** and confirm the declaration as usual. Check
+the spelling in the receipt after a change. Earlier declarations, personnel
+and phonebook names stay unchanged.
 
 Members use **Meine Entscheidungen** to submit or revise the whole declaration
 and to confirm individual or complete withdrawals. Older grants remain under

@@ -637,6 +637,17 @@ production activation blocked until the separate product-owner approval.
 - [ ] Confirm the draft only offers missing-address completion. Filter Weitere
   Personen by each linked station with and without HTMX. Verify all distinct
   codes, checked and carried choices, reset and explicit addition.
+### PRIVACY-17.5 · Practical Alpha checks pending
+
+Use synthetic data with and without scripts. Check keyboard focus and
+wrapping on phone, tablet and desktop.
+
+- [ ] Submit a prefilled name unchanged. Complete partial and missing names.
+- [ ] Correct Bauster to Baustert, trigger a field error, follow the summary link and check the warning, new receipt and unchanged earlier evidence.
+- [ ] Check empty and single selections, one linked Hübner row, cross-search selection and protected **Details**.
+- [ ] Review Baustert with differing and then matching values. Check the pending review explanation, two equal cards and no single-person numbering.
+- [ ] Repeat Delitz, Wendt, multiple stations and numbered groups below.
+
 ### PRIVACY-17.4 · Practical Alpha checks (BLOCKED locally)
 
 Use synthetic records on desktop and tablet. Check wrapping, side-by-side

@@ -949,3 +949,73 @@ def test_grouped_protected_subjects_and_authority(client, tenant):
     assert SubjectDuplicateReview.objects.get().status == "PROPOSED"
     other.refresh_from_db()
     assert not other.merged_into_id
+
+
+def test_manual_confirmed_candidates_and_insufficient_selection(client, tenant):
+    actor, dept, subject = tenant
+    client.force_login(actor)
+    home = _url(dept, "matching")
+    manual = home + "?manual=1"
+    names = dict(department=dept, first_name="André", last_name="Hübner")
+    person = Person.objects.create(
+        **names, privacy_subject=subject, incident_commander_eligible=True
+    )
+    ref = f"subject:{subject.pk}"
+    other = f"person:{person.pk}"
+    audit = AuditEvent.objects.count()
+    for selected in ([], [other], [ref, ref], [ref, other]):
+        page = client.post(manual, {"compare": 1, "selected": selected, "q": "Hübner"})
+        assert page.status_code == 200 and b"mindestens zwei verschiedene" in page.content
+        [row] = page.context["rows"]
+        assert row.ref == ref and row.origin == "Personal"
+        assert page.context["selected"] == ([ref] if selected else [])
+        assert _url(dept, "matching-detail", "subject", subject.pk).encode() in page.content
+        assert b"Einsatzleitung" not in page.content and b"Zuordnung best" not in page.content
+    assert AuditEvent.objects.count() == audit and not IdentityReconciliation.objects.exists()
+    assert client.post(manual, {"compare": 1, "selected": ["invalid"]}).status_code == 404
+    for role in ("Wehrführung", "ABC-Dienst"):
+        PhonebookEntry.objects.create(
+            **names,
+            privacy_subject=subject,
+            function=role,
+            personal_email="linked@example.test" if role == "ABC-Dienst" else None,
+        )
+    [row] = client.post(manual, {"q": "linked@example.test"}).context["rows"]
+    assert row.origin == "Personal und Telefonbuch" and "ABC-Dienst" in row.role
+    phone = PhonebookEntry.objects.create(**names)
+    rows = client.post(manual, {"q": "Hübner"}).context["rows"]
+    assert {r.ref for r in rows} == {ref, f"phonebook:{phone.pk}"}
+    page = client.post(manual, {"compare": 1, "selected": [r.ref for r in rows]})
+    assert b"ABC-Dienst" in page.content and b"Einsatzleitung" not in page.content
+
+
+def test_previous_conflict_with_matching_current_values(client, tenant):
+    actor, dept, subject = tenant
+    client.force_login(actor)
+    subject.first_name, subject.last_name = "Mathias", "Bauster"
+    subject.station = None
+    subject.save()
+    names = dict(
+        department=dept, privacy_subject=subject, first_name="Mathias", last_name="Baustert"
+    )
+    person = Person.objects.create(**names, email=subject.email)
+    PhonebookEntry.objects.create(**names, personal_email=subject.email)
+    client.post(_url(dept, "reconcile"))
+    page = comparison_page(client, dept)
+    assert b"Abweichender Name" in page.content and b"Person 1" not in page.content
+    subject.last_name = "Baustert"
+    subject.save(update_fields=["last_name"])
+    assert b"aktuellen Angaben stimmen" in comparison_page(client, dept).content
+    client.post(_url(dept, "reconcile"))
+    home = _url(dept, "matching")
+    invalid = client.post(
+        home + "?manual=1",
+        {"compare": 1, "selected": [f"person:{person.pk}", f"subject:{subject.pk}"]},
+    )
+    assert b"mindestens zwei verschiedene" in invalid.content
+    page = comparison_page(client, dept)
+    assert b"aktuellen Angaben stimmen" in page.content and b"Abweichender Name" not in page.content
+    assert b"Person 1" not in page.content and b"Zuordnung best" in page.content
+    assert b"row-cols-md-2" in page.content and b"row-cols-xl-3" not in page.content
+    client.post(home, {"review": page.context["review"], "decision": "assign"})
+    assert not client.get(home).context["rows"]

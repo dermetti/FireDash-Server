@@ -3,6 +3,7 @@
   <h3 class="h5" role="status">{% if manual %}Datensätze{% else %}Prüffälle{% endif %} · {{ page.paginator.count }}</h3>
   {% if attention == "duplicates" %}<p>Offene Duplikate</p>{% elif attention == "identity" %}<p>Offene Zuordnungen</p>{% endif %}
   {% if filter_form.errors %}<div role="alert" class="alert alert-danger">{{ filter_form.errors }}</div>{% endif %}
+  {% if insufficient %}<p role="alert" class="alert alert-danger">Bitte mindestens zwei verschiedene Personen oder Datensätze auswählen.</p>{% endif %}
   <fieldset id="matching-fields">
     {% for ref in carried %}<input type="hidden" name="selected" value="{{ ref }}">{% endfor %}
     <div class="table-responsive">
@@ -22,7 +23,7 @@
             {% if manual %}
               <td>{{ row.origin }}{% if row.role %} · {{ row.role }}{% endif %}</td>
               <td class="text-break">{{ row.email|default:"Nicht hinterlegt" }}
-                {% if row.kind == "subject" %}<a href="{% url 'privacy-matching-detail' department.id row.kind row.source.pk %}">Details</a>{% endif %}
+                {% if row.subject_id %}<a href="{% url 'privacy-matching-detail' department.id 'subject' row.subject_id %}">Details</a>{% endif %}
               </td>
             {% else %}
               <td>{{ row.origins|join:", " }}</td><td>{{ row.reason }}</td>

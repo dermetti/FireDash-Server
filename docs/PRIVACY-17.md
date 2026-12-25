@@ -168,6 +168,18 @@ The overview HTMX contract remains 19 statements. Browser verification
 is **BLOCKED** locally. See the [five practical checks](acceptance.md#privacy-174--practical-alpha-checks-blocked-locally).
 Independent review, hosted CI and owner acceptance remain open.
 
+## 17.5 · Member names and matching
+
+- **D18** Prefill known portal names read-only. **Name korrigieren** enables
+  editing. Missing values are immediately editable. The existing declaration
+  confirmation covers corrections. Flag changed spellings on submission.
+- **F05–F06** Require two independent manual candidates before expanding
+  related records. Show confirmed links together and retain **Details**.
+- **F07** Explain current differences or a pending earlier review. Use half
+  widths for two cards on larger screens and omit single-person numbering.
+
+Independent review, hosted CI and practical Alpha checks remain open.
+
 ## Practical review
 
 The owner accepted the 17.1 card structure. Visual verification of 17.1.1

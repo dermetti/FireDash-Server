@@ -143,9 +143,15 @@ def matching(request: HttpRequest, department_id: UUID) -> HttpResponse:
             messages.success(request, "Zuordnung geprüft.")
         return redirect("privacy-matching", department_id)
     work = inventory.worklist
-    selected = list(dict.fromkeys(request.POST.getlist("selected")))
-    if "case" in request.GET or "compare" in request.POST:
-        refs = [request.GET["case"]] if "case" in request.GET else selected
+    selected = request.POST.getlist("selected")
+    if not set(selected) <= work.cards.keys():
+        raise Http404
+    selected = list(dict.fromkeys(work.cards[ref].candidate_ref for ref in selected))
+    insufficient = "compare" in request.POST and len(selected) < 2
+    if "compare" in request.POST:
+        manual = True
+    if not insufficient and ("case" in request.GET or "compare" in request.POST):
+        refs = selected if "compare" in request.POST else [request.GET["case"]]
         try:
             comparison = Comparison(work, refs)
         except ValidationError as error:
@@ -180,6 +186,7 @@ def matching(request: HttpRequest, department_id: UUID) -> HttpResponse:
             "page": page,
             "rows": list(page),
             "manual": manual,
+            "insufficient": insufficient,
             "selected": selected,
             "carried": sorted(carried),
             "attention": attention,

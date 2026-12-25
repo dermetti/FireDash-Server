@@ -114,6 +114,22 @@ def _form(browser, department, versions, *, value=GRANTED, **fields):
     url = _url(department, "member-declaration")
     page = browser.get(url, secure=True)
     assert page.status_code == 200
+    form = page.context["form"]
+    if any(
+        form[k].value() and form[k].value() != v
+        for k, v in (("first_name", "Ada"), ("last_name", "Muster"))
+    ):
+        page = _post(
+            browser,
+            url,
+            {
+                "presentation": page.context["presentation"],
+                "edit_name": "1",
+                **{name: form[name].value() for name in ("first_name", "last_name", "station")},
+                **_checked_answers(page),
+            },
+        )
+        assert page.status_code == 200
     data = {
         "presentation": page.context["presentation"],
         "first_name": "Ada",
@@ -246,7 +262,7 @@ def test_decline_repeat_replay_and_original_evidence(member, provider):
     assert "privacy_contact" not in html and "Datenschutzkontakt" not in html
     assert "Verantwortliche Stelle" not in html
     assert 'lang="de"' in html and 'for="member-email"' in html and "readonly" in html
-    assert "Zweiter Absatz." in html and "&lt;script&gt;" in html and "Alter" not in html
+    assert "Zweiter Absatz." in html and "&lt;script&gt;" in html and 'value="Alter"' in html
     assert "checked" not in html
     markup = Markup(page)
     radios = markup.find("input", type="radio")
@@ -282,7 +298,7 @@ def test_decline_repeat_replay_and_original_evidence(member, provider):
     assert _checked_answers(repeated) == {
         f"answer-{version.definition_id}": DECLINED for version in versions
     }
-    assert 'value="Ada"' not in repeated.content.decode()
+    assert 'value="Ada"' in repeated.content.decode()
     overview = browser.get(_url(department, "member"), secure=True)
     assert overview.content.count(b">Abgelehnt<") == 2 and b">Widerrufen<" not in overview.content
     assert _post(browser, url, second_data).status_code == 200
@@ -1379,3 +1395,98 @@ def test_invitation_through_member_withdrawal_in_inventory(scope, provider, clie
         and original.evidence_digest == declaration.evidence_digest
     )
     verified_evidence(original)
+
+
+def test_prefill_correction_and_signed_name_state(member):
+    (_, department, subject), versions, _, browser, station = member
+    subject.first_name, subject.last_name = "Mathias", "Bauster"
+    subject.save(update_fields=("first_name", "last_name"))
+    url = _url(department, "member-declaration")
+    page = browser.get(url, secure=True)
+    for name, value in (("first_name", "Mathias"), ("last_name", "Bauster")):
+        [field] = Markup(page).find("input", name=name)
+        assert "readonly" in field and field["value"] == value
+    assert b"Name korrigieren" in page.content
+    data = {
+        "presentation": page.context["presentation"],
+        "first_name": "Mathias",
+        "last_name": "Bauster",
+        "station": str(station.pk),
+        "confirm": "on",
+        **{f"answer-{v.definition_id}": DECLINED for v in versions},
+    }
+    for change in (
+        {"last_name": "Baustert"},
+        {"last_name": ["Bauster", "Baustert"]},
+        {"edit_name": ["1", "1"]},
+        {"presentation": data["presentation"] + "!"},
+    ):
+        assert _post(browser, url, {**data, **change}).status_code == 409
+    assert not PrivacyDeclaration.objects.exists()
+    assert _post(browser, url, data).status_code == 200
+    first = PrivacyDeclaration.objects.get()
+    original = verified_identity(first).digest, first.evidence_digest
+    fresh = browser.get(url, secure=True)
+    edit = _post(
+        browser, url, {**data, "presentation": fresh.context["presentation"], "edit_name": "1"}
+    )
+    assert _checked_answers(edit) == _checked_answers(fresh)
+    assert len(Markup(edit).find("input", type="checkbox")) == 1
+    assert "readonly" not in Markup(edit).find("input", name="first_name")[0]
+    unchanged = _post(
+        browser,
+        url,
+        {
+            **data,
+            "presentation": edit.context["presentation"],
+            "last_name": " Bauster ",
+            "confirm": "",
+        },
+    )
+    assert unchanged.status_code == 400 and b"Schreibweise" not in unchanged.content
+    assert PrivacyDeclaration.objects.count() == 1
+    corrected = {**data, "presentation": edit.context["presentation"], "last_name": "Baustert"}
+    invalid = _post(browser, url, {**corrected, "first_name": ""})
+    assert invalid.status_code == 400 and b"#id_first_name" in invalid.content
+    [field] = Markup(invalid).find("input", name="last_name")
+    assert "readonly" not in field and field["value"] == "Baustert"
+    saved = _post(browser, url, corrected)
+    assert saved.status_code == 200 and b"Schreibweise" in saved.content
+    assert (
+        verified_identity(PrivacyDeclaration.objects.get(sequence=2)).snapshot["last_name"]
+        == "Baustert"
+    )
+    assert _post(browser, url, data).status_code == 200
+    first.refresh_from_db()
+    assert verified_identity(first).snapshot["last_name"] == "Bauster"
+    assert (first.supplement.digest, first.evidence_digest) == original
+    verified_evidence(first)
+    stale = browser.get(url, secure=True)
+    PrivacySubject.objects.filter(pk=subject.pk).update(last_name="Winter")
+    assert (
+        _post(
+            browser, url, {**corrected, "presentation": stale.context["presentation"]}
+        ).status_code
+        == 409
+    )
+
+
+@pytest.mark.parametrize("known", ["", "Mathias"])
+def test_missing_member_names(member, known):
+    (_, department, subject), versions, _, browser, _ = member
+    PrivacySubject.objects.filter(pk=subject.pk).update(first_name=known, last_name="")
+    url = _url(department, "member-declaration")
+    page = browser.get(url, secure=True)
+    assert (b"Name korrigieren" in page.content) == bool(known)
+    assert ("readonly" in Markup(page).find("input", name="first_name")[0]) == bool(known)
+    assert "readonly" not in Markup(page).find("input", name="last_name")[0]
+    data = {
+        "presentation": page.context["presentation"],
+        "first_name": "Mathias",
+        "last_name": "",
+        "station": "none",
+        "confirm": "on",
+        **{f"answer-{v.definition_id}": DECLINED for v in versions},
+    }
+    assert _post(browser, url, data).status_code == 400
+    assert _post(browser, url, {**data, "last_name": "Baustert"}).status_code == 200

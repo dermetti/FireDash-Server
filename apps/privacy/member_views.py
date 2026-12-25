@@ -68,6 +68,7 @@ from apps.privacy.types import (
     ConsentState,
     DataScope,
 )
+from apps.privacy.validators import normalize_identity_name
 from apps.report_transfer.security import MEMBER_SCRIPT
 
 SALT = "firedash.privacy.member-presentation.v1"
@@ -372,6 +373,10 @@ def _check_presentation(presented: dict[str, Any], current: dict[str, Any]) -> N
         raise ConsentConflict(STALE)
 
 
+def _member_names(subject: PrivacySubject) -> dict[str, str]:
+    return {"first_name": subject.first_name.strip(), "last_name": subject.last_name.strip()}
+
+
 class DeclarationForm(forms.Form):
     first_name = forms.CharField(label="Vorname", max_length=150)
     last_name = forms.CharField(label="Nachname", max_length=150)
@@ -387,13 +392,25 @@ class DeclarationForm(forms.Form):
         stations: list[Station],
         subject: PrivacySubject,
         data: QueryDict | None = None,
+        editing: bool = False,
     ) -> None:
         super().__init__(data)
-        for name in ("first_name", "last_name"):
+        names = _member_names(subject)
+        self.can_correct = not editing and any(names.values())
+        self.name_changed = data is not None and any(
+            old
+            and data.get(name, "").strip()
+            and normalize_identity_name(old) != normalize_identity_name(data.get(name))
+            for name, old in names.items()
+        )
+        for name, value in names.items():
             field = self.fields[name]
+            field.initial = value
+            if value and not editing:
+                field.widget.attrs["readonly"] = True
             field.widget.attrs.update(
                 {
-                    "class": "form-control",
+                    "class": "form-control-plaintext" if value and not editing else "form-control",
                     "x-init": f"{name} = $el.value.trim().length > 0 && $el.value.length <= 150",
                     "x-on:input": f"{name} = $el.value.trim().length > 0 && $el.validity.valid",
                     "autocomplete": "given-name" if name == "first_name" else "family-name",
@@ -523,6 +540,7 @@ def _saved(
     template: PrivacyPortalVersion | None,
     *,
     replay: bool,
+    name_changed: bool = False,
 ) -> HttpResponse:
     mail = (
         None
@@ -531,7 +549,9 @@ def _saved(
             declaration=declaration, subject=subject, session=session, template=template
         )
     )
-    return _member_page(request, subject, "saved", declaration=declaration, mail=mail)
+    return _member_page(
+        request, subject, "saved", declaration=declaration, mail=mail, name_changed=name_changed
+    )
 
 
 @require_http_methods(["GET", "HEAD", "POST"])
@@ -562,11 +582,40 @@ def declaration(
         current = _presentation_state(
             subject, session, portal, operation="submit", stations=stations
         )
+        names = _member_names(subject)
+        current["names"] = {name: _digest(value) for name, value in names.items() if value}
+        editing = presented is not None and presented.get("editing") is True
+        if presented is not None and not editing:
+            # Check against the signed original even on replay after a later name change.
+            locked = presented.get("names")
+            if not isinstance(locked, dict) or any(
+                len(request.POST.getlist(name)) != 1 or _digest(request.POST[name]) != digest
+                for name, digest in locked.items()
+            ):
+                raise ConsentConflict(STALE)
         if presented is None:
             form = DeclarationForm(rows=rows, stations=stations, subject=subject)
             token = _issue(current)
+        elif "edit_name" in request.POST:
+            _check_presentation(presented, current)
+            form = DeclarationForm(rows=rows, stations=stations, subject=subject, editing=True)
+            if (
+                editing
+                or not current["names"]
+                or request.POST.getlist("edit_name") != ["1"]
+                or set(request.POST)
+                - {"csrfmiddlewaretoken", "presentation", "edit_name", *form.fields}
+                or any(len(request.POST.getlist(k)) > 1 for k in form.fields)
+            ):
+                raise ConsentConflict(STALE)
+            form.initial.update(
+                {k: request.POST[k] for k in form.fields if k in request.POST and k != "confirm"}
+            )
+            token = signing.dumps({**presented, "editing": True}, salt=SALT)
         else:
-            form = DeclarationForm(rows=rows, stations=stations, subject=subject, data=request.POST)
+            form = DeclarationForm(
+                rows=rows, stations=stations, subject=subject, data=request.POST, editing=editing
+            )
             token = request.POST["presentation"]
             if form.is_valid():
                 data = form.cleaned_data
@@ -604,7 +653,15 @@ def declaration(
                         presentation_digest=_digest(presented),
                         validate_presentation=validate,
                     )
-                    return _saved(request, subject, session, recorded, displayed, replay=replay)
+                    return _saved(
+                        request,
+                        subject,
+                        session,
+                        recorded,
+                        displayed,
+                        replay=replay,
+                        name_changed=form.name_changed and not replay,
+                    )
             _check_presentation(presented, current)
         personnel = current_scope_block(DataScope.PERSONNEL, form.blocks)
         for row in rows:

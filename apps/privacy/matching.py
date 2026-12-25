@@ -24,11 +24,13 @@ from apps.privacy.models import (
 )
 from apps.privacy.portal_versions import _digest
 from apps.privacy.reconciliation import (
+    Conflict,
     IdentityTarget,
     Status,
     _Inventory,
     _lock_inventory_department,
     _resolve,
+    _review_assessment,
     _target,
 )
 from apps.privacy.services import _insert_subject_locked
@@ -66,6 +68,10 @@ class Card:
         return key(self.node)
 
     @property
+    def candidate_ref(self):
+        return key(self.owner) if self.owner else self.ref
+
+    @property
     def kind(self):
         return self.ref.split(":")[0]
 
@@ -74,6 +80,33 @@ class Card:
         if isinstance(self.source, PrivacySubject) and not self.source.admitted_at:
             return "Person"
         return ORIGINS[self.kind]
+
+
+@dataclass
+class ManualCandidate:
+    subject_id: UUID | None
+    source: PrivacySubject | Person | PhonebookEntry
+    ref: str
+    name: str
+    email: str
+    stations: list[str]
+    origin: str
+    role: str
+
+    @classmethod
+    def from_cards(cls, primary, cards):
+        kinds = {c.kind for c in cards}
+        origins = [ORIGINS[k] for k in ("person", "phonebook") if k in kinds]
+        return cls(
+            primary.owner,
+            primary.source,
+            primary.ref,
+            " / ".join(sorted({c.name for c in cards if c.name != "Ohne Namen"})) or "Ohne Namen",
+            ", ".join(sorted({c.email for c in cards if c.email})),
+            sorted({s for c in cards for s in c.stations}),
+            " und ".join(origins) or "Portal",
+            ", ".join(sorted({c.role for c in cards if c.role})),
+        )
 
 
 @dataclass
@@ -159,9 +192,7 @@ class Worklist:
                 or "",
                 sorted({stations[s] for s in info.station_ids if s in stations}),
                 owner,
-                "Für Einsatzleitung zugelassen"
-                if isinstance(source, Person) and source.incident_commander_eligible
-                else getattr(source, "function", ""),
+                getattr(source, "function", ""),
             )
             self.cards[card.ref] = card
             if not portal and owner:
@@ -263,8 +294,15 @@ class Worklist:
             )
 
         if manual:
+            families = defaultdict(list)
+            for card in self.cards.values():
+                families[card.candidate_ref].append(card)
             return sorted(
-                (c for c in self.cards.values() if matches([c])),
+                (
+                    ManualCandidate.from_cards(self.cards[ref], cards)
+                    for ref, cards in families.items()
+                    if matches(cards)
+                ),
                 key=lambda c: (normalize_identity_name(c.name), c.ref),
             )
         status = filters.get("status") or "open"
@@ -303,7 +341,43 @@ class Comparison:
         self.protected = len(fixed) > 1 and self.binary
         self.pairs = list(combinations(self.subjects, 2))
         self.duplicate_evidence = _DuplicateEvidence(work.inventory) if self.pairs else None
-        self.different = len({normalize_identity_name(c.name) for c in self.visible}) > 1
+        self.multiple = len(leaders) > 1
+        self.can_decide = self.multiple or bool(self.review.reasons)
+        self.explanations = self._explanations()
+
+    def _explanations(self):
+        reasons = []
+        if len({normalize_identity_name(c.name) for c in self.cards}) > 1:
+            reasons.append("Abweichender Name")
+        if len({c.email.strip().casefold() for c in self.cards if c.email}) > 1:
+            reasons.append("Abweichende E-Mail-Adresse")
+        if len({s for c in self.cards for s in c.stations}) > 1:
+            reasons.append("Abweichende Wache")
+        if "Konflikt" in self.review.reasons:
+            owners = {c.node for c in self.subjects}
+            conflicts = {
+                _review_assessment(self.work.inventory.assess(sid, target), case).conflict
+                for (sid, target), case in self.work.cases.items()
+                if sid in owners and case.status == Status.CONFLICT
+            }
+            for conflict, label in (
+                (Conflict.OTHER_SUBJECT, "Bereits anderweitig verknüpfter Datensatz"),
+                (Conflict.ACTIVE_PERSON, "Bereits mit einem aktiven Personaldatensatz verknüpft"),
+                (Conflict.AMBIGUOUS, "Mehrere mögliche Zuordnungen"),
+            ):
+                if conflict in conflicts:
+                    reasons.append(label)
+            if not reasons:
+                if conflicts == {Conflict.IDENTITY_CHANGED} and not self.multiple:
+                    reasons.append(
+                        "Die aktuellen Angaben stimmen überein. "
+                        "Eine frühere Abweichung muss noch bestätigt werden."
+                    )
+                else:
+                    reasons.append("Bestehende Zuordnung muss überprüft werden.")
+        else:
+            reasons.extend(sorted(self.review.reasons))
+        return reasons
 
     def stamp(self):
         inv = self.work.inventory
@@ -432,7 +506,7 @@ def confirm_comparison(actor, department, data):
         )
     work = Worklist(department)
     comparison = Comparison(work, refs)
-    if comparison.stamp() != stamp:
+    if not comparison.can_decide or comparison.stamp() != stamp:
         raise ValidationError(STALE)
     groups = comparison.groups(data)
     _apply(work, actor, groups)
