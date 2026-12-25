@@ -46,6 +46,7 @@ from apps.privacy.overview import PrivacyOverview, RowKind
 from apps.privacy.overview_forms import DuplicateConfirmation
 from apps.privacy.portal_versions import _latest_scope_metadata
 from apps.privacy.reconciliation import _lock_inventory_department
+from apps.privacy.templatetags.privacy_display import privacy_label
 from apps.privacy.types import ConsentState, DataScope, DeclarationKind
 from apps.reference_data.models import PhonebookEntry
 
@@ -97,6 +98,48 @@ def _individual_purposes(pair, blocks, winners, cards):
     return [(owner, event_id) for owner, event_id, *_ in projections], outcomes
 
 
+def _comparison_tables(cards):
+    """Align the already authorized projections, keeping the original pair order."""
+    left, right = cards
+
+    def row(label, key, kind="text"):
+        values = (left[key], right[key])
+        return label, kind, values, values[0] != values[1]
+
+    personal = [
+        row("Name", "name"),
+        row("Dienstliche E-Mail-Adresse", "email"),
+        (
+            "Wache",
+            "text",
+            [
+                c["subject"].station.short_code if c["subject"].station else "Nicht zugeordnet"
+                for c in cards
+            ],
+            left["subject"].station_id != right["subject"].station_id,
+        ),
+        row("Portalzugang", "access"),
+    ]
+    records = [
+        row("Personal", "people", "people"),
+        row("Telefonbuch", "phones", "phones"),
+        row("Frühere Identitäten", "retired", "retired"),
+    ]
+    decisions = [row("Abgegebene Erklärungen", "submitted", "submitted")]
+    for a, b in zip(left["row"].scopes, right["row"].scopes, strict=True):
+        decisions.append((privacy_label(a.scope), "scope", (a, b), a.label != b.label))
+    # _individual_purposes projects both sides in the same definition/revision order.
+    for a, b in zip(left.get("individual", ()), right.get("individual", ()), strict=True):
+        decisions.append((a[0], "purpose", (a[1], b[1]), a[2]))
+    if left["historical"] or right["historical"]:
+        decisions.append(row("Frühere Einzelentscheidungen", "historical", "historical"))
+    return [
+        ("Persönliche Angaben", personal),
+        ("Zugeordnete Datensätze", records),
+        ("Einwilligungen und Nachweise", decisions),
+    ]
+
+
 def _comparison(request, department, pair, review):
     # Final validation needs a fresh policy and publication after acquiring
     # the source lock, independent of the request-local navigation snapshot.
@@ -139,6 +182,7 @@ def _comparison(request, department, pair, review):
             "personal_email",
             "organization_unit",
             "station_id",
+            "station__short_code",
             "function",
         )
     )
@@ -159,6 +203,9 @@ def _comparison(request, department, pair, review):
         cards.append(
             dict(
                 subject=subject,
+                name=f"{subject.first_name} {subject.last_name}".strip()
+                or "Person ohne Namensangabe",
+                email=subject.email or "Nicht hinterlegt",
                 row=rows[pk],
                 access="Entzogen"
                 if subject.access_revoked_at
@@ -217,7 +264,8 @@ def _comparison(request, department, pair, review):
             for card in cards
         ],
         people,
-        phones,
+        # Station labels are display-only. Retain the original signed projection.
+        [{k: v for k, v in phone.items() if k != "station__short_code"} for phone in phones],
         declarations,
         outcomes,
         inventory.publication.pk if inventory.publication else None,
@@ -248,6 +296,7 @@ def _comparison(request, department, pair, review):
         json.dumps(state_data, cls=DjangoJSONEncoder, sort_keys=True),
     )
     return dict(
+        tables=_comparison_tables(cards),
         cards=cards,
         same_name=same_name,
         shared=shared,
@@ -255,6 +304,7 @@ def _comparison(request, department, pair, review):
         dismissals=dismissals,
         outcomes=outcomes,
         individual=individual,
+        both_active=all(any(p["active"] for p in card["people"]) for card in cards),
         blocked=sum(p["active"] for p in people) > 1,
         evidence=evidence,
     ), salt
@@ -309,10 +359,7 @@ def compare_identities(request, department, first, second, review, url, back) ->
         cards = context["cards"]
         form = DuplicateConfirmation(
             post,
-            choices=[
-                (str(c["subject"].pk), f"{c['row'].name} · {c['subject'].email or 'Keine Adresse'}")
-                for c in cards
-            ],
+            choices=[(str(c["subject"].pk), f"{c['name']} · {c['email']}") for c in cards],
             initial={"expected_fingerprint": context["evidence"]},
         )
         context.update(
@@ -365,6 +412,12 @@ def compare_identities(request, department, first, second, review, url, back) ->
             context.update(
                 kept=kept, removed=removed, review_token=signing.dumps(survivor, salt=salt)
             )
+        elif post is not None and set(form.errors) == {"confirm"} and not context.get("outdated"):
+            # Redisplay the reviewed direction without extending its signed lifetime.
+            survivor = form.cleaned_data["survivor"]
+            _verify(request, salt, survivor)
+            kept, removed = cards if str(first) == survivor else reversed(cards)
+            context.update(kept=kept, removed=removed, review_token=post["review_token"])
     except ValidationError as error:
         messages.error(request, BLOCKED if BLOCKED in error.messages else STALE)
         return redirect(url if post is not None else back)

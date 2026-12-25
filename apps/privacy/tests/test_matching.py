@@ -82,7 +82,7 @@ def test_worklist_and_links(client, tenant):
     assert b'<h2 class="h4">Manuell vergleichen</h2>' in unlinked.content
     assert unlinked.context["page"].paginator.count == 4
     assert (
-        f'href="{_url(department, "matching-detail", "subject", subject.pk)}"'
+        f'href="{_url(department, "matching-detail", "subject", subject.pk)}?manual=1"'
         in unlinked.content.decode()
     )
     assert {r.source.pk for r in unlinked.context["rows"]} == {
@@ -403,6 +403,9 @@ def test_reviewed_family_merge(client, tenant, reverse_direction):
     stage = client.post(url, data)
     assert b"old@example.test" in stage.content and b"Entzogen" in stage.content
     assert b"Einwilligung abgelehnt" in stage.content
+    html = stage.content.decode()
+    assert survivor.email in html.split("Verbleibende Identität")[1].split("</section>")[0]
+    assert "Schritt 2 von 2" in html and 'required id="confirm-merge"' in html
     reviewed = dict(stage.context["outcomes"])[DataScope.PERSONNEL]
     assert PrivacySubject.objects.filter(merged_into=None).count() == 2
     post = {
@@ -540,12 +543,13 @@ def test_individual_purpose_winner(client, tenant, withdraw, reverse_direction):
     survivor = other if reverse_direction else subject
     before = _business_state()
     comparison = client.get(url).content.decode()
-    label = "Vereinsfotos · Zweckrevision 1 · Einwilligung "
-    negative = label + ("widerrufen" if withdraw else "abgelehnt")
-    assert label + "erteilt" in comparison and negative + " <strong>· Unterschied" in comparison
+    label = "Vereinsfotos · Zweckrevision 1"
+    negative = "Einwilligung " + ("widerrufen" if withdraw else "abgelehnt")
+    row = comparison.split(label)[1].split("</tr>")[0]
+    assert "Einwilligung erteilt" in row and negative in row and row.count("Unterschied") == 1
     data = _compare(client, url, survivor)
     stage = client.post(url, data)
-    assert negative in stage.content.decode().split("</section>")[0]
+    assert negative in stage.content.decode().split(label)[1].split("</tr>")[0]
     assert _business_state() == before
     client.post(
         url,
@@ -566,7 +570,7 @@ def test_individual_history_and_query_counts(client, tenant):
     client.force_login(actor)
     _reauth(client)
     url = pair_url(department, subject, other)
-    scoped = _version(tenant, *DataScope, title="Dienst")
+    scoped = _version(tenant, *DataScope, title="Technischer Dienst")
     previous = None
     versions = [scoped]
     counts: dict[str, int] = {}
@@ -591,7 +595,7 @@ def test_individual_history_and_query_counts(client, tenant):
             print(label, "individual", count, len(queries))
             assert counts.setdefault(label, len(queries)) == len(queries)
             assert page.status_code == 200
-            assert b"Dienst" not in page.content
+            assert b"Technischer Dienst" not in page.content
         assert [scope for scope, _ in page.context["outcomes"]] == list(DataScope)
         results = page.context["individual"]
         assert len(results) == count
@@ -600,7 +604,10 @@ def test_individual_history_and_query_counts(client, tenant):
             assert page.context["cards"][1]["individual"][-1][1] is None
     assert results[0] == ("2. Fotos · Zweckrevision 2", None)
     assert "Für das aktuelle Formular nicht mehr anwendbar" in page.content.decode()
-    assert "Zweckrevision 2 · Keine aktuelle Entscheidung" in page.content.decode()
+    assert (
+        "Keine aktuelle Entscheidung"
+        in page.content.decode().split("Zweckrevision 2")[1].split("</tr>")[0]
+    )
     assert PrivacyDeclaration.objects.filter(subject=subject).count() == 3
 
 
@@ -987,7 +994,7 @@ def test_manual_confirmed_candidates_and_insufficient_selection(client, tenant):
         [row] = page.context["rows"]
         assert row.ref == ref and row.origin == "Personal"
         assert page.context["selected"] == ([ref] if selected else [])
-        destination = _url(dept, "matching-detail", "subject", subject.pk)
+        destination = _url(dept, "matching-detail", "subject", subject.pk) + "?manual=1"
         cell = " ".join(page.content.decode().split()).split('<th scope="row"')[1].split("</th>")[0]
         assert f'aria-label="{row.name} auswählen"' in cell
         assert f'> <a href="{destination}">{row.name}</a>' in cell
@@ -1012,7 +1019,8 @@ def test_manual_confirmed_candidates_and_insufficient_selection(client, tenant):
     destination = _url(dept, "detail", "phonebook", phone.pk) + "?manual=1"
     assert f'<a href="{destination}">André Hübner</a>' in unlinked
     assert (
-        f'href="{_url(dept, "matching-detail", "subject", subject.pk)}"' in result.content.decode()
+        f'href="{_url(dept, "matching-detail", "subject", subject.pk)}?manual=1"'
+        in result.content.decode()
     )
     assert {r.ref for r in rows} == {ref, f"phonebook:{phone.pk}"}
     page = client.post(manual, {"compare": 1, "selected": [r.ref for r in rows]})
@@ -1060,7 +1068,7 @@ def test_manual_navigation(client, tenant):
     person = Person.objects.create(**names)
     phone = PhonebookEntry.objects.create(**names)
     destinations = {
-        f"subject:{subject.pk}": _url(dept, "matching-detail", "subject", subject.pk),
+        f"subject:{subject.pk}": _url(dept, "matching-detail", "subject", subject.pk) + "?manual=1",
         f"person:{person.pk}": _url(dept, "detail", "person", person.pk) + "?manual=1",
         f"phonebook:{phone.pk}": _url(dept, "detail", "phonebook", phone.pk) + "?manual=1",
     }
@@ -1091,9 +1099,103 @@ def test_manual_navigation(client, tenant):
         detail = client.get(url)
         assert detail.status_code == 200
         assert detail.context["nav_privacy"][2]["active"]
-        assert b"Zur Arbeitsliste" in detail.content
+        assert f'href="{manual}">Zurück zum manuellen Vergleich' in detail.content.decode()
     assert PrivacySubject.objects.filter(department=dept).count() == 1
     assert not Person.objects.filter(pk=person.pk, privacy_subject__isnull=False).exists()
     assert not PhonebookEntry.objects.filter(pk=phone.pk, privacy_subject__isnull=False).exists()
     assert not IdentityReconciliation.objects.exists()
     assert AuditEvent.objects.count() == audit
+
+
+def test_identity_search_cards(client, tenant):
+    actor, dept, subject = tenant
+    client.force_login(actor)
+    phone = PhonebookEntry.objects.create(department=dept, first_name="Sample", function="Leitung")
+    linked = PhonebookEntry.objects.create(
+        department=dept, first_name="Linked", privacy_subject=subject
+    )
+    for operation, kind, source, title in (
+        ("correct", "phonebook", linked, "Zuordnung korrigieren"),
+        ("link", "phonebook", phone, "Datenschutzidentität zuordnen"),
+        ("select", "subject", subject, "Datensatz zuordnen"),
+        ("consolidate", "subject", subject, "Weitere Datenschutzidentität suchen"),
+    ):
+        url = _url(dept, "identity-action", operation, kind, source.pk)
+        page = client.get(url)
+        html = page.content.decode()
+        assert page.context["nav_privacy"][2]["active"]
+        assert f"<title>{title}</title>" in html and f">{title}</h2>" in html
+        assert "Datensatz-ID" not in html and "Geben Sie einen Namen" in html
+        assert (
+            "Keine passenden Datensätze gefunden."
+            in client.post(url, {"q": "no-result"}).content.decode()
+        )
+        if operation == "select":
+            result = client.post(url, {"kind": "phonebook", "q": "Sample"}).content.decode()
+            assert all(
+                text in result
+                for text in ("Abteilungsweit", "Leitung", "Nicht hinterlegt", "Zuordnung prüfen")
+            )
+    counts = []
+    for start, size in ((0, 1), (1, 22)):
+        PrivacySubject.objects.bulk_create(
+            [
+                PrivacySubject(
+                    department=dept, station=subject.station, email=f"sample{n}@example.test"
+                )
+                for n in range(start, size)
+            ]
+        )
+        with CaptureQueriesContext(connection) as queries:
+            response = client.post(url, {"q": "sample"}, HTTP_HX_REQUEST="true")
+        counts.append(len(queries))
+        assert response.context["page"].paginator.count == size
+        assert len(response.context["page"]) == min(size, 20)
+        with CaptureQueriesContext(connection) as rendering:
+            fragment = render_to_string(
+                "privacy/_candidate_results.html",
+                {key: response.context[key] for key in ("operation", "page", "q", "action_url")},
+            )
+        assert not rendering and fragment == response.content.decode()
+        assert "STA" in fragment and "Person ohne Namensangabe" in fragment
+        assert "Vergleichen" in fragment and "?q=" not in fragment
+    assert counts[0] == counts[1]
+    assert client.post(url, {"q": "sample", "page": 2}).context["page"].number == 2
+
+
+def test_aligned_comparison_and_confirmation(client, tenant):
+    actor, dept, subject = tenant
+    client.force_login(actor)
+    _reauth(client)
+    other = PrivacySubject.objects.create(
+        department=dept,
+        first_name=subject.first_name,
+        last_name=subject.last_name,
+        email="different@example.test",
+    )
+    for role in ("Leitung", "Vertretung"):
+        PhonebookEntry.objects.create(
+            department=dept,
+            privacy_subject=other,
+            first_name="Contact",
+            station=subject.station,
+            function=role,
+        )
+    url = pair_url(dept, subject, other)
+    page = client.get(url)
+    html = page.content.decode()
+    assert "Schritt 1 von 2" in html and "Identitäten zusammenführen" not in html
+    assert "Als verschiedene Personen markieren" not in html
+    assert html.count("Nachweise öffnen") == 2
+    assert "Unterschied" not in html.split('fw-bold">Name')[1].split("</tr>")[0]
+    phones = html.split('fw-bold">Telefonbuch')[1].split("</tr>")[0]
+    assert phones.count("Unterschied") == 1 and phones.count("STA") == 2
+    assert "Leitung" in phones and "Vertretung" in phones
+    before = _business_state()
+    data = _merge_confirmation(client, url, other)
+    del data["confirm"]
+    invalid = client.post(url, data)
+    assert invalid.context["form"].has_error("confirm")
+    assert invalid.context["kept"]["subject"] == other
+    assert invalid.context["review_token"] == data["review_token"]
+    assert before == _business_state()

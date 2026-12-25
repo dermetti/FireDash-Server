@@ -1,0 +1,24 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% load privacy_display %}
+{% if value %}
+  <ul class="list-unstyled mb-0">
+    {% for record in value %}
+      <li{% if not forloop.first %} class="mt-2"{% endif %}>
+        {% if record.display_name %}{{ record.display_name }}
+        {% elif record.first_name or record.last_name %}{{ record.first_name|default:"" }} {{ record.last_name|default:"" }}
+        {% else %}{{ record.organization_unit|default:"Person ohne Namensangabe" }}{% endif %}
+        <div class="small text-body-secondary">
+          {% if kind == "phones" %}
+            {% if record.function %}{{ record.function }} · {% endif %}{{ record.station__short_code|default:"Abteilungsweit" }}<br>
+            {{ record.personal_email|default:"Nicht hinterlegt" }}
+          {% elif kind == "people" %}
+            {{ record.email|default:"Nicht hinterlegt" }}<br>
+            {{ record.lifecycle_status|privacy_label }}{% if record.incident_commander_eligible %} · Einsatzleitung{% endif %}
+          {% else %}
+            {{ record.email|default:"Adresse freigegeben" }}
+          {% endif %}
+        </div>
+      </li>
+    {% endfor %}
+  </ul>
+{% else %}—{% endif %}

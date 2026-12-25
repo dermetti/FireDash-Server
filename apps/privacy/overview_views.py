@@ -345,6 +345,7 @@ def detail(request: HttpRequest, department_id: UUID, kind: str, record_id: UUID
             "delivery_problem": data.get("delivery_problem"),
             "repeat": offer and not data["unanswered"],
             "phonebook_function": data.get("function"),
+            "own_station": data["own_station"],
             "person_name": data["row_name"] if "@" not in (data["row_name"] or "") else "",
             "matching_detail": matching_detail,
             "manual_entry": request.GET.get("manual") == "1",

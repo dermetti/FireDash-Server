@@ -641,14 +641,25 @@ production activation blocked until the separate product-owner approval.
   Personen by each linked station with and without HTMX. Verify all distinct
   codes, checked and carried choices, reset and explicit addition.
 
-### PRIVACY-17.5.4 · Practical Alpha checks pending
+### PRIVACY-17.5.5 · Practical Alpha checks pending
 
-- [ ] Compare both entry routes, active navigation, return links, operational
+- [ ] Open each manual candidate type, page through details and return to manual
+  mode. Compare ordinary list returns. Check personal and operational stations separately.
+- [ ] Search all four operations with and without scripts. Check empty results,
+  second pages and linked candidates. Verify search terms stay out of URLs.
+- [ ] At 375, 768 and 1280 px check keyboard navigation, long addresses, unequal
+  record counts, difference markers and evidence links. Review both survivor
+  directions and explicit confirmation. With two active personnel records,
+  verify consolidation is blocked and only a current automatic proposal allows rejection.
+
+### PRIVACY-17.5.4 · Independent review, Hosted CI #381 and product-owner Alpha passed
+
+- [x] Compare both entry routes, active navigation, return links, operational
   roles, review reasons, independent pagination, evidence and invitation eligibility.
-- [ ] Check correction and readmission. Verify current release is unavailable.
+- [x] Check correction and readmission. Verify current release is unavailable.
   Resolve a retained former reservation with reauthentication. Check the current
   address stays intact and completed departure allows reuse without old evidence.
-- [ ] Compare live and synthetic forms at 375, 768 and 1280 px. Check bold labels,
+- [x] Compare live and synthetic forms at 375, 768 and 1280 px. Check bold labels,
   long values, correction, station states, keyboard focus, purpose cards and
   linked Ja/Nein/Antwort fehlt updates including dependent answers. Without
   scripts verify navigation, validation and native submission.

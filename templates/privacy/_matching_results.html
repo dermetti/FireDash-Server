@@ -20,7 +20,7 @@
                 {% else %}
                   {% url 'privacy-detail' department.id row.detail_kind row.source.pk as destination %}
                 {% endif %}
-                <a href="{{ destination }}{% if not row.subject_id %}?manual=1{% endif %}">{{ row.name }}</a>
+                <a href="{{ destination }}?manual=1">{{ row.name }}</a>
               {% else %}
                 <a href="?case={{ row.ref }}">{{ row.name }}</a>
               {% endif %}

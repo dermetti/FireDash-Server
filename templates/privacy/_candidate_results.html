@@ -1,14 +1,35 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
-<div id="candidates" aria-live="polite">
-  {% if q %}
-    <p class="small text-body-secondary">Anzeige {{ page.start_index }}–{{ page.end_index }} von {{ page.paginator.count }} Datensätzen.</p>
-    <ul>
-      {% for row in page %}
-        <li><a href="{{ action_url }}?{{ row.candidate_query }}">{{ row.candidate_name|default:row.candidate_email|default:"Datensatz ohne Namen" }}</a>
-          {% if row.candidate_email %}<span class="small text-body-secondary text-break">· {{ row.candidate_email }}</span>{% endif %}
-        </li>
-      {% empty %}<li>Keine passenden Datensätze.</li>{% endfor %}
-    </ul>
-    {% include "privacy/_identity_pages.html" %}
-  {% else %}<p class="text-body-secondary">Geben Sie einen Namen oder eine E-Mail-Adresse ein.</p>{% endif %}
-</div>
+<section id="candidates" aria-live="polite" class="card mb-3">
+  <div class="card-body">
+    <h3 class="h5 mb-3">Suchergebnisse{% if q %} · {{ page.paginator.count }}{% endif %}</h3>
+    {% if not q %}
+      <p class="text-body-secondary mb-0">Geben Sie einen Namen oder eine E-Mail-Adresse ein.</p>
+    {% elif not page %}
+      <p class="text-body-secondary mb-0">Keine passenden Datensätze gefunden.</p>
+    {% else %}
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead><tr><th scope="col">Name</th><th scope="col">Dienstliche E-Mail-Adresse</th><th scope="col">Wache</th><th scope="col">Aktion</th></tr></thead>
+          <tbody>
+            {% for row in page %}
+              {% with name=row.candidate_name|default:"Person ohne Namensangabe" %}
+                <tr class="text-break">
+                  <td><a href="{{ action_url }}?{{ row.candidate_query }}">{{ name }}</a>
+                    {% if row.function %}<div class="small text-body-secondary">{{ row.function }}</div>{% endif %}
+                  </td>
+                  <td>{{ row.candidate_email|default:"Nicht hinterlegt" }}</td>
+                  <td>{{ row.station|default:"Nicht zugeordnet" }}</td>
+                  <td><a class="btn btn-sm btn-outline-primary" href="{{ action_url }}?{{ row.candidate_query }}">{% if operation == "consolidate" %}Vergleichen{% else %}Zuordnung prüfen{% endif %}<span class="visually-hidden"> – {{ name }} {{ row.candidate_email|default:"" }} {{ row.station }} {{ row.function }}</span></a></td>
+                </tr>
+              {% endwith %}
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if page.has_other_pages %}
+        <p class="small text-body-secondary mt-2">Anzeige {{ page.start_index }}–{{ page.end_index }} von {{ page.paginator.count }} Datensätzen.</p>
+        {% include "privacy/_identity_pages.html" %}
+      {% endif %}
+    {% endif %}
+  </div>
+</section>

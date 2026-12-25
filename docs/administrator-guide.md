@@ -315,6 +315,10 @@ function and address. A missing link alone needs no action. Use
 **Manuell vergleichen** to select records across searches, including
 different spellings or stations. Select records with the checkboxes. Every name
 opens details independently of selection. Both lists use the same person details.
+Use **Zurück zum manuellen Vergleich** after paging through details. The link
+returns to manual mode without restoring searches or checked rows. **Wache**
+shows only the identity’s own assignment. Check **Zugeordnete Datensätze**
+for personnel home stations and telephone coverage.
 Unlinked records offer **Identität suchen**. Opening a record does not link it.
 
 Select at least two different people or independent records. Confirmed
@@ -336,16 +340,20 @@ only suggests review. Use **Entschieden** to revisit decisions, including
 rejections. To undo a link open **Bestehende Zuordnungen prüfen und korrigieren**
 and check the specific entry before detaching or replacing it.
 
-For a proposed duplicate or a manually selected second identity, compare
+Use **Weitere Datenschutzidentität suchen** and select **Vergleichen** beside
+a result. For a proposed duplicate or a manually selected second identity, compare
 addresses, stations, access, records, earlier identities and decisions. Choose
 the identity to keep and select **Folgen prüfen**. Reauthenticate if prompted,
-then repeat the selection. Resolve competing active personnel links first.
+then repeat the selection. Two active personnel records block consolidation. Open both people
+and verify their personnel assignments first. Only a current automatic proposal
+offers **Als verschiedene Personen markieren**, even when consolidation is blocked.
+Cancel a manual comparison if the people differ.
 Check which links move and which refusals or withdrawals apply. Confirm only
 if both identities belong to the same person. Existing credentials become
 invalid. Historical evidence retains its original ownership. If the review
 expires or the underlying state changes, start again.
 
-**Einzelzwecke im aktuellen Formular** shows the form position, title and
+The individual purpose rows show the form position, title and
 purpose revision on each side and the expected result under **Folgen prüfen**.
 Check the revision even when titles match. Earlier decisions outside the
 current publication period appear as a count. Open **Nachweise öffnen** to

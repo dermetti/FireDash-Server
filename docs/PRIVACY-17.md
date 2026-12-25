@@ -240,7 +240,20 @@ identified the refinements below.
   regular values, separate shaded purpose cards and one confirmation card.
   Its linked summary shows **Ja**, **Nein** or **Antwort fehlt** with Alpine.
 
-Independent review, Hosted CI and practical Alpha acceptance remain pending.
+17.5.4 passed independent source review, all seven jobs of Hosted CI #381
+and practical product-owner Alpha acceptance.
+
+## 17.5.5 · Matching navigation and identity review
+
+- **F14** All manual candidate links and detail paginators retain the fixed
+  manual origin. Searches and selections remain POST-only.
+- **F15** Person details separate the assigned privacy station from operational
+  home stations and telephone coverage.
+- **F16** Contextual search cards lead to aligned comparison tables. Two active
+  personnel records block consolidation. Only a current automatic duplicate
+  proposal permits rejection. Direction review and explicit confirmation remain required.
+
+17.5.5 awaits independent review, Hosted CI and practical Alpha acceptance.
 
 ## Practical review
 

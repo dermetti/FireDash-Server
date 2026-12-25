@@ -8,9 +8,10 @@ from uuid import UUID
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.contrib.postgres.expressions import ArraySubquery
 from django.core.exceptions import ValidationError
 from django.core.paginator import Page, Paginator
-from django.db.models import QuerySet
+from django.db.models import OuterRef, QuerySet
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -264,8 +265,9 @@ def _uuid(value: str) -> UUID:
 
 
 def _candidate_page(
-    request: HttpRequest, department, operation: str, anchor_id: UUID | None, record
+    request: HttpRequest, inventory, operation: str, anchor_id: UUID | None, record
 ):
+    department = inventory.department
     query = normalized_search(request.POST.get("q", "")[:255])
     if "\x00" in query:
         raise Http404
@@ -296,16 +298,37 @@ def _candidate_page(
         )
     if query:
         records = search_identity(records, query, email)
+    fields = ["pk", "candidate_name", email]
+    if kind == RowKind.PERSON:
+        records = records.annotate(
+            homes=ArraySubquery(
+                home_assignments(department, inventory.at)
+                .filter(person_id=OuterRef("pk"))
+                .order_by("station__short_code")
+                .values("station__short_code")
+                .distinct()
+            )
+        )
+        fields.extend(["homes", "display_name"])
+    else:
+        fields.append("station__short_code")
+        if kind == RowKind.PHONEBOOK:
+            fields.append("function")
     page: Page[dict[str, Any]] = Paginator(
         records.annotate(candidate_name=record_name())
         .order_by("candidate_name", "pk")
-        .values("pk", "candidate_name", email)
+        .values(*fields)
         if query
         else [],
         20,
     ).get_page(request.POST.get("page"))
     for entry in page:
         entry.update(
+            candidate_name=entry["candidate_name"] or entry.get("display_name"),
+            station=", ".join(entry["homes"])
+            if kind == RowKind.PERSON
+            else entry["station__short_code"]
+            or ("Abteilungsweit" if kind == RowKind.PHONEBOOK else ""),
             candidate_email=entry[email],
             candidate_query=urlencode(
                 {"candidate": entry["pk"], **({"kind": kind} if operation == "select" else {})}
@@ -361,14 +384,35 @@ def identity_action(
         else reverse("privacy-matching-detail", args=(department.id, kind, record_id))
     )
     url = reverse(IDENTITY_ACTION, args=(department.id, operation, kind, record_id))
+    searching = candidate_id is None and not detach
     summaries = []
     if subject:
-        summaries.append(("Aktuelle Datenschutzidentität", _identity_summary(inventory, subject)))
+        heading = "Aktuelle Datenschutzidentität"
+        summary = _identity_summary(inventory, subject)
+        if searching:
+            heading = "Aktuelle Zuordnung" if record else "Ausgangsperson"
+            summary["name"] = f"{subject.first_name} {subject.last_name}".strip()
+        summaries.append((heading, summary))
     if record is not None:
-        summaries.append(("Datensatz", _identity_summary(inventory, record)))
-    if candidate_id is None and not detach:
+        heading = "Datensatz"
+        summary = _identity_summary(inventory, record)
+        if searching:
+            if isinstance(record, Person):
+                heading = "Ausgewählter Personaldatensatz"
+            else:
+                heading = "Ausgewählter Telefonbucheintrag"
+                if not record.station_id:
+                    summary["station"] = "Abteilungsweit"
+        summaries.append((heading, summary))
+    if searching:
+        titles = {
+            "consolidate": "Weitere Datenschutzidentität suchen",
+            "link": "Datenschutzidentität zuordnen",
+            "correct": "Zuordnung korrigieren",
+            "select": "Datensatz zuordnen",
+        }
         page, query, search_kind = _candidate_page(
-            request, department, operation, subject.id if subject else None, record
+            request, inventory, operation, subject.id if subject else None, record
         )
         return render(
             request,
@@ -383,6 +427,7 @@ def identity_action(
                 "summaries": summaries,
                 "page": page,
                 "q": query,
+                "title": titles[operation],
                 "kind": search_kind,
             },
         )

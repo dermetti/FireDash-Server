@@ -3,6 +3,7 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 import re
+from datetime import timedelta
 from time import perf_counter, time
 from uuid import uuid4
 
@@ -243,6 +244,8 @@ def test_operational_population_search_station_and_same_email_isolation(client, 
     detail = client.get(_url(department, "detail", "subject", subject.pk))
     assert all(code in detail.content for code in (b"STA", b"HOME", b"PHON"))
     assert b"TEMP" not in detail.content
+    personal = detail.content.split(b"</section>")[0]
+    assert b"STA" in personal and b"HOME" not in personal and b"PHON" not in personal
     for query in (
         "Alternate Name",
         "alias@example.test",
@@ -262,6 +265,25 @@ def test_operational_population_search_station_and_same_email_isolation(client, 
     )
     assert client.get(_url(department, "detail", "person", removed.id)).status_code == 404
     assert client.get(_url(department, "detail", "invalid", person.id)).status_code == 404
+    PrivacySubject.objects.filter(pk=subject.pk).update(station=None)
+    page = client.get(_url(department, "matching-detail", "subject", subject.pk))
+    assert b"Nicht zugeordnet" in page.content.split(b"</section>")[0]
+    assert b"HOME" in page.content and b"PHON" in page.content
+    person.privacy_subject = None
+    person.save(update_fields=["privacy_subject"])
+    PersonnelStationAssignment.objects.create(
+        station=phone_station,
+        person=person,
+        assignment_type="HOME",
+        valid_from=timezone.now(),
+        valid_until=timezone.now() + timedelta(days=1),
+        created_by=actor,
+    )
+    page = client.get(_url(department, "detail", "person", person.pk))
+    assert set(page.context["row"].stations) == {"HOME", "PHON"}
+    assert b"PHON, HOME" in page.content
+    search = _url(department, "identity-action", "select", "subject", subject.pk)
+    assert b"HOME, PHON" in client.post(search, {"q": "Alternate"}).content
 
 
 @pytest.mark.parametrize("restricted", [False, True])
@@ -539,7 +561,14 @@ def test_duplicate_review_stale_checks_and_consolidation(client, tenant):
     client.post(_url(department, "reconcile"))
     other_person = Person.objects.create(department=department, privacy_subject=subject)
     client.post(_url(department, "reconcile"))
-    assert "Konflikt der beiden aktiven Personaldatensätze".encode() in client.get(url).content
+    manual = _url(department, "identity-action", "consolidate", "subject", subject.pk)
+    for path in (url, manual + f"?candidate={duplicate.pk}"):
+        html = client.get(path).content.decode()
+        assert "Zusammenführung nicht möglich" in html and "Person 2 öffnen" in html
+        assert "Schritt 1" not in html and 'name="survivor"' not in html
+        assert "Folgen prüfen" not in html and "Identitäten zusammenführen" not in html
+        assert ("Als verschiedene Personen markieren" in html) == (path == url)
+        assert html.count('class="table table-sm align-middle mb-0 identity-pair"') == 3
     other_person.delete()
     client.post(_url(department, "reconcile"))
     assert client.post(url, _merge_confirmation(client, url, subject))["Location"] == (
@@ -1403,7 +1432,9 @@ def test_reference_details(client, tenant):
             assert "privacy/detail.html" in [template.name for template in response.templates]
             assert response.context["nav_privacy"][2 if route == "matching-detail" else 0]["active"]
             assert (
-                b"Zur Arbeitsliste" if route == "matching-detail" else b"Zur Personenliste"
+                "Zurück zum Datenabgleich".encode()
+                if route == "matching-detail"
+                else "Zurück zur Personenliste".encode()
             ) in response.content
             for target in ("detail", "matching-detail"):
                 destination = _url(department, target, kind, record.pk)
@@ -1505,6 +1536,10 @@ def test_reference_details(client, tenant):
         and len(last.context["lists"]["contacts"]) == 2
     )
     assert last.context["lists"]["history"].number == 1
+    manual = client.get(url, {"manual": 1, "q": "private-search"})
+    assert b"?page=2&amp;list=contacts&amp;manual=1" in manual.content
+    assert b"private-search" not in manual.content
+    assert b"manual=1" not in first.content
 
 
 def test_detail_withdrawn_and_blocked(client, tenant):

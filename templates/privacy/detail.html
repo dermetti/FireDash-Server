@@ -5,9 +5,9 @@
 {% block content %}
 <div hx-history="false" class="text-break">
   <div class="mb-3 small">
-    {% if manual_entry %}<a href="{% url 'privacy-matching' department.id %}?manual=1">Zur Arbeitsliste</a>
-    {% elif matching_detail %}<a href="{% url 'privacy-matching' department.id %}">Zur Arbeitsliste</a>
-    {% else %}<a href="{% url 'privacy-overview' department.id %}">Zur Personenliste</a>{% endif %}
+    {% if manual_entry %}<a href="{% url 'privacy-matching' department.id %}?manual=1">Zurück zum manuellen Vergleich</a>
+    {% elif matching_detail %}<a href="{% url 'privacy-matching' department.id %}">Zurück zum Datenabgleich</a>
+    {% else %}<a href="{% url 'privacy-overview' department.id %}">Zurück zur Personenliste</a>{% endif %}
   </div>
   <section class="card mb-3">
     <div class="card-body">
@@ -15,8 +15,8 @@
       <dl class="row mb-0">
         <dt class="col-md-4 fw-bold">Dienstliche E-Mail-Adresse</dt>
         <dd class="col-md-8">{{ row.email|default:"Nicht hinterlegt" }}</dd>
-        <dt class="col-md-4 fw-bold">{% if row.stations|length > 1 %}Wachen{% else %}Wache{% endif %}</dt>
-        <dd class="col-md-8 mb-0">{% if row.kind == "phonebook" and not row.stations %}Abteilungsweit{% else %}{{ row.stations|join:", "|default:"Nicht hinterlegt" }}{% endif %}</dd>
+        <dt class="col-md-4 fw-bold">{% if row.kind == "person" and row.stations|length > 1 %}Wachen{% else %}Wache{% endif %}</dt>
+        <dd class="col-md-8 mb-0">{% if row.kind == "subject" %}{{ own_station|default:"Nicht zugeordnet" }}{% elif row.kind == "phonebook" and not row.stations %}Abteilungsweit{% else %}{{ row.stations|join:", "|default:"Nicht hinterlegt" }}{% endif %}</dd>
         {% if busy %}<dt class="col-md-4 fw-bold">Einladung</dt><dd class="col-md-8 mb-0">{{ row.invitation_status }}</dd>{% endif %}
       </dl>
     </div>
@@ -45,7 +45,7 @@
           {% if address_blocked %}<li><a href="#access">Zugangsadresse prüfen</a></li>{% endif %}
           {% if subject.access_revoked_at %}<li>Portalzugang entzogen · <a href="#access">Zugang prüfen</a></li>{% endif %}
         </ul>
-        {% include "privacy/_pagination.html" with page=lists.cases page_query=manual_entry|yesno:"list=cases&manual=1,list=cases" %}
+        {% include "privacy/_pagination.html" with page=lists.cases page_query="list=cases" %}
         {% include "privacy/_pagination.html" with page=lists.duplicates page_query="list=duplicates" %}
         {% include "privacy/_pagination.html" with page=lists.cleanup page_query="list=cleanup" %}
       </div>

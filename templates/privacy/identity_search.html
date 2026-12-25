@@ -1,25 +1,45 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
 {% extends "privacy/admin_base.html" %}
-{% block title %}Identität oder Datensatz suchen{% endblock %}
+{% block title %}{{ title }}{% endblock %}
 {% block content %}
 <div hx-history="false">
-  <h2 class="h4 mb-3 text-break">Identität oder Datensatz suchen</h2>
-  <a class="btn btn-outline-secondary mb-4" href="{{ back }}">Zur Datenschutzidentität</a>
-  {% include "privacy/_identity_comparison.html" %}
-  {% if operation == "correct" %}<p><a class="btn btn-outline-primary" href="{{ action_url }}?detach=1">Lösen der Verknüpfung prüfen</a></p>{% endif %}
-  <form method="post" hx-post="{{ action_url }}" hx-target="#candidates" hx-swap="outerHTML" hx-trigger="submit, input target:#candidate-q delay:300ms, change target:select" hx-sync="this:replace" autocomplete="off" action="{{ action_url }}" class="row g-2 align-items-end mb-3">
-    {% csrf_token %}<div class="col-sm-5"><label class="form-label" for="candidate-q">Name oder E-Mail-Adresse</label><input id="candidate-q" class="form-control" type="search" name="q" value="{{ q }}" maxlength="255"></div>
-    {% if operation == "select" %}
-      <div class="col-sm-4"><label class="form-label" for="candidate-kind">Datensatztyp</label>
-        <select id="candidate-kind" class="form-select" name="kind">
-          <option value="person" {% if kind == "person" %}selected{% endif %}>Personal</option>
-          <option value="phonebook" {% if kind == "phonebook" %}selected{% endif %}>Telefonbuch</option>
-        </select>
+  <a class="small d-inline-block mb-2" href="{{ back }}">{% if operation == "link" %}Zurück zum Datensatz{% else %}Zurück zur Person{% endif %}</a>
+  <h2 class="h4 mb-3">{{ title }}</h2>
+  {% for heading, identity in summaries %}
+    <section class="card mb-3"><div class="card-body text-break">
+      <h3 class="h5 mb-3">{{ heading }}</h3>
+      <dl class="row mb-0">
+        <dt class="col-md-4 fw-bold">Name</dt><dd class="col-md-8">{{ identity.name|default:"Person ohne Namensangabe" }}</dd>
+        <dt class="col-md-4 fw-bold">Dienstliche E-Mail-Adresse</dt><dd class="col-md-8">{{ identity.email|default:"Nicht hinterlegt" }}</dd>
+        <dt class="col-md-4 fw-bold">Wache</dt><dd class="col-md-8 mb-0">{{ identity.station|default:"Nicht zugeordnet" }}</dd>
+      </dl>
+      {% if operation == "correct" or operation == "link" %}
+        {% if forloop.last %}<p class="small text-body-secondary mt-2 mb-0">{{ identity.function }}</p>{% endif %}
+      {% endif %}
+    </div></section>
+  {% endfor %}
+  <form method="post" hx-post="{{ action_url }}" hx-target="#candidates" hx-swap="outerHTML" hx-trigger="submit, input target:#candidate-q delay:300ms, change target:select" hx-sync="this:replace" autocomplete="off" action="{{ action_url }}">
+    <section class="card mb-3"><div class="card-body">
+      <h3 class="h5 mb-3">Suche</h3>
+      {% if operation == "consolidate" %}<p class="small text-body-secondary">Suchen Sie nach einer weiteren Datenschutzidentität, die möglicherweise zu derselben Person gehört.</p>{% endif %}
+      <div class="row g-2 align-items-end">
+        {% csrf_token %}<div class="col-12 col-md"><label class="form-label" for="candidate-q">Name oder E-Mail-Adresse</label><input id="candidate-q" class="form-control" type="search" name="q" value="{{ q }}" maxlength="255"></div>
+        {% if operation == "select" %}
+          <div class="col-12 col-md-auto"><label class="form-label" for="candidate-kind">Datensatztyp</label>
+            <select id="candidate-kind" class="form-select" name="kind">
+              <option value="person" {% if kind == "person" %}selected{% endif %}>Personal</option>
+              <option value="phonebook" {% if kind == "phonebook" %}selected{% endif %}>Telefonbuch</option>
+            </select>
+          </div>
+        {% endif %}
+        <div class="col-12 col-md-auto d-flex flex-wrap gap-2">
+          <button type="submit" class="btn btn-primary">Suchen</button>
+          <a href="{{ action_url }}" class="btn btn-outline-secondary">Zurücksetzen</a>
+        </div>
       </div>
-    {% endif %}
-    <div class="col-sm-auto"><button type="submit" class="btn btn-outline-primary">Suchen</button></div>
-    <a href="{{ action_url }}" class="col-auto btn btn-outline-secondary">Zurücksetzen</a>
+    </div></section>
     {% include "privacy/_candidate_results.html" %}
   </form>
+  {% if operation == "correct" %}<a class="btn btn-outline-secondary" href="{{ action_url }}?detach=1">Lösen der Verknüpfung prüfen</a>{% endif %}
 </div>
 {% endblock %}
