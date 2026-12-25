@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
@@ -62,6 +63,16 @@ class MailAttachment:
         return f"MailAttachment({self.filename!r}, <redacted {len(self.content)} bytes>)"
 
 
+def invalid_header(subject: str) -> bool:
+    return any(unicodedata.category(char) in {"Cc", "Cs", "Zl", "Zp"} for char in subject)
+
+
+def validate_subject(subject: str) -> None:
+    _required_text(subject, field="subject")
+    if invalid_header(subject):
+        raise ValidationError({"subject": "Invalid header character."})
+
+
 @dataclass(frozen=True, repr=False)
 class OutboundMessage:
     sender: MailAddress
@@ -69,11 +80,16 @@ class OutboundMessage:
     subject: str
     body: str
     attachments: tuple[MailAttachment, ...] = ()
+    html_body: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.sender, MailAddress) or not isinstance(self.recipient, MailAddress):
             raise ValidationError("Sender and exactly one recipient are required.")
-        _required_text(self.subject, field="subject")
+        validate_subject(self.subject)
+        if self.html_body is not None:
+            _required_text(self.html_body, field="html_body")
+            if "\x00" in self.html_body:
+                raise ValidationError({"html_body": "Invalid HTML content."})
         _required_text(self.body, field="body")
         if not isinstance(self.attachments, tuple) or not all(
             isinstance(attachment, MailAttachment) for attachment in self.attachments
@@ -84,13 +100,12 @@ class OutboundMessage:
 
     def __repr__(self) -> str:
         return (
-            f"OutboundMessage(sender={self.sender!r}, recipient={self.recipient!r}, "
-            f"subject={self.subject!r}, body=<redacted {len(self.body)} chars>, "
+            f"OutboundMessage(body=<redacted>, html_body=<redacted>, "
             f"attachments={self.attachments!r})"
         )
 
     def __str__(self) -> str:
-        return f"OutboundMessage(to={self.recipient.email!r}, attachments={len(self.attachments)})"
+        return f"OutboundMessage(attachments={len(self.attachments)})"
 
 
 @dataclass(frozen=True)

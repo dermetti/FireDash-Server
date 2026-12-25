@@ -327,7 +327,10 @@ def test_decline_repeat_replay_and_original_evidence(member, provider):
     delivery.run_delivery_batch()
     assert len(provider.messages) == 2
     assert all(
-        message.subject == GERMAN.confirmation_email.subject
+        message.subject == "FireDash – Datenschutzportal – " + GERMAN.confirmation_email.subject
+        and message.sender == provider.sender_identity
+        and f'href="{access.canonical_portal_url(department.id)}"' in message.html_body
+        and GERMAN.confirmation_email.markdown_body in message.html_body
         and message.body.splitlines()[-1] == access.canonical_portal_url(department.id)
         and "/access/" not in message.body
         for message in provider.messages

@@ -173,6 +173,8 @@ def test_system_smtp_uses_the_existing_runtime_provider_boundary(system_admin, d
     )
     result = resolve_department_mail_provider(department=department)
     assert result.is_usable and result.provider_id == "SMTP"
+    assert result.provider is not None
+    assert result.provider.sender_identity.email == "sender@example.test"
     assert result.provider.__class__.__name__ == "SmtpProvider"
 
 
@@ -198,6 +200,8 @@ def test_custom_smtp_requires_complete_current_verified_configuration_and_does_n
     _mark_department_smtp_verified(department=department)
     result = resolve_department_mail_provider(department=department)
     assert result.is_usable and result.provider_id == "SMTP"
+    assert result.provider is not None
+    assert result.provider.sender_identity.email == "sender@department.test"
     assert "department-secret" not in repr(result)
 
     DepartmentMailConfiguration.objects.filter(department=department).update(smtp_host="")

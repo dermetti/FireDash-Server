@@ -1,5 +1,8 @@
 # Department feedback v1 · Swift handoff
 
+[MAIL-01](MAIL-01.md) supersedes the original PRD notification subject.
+The plain and HTML alternatives retain the same minimal guidance without links.
+
 The authenticated tablet configuration and signed manifest configuration optionally include
 the following object. Absence disables submission. Use the actual advertised deployment
 values. There is no email fallback. Display the privacy notice and limits in

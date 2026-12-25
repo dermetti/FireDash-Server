@@ -239,7 +239,12 @@ def test_mail(context, report_key, settings, tmp_path, monkeypatch, transient, c
         assert "Unexpected feedback" in caplog.text and "sensitive details" not in caplog.text
     assert len(calls) == (3 if transient else 1)
     assert all(
-        "Plan" not in msg.body and msg.subject == "Neues Feedback in FireDash" for msg in calls
+        "Plan" not in msg.body
+        and msg.body in msg.html_body
+        and "<a " not in msg.html_body
+        and msg.sender == provider.sender_identity
+        and msg.subject == "FireDash – Feedback – Neue Rückmeldung"
+        for msg in calls
     )
     assert FeedbackNotification.objects.get().state == ("failed" if transient else "uncertain")
 

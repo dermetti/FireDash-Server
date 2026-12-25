@@ -24,6 +24,7 @@ from apps.audit.services import record_event
 from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department
 from apps.outbound_mail.addresses import recipient_to_mail_address
+from apps.outbound_mail.presentation import linked_body
 from apps.outbound_mail.resolution import resolve_department_mail_provider
 from apps.outbound_mail.runtime import (
     MailAttachment,
@@ -59,7 +60,7 @@ from apps.privacy.models import (
 )
 from apps.privacy.portal_versions import _latest_portal_versions, verified_portal_snapshot
 from apps.privacy.services import _lock_department_admin, _read_policy
-from apps.privacy.validators import email_template_errors
+from apps.privacy.validators import email_template_errors, privacy_mail_subject
 from apps.report_transfer.transfers import digest
 
 MAX_SELECTION = 100
@@ -67,7 +68,7 @@ INVITATION_LIFETIME = timedelta(hours=1)
 UNCERTAIN_AFTER = timedelta(minutes=5)
 
 
-def _template(version: PrivacyPortalVersion, *, confirmation: bool = False) -> tuple[str, str]:
+def _template(version: PrivacyPortalVersion, *, confirmation: bool = False) -> tuple[str, str, str]:
     try:
         url = canonical_portal_url(version.department_id)
         key = "confirmation_email" if confirmation else "invitation_email"
@@ -81,12 +82,12 @@ def _template(version: PrivacyPortalVersion, *, confirmation: bool = False) -> t
             if confirmation
             else "Die veröffentlichte Einladungsvorlage ist ungültig oder fehlt."
         ) from None
-    return subject, body
+    return privacy_mail_subject(subject), body, url
 
 
 def invitation_message(version: PrivacyPortalVersion) -> tuple[str, str]:
-    title, body = _template(version)
-    return title, body + "\n\n" + canonical_portal_url(version.department_id)
+    title, body, url = _template(version)
+    return title, body + "\n\n" + url
 
 
 def invitation_confirmation(subject: PrivacySubject) -> str:
@@ -197,6 +198,7 @@ def _send(
     email: str,
     subject: str,
     body: str,
+    url: str,
     attachments: tuple[MailAttachment, ...] = (),
 ) -> DeliveryState:
     # Same finite one-attempt outcomes as the report portal. An adapter failure
@@ -206,8 +208,14 @@ def _send(
         if not resolution.is_usable or resolution.provider is None:
             return DeliveryState.FAILED
         provider = resolution.provider
+        plain, html = linked_body(body, url, "Zum Datenschutzportal")
         message = OutboundMessage(
-            provider.sender_identity, recipient_to_mail_address(email), subject, body, attachments
+            provider.sender_identity,
+            recipient_to_mail_address(email),
+            subject,
+            plain,
+            attachments,
+            html_body=html,
         )
     except Exception:
         return DeliveryState.FAILED
@@ -315,9 +323,10 @@ def deliver_magic(request_id: int, department_id: UUID) -> None:
     state = _send(
         department,
         email,
-        "FireDash – Zugang zum Datenschutzportal",
+        "FireDash – Datenschutzportal – Persönlicher Anmeldelink",
         "Mit diesem persönlichen Link können Sie sich einmalig am Datenschutzportal anmelden. "
-        "Der Link ist 60 Minuten gültig. Geben Sie ihn nicht weiter.\n\n" + url,
+        "Der Link ist 60 Minuten gültig. Geben Sie ihn nicht weiter.",
+        url,
     )
     _finish_magic(grant_id, department_id, state)
 
@@ -371,7 +380,7 @@ def _claim_invitation(attempt_id: int, department_id: UUID):
         _finish_invitation(attempt, subject, DeliveryState.FAILED)
         return None
     try:
-        title, body = invitation_message(attempt.requested_version)
+        title, body, url = _template(attempt.requested_version)
     except (ValidationError, RuntimeError, ValueError):
         _finish_invitation(attempt, subject, DeliveryState.FAILED)
         return None
@@ -380,7 +389,7 @@ def _claim_invitation(attempt_id: int, department_id: UUID):
     )
     attempt.delivery = DeliveryState.SENDING
     attempt.save(update_fields=("delivery",))
-    return department, subject.email, title, body
+    return department, subject.email, title, body, url
 
 
 @transaction.atomic
@@ -451,7 +460,7 @@ def queue_confirmation(
 @sensitive_variables()
 def _claim_confirmation(
     attempt_id: int, department_id: UUID
-) -> tuple[Department, str, str, str, tuple[MailAttachment, ...]] | None:
+) -> tuple[Department, str, str, str, str, tuple[MailAttachment, ...]] | None:
     department = lock_access_department(department_id)
     if department is None:
         return None
@@ -498,8 +507,7 @@ def _claim_confirmation(
         _finish_confirmation(attempt, DeliveryState.FAILED)
         return None
     try:
-        title, body = _template(attempt.template_version, confirmation=True)
-        url = canonical_portal_url(department.id)
+        title, body, url = _template(attempt.template_version, confirmation=True)
         snapshot = verified_evidence(attempt.declaration)
         versions = applicable_information(
             attempt.declaration, snapshot, evidence_decisions(snapshot)
@@ -517,7 +525,7 @@ def _claim_confirmation(
     attempt.delivery = DeliveryState.SENDING
     attempt.claimed_at = now
     attempt.save(update_fields=("delivery", "claimed_at"))
-    return department, subject.email, title, body + "\n\n" + url, (attachment,)
+    return department, subject.email, title, body, url, (attachment,)
 
 
 def _finish_confirmation(attempt: PrivacyConfirmation, state: DeliveryState) -> None:

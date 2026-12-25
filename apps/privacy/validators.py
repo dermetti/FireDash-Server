@@ -11,6 +11,7 @@ import idna
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator, validate_email
 
+from apps.outbound_mail.runtime import invalid_header
 from apps.privacy.types import DataScope
 
 MAX_TEXT = 50_000
@@ -84,6 +85,18 @@ def normalize_portal_url(value: str) -> str:
     return urlunsplit(("https", host, parsed.path, "", ""))
 
 
+def privacy_mail_subject(authored: str) -> str:
+    """The 255 character limit applies before adding the category."""
+    prefix = "FireDash – Datenschutzportal – "
+    wording = re.sub(
+        r"^FireDash\s*[–—:-]\s*(?:Datenschutzportal\s*[–—:-]\s*)?",
+        "",
+        authored.strip(),
+        flags=re.IGNORECASE,
+    )
+    return prefix + (wording or authored.strip())
+
+
 def email_template_errors(subject: str, body: str, portal_url: str) -> dict[str, str]:
     """Check authored plain text against the department's resolved canonical URL."""
     errors = {}
@@ -92,7 +105,7 @@ def email_template_errors(subject: str, body: str, portal_url: str) -> dict[str,
             errors[key] = "Füllen Sie dieses Feld vor der Veröffentlichung aus."
         elif len(text) > limit or "\x00" in text:
             errors[key] = f"Verwenden Sie gültigen Text mit höchstens {limit} Zeichen."
-        elif key == "subject" and ("\r" in text or "\n" in text):
+        elif key == "subject" and invalid_header(text):
             errors[key] = "Der Betreff darf keine Zeilenumbrüche enthalten."
         else:
             decoded = unquote(text)

@@ -950,6 +950,13 @@ Review the impact on any other users of that account before changing settings.
    previews, webhooks and exports for body or link exposure. Do not copy tokens,
    full URLs or recipient data into review notes. Restrict log and export access.
 
-FireDash sends plain text through the existing [transactional API](https://developers.brevo.com/reference/send-transac-email). It does not rely on an
+[MAIL-01](MAIL-01.md) sends complete plain text and simple HTML in one message.
+FireDash generates direct HTTPS links without tracking parameters or remote
+assets. Brevo and receiving gateways may independently rewrite links or add
+tracking. Compare the decoded HTML href with the complete plain URL locally
+and check redirect domains with controlled recipients. HTML cannot guarantee
+tracking is disabled. See the [Alpha sender procedure](administrator-guide.md#alpha-brevo-sender).
+
+FireDash supplies both representations through the existing [transactional API](https://developers.brevo.com/reference/send-transac-email). It does not rely on an
 undocumented per-message opt-out. The provider processes recipient and content
 and may retain delivery metadata. FireDash cannot guarantee provider deletion.

@@ -857,7 +857,9 @@ identity, requested published version and finite delivery outcome. The subject
 holds its latest admission, access and invitation state and timestamps.
 Invitation sending is a separate, explicit action over at most 100 displayed
 subjects. The published immutable invitation template is verified and pinned
-when queued. Its original plain text is used and the canonical general portal
+when queued. [MAIL-01](MAIL-01.md) applies the category prefix before review,
+digest calculation and delivery. Authored text is preserved in plain text and
+escaped for HTML. The canonical general portal
 URL is appended. The URL is derived solely from
 validated `FIREDASH_PUBLIC_ORIGIN` and Django reversal, independently of request
 headers. Both invitation and confirmation templates require a nonempty
@@ -1104,7 +1106,7 @@ continue to supply withdrawal evidence independently of that template.
 The existing delivery service resolves the Department provider after claiming
 the outbox row. It checks the original grant and address under the source lock,
 never persists a body or token, and appends only the canonical general portal URL
-to the configured plain-text email. The body does not include personalized
+to both alternatives of the configured message. The body does not include personalized
 evidence attachments or decisions. Nominal queue expiry is one hour. Reservations
 and actual claims count conservatively toward quota, including failed and
 ambiguous provider calls. Both counts follow retired family members after

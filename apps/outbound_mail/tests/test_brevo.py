@@ -4,6 +4,7 @@
 
 import base64
 import json
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
@@ -46,6 +47,7 @@ class FakeBrevoTransport:
         self, *, url: str, headers: dict[str, str], payload: dict[str, Any]
     ) -> HttpResponse:
         self.api_key_was_used = headers.get("api-key") == "test-brevo-key"
+        assert self.payload is None
         self.payload = payload
         return HttpResponse(status_code=self.status_code, body=self.body)
 
@@ -97,12 +99,16 @@ def _message() -> OutboundMessage:
     )
 
 
-def test_brevo_maps_canonical_message_and_uses_configured_encrypted_key(configured_brevo) -> None:
+@pytest.mark.parametrize("html", [None, "<p>Plain text report</p>"])
+def test_brevo_maps_canonical_message_and_uses_configured_encrypted_key(
+    configured_brevo, html
+) -> None:
     transport = FakeBrevoTransport()
     provider = BrevoProvider.from_system_configuration(
         transport=cast(OutboundMailHttpTransport, transport)
     )
-    result = provider.send(_message())
+
+    result = provider.send(replace(_message(), html_body=html))
 
     assert result.provider == "BREVO"
     assert result.provider_message_id == "opaque-id"
@@ -111,6 +117,7 @@ def test_brevo_maps_canonical_message_and_uses_configured_encrypted_key(configur
         "sender": {"name": "Configured sender", "email": "sender@example.test"},
         "to": [{"name": "Report recipient", "email": "recipient@example.test"}],
         "subject": "Report",
+        **({"htmlContent": html} if html else {}),
         "textContent": "Plain text report",
         "attachment": [{"name": "report.pdf", "content": "AP9wZGY="}],
     }
@@ -123,6 +130,7 @@ def test_brevo_is_resolved_through_the_generic_provider_registry(configured_brev
     provider = resolve_runtime_provider(provider="BREVO")
     assert isinstance(provider, BrevoProvider)
     assert provider.provider_id == "BREVO"
+    assert provider.sender_identity.email == "sender@example.test"
 
 
 def test_brevo_verification_uses_non_delivery_account_endpoint(configured_brevo) -> None:

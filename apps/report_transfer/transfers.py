@@ -19,6 +19,7 @@ from apps.audit.models import AuditEvent
 from apps.audit.services import record_event
 from apps.file_library.locking import lock_department_sources
 from apps.outbound_mail.addresses import recipient_to_mail_address
+from apps.outbound_mail.presentation import linked_body
 from apps.outbound_mail.resolution import resolve_department_mail_provider
 from apps.outbound_mail.runtime import MailSendResult, MessageRejectedError, OutboundMessage
 from apps.report_transfer.contract import TransferError, canonical, require
@@ -264,16 +265,19 @@ def send_link(transfer_id, token):
         if not resolution.is_usable or resolution.provider is None:
             return "FAILED", "provider_unavailable"
         provider = resolution.provider
+        body, html = linked_body(
+            "Mit diesem persönlichen Link können Sie sich einmalig für den Zugriff auf Ihre "
+            "Einsatzberichte anmelden. "
+            "Der Link ist 60 Minuten gültig. Geben Sie ihn nicht weiter.",
+            settings.FIREDASH_PUBLIC_ORIGIN.rstrip("/") + "/reports/access/" + token + "/",
+            "Zu den Einsatzberichten",
+        )
         message = OutboundMessage(
             sender=provider.sender_identity,
             recipient=recipient_to_mail_address(recipient.email),
-            subject="FireDash – Sicherer Zugang",
-            body="Für Sie wurde ein temporärer Zugang bereitgestellt. "
-            "Der Link ist 60 Minuten gültig und kann einmal zur Anmeldung verwendet werden.\n\n"
-            + settings.FIREDASH_PUBLIC_ORIGIN.rstrip("/")
-            + "/reports/access/"
-            + token
-            + "/",
+            subject="FireDash – Einsatzberichte – Persönlicher Anmeldelink",
+            body=body,
+            html_body=html,
         )
         try:
             result = provider.send(message)

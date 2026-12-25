@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from apps.accounts.managers import is_retired_address
 from apps.outbound_mail.addresses import recipient_to_mail_address
+from apps.outbound_mail.presentation import html_body
 from apps.outbound_mail.resolution import resolve_department_mail_provider
 from apps.outbound_mail.runtime import (
     MailSendResult,
@@ -160,12 +161,16 @@ def _deliver():
             if not user or is_retired_address(user.email):
                 job.state, job.error = "suppressed", "ineligible"
             elif resolution.is_usable and provider:
+                text = (
+                    "In Ihrer Abteilung wurde eine Rückmeldung eingereicht. "
+                    "Sie finden diese in der FireDash-Verwaltung unter Administration → Feedback."
+                )
                 message = OutboundMessage(
                     sender=provider.sender_identity,
                     recipient=recipient_to_mail_address(user.email),
-                    subject="Neues Feedback in FireDash",
-                    body="In Ihrer Abteilung wurde eine Rückmeldung eingereicht. "
-                    "Sie finden diese in der FireDash-Verwaltung unter Administration → Feedback.",
+                    subject="FireDash – Feedback – Neue Rückmeldung",
+                    body=text,
+                    html_body=html_body(text),
                 )
                 job.state, job.error = "uncertain", "unknown"
                 if isinstance(provider.send(message), MailSendResult):

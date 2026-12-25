@@ -162,6 +162,8 @@ class SmtpProvider:
                 to=[message.recipient.email],
                 connection=connection,
             )
+            if message.html_body is not None:
+                email.attach_alternative(message.html_body, "text/html")
             for attachment in message.attachments:
                 email.attach(attachment.filename, attachment.content, attachment.mime_type)
             sent = connection.send_messages([email])

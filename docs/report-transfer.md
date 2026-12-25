@@ -206,8 +206,9 @@ revoked generation. After reauthorization the same personnel UUID can request
 a fresh grant for eligible reports. A new personnel UUID has its own reports.
 
 After committing the grant, the server rechecks authorization and uses the
-verified department provider for one send attempt. Neutral mail contains only
-the HTTPS access link, no report content, recipient name or attachments; the
+verified department provider for one send attempt. [MAIL-01](MAIL-01.md) supplies the same
+HTTPS access link and one-time login guidance in plain text and HTML.
+The message omits report content, recipient name and attachments, and the
 recipient display name is generic. Only SENT grants permit login. Provider
 acceptance does not establish mailbox delivery. Provider I/O runs after the
 authorization and claim transactions. A handoff already authorized can finish

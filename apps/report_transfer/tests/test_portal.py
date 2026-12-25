@@ -137,6 +137,13 @@ def test_issue_replay_neutral_mail_and_hash_only(submitted, mail, caplog):
     assert token not in json.dumps(response.json()) and token not in caplog.text
     assert token not in str(row.__dict__)
     message = mail.send.call_args.args[0]
+    assert message.subject == "FireDash – Einsatzberichte – Persönlicher Anmeldelink"
+    assert message.sender == mail.sender_identity
+    assert url in message.body.splitlines() and f'href="{url}"' in message.html_body
+    assert ">Zu den Einsatzberichten</a>" in message.html_body
+    assert submitted[3].report_id.hex not in message.html_body
+    assert submitted[1].display_name not in message.html_body
+    assert token not in repr(message)
     assert not message.attachments and message.recipient.email == submitted[1].email
     assert submitted[3].report_id.hex not in message.body
     assert submitted[1].display_name not in message.body

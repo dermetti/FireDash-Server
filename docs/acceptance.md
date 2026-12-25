@@ -779,3 +779,18 @@ The E.12.1 labels above identify deferred browser checks. Keep them open until
 operator evidence is recorded. E.13 traceability remains open until the
 approved milestone record is available. Keep all applicable capability checks
 open while reconciling that record.
+
+## MAIL-01
+
+- [ ] Use controlled recipients and the [Brevo checks](operations.md#brevo-privacy-checks-for-member-mail).
+  Check the configured From identity and all five [subjects](MAIL-01.md).
+  Include managed and separately configured department SMTP where available.
+- [ ] In Outlook and raw source compare plain text, HTML, and the decoded
+  destination. Check umlauts, paragraphs, escaped markup, redirects, pixels
+  and gateway rewriting. Record outcomes without addresses, message source or links.
+- [ ] Check that opening each personal link leaves confirmation pending.
+  Confirm once, check replay denial and check expiry with a separate unused link.
+- [ ] Compare invitation preview and received subject/body. Change the sender
+  during a controlled review and verify stale approval cannot queue mail.
+  Check both public portal destinations and the original confirmation TXT.
+- [ ] Check feedback navigation guidance without links, reporter or submission details.

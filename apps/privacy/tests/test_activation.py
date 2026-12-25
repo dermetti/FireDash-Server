@@ -277,7 +277,11 @@ def test_mail_rules_across_publication_delivery_and_recovery(ready, settings, co
     )
     first = _publish(ready, content=content)
     apply_state(ready, True)
-    assert delivery._template(first, confirmation=confirmation) == (template.subject, url)
+    assert delivery._template(first, confirmation=confirmation) == (
+        "FireDash – Datenschutzportal – " + template.subject,
+        url,
+        url,
+    )
     for invalid in (
         replace(template, subject="A\rB"),
         replace(template, markdown_body="https://other.test"),
@@ -319,3 +323,30 @@ def test_recovery_rejects_malformed_subject_even_with_consistent_digest(ready, n
     legacy.save()
     with pytest.raises(ValidationError, match="Formularversion"):
         verify_schema()
+
+
+@pytest.mark.parametrize(
+    "authored",
+    [
+        "Grüße aus FireDash",
+        "FireDash – Grüße aus FireDash",
+        "FireDash: Grüße aus FireDash",
+        "FireDash – Datenschutzportal – Grüße aus FireDash",
+    ],
+)
+def test_effective_mail_subject(authored):
+    from apps.privacy.validators import privacy_mail_subject
+
+    assert privacy_mail_subject(authored) == "FireDash – Datenschutzportal – Grüße aus FireDash"
+
+
+def test_subject_limit_is_applied_before_prefix():
+    from apps.outbound_mail.runtime import validate_subject
+    from apps.privacy.validators import email_template_errors, privacy_mail_subject
+
+    authored = "Ä" * 255
+    assert not email_template_errors(authored, "Text", "https://example.test/")
+    assert "subject" in email_template_errors(authored + "ü", "Text", "https://example.test/")
+    final = privacy_mail_subject(authored)
+    assert final == "FireDash – Datenschutzportal – " + authored
+    validate_subject(final)

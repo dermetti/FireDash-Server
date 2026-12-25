@@ -85,6 +85,8 @@ class BrevoProvider:
             "subject": message.subject,
             "textContent": message.body,
         }
+        if message.html_body is not None:
+            payload["htmlContent"] = message.html_body
         if message.attachments:
             payload["attachment"] = [
                 {

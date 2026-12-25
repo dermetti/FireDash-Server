@@ -253,7 +253,8 @@ and practical product-owner Alpha acceptance.
   personnel records block consolidation. Only a current automatic duplicate
   proposal permits rejection. Direction review and explicit confirmation remain required.
 
-17.5.5 awaits independent review, Hosted CI and practical Alpha acceptance.
+17.5.5 passed independent source review and practical product-owner Alpha acceptance.
+Hosted CI #382 was running at the last independent check. Its outcome is unverified.
 
 ## Practical review
 

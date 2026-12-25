@@ -2,6 +2,8 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
+from dataclasses import replace
+
 import pytest
 from django.core.exceptions import ValidationError
 
@@ -133,3 +135,49 @@ def test_registry_rejects_unknown_and_unregistered_provider_deterministically() 
         RUNTIME_PROVIDER_FACTORY_REGISTRY[BREVO] = factory
     assert unregistered.value.code == "provider_configuration"
     assert unregistered.value.detail == "Mail provider is not registered."
+
+
+def test_html_and_positional_attachment_are_redacted():
+    base = _message()
+    assert base.html_body is None
+    attachment = MailAttachment("info.txt", "text/plain", b"private")
+    url = "https://example.test/access/private/"
+    message = OutboundMessage(
+        base.sender,
+        base.recipient,
+        base.subject,
+        url,
+        (attachment,),
+        html_body=f'<a href="{url}">secret</a>',
+    )
+    assert message.attachments == (attachment,)
+    assert message.html_body and url in message.html_body
+    for value in (repr(message), str(message)):
+        assert "private" not in value and "secret" not in value
+        assert base.recipient.email not in value
+
+
+@pytest.mark.parametrize("invalid", ["", " ", 42, "<p>text</p>\x00"])
+def test_invalid_html(invalid):
+    with pytest.raises(ValidationError):
+        replace(_message(), html_body=invalid)
+
+
+@pytest.mark.parametrize("invalid", ["A\rB", "A\nB", "A\x00B", "A\u2028B"])
+def test_invalid_subject(invalid):
+    with pytest.raises(ValidationError):
+        replace(_message(), subject=invalid)
+
+
+def test_only_explicit_https_links_are_rendered():
+    from apps.outbound_mail.presentation import linked_body
+
+    text = '<img src="x"> & <script>\r\nZwei\n\nhttps://other.test'
+    url = "https://example.test/?a=1&b=2"
+    plain, html = linked_body(text, url, "Öffnen & prüfen")
+    assert plain == text + "\n\n" + url
+    assert "&lt;img src=&quot;x&quot;&gt; &amp; &lt;script&gt;<br>Zwei</p>" in html
+    assert html.count("<a ") == 1 and 'href="https://example.test/?a=1&amp;b=2"' in html
+    assert "Öffnen &amp; prüfen" in html
+    with pytest.raises(ValueError):
+        linked_body(text, "http://example.test/", "Öffnen")

@@ -771,6 +771,27 @@ unrestricted by domain. A saved list restricts recipients to those exact domains
 When editing SMTP settings, leave the password blank to keep saved credentials.
 Configuration verification checks the provider without sending a message.
 
+### Alpha Brevo sender
+
+1. Confirm the new sender is authorized in Brevo. Retain the former sender.
+   Plan for managed delivery to be unavailable until verification succeeds.
+2. As system administrator open **FireDash Server → Outbound Email**.
+   Choose **Email API** and **Brevo** in provider settings. Set **Sender name**
+   to `FireDash Admin` and **Sender email** to `admin@firedash.mjblab.de`.
+   Select **Save API sender**. Leave the API key unchanged.
+3. Saving clears verification and keeps the delivery mode. Active Brevo needs
+   no reactivation. If delivery is disabled and enabling it is intended,
+   select Email API and Brevo under Delivery status and **Activate delivery**
+   before verification. Editing settings alone does not switch an active SMTP service.
+4. Select **Verify active provider** and check success and **Active sender**.
+   This checks account access without sending mail. Verify sender acceptance
+   separately with [controlled mail](acceptance.md#mail-01). Review pending
+   invitation approvals again. Department SMTP retains its own sender.
+
+For invitations and confirmations enter the authored subject only, for example
+`Einladung` or `Bestätigung deiner Entscheidungen`. The invitation review
+shows the actual prefixed subject. See [MAIL-01](MAIL-01.md).
+
 ### FireDash App Compatibility
 
 System administrators can save an independent minimum FireDash app version for

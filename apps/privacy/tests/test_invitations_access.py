@@ -637,6 +637,17 @@ def test_disabled_portal_and_publication(client, scope, provider):
     assert not PrivacyPolicy.objects.get(department=department).portal_enabled
 
 
+def test_sender_change_requires_new_invitation_review(client, enabled, provider):
+    actor, department = enabled
+    subject = _admit(enabled)
+    _publish_invitation(enabled)
+    client.force_login(actor)
+    payload = _confirmation(_review(client, department, subject))
+    provider.sender_identity = MailAddress("Changed", "changed@example.test")
+    client.post(_url(department, "send-invitations"), payload)
+    assert not PrivacyInvitation.objects.exists()
+
+
 def test_invitation_uses_published_content_and_canonical_address_once(client, enabled, provider):
     actor, department = enabled
     subject = _admit(enabled)
@@ -653,7 +664,15 @@ def test_invitation_uses_published_content_and_canonical_address_once(client, en
     delivery.run_delivery_batch()
     delivery.run_delivery_batch()
     [message] = provider.messages
-    assert message.subject == "Ihre Einladung"
+    assert (
+        message.subject
+        == review.context["title"]
+        == "FireDash – Datenschutzportal – Ihre Einladung"
+    )
+    assert message.body == review.context["body"]
+    assert message.sender == provider.sender_identity
+    assert f'href="{access.canonical_portal_url(department.id)}"' in message.html_body
+    assert "Bitte besuchen Sie das Datenschutzportal." in message.html_body
     assert (
         message.body
         == "Bitte besuchen Sie das Datenschutzportal.\n\n"
@@ -705,6 +724,13 @@ def test_get_head_csrf_redemption_rotation_expiry_and_logout(enabled, provider):
     pending = _request(department)
     delivery.deliver_magic(pending.id, department.id)
     link = _link(provider)
+    [message] = provider.messages
+    assert message.subject == "FireDash – Datenschutzportal – Persönlicher Anmeldelink"
+    assert message.sender == provider.sender_identity
+    url = message.body.splitlines()[-1]
+    assert message.html_body.count(f'href="{url}"') == 1
+    assert ">Zum Datenschutzportal</a>" in message.html_body
+    assert link not in repr(message)
     assert browser.head(link, secure=True).status_code == 200
     page = browser.get(link, secure=True)
     assert b"Datenschutzportal" in page.content
@@ -1734,3 +1760,22 @@ def test_concurrent_address_reviews(scope):
         entry.refresh_from_db()
     assert [entry.personal_email for entry in contacts] == [subject.email, subject.email, None]
     assert AuditEvent.objects.filter(action="privacy.identity_access_changed").count() == 1
+
+
+def test_one_token_for_both_alternatives(enabled, provider):
+    from unittest.mock import patch
+
+    _, department = enabled
+    _admit(enabled)
+    pending = _request(department)
+    with patch.object(
+        delivery.secrets, "token_urlsafe", wraps=delivery.secrets.token_urlsafe
+    ) as generate:
+        delivery.deliver_magic(pending.id, department.id)
+    generate.assert_called_once_with(32)
+    [message] = provider.messages
+    grant = PrivacyAccessGrant.objects.get()
+    assert grant.delivery == DeliveryState.SENT and grant.revoked_at is None
+    url = message.body.splitlines()[-1]
+    assert grant.token_digest == digest(url.rstrip("/").rsplit("/", 1)[-1])
+    assert f'href="{url}"' in message.html_body

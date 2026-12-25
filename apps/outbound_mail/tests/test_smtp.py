@@ -4,6 +4,10 @@
 
 import smtplib
 import ssl
+from dataclasses import replace
+from email import policy
+from email.message import MIMEPart
+from email.parser import BytesParser
 
 import pytest
 from django.core.mail import EmailMessage
@@ -79,8 +83,11 @@ def _public_destination(host: str, port: int) -> ResolvedSmtpDestination:
         (SystemMailConfiguration.SmtpTlsMode.IMPLICIT_TLS, False, True),
     ],
 )
+@pytest.mark.parametrize(
+    "html,attached", [(None, True), ("<p>Text</p>", True), ("<p>Text</p>", False)]
+)
 def test_smtp_maps_canonical_message_in_memory_for_both_approved_tls_modes(
-    tls_mode, expected_tls, expected_ssl
+    tls_mode, expected_tls, expected_ssl, html, attached
 ) -> None:
     connection = FakeConnection()
     options = {}
@@ -94,7 +101,11 @@ def test_smtp_maps_canonical_message_in_memory_for_both_approved_tls_modes(
         connection_factory=factory,
         destination_resolver=_public_destination,
     )
-    result = provider.send(_message())
+
+    msg = _message()
+    result = provider.send(
+        replace(msg, html_body=html, attachments=msg.attachments if attached else ())
+    )
 
     assert result.provider == "SMTP"
     assert result.provider_message_id is None
@@ -103,9 +114,25 @@ def test_smtp_maps_canonical_message_in_memory_for_both_approved_tls_modes(
     assert options["timeout"] == 12.0
     assert options["pinned_addresses"] == ("8.8.8.8",)
     assert "ssl_context" not in options
-    email = connection.messages[0]
+    [email] = connection.messages
+    assert email.from_email == "Configured sender <sender@example.test>"
     assert email.to == ["recipient@example.test"]
     assert email.body == "Plain text report"
+
+    mime: MIMEPart = BytesParser(policy=policy.default).parsebytes(email.message().as_bytes())
+    if attached:
+        assert mime.get_content_type() == "multipart/mixed"
+        mime, attachment = mime.iter_parts()
+        assert attachment.get_payload(decode=True) == b"\x00pdf"
+    if html:
+        assert mime.get_content_type() == "multipart/alternative"
+        mime, alternative = mime.iter_parts()
+        assert alternative.get_content_type() == "text/html"
+        assert alternative.get_content() == html
+    assert mime.get_content_type() == "text/plain"
+    assert mime.get_content() == email.body
+    if not attached:
+        return
     assert email.attachments[0].filename == "report.pdf"
     assert email.attachments[0].content == b"\x00pdf"
 
@@ -159,3 +186,34 @@ def test_smtp_rejects_unapproved_transport_mode() -> None:
     provider = SmtpProvider(configuration=_configuration(tls_mode="PLAINTEXT"))
     with pytest.raises(ProviderConfigurationError):
         provider.verify()
+
+
+def test_utf8_confirmation_round_trip():
+    from apps.outbound_mail.presentation import linked_body
+
+    connection = FakeConnection()
+    provider = SmtpProvider(
+        configuration=_configuration(),
+        connection_factory=lambda **kwargs: connection,
+        destination_resolver=_public_destination,
+    )
+    subject = "FireDash – Datenschutzportal – " + "Ä" * 255
+    url = "https://portal.example.test/privacy/"
+    plain, html = linked_body("Vielen Dank!\nA & <B>", url, "Zum Datenschutzportal")
+    info = MailAttachment(
+        "Datenschutzinformationen.txt", "text/plain", "Version 1\n\nGrüße\n".encode()
+    )
+    provider.send(
+        replace(_message(), subject=subject, body=plain, html_body=html, attachments=(info,))
+    )
+    [email] = connection.messages
+    mime = BytesParser(policy=policy.default).parsebytes(email.message().as_bytes())
+    assert str(mime["Subject"]) == subject
+    alternatives, attachment = mime.iter_parts()
+    text, rich = alternatives.iter_parts()
+    assert text.get_content() == plain
+    assert rich.get_content() == html
+    assert f'href="{url}"' in html and "A &amp; &lt;B&gt;" in html
+    assert attachment.get_filename() == info.filename
+    assert attachment.get_content_type() == info.mime_type
+    assert attachment.get_payload(decode=True) == info.content

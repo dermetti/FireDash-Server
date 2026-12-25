@@ -71,7 +71,8 @@ class DraftForm(forms.Form):
         rows=3,
     )
     invitation_email_subject = text_field(
-        "Betreff der Einladung", "Betreff für Einladungs-E-Mails."
+        "Betreff der Einladung",
+        "Beim Versand ergänzt FireDash „FireDash – Datenschutzportal – “. Vorschlag: Einladung",
     )
     invitation_email_markdown_body = text_field(
         "Einladungstext",
@@ -79,7 +80,9 @@ class DraftForm(forms.Form):
         rows=4,
     )
     confirmation_email_subject = text_field(
-        "Betreff der Bestätigungs-E-Mail", "Betreff für spätere Bestätigungs-E-Mails."
+        "Betreff der Bestätigungs-E-Mail",
+        "Beim Versand ergänzt FireDash „FireDash – Datenschutzportal – “. "
+        "Vorschlag: Bestätigung deiner Entscheidungen",
     )
     confirmation_email_markdown_body = text_field(
         "Text der Bestätigungs-E-Mail", "Text für spätere Bestätigungs-E-Mails.", rows=4
