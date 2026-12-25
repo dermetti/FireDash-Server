@@ -15,7 +15,12 @@
             <th scope="row" class="text-break">
               {% if manual %}
                 <input class="form-check-input me-1" aria-label="{{ row.name }} auswählen" type="checkbox" name="selected" value="{{ row.ref }}"{% if row.ref in selected %} checked{% endif %}>
-                {% if row.subject_id %}<a href="{% url 'privacy-matching-detail' department.id 'subject' row.subject_id %}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}
+                {% if row.subject_id %}
+                  {% url 'privacy-matching-detail' department.id row.detail_kind row.subject_id as destination %}
+                {% else %}
+                  {% url 'privacy-detail' department.id row.detail_kind row.source.pk as destination %}
+                {% endif %}
+                <a href="{{ destination }}">{{ row.name }}</a>
               {% else %}
                 <a href="?case={{ row.ref }}">{{ row.name }}</a>
               {% endif %}

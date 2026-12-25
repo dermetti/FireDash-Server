@@ -213,7 +213,19 @@ CI #378. Its practical Alpha acceptance remains outstanding.
 - Both server shards now allow 15 minutes for PostgreSQL/PostGIS tests
   within the existing 20-minute job limit.
 
-Independent review, Hosted CI and practical Alpha acceptance are pending.
+17.5.2 passed independent source review and Hosted CI #379 (3,554 server
+tests). Practical Alpha review identified the following presentation changes.
+
+## 17.5.3 · Manual navigation and personal information
+
+- D21 B extends D20 A. Every manual candidate name opens an existing detail
+  page. Confirmed families and standalone privacy identities retain protected
+  matching details. Unlinked personnel and personal phonebook records open
+  their own privacy details. Only checkboxes select candidates.
+- F12 groups personal information in one neutral panel with smaller labels
+  and emphasized values in both the declaration and its synthetic preview.
+
+17.5.3 awaits independent review, Hosted CI and practical Alpha acceptance.
 
 ## Practical review
 

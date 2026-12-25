@@ -93,6 +93,12 @@ class ManualCandidate:
     origin: str
     role: str
 
+    @property
+    def detail_kind(self) -> str:
+        if self.subject_id:
+            return "subject"
+        return "person" if isinstance(self.source, Person) else "phonebook"
+
     @classmethod
     def from_cards(cls, primary, cards):
         kinds = {c.kind for c in cards}

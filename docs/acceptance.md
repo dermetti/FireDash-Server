@@ -641,6 +641,15 @@ production activation blocked until the separate product-owner approval.
   Personen by each linked station with and without HTMX. Verify all distinct
   codes, checked and carried choices, reset and explicit addition.
 
+### PRIVACY-17.5.3 · Practical Alpha checks pending
+
+- [ ] In **Manuell vergleichen**, tab between checkboxes and names after filtering.
+  Verify selection stays independent. Open protected matching details for linked
+  records and privacy details for each unlinked personnel or phonebook record.
+- [ ] Compare the declaration and preview on desktop and mobile, also without
+  scripts. Check the single **Persönliche Angaben** panel, smaller labels,
+  long values, name correction, validation and locked or selectable stations.
+
 ### PRIVACY-17.5.2 · Practical Alpha checks pending
 
 - [ ] Compare winter, summer and midnight dates in decisions, withdrawals and evidence with the Department timezone and UTC download.

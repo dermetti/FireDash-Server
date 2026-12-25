@@ -1413,10 +1413,15 @@ def test_prefill_correction_and_signed_name_state(member):
         [field] = Markup(page).find("input", name=name)
         assert "readonly" in field and field["value"] == value
     html = " ".join(page.content.decode().split())
-    action, email = html.split('<dl class="mb-3">', 1)
+    assert html.count("member-personal") == 1
+    panel = html.split("member-personal")[1].split("</section>")[0]
+    assert "<h2 " in panel and ">Persönliche Angaben</h2>" in panel
+    assert panel.count("form-control-plaintext") == 2
+    action, email = panel.split("<dl", 1)
     assert action.endswith("Name korrigieren</button> </div> ")
-    assert '<div class="mb-3"> <button type="submit"' in action
-    assert "Dienstliche E-Mail-Adresse" in email
+    assert action.rsplit("<div", 1)[1].split(">", 1)[1].startswith(' <button type="submit"')
+    assert '<dt class="form-label">Dienstliche E-Mail-Adresse</dt>' in email
+    assert '<dd class="fw-medium ' in email
     data = {
         "presentation": page.context["presentation"],
         "first_name": "Mathias",

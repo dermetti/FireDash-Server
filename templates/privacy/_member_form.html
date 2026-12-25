@@ -11,13 +11,13 @@
   {{ content.preamble|linebreaks }}
   {% if content.controller %}<dl><dt>Verantwortliche Stelle</dt><dd>{{ content.controller|linebreaksbr }}</dd></dl>{% endif %}
 
-  <section class="mb-4">
-    <h2 class="h5">Persönliche Angaben</h2>
+  <section class="member-personal bg-body-tertiary border rounded-3 p-3 p-md-4 my-4">
+    <h2 class="h5 fw-semibold mb-3">Persönliche Angaben</h2>
     {% if preview %}
       <p>Beispielhafte Mitgliedsdaten</p>
       <div class="row gx-3">
-        <label class="col-sm-6 mb-3">Vorname<input class="form-control" value="Alex" readonly></label>
-        <label class="col-sm-6 mb-3">Nachname<input class="form-control" value="Example" readonly></label>
+        <label class="col-sm-6 mb-3"><span class="form-label d-block">Vorname</span><input class="form-control-plaintext" value="Alex" readonly></label>
+        <label class="col-sm-6 mb-3"><span class="form-label d-block">Nachname</span><input class="form-control-plaintext" value="Example" readonly></label>
       </div>
     {% else %}
       <div class="row gx-3">
@@ -32,16 +32,16 @@
         <p class="alert alert-warning">Ihr Name weicht von den bisher hinterlegten Angaben ab. Bitte überprüfen Sie die Schreibweise.</p>
       {% endif %}
     {% endif %}
-    <dl class="mb-3">
-      <dt class="fw-normal form-label">Dienstliche E-Mail-Adresse</dt>
-      <dd class="text-break mb-0">{% if preview %}alex.example@example.invalid{% else %}{{ subject.email }}{% endif %}</dd>
+    <dl class="mb-0">
+      <dt class="form-label">Dienstliche E-Mail-Adresse</dt>
+      <dd class="fw-medium text-break mb-0">{% if preview %}alex.example@example.invalid{% else %}{{ subject.email }}{% endif %}</dd>
       {% if preview or assigned_station %}
-        <dt class="fw-normal form-label mt-3">Wache</dt>
-        <dd class="mb-0">{% if preview %}Beispielwache (B01){% else %}{{ assigned_station.name }} ({{ assigned_station.short_code }}){% endif %}</dd>
+        <dt class="form-label mt-3">Wache</dt>
+        <dd class="fw-medium text-break mb-0">{% if preview %}Beispielwache (B01){% else %}{{ assigned_station.name }} ({{ assigned_station.short_code }}){% endif %}</dd>
       {% endif %}
     </dl>
     {% if not preview and not assigned_station %}
-      {% include "components/_form_field.html" with field=form.station %}
+      <div class="mt-3">{% include "components/_form_field.html" with field=form.station %}</div>
     {% endif %}
   </section>
 

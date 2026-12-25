@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 from django.db import close_old_connections, connection
+from django.template.loader import render_to_string
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -80,6 +81,10 @@ def test_worklist_and_links(client, tenant):
     unlinked = client.get(home, {"manual": "1"})
     assert b'<h2 class="h4">Manuell vergleichen</h2>' in unlinked.content
     assert unlinked.context["page"].paginator.count == 4
+    assert (
+        f'href="{_url(department, "matching-detail", "subject", subject.pk)}"'
+        in unlinked.content.decode()
+    )
     assert {r.source.pk for r in unlinked.context["rows"]} == {
         subject.pk,
         person.pk,
@@ -1002,7 +1007,11 @@ def test_manual_confirmed_candidates_and_insufficient_selection(client, tenant):
     result = client.post(manual, {"q": "Hübner"})
     rows = result.context["rows"]
     unlinked = result.content.decode().split(f'value="phonebook:{phone.pk}"')[-1].split("</th>")[0]
-    assert "Hübner" in unlinked and "<a " not in unlinked
+    destination = _url(dept, "detail", "phonebook", phone.pk)
+    assert f'<a href="{destination}">André Hübner</a>' in unlinked
+    assert (
+        f'href="{_url(dept, "matching-detail", "subject", subject.pk)}"' in result.content.decode()
+    )
     assert {r.ref for r in rows} == {ref, f"phonebook:{phone.pk}"}
     page = client.post(manual, {"compare": 1, "selected": [r.ref for r in rows]})
     assert b"ABC-Dienst" in page.content and b"Einsatzleitung" not in page.content
@@ -1038,3 +1047,48 @@ def test_previous_conflict_with_matching_current_values(client, tenant):
     assert b"row-cols-md-2" in page.content and b"row-cols-xl-3" not in page.content
     client.post(home, {"review": page.context["review"], "decision": "assign"})
     assert not client.get(home).context["rows"]
+
+
+def test_manual_navigation(client, tenant):
+    actor, dept, subject = tenant
+    client.force_login(actor)
+    manual = _url(dept, "matching") + "?manual=1"
+    names = dict(department=dept, first_name="Ada", last_name="Example")
+    PhonebookEntry.objects.create(**names, privacy_subject=subject)
+    person = Person.objects.create(**names)
+    phone = PhonebookEntry.objects.create(**names)
+    destinations = {
+        f"subject:{subject.pk}": _url(dept, "matching-detail", "subject", subject.pk),
+        f"person:{person.pk}": _url(dept, "detail", "person", person.pk),
+        f"phonebook:{phone.pk}": _url(dept, "detail", "phonebook", phone.pk),
+    }
+    audit = AuditEvent.objects.count()
+    for page in (
+        client.get(manual),
+        client.post(
+            manual, {"q": "Ada", "selected": [f"person:{person.pk}"]}, HTTP_HX_REQUEST="true"
+        ),
+    ):
+        assert {row.ref for row in page.context["rows"]} == destinations.keys()
+        with CaptureQueriesContext(connection) as queries:
+            fragment = render_to_string(
+                "privacy/_matching_results.html",
+                {
+                    key: page.context[key]
+                    for key in ("department", "manual", "page", "rows", "selected")
+                },
+            )
+        assert len(queries) == 0
+        assert fragment in page.content.decode()
+        assert ">Details</a>" not in fragment
+        for row in page.context["rows"]:
+            cell = fragment.split(f'value="{row.ref}"')[1].split("</th>")[0]
+            assert (" checked" in cell) == (row.ref in page.context["selected"])
+            assert f'<a href="{destinations[row.ref]}">{row.name}</a>' in cell
+    for url in destinations.values():
+        assert client.get(url).status_code == 200
+    assert PrivacySubject.objects.filter(department=dept).count() == 1
+    assert not Person.objects.filter(pk=person.pk, privacy_subject__isnull=False).exists()
+    assert not PhonebookEntry.objects.filter(pk=phone.pk, privacy_subject__isnull=False).exists()
+    assert not IdentityReconciliation.objects.exists()
+    assert AuditEvent.objects.count() == audit

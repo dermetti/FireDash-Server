@@ -310,7 +310,11 @@ This sends no mail and cannot reopen a permanently closed membership.
 filter finds the whole case. Open the name to see every relevant station,
 function and address. A missing link alone needs no action. Use
 **Manuell vergleichen** to select records across searches, including
-different spellings or stations. The checkbox selects a record independently of the name link.
+different spellings or stations. Select records with the checkboxes. Every name
+opens details independently of selection. Existing privacy identities open
+protected matching details, including correction and departure actions.
+Unlinked personnel and personal phonebook entries open the corresponding
+privacy person details without creating a link.
 
 Select at least two different people or independent records. Confirmed
 links share one selectable row. Search any linked name or address and use

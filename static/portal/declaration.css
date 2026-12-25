@@ -4,6 +4,17 @@
 .member-declaration * {
   scroll-margin-block-start: 6rem;
 }
+.member-personal .form-label {
+  margin-bottom: .25rem;
+  color: var(--bs-secondary-color);
+  font-size: .875rem;
+  font-weight: 400;
+}
+.member-personal .form-control-plaintext {
+  padding-block: 0;
+  border: 0;
+  font-weight: 500;
+}
 .member-declaration progress {
   display: block;
   height: .5rem;
