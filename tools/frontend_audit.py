@@ -240,6 +240,20 @@ def request(path, deadline, body=None):
 LEVELS = ("UNKNOWN", "LOW", "MODERATE", "HIGH", "CRITICAL")
 
 
+def matches_package(pkg, ecosystem, name):
+    if not isinstance(pkg, dict) or pkg.get("ecosystem") != ecosystem:
+        return False
+    external = pkg.get("name")
+    if not isinstance(external, str) or not isinstance(name, str):
+        return False
+    if ecosystem == "PyPI":
+        try:
+            return project_name(external) == project_name(name)
+        except ValueError:
+            return False
+    return external == name
+
+
 def severity(record, ecosystem, name):
     """Retain usable OSV evidence. Vector strings are not base scores."""
     evidence: list[dict[str, object]] = []
@@ -247,7 +261,7 @@ def severity(record, ecosystem, name):
     sources = [("record", record)]
     for affected in record.get("affected", []):
         pkg = affected.get("package", {})
-        if (pkg.get("ecosystem"), pkg.get("name")) == (ecosystem, name):
+        if matches_package(pkg, ecosystem, name):
             sources.append(("affected", affected))
     for origin, data in sources:
         db = data.get("database_specific")
@@ -314,8 +328,7 @@ def enrich_python(hits, cache, deadline):
                 require(record["id"] == identifier and "withdrawn" not in record)
                 require(
                     any(
-                        a["package"]["ecosystem"] == "PyPI"
-                        and project_name(a["package"]["name"]) == hit["name"]
+                        matches_package(a["package"], "PyPI", hit["name"])
                         for a in record["affected"]
                     )
                 )
@@ -448,6 +461,7 @@ def scan(packages, deadline, cache=None):
                 details(detail(cache, identifier, deadline, 100), identifier, pair, modified)
             )
         except ERRORS:
+            hit["unavailable_details"] = [identifier]
             errors.add("advisory details unavailable or inconsistent")
         hits.append(hit)
     return dict(

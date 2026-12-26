@@ -9,8 +9,12 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 SEC-01.0 inventory and assessment is complete and accepted. SEC-01.1 received independent
 source review. Hosted CI #385 reported incomplete development coverage.
 SEC-01.2 implements the correction, severity enrichment and direct alerts
-with offline tests. Independent review, successful hosted reconciliation,
-live advisory responses and operator acceptance remain pending.
+with offline tests. Hosted CI #386 passed all seven jobs and 3,873 server
+tests. The development audit covered 73 packages and satisfied all 43
+required pins, independently confirming SEC-F08 resolved. Independent
+review identified SEC-F10 and SEC-F11. SEC-01.2.1 addresses both locally.
+Independent review of these corrections, live OSV compatibility, ntfy
+delivery, Uptime Kuma integration and operator acceptance remain pending.
 
 ## Development resolution
 
@@ -122,12 +126,16 @@ unavailable lookups. A Python enrichment outage preserves detection and
 does not withhold the heartbeat. Missing required npm details still do.
 
 Use the highest supported OSV database category or numeric CVSS v3/v4
-score from the record or matching package. MEDIUM becomes MODERATE.
+score from the record or matching package. PyPI matching validates and
+canonicalizes both names. npm names must match exactly. MEDIUM becomes MODERATE.
 Thresholds are 0.1 LOW, 4 MODERATE, 7 HIGH and 9 CRITICAL through 10.
 Zero, malformed scores, unsupported formats and unscored vectors alone
 leave UNKNOWN. No vector scoring or automatic applicability inference.
 Review conflicting or absent data manually. A prior reviewed serious
-severity protects alert priority during unavailable enrichment. There is
+severity protects alert priority during unavailable Python enrichment or
+missing or inconsistent required npm details. For the same advisory and
+versioned component, prior CRITICAL preserves priority 5 and HIGH at least
+4. Current severity stays UNKNOWN without usable current evidence. There is
 no cross-run memory of unreviewed scores.
 
 ## Owner decisions

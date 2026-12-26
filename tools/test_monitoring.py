@@ -15,6 +15,7 @@ import yaml
 
 from tools import dependency_audit as audit
 from tools import monitor_heartbeat as kuma
+from tools import monitor_ntfy as ntfy
 from tools import monitoring as monitor
 
 TODAY = date(2026, 1, 2)
@@ -513,3 +514,156 @@ def test_npm_conflicting_sources():
     )
     result = monitor.frontend.severity(record, "npm", "tool")
     assert result["severity"] == "CRITICAL" and len(result["severity_evidence"]) == 2
+
+
+@pytest.mark.parametrize(
+    "spelling", ["demo-lib", "Demo_Lib", "demo.lib", "DEMO-LIB", "demo__lib", "demo.-_lib"]
+)
+def test_pypi_affected_priority(monkeypatch, spelling):
+    record = dict(
+        id=HIT["id"],
+        database_specific=dict(severity="MODERATE"),
+        affected=[
+            dict(
+                package=dict(ecosystem="PyPI", name=spelling),
+                database_specific=dict(severity="CRITICAL"),
+            )
+        ],
+    )
+    monkeypatch.setattr(monitor.frontend, "request", Mock(return_value=record))
+    hits = [HIT | dict(name="demo-lib", scope=scope, aliases=[]) for scope in ("production", "dev")]
+    monitor.frontend.enrich_python(hits, {}, 1)
+    findings = monitor.logical_findings(hits)
+    monitor.reconcile(findings, [], TODAY)
+    (finding,) = findings
+    assert finding["severity"] == ["CRITICAL"]
+    alert = ntfy.notification(dict(complete=True, findings=findings), False, [])
+    assert alert["priority"] == 5 and alert["message"].count("demo-lib") == 1
+
+
+@pytest.mark.parametrize(
+    ("ecosystem", "name", "source", "external", "base", "affected", "expected"),
+    [
+        ("PyPI", "Demo.Lib", "PyPI", "demo-lib", "MODERATE", "CRITICAL", "CRITICAL"),
+        ("PyPI", "demo-lib", "PyPI", "Demo_Lib", "HIGH", "LOW", "HIGH"),
+        ("PyPI", "demo-lib", "PyPI", "demo-library", "MODERATE", "CRITICAL", "MODERATE"),
+        ("PyPI", "demo-lib", "npm", "demo-lib", "MODERATE", "CRITICAL", "MODERATE"),
+        ("PyPI", "demo-lib", "PyPI", "demo/lib", "MODERATE", "CRITICAL", "MODERATE"),
+        ("PyPI", "demo-lib", "PyPI", None, "MODERATE", "CRITICAL", "MODERATE"),
+        ("npm", "@org/demo-lib", "npm", "@org/demo-lib", "LOW", "HIGH", "HIGH"),
+        ("npm", "@org/demo-lib", "npm", "@org/demo_lib", "LOW", "HIGH", "LOW"),
+        ("npm", "demo-lib", "npm", "demo.lib", "LOW", "HIGH", "LOW"),
+    ],
+)
+def test_severity_scope(ecosystem, name, source, external, base, affected, expected):
+    record = dict(
+        database_specific=dict(severity=base),
+        affected=[
+            dict(
+                package=dict(ecosystem=source, name=external),
+                database_specific=dict(severity=affected),
+            )
+        ],
+    )
+    assert monitor.frontend.severity(record, ecosystem, name)["severity"] == expected
+
+
+NPM_MATCH = dict(id="GHSA-sample", modified="2026-03-03T00:00:00Z")
+BATCH = dict(results=[dict(vulns=[NPM_MATCH])])
+
+
+def npm_detail(level):
+    return dict(
+        **NPM_MATCH,
+        database_specific=dict(severity=level),
+        affected=[dict(package=dict(ecosystem="npm", name="sample"), versions=["1.0.0"])],
+    )
+
+
+def review_sample(monkeypatch, level, **changes):
+    monkeypatch.setattr(monitor.frontend, "request", Mock(side_effect=[BATCH, npm_detail(level)]))
+    (finding,) = monitor.run()["findings"]
+    finding.pop("status")
+    record = accepted() | finding | dict(expires="2099-12-01") | changes
+    monitor.REGISTER.write_text(json.dumps([record]))
+
+
+@pytest.mark.parametrize(
+    ("previous", "detail", "priority"),
+    [
+        ("CRITICAL", TimeoutError(), 5),
+        ("HIGH", TimeoutError(), 4),
+        ("CRITICAL", {}, 5),
+        ("CRITICAL", npm_detail("LOW") | dict(id="GHSA-other"), 5),
+        (None, TimeoutError(), 3),
+    ],
+)
+def test_required_detail_outage(synthetic, push, monkeypatch, previous, detail, priority):
+    if previous:
+        review_sample(monkeypatch, previous)
+    synthetic.append(dict(id="GHSA-other", fix_versions=[]))
+    monkeypatch.setattr(
+        monitor.frontend, "request", Mock(side_effect=[BATCH, detail, TimeoutError()])
+    )
+    result = monitor.run()
+    assert not result["complete"] and result["action_required"]
+    assert result["unavailable_enrichment"] == 2
+    python, npm = result["findings"]
+    assert python["environments"] == ["dev", "production"]
+    assert npm["ids"] == [NPM_MATCH["id"]] and npm["severity"] == ["UNKNOWN"]
+    assert npm["status"] == ("reassess" if previous else "unreviewed")
+    alert = ntfy.notification(result, False, [])
+    assert alert["priority"] == priority
+    assert "unvollständig" in alert["message"] and "GHSA-other" in alert["message"]
+    assert alert["message"].count("GHSA-sample") == 1
+    if previous:
+        assert npm["enrichment_gap"] and npm["previous_severity"] == previous
+        assert "Zuletzt" in alert["message"]
+    monkeypatch.setenv("SECURITY_COMPLETE", str(result["complete"]).lower())
+    assert kuma.heartbeat() == "skipped"
+    push.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        dict(name="other"),
+        dict(version="2.0.0"),
+        dict(ids=["GHSA-other"]),
+        dict(ecosystem="PyPI", parents=[], environments=["dev"]),
+        dict(reviewer=""),
+    ],
+)
+def test_outage_no_unrelated_review(synthetic, monkeypatch, changes):
+    review_sample(monkeypatch, "CRITICAL", **changes)
+    monkeypatch.setattr(monitor.frontend, "request", Mock(side_effect=[BATCH, TimeoutError()]))
+    result = monitor.run()
+    assert "previous_severity" not in result["findings"][0]
+    assert ntfy.notification(result, False, [])["priority"] == 3
+
+
+@pytest.mark.parametrize(("level", "priority"), [("CRITICAL", None), ("HIGH", 4), (None, 4)])
+def test_complete_npm_details(synthetic, monkeypatch, level, priority):
+    review_sample(monkeypatch, "CRITICAL")
+    monkeypatch.setattr(monitor.frontend, "request", Mock(side_effect=[BATCH, npm_detail(level)]))
+    result = monitor.run()
+    assert result["complete"]
+    alert = ntfy.notification(result, False, [])
+    if priority:
+        assert result["findings"][0]["status"] == "reassess"
+        assert not result["findings"][0]["enrichment_gap"]
+        assert alert["priority"] == priority
+    else:
+        assert not result["action_required"] and alert is None
+
+
+def test_python_reviewed_outage(synthetic, monkeypatch):
+    synthetic.append(dict(id="GHSA-example", fix_versions=[]))
+    record = accepted() | dict(severity=["CRITICAL"], expires="2099-12-01")
+    monitor.REGISTER.write_text(json.dumps([record]))
+    monkeypatch.setattr(
+        monitor.frontend, "request", Mock(side_effect=[{"results": [{}]}, TimeoutError()])
+    )
+    result = monitor.run()
+    assert result["complete"] and result["findings"][0]["enrichment_gap"]
+    assert ntfy.notification(result, False, [])["priority"] == 5

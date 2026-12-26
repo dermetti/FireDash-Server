@@ -49,7 +49,8 @@ def finding(row, moderate):
     ]
     if previous in ("HIGH", "CRITICAL") and (new or level == "UNKNOWN"):
         priority = max(priority, 4)
-    if row.get("enrichment_gap") is True and previous in ("HIGH", "CRITICAL"):
+    gap = row.get("enrichment_gap") is True and previous in ("HIGH", "CRITICAL")
+    if gap:
         priority = max(priority, 5 if previous == "CRITICAL" else 4)
     if not priority:
         return None
@@ -74,6 +75,8 @@ def finding(row, moderate):
         else "Kein Fix gemeldet"
     )
     message = f"{name} {version} · {LEVELS[level]}\n{identifier} · {scope}\n{status} · {fix}"
+    if gap:
+        message += f"\nZuletzt {LEVELS[previous]} eingestuft. Aktuelle Daten unvollständig."
     return priority, new, message
 
 

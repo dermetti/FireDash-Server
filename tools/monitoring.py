@@ -209,7 +209,9 @@ def run(updates=False):
     start = monotonic()
     frontend.enrich_python(hits, cache, min(start + 25, started + BUDGET + 115))
     report["enrichment_seconds"] = round(monotonic() - start, 2)
-    report["unavailable_enrichment"] = sum(bool(h.get("unavailable_details")) for h in hits)
+    report["unavailable_enrichment"] = sum(
+        bool(h.get("unavailable_details")) for h in hits if h["ecosystem"] == "PyPI"
+    )
     findings = logical_findings(hits)
     try:
         records = json.loads(REGISTER.read_text(), object_pairs_hook=python.unique)
@@ -220,6 +222,7 @@ def run(updates=False):
         if f["status"] == "reassess":
             f["enrichment_gap"] = any(
                 h.get("unavailable_details")
+                and h["ecosystem"] == f["ecosystem"]
                 and h["name"] == f["name"]
                 and h["version"] == f["version"]
                 and h["id"] in f["ids"]
