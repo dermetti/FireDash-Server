@@ -51,7 +51,9 @@ def logical_findings(hits):
                 environments=sorted({row["scope"] for row in rows}),
                 parents=sorted({p for row in rows for p in row.get("parents", [])}),
                 fixes=sorted({v for row in rows for v in row.get("fix_versions", [])}),
-                severity=sorted({row.get("severity", "UNKNOWN") for row in rows}),
+                severity=[
+                    max((row.get("severity", "UNKNOWN") for row in rows), key=frontend.LEVELS.index)
+                ],
                 fingerprint=hashlib.sha256(json.dumps(evidence).encode()).hexdigest(),
             )
         )
@@ -97,6 +99,7 @@ def reconcile(findings, records, today):
             if (
                 not r["ids"]
                 or not r["severity"]
+                or not set(r["severity"]) <= set(frontend.LEVELS)
                 or not r["environments"]
                 or not set(r["environments"]) <= SCOPES
                 or not all(python.ADVISORY_ID.fullmatch(i) for i in r["ids"])
@@ -139,8 +142,13 @@ def reconcile(findings, records, today):
                 ) or not set(r["ids"]).intersection(f["ids"]):
                     continue
                 matched = True
-                if any(f[k] != r[k] for k in f if k != "status"):
+                if any(
+                    f[k] != r[k]
+                    for k in required - {"decision", "reviewer", "rationale", "reviewed", "expires"}
+                ):
                     f["status"] = "reassess"
+                    f["previous_severity"] = max(r["severity"], key=frontend.LEVELS.index)
+                    f["new_fix"] = bool(set(f["fixes"]) - set(r["fixes"]))
                 else:
                     f["status"] = status
             if not matched:
@@ -160,7 +168,13 @@ def run(updates=False):
         "mode": "strict",
         "maintenance": "not requested",
     }
-    for filename in ("updates.json", "updates.md", "heartbeat.json", "monitoring.json"):
+    for filename in (
+        "updates.json",
+        "updates.md",
+        "heartbeat.json",
+        "ntfy.json",
+        "monitoring.json",
+    ):
         (DEST / filename).unlink(missing_ok=True)
     manifests, scopes, _ = python.collect(DEST, started + BUDGET)
     hits: list[dict[str, Any]] = []
@@ -179,10 +193,11 @@ def run(updates=False):
                 scopes[scope]["complete"] = False
                 scopes[scope]["errors"] = ["missing or invalid required report"]
     start = monotonic()
+    cache: dict[str, object] = {}
     try:
         production_lock.check()
         packages = frontend.inventory()
-        result = frontend.scan(packages, started + BUDGET + 90)
+        result = frontend.scan(packages, started + BUDGET + 90, cache)
         hits.extend(
             dict(**hit, scope="frontend", ecosystem="npm") for hit in result.pop("findings")
         )
@@ -191,12 +206,25 @@ def run(updates=False):
     except frontend.ERRORS:
         scopes["frontend"] = dict(complete=False, errors=["invalid inventory or production lock"])
     scopes["frontend"]["seconds"] = round(monotonic() - start, 2)
+    start = monotonic()
+    frontend.enrich_python(hits, cache, min(start + 25, started + BUDGET + 115))
+    report["enrichment_seconds"] = round(monotonic() - start, 2)
+    report["unavailable_enrichment"] = sum(bool(h.get("unavailable_details")) for h in hits)
     findings = logical_findings(hits)
     try:
         records = json.loads(REGISTER.read_text(), object_pairs_hook=python.unique)
     except frontend.ERRORS:
         records = None
     issues = reconcile(findings, records, now.date())
+    for f in findings:
+        if f["status"] == "reassess":
+            f["enrichment_gap"] = any(
+                h.get("unavailable_details")
+                and h["name"] == f["name"]
+                and h["version"] == f["version"]
+                and h["id"] in f["ids"]
+                for h in hits
+            )
     complete = all(scope["complete"] for scope in scopes.values())
     action = [f for f in findings if f["status"] not in ("accepted", "not_applicable")]
     package_count = len({(f["ecosystem"], f["name"]) for f in findings})
@@ -224,6 +252,7 @@ def run(updates=False):
     coverage = "complete" if complete else "INCOMPLETE — totals unknown"
     lines = [
         "# Strict dependency monitoring",
+        f"Unavailable optional OSV evidence (occurrences): {report['unavailable_enrichment']}",
         f"{report['timestamp']} · {report['revision']}",
         f"**Security coverage: {coverage}**",
         f"Stable release comparison: {report['maintenance']}",

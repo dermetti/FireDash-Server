@@ -15,7 +15,7 @@ from time import monotonic, sleep
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from tools.dependency_audit import ADVISORY_ID, lock_manifest, unique
+from tools.dependency_audit import ADVISORY_ID, lock_manifest, project_name, unique
 
 PAIR = tuple[str, str]
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.+-]+)?")
@@ -237,6 +237,111 @@ def request(path, deadline, body=None):
             sleep(0.5)
 
 
+LEVELS = ("UNKNOWN", "LOW", "MODERATE", "HIGH", "CRITICAL")
+
+
+def severity(record, ecosystem, name):
+    """Retain usable OSV evidence. Vector strings are not base scores."""
+    evidence: list[dict[str, object]] = []
+    unsupported = False
+    sources = [("record", record)]
+    for affected in record.get("affected", []):
+        pkg = affected.get("package", {})
+        if (pkg.get("ecosystem"), pkg.get("name")) == (ecosystem, name):
+            sources.append(("affected", affected))
+    for origin, data in sources:
+        db = data.get("database_specific")
+        category = db.get("severity") if isinstance(db, dict) else None
+        if isinstance(category, str):
+            category = category.upper()
+            if category == "MEDIUM":
+                category = "MODERATE"
+            if category in LEVELS:
+                evidence.append(dict(source=origin + ".database_specific", level=category))
+            else:
+                unsupported = True
+        scores = data.get("severity", [])
+        if not isinstance(scores, list):
+            unsupported = True
+            continue
+        for entry in scores:
+            kind = entry.get("type") if isinstance(entry, dict) else None
+            if kind not in ("CVSS_V3", "CVSS_V4") or not re.fullmatch(
+                r"(?:[0-9]|10)(?:\.[0-9])?", str(entry.get("score"))
+            ):
+                unsupported = True
+                continue
+            score = float(entry["score"])
+            if score > 10:
+                unsupported = True
+                continue
+            level = LEVELS[sum(score >= threshold for threshold in (0.1, 4, 7, 9))]
+            evidence.append(dict(source=origin + "." + kind, score=score, level=level))
+    return dict(
+        severity=max(
+            (e["level"] for e in evidence),
+            key=lambda level: LEVELS.index(str(level)),
+            default="UNKNOWN",
+        ),
+        severity_evidence=evidence,
+        unsupported_severity=unsupported,
+    )
+
+
+def detail(cache, identifier, deadline, limit):
+    if identifier not in cache:
+        if len(cache) >= limit:
+            raise TimeoutError
+        cache[identifier] = None
+        cache[identifier] = request("vulns/" + identifier, deadline)
+    return cache[identifier]
+
+
+def enrich_python(hits, cache, deadline):
+    """Optional detail only. Never change detection, aliases or fix boundaries."""
+    limit = len(cache) + 40
+    for hit in hits:
+        if hit["ecosystem"] != "PyPI":
+            continue
+        evidence: list[dict[str, object]] = []
+        unavailable = []
+        unsupported = False
+        for identifier in sorted({hit["id"], *hit["aliases"]}):
+            if not re.fullmatch(r"(?:GHSA|CVE|PYSEC)-[a-zA-Z0-9-]+", identifier):
+                continue
+            try:
+                record = detail(cache, identifier, deadline, limit)
+                require(record["id"] == identifier and "withdrawn" not in record)
+                require(
+                    any(
+                        a["package"]["ecosystem"] == "PyPI"
+                        and project_name(a["package"]["name"]) == hit["name"]
+                        for a in record["affected"]
+                    )
+                )
+                result = severity(record, "PyPI", hit["name"])
+                unsupported |= result["unsupported_severity"]
+                evidence.extend(dict(**e, id=identifier) for e in result["severity_evidence"])
+            except ERRORS:
+                unavailable.append(identifier)
+        level = max(
+            (e["level"] for e in evidence),
+            key=lambda level: LEVELS.index(str(level)),
+            default="UNKNOWN",
+        )
+        hit.update(
+            severity=level,
+            severity_evidence=evidence,
+            unsupported_severity=unsupported,
+            unavailable_details=unavailable,
+            enrichment="unavailable"
+            if unavailable
+            else "classified"
+            if level != "UNKNOWN"
+            else "no usable severity",
+        )
+
+
 def details(record, identifier, pair, modified):
     require(
         record["id"] == identifier
@@ -245,8 +350,6 @@ def details(record, identifier, pair, modified):
     )
     aliases = record.get("aliases", [])
     require(isinstance(aliases, list) and all(ADVISORY_ID.fullmatch(a) for a in aliases))
-    severity = record.get("database_specific", {}).get("severity") or "UNKNOWN"
-    require(severity in {"LOW", "MODERATE", "MEDIUM", "HIGH", "CRITICAL", "UNKNOWN"})
     fixes = set()
     found = False
     require(isinstance(record["affected"], list))
@@ -273,13 +376,13 @@ def details(record, identifier, pair, modified):
     return dict(
         aliases=sorted(aliases),
         fix_versions=sorted(fixes),
-        severity=severity,
+        **severity(record, "npm", pair[0]),
         modified=modified,
         metadata_sha256=hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest(),
     )
 
 
-def scan(packages, deadline):
+def scan(packages, deadline, cache=None):
     """OSV guarantees positional results. Only resubmit queries with their own next token."""
     pending = dict.fromkeys(sorted(packages), "")
     matches: dict[tuple[PAIR, str], str] = {}
@@ -335,16 +438,15 @@ def scan(packages, deadline):
                 errors.add("malformed batch item")
     if len(finished) != len(packages):
         errors.add("incomplete queries or pagination")
-    cache: dict[str, object] = {}
+    if cache is None:
+        cache = {}
     hits = []
     for (pair, identifier), modified in matches.items():
         hit = dict(name=pair[0], version=pair[1], id=identifier, parents=packages[pair])
         try:
-            if identifier not in cache:
-                cache[identifier] = None
-                if len(cache) <= 100:
-                    cache[identifier] = request("vulns/" + identifier, deadline)
-            hit.update(details(cache[identifier], identifier, pair, modified))
+            hit.update(
+                details(detail(cache, identifier, deadline, 100), identifier, pair, modified)
+            )
         except ERRORS:
             errors.add("advisory details unavailable or inconsistent")
         hits.append(hit)

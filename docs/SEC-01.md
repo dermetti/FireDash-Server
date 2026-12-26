@@ -6,10 +6,31 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # SEC-01 dependency security monitoring
 
-SEC-01.0 inventory and assessment is complete and accepted. SEC-01.1 is
-implemented with local offline verification. Independent source review, Hosted CI,
-live advisory responses and delivery acceptance remain pending. Historical CI #384
-and scheduled runs #2 and #3 predate these changes.
+SEC-01.0 inventory and assessment is complete and accepted. SEC-01.1 received independent
+source review. Hosted CI #385 reported incomplete development coverage.
+SEC-01.2 implements the correction, severity enrichment and direct alerts
+with offline tests. Independent review, successful hosted reconciliation,
+live advisory responses and operator acceptance remain pending.
+
+## Development resolution
+
+SEC-F08 concerns the difference between an installation plan and a full
+dependency set. pip-audit 2.9.0 prepares pip, wheel and setuptools before
+its nested dry run and reads only the report's planned installs. An already
+satisfied dependency can disappear from that list even if pip inherited
+the constraints. CI #385 did not identify which pin was missing or different.
+The local two-candidate wheel test verifies explicit constraint selection.
+A separate offline test reproduces omission of already installed packaging
+and its inclusion under `--ignore-installed`. Neither test establishes the
+exact historical discrepancy.
+
+Follow the [resolution contract](production-dependencies.md#sec-01-monitoring-contract).
+Check the hosted summary and strict report under `scopes.dev.reconciliation`.
+Compare required and resolved counts, missing names, expected and observed
+versions, closure and exact scanner agreement. At implementation the minimum
+is 34 production pins plus nine tools. The total varies. A resolver failure
+before a valid plan leaves reconciliation unknown. Never publish raw pip
+reports, indexes or command diagnostics.
 
 ## Execution and evidence
 
@@ -51,7 +72,9 @@ remaining budget up to 490 seconds from start. Each OSV request has a
 five-second socket limit and 4 MiB response limit. Transient errors allow
 one retry. Rate limits or explicit retry instructions defer work to a later
 run. Five batch rounds, 1,000 matches and 100 distinct details are ceilings.
-Exhaustion means incomplete coverage. Maintenance has its own 60-second
+Exhaustion of required work means incomplete coverage. Optional Python
+enrichment shares the run-local OSV detail cache, with at most 40 additional
+distinct IDs and 25 seconds, ending by second 515. Maintenance has its own 60-second
 budget. The scan step has a ten-minute outer limit inside the 15-minute job.
 Runner setup, slow network reads or platform interruption can still prevent
 completion. No cross-run advisory cache is used.
@@ -89,6 +112,24 @@ complete results. An absent advisory or an incomplete scan never closes a
 finding automatically. Investigate missed schedules independently, including
 workflow enablement, default branch, GitHub limits and inactivity suspension.
 
+## Severity and prioritization
+
+In strict monitoring, pip-audit supplies primary Python findings and aliases.
+Look up GHSA, PYSEC and CVE identifiers through OSV, checking the returned
+identifier and affected PyPI package. npm uses its mandatory OSV details.
+Inspect `occurrences` for source fields, scores, unsupported evidence and
+unavailable lookups. A Python enrichment outage preserves detection and
+does not withhold the heartbeat. Missing required npm details still do.
+
+Use the highest supported OSV database category or numeric CVSS v3/v4
+score from the record or matching package. MEDIUM becomes MODERATE.
+Thresholds are 0.1 LOW, 4 MODERATE, 7 HIGH and 9 CRITICAL through 10.
+Zero, malformed scores, unsupported formats and unscored vectors alone
+leave UNKNOWN. No vector scoring or automatic applicability inference.
+Review conflicting or absent data manually. A prior reviewed serious
+severity protects alert priority during unavailable enrichment. There is
+no cross-run memory of unreviewed scores.
+
 ## Owner decisions
 
 [The review register](dependency-advisory-reviews.json) starts empty.
@@ -101,7 +142,8 @@ unproven. Retain the five DOMPurify and three qs assessments in the
 review date has been assigned. Expect initial strict failures for any matches.
 
 Use a JSON array. For each owner decision copy the complete matching entry in
-`monitoring.json` → `findings`, remove `status`, and add `decision`,
+`monitoring.json` → `findings`, remove `status` and any derived `new_fix`, `previous_severity` and
+`enrichment_gap` fields, then add `decision`,
 `reviewer`, `rationale`, `reviewed` and `expires`. Use a complete scan of the
 intended revision. The following fictional record illustrates the schema only.
 
@@ -130,7 +172,10 @@ Use canonical PyPI names or exact npm names and versions. Preserve sorted
 unique lists including aliases and every parent asset. Python environments
 are `production`, `dev` and `acme`. npm entries use `frontend` and exact
 parent identifiers. The fingerprint binds all sanitized occurrences including
-reported fixes, PyPI description hashes or OSV metadata. Source changes can
+reported fixes, PyPI description hashes or OSV metadata. SEC-01.2 also
+binds severity evidence and enrichment availability. The severity list now
+holds the highest canonical category. Reassess changed fingerprints before
+renewal. The existing register contained no accepted records. Source changes can
 conservatively reopen a finding.
 
 - `pending` remains actionable.
@@ -147,7 +192,69 @@ version against complete evidence. Preserve separate deployed-release evidence.
 Revisit decisions in the same change as any relevant usage, configuration or
 input-path change. The tool cannot infer these semantic changes.
 
-## SEC-01.2 operator acceptance (pending)
+## Optional direct ntfy
+
+Use a dedicated protected topic with a separate publish-only credential.
+Set these Actions secrets together on the trusted repository.
+
+| Secret | Required format |
+| --- | --- |
+| `SECURITY_NTFY_URL` | `https://<approved-host>/` with optional numeric port, no user info, path prefix, query, redirect or fragment |
+| `SECURITY_NTFY_TOPIC` | Dedicated non-reserved topic, 1–64 ASCII letters, digits, hyphens or underscores |
+| `SECURITY_NTFY_TOKEN` | Dedicated ntfy access token with `tk_` prefix, supplied without the Bearer scheme |
+
+All absent disables delivery. Partial or invalid configuration fails the
+integration. The optional repository variable `SECURITY_NTFY_INCLUDE_MODERATE`
+accepts `true` or `false` and defaults to false. Invalid settings disable
+moderate alerts and fail a configured integration while preserving urgent delivery.
+
+Only a scheduled default-branch run in the non-fork repository sends real
+alerts. One German message combines up to three prioritized entries and a
+remaining count, technical problems and a GitHub run link. Unresolved
+conditions can repeat daily. GitHub retains the authoritative outcome.
+
+| Actionable condition | Direct priority |
+| --- | --- |
+| CRITICAL / HIGH | 5 / 4 |
+| UNKNOWN | 3, classification required |
+| MODERATE / LOW | 3 if enabled / none |
+| New fix for previously reviewed HIGH or CRITICAL | At least 4 |
+| Incomplete monitoring, failed heartbeat or evidence upload | 3 or higher with findings |
+| Clean, unchanged valid decisions, ordinary maintenance or absent heartbeat secret | None |
+
+Expired and changed reviews follow current severity. A delivery failure
+does not change coverage. Inspect the summary and `dependency-alert-status`
+artifact (`ntfy.json`, 14 days). An absent scan report uses a static warning.
+The isolated step posts authenticated JSON to the HTTPS root once, with
+normal certificate checks, no redirects and a five-second socket timeout
+inside a 15-second process limit. An ambiguous timeout may follow successful
+publication. Check subscriber receipt before retrying. Check access scope,
+rate limits, valid TLS and hosted runner reachability on failure. Rotate
+credentials through the owner-controlled provider and Actions secrets,
+revoke superseded access promptly and repeat the synthetic test. Never
+paste secrets or provider responses into evidence. No recursive alerts.
+Runner termination, GitHub outages and missed schedules require independent
+monitoring.
+
+## Operator checklist
+
+Pending owner action after source approval.
+
+- [ ] Protect the dedicated topic, deny anonymous access, authorize subscribers
+  separately and restrict the GitHub credential to publishing there.
+- [ ] Configure the three Actions secrets above. Confirm the approved root
+  is reachable from GitHub-hosted runners without production network changes.
+- [ ] Dispatch **Dependency monitoring** on the default branch with
+  **Send synthetic ntfy test** enabled. Verify one labelled synthetic message
+  and run link, no findings in the message and no Kuma heartbeat. The real
+  scan still runs and can fail. Ordinary dispatch sends nothing.
+- [ ] Verify hosted development reconciliation and complete production, ACME
+  and frontend results. Review pending Pillow, DOMPurify and qs evidence.
+- [ ] Configure a separate Kuma push monitor and independent ntfy channel.
+  Verify scheduled freshness and a controlled missed-heartbeat alert within
+  the 48-hour policy. Record evidence and restore normal monitoring.
+
+### Further acceptance details
 
 1. Assign a responsible maintainer. Check GitHub Actions notification settings,
    the scheduled workflow recipient and actual receipt of a controlled failure.

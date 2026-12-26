@@ -11,12 +11,13 @@ import re
 import subprocess
 import sys
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http.client import HTTPException
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
+from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
@@ -81,10 +82,16 @@ class AuditSummary:
     text: str
     count: int | None
     observed: int | None = None
+    reconciliation: dict[str, object] | None = None
 
 
 def summarize(
-    report: Path, returncode: int | None, manifest: dict[str, str] | None = None, *, subset=False
+    report: Path,
+    returncode: int | None,
+    manifest: dict[str, str] | None = None,
+    *,
+    subset=False,
+    development=False,
 ) -> AuditSummary:
     """Only complete and consistent pip-audit results support vulnerability counts."""
     try:
@@ -133,14 +140,18 @@ def summarize(
                 )
                 fixes_text = ", ".join(str(Version(fix)) for fix in fixes) or "not reported"
                 findings.append(f"- {name} {version}: {advisory_id}; reported fixes: {fixes_text}")
-        if subset and (not manifest or not manifest.items() <= scanned.items()):
-            return AuditSummary(
-                "**INCOMPLETE — constrained development pins missing or different.** "
-                "Vulnerability totals are unknown.",
-                None,
-                len(scanned),
-            )
-        if not subset and manifest is not None and scanned != manifest:
+        if development or subset:
+            comparison = reconciliation(manifest or {}, scanned)
+            comparison["unexpected_count"] = len(scanned.keys() - (manifest or {}).keys())
+            if not comparison["satisfied"] or (not subset and comparison["unexpected_count"]):
+                return AuditSummary(
+                    "**INCOMPLETE — scanner differs from required development set.** "
+                    "Vulnerability totals are unknown. " + json.dumps(comparison),
+                    None,
+                    len(scanned),
+                    comparison,
+                )
+        elif manifest is not None and scanned != manifest:
             return AuditSummary(
                 "**INCOMPLETE — scanned package names or versions differ from the lock.** "
                 "Vulnerability totals are unknown.",
@@ -278,6 +289,97 @@ def report_updates(destination: Path, manifests: dict[str, dict[str, str]]) -> s
     return summary
 
 
+def run_tool(args, timeout):
+    # Fixed module commands without a shell. Never relay resolver or scanner diagnostics.
+    return subprocess.run(
+        [sys.executable, "-m", *args],
+        timeout=timeout,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+
+
+def resolve_dev(requirements, path, timeout):
+    """Use pip's install plan, independent of tools already present on the runner."""
+    result = run_tool(
+        [
+            "pip",
+            "install",
+            "-r",
+            requirements,
+            "--isolated",
+            "--disable-pip-version-check",
+            "--no-input",
+            "--ignore-installed",
+            "--only-binary=:all:",
+            "--dry-run",
+            "--timeout",
+            "10",
+            "--retries",
+            "1",
+            "-c",
+            "requirements/production-constraints.txt",
+            "--report",
+            str(path),
+        ],
+        timeout=timeout,
+    )
+    if result.returncode or path.stat().st_size > MAX_METADATA_BYTES:
+        raise ValueError
+    data = json.loads(path.read_text(), object_pairs_hook=unique)
+    if data["version"] != "1" or not isinstance(data["install"], list) or not data["install"]:
+        raise ValueError
+    resolved = {}
+    edges = {}
+    pending: list[tuple[str, str]] = []
+    for item in data["install"]:
+        meta = item["metadata"]
+        name = project_name(meta["name"])
+        if name in resolved or "skip_reason" in item:
+            raise ValueError
+        resolved[name] = str(Version(meta["version"]))
+        deps = meta.get("requires_dist", [])
+        extras = item.get("requested_extras", [])
+        if not isinstance(deps, list) or not isinstance(extras, list):
+            raise ValueError
+        edges[name] = [Requirement(d) for d in deps]
+        pending.extend((name, extra) for extra in ["", *extras])
+    seen = set()
+    while pending:
+        name, extra = pending.pop()
+        if (name, extra) in seen:
+            continue
+        seen.add((name, extra))
+        for dep in edges[name]:
+            if dep.marker and not dep.marker.evaluate({"extra": extra}):
+                continue
+            child = project_name(dep.name)
+            if child not in resolved or not dep.specifier.contains(
+                resolved[child], prereleases=True
+            ):
+                # Leave pin diagnostics available even if a required edge is missing.
+                return resolved, False
+            pending.extend((child, e) for e in dep.extras)
+    return resolved, True
+
+
+def reconciliation(required, resolved):
+    missing = sorted(required.keys() - resolved.keys())
+    different = {
+        n: dict(expected=v, observed=resolved[n])
+        for n, v in required.items()
+        if n in resolved and Version(v) != Version(resolved[n])
+    }
+    return dict(
+        required=len(required),
+        resolved=len(resolved),
+        missing=missing,
+        mismatches=different,
+        satisfied=bool(required) and not missing and not different,
+    )
+
+
 def audit(
     requirements: str,
     report: Path,
@@ -286,20 +388,55 @@ def audit(
     development=False,
     timeout=240,
 ) -> AuditSummary:
-    env = os.environ.copy()
+    evidence = None
     if development:
-        # pip-audit 2.9 runs pip install --dry-run --report in a temporary venv.
-        env["PIP_CONSTRAINT"] = str(Path("requirements/production-constraints.txt").resolve())
+        deadline = monotonic() + timeout
+        try:
+            resolved, closed = resolve_dev(
+                requirements, report.with_name("resolution.json"), timeout
+            )
+            evidence = reconciliation(manifest or {}, resolved)
+            evidence["closure_complete"] = closed
+            if not evidence["satisfied"] or not closed:
+                return AuditSummary(
+                    "**INCOMPLETE — constrained development resolution.** "
+                    "Vulnerability totals are unknown. " + json.dumps(evidence),
+                    None,
+                    len(resolved),
+                    evidence,
+                )
+            manifest = resolved
+            pins = report.with_name("resolved.txt")
+            pins.write_text("".join(f"{n}=={v}\n" for n, v in sorted(resolved.items())))
+            requirements = str(pins)
+            timeout = deadline - monotonic()
+            if timeout <= 0:
+                raise TimeoutError
+        except (
+            OSError,
+            subprocess.TimeoutExpired,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            RecursionError,
+            OverflowError,
+        ):
+            return AuditSummary(
+                "**INCOMPLETE — development resolver failed or invalid report.** "
+                "Vulnerability totals are unknown.",
+                None,
+                reconciliation=evidence,
+            )
     try:
-        result = subprocess.run(
+        result = run_tool(
             [
-                sys.executable,
-                "-m",
                 "pip_audit",
                 "-r",
                 requirements,
                 # Complete locks enumerate the entire reviewed set.
-                *(["--no-deps", "--disable-pip"] if not development else []),
+                "--no-deps",
+                "--disable-pip",
                 "--vulnerability-service",
                 "pypi",
                 "--timeout",
@@ -314,16 +451,16 @@ def audit(
                 str(report),
             ],
             timeout=timeout,
-            env=env,
-            # Raw resolver diagnostics can contain configured index credentials.
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
         )
         returncode = result.returncode
     except (OSError, subprocess.TimeoutExpired):
         returncode = None
-    return summarize(report, returncode, manifest, subset=development)
+    summary = summarize(report, returncode, manifest, development=development)
+    if evidence is not None:
+        evidence["scanner_matches"] = summary.count is not None
+        if summary.reconciliation:
+            evidence["scanner_difference"] = summary.reconciliation
+    return replace(summary, reconciliation=evidence)
 
 
 def dev_pins(production):
@@ -334,6 +471,8 @@ def dev_pins(production):
         for line in Path(SCANS["dev"]).read_text().splitlines():
             if line and not line.startswith(("#", "-r ")):
                 name, version = line.split("==")
+                if project_name(name) in pins:
+                    raise ValueError
                 pins[project_name(name)] = str(Version(version))
         return pins
     except (OSError, ValueError):
@@ -341,7 +480,7 @@ def dev_pins(production):
 
 
 def collect(destination, deadline=None):
-    scopes = {}
+    scopes: dict[str, dict[str, object]] = {}
     destination.mkdir(exist_ok=True)
     sections = [
         "# Dependency advisory report",
@@ -392,6 +531,10 @@ def collect(destination, deadline=None):
             mode=mode,
             errors=[result.text] if result.count is None else [],
         )
+        if not locked:
+            scopes[name]["reconciliation"] = result.reconciliation
+            if result.reconciliation and result.count is not None:
+                mode += f". Required pins satisfied: {result.reconciliation['required']}"
         sections.extend([f"## {requirements}\n\nMode: {mode}.", result.text])
         if result.count is None:
             # Incomplete JSON may contain diagnostic strings. Retain the summary only.

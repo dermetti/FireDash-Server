@@ -10,6 +10,10 @@ on:
     - cron: "23 5 * * 1"
   workflow_dispatch:
     inputs:
+      ntfy_test:
+        description: Send synthetic ntfy test on the default branch
+        type: boolean
+        default: false
       updates:
         description: Include stable release comparison
         type: boolean
@@ -48,7 +52,7 @@ jobs:
       - name: Report scheduled continuity
         id: heartbeat
         if: >-
-          success() && github.event_name == 'schedule' &&
+          success() && github.event.repository.fork == false && github.event_name == 'schedule' &&
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
           steps.scan.outputs.complete == 'true'
         timeout-minutes: 1
@@ -77,11 +81,44 @@ jobs:
             dependency-audit/heartbeat.json
           retention-days: 14
           if-no-files-found: error
+      - name: Deliver consolidated security alert
+        id: ntfy
+        if: >-
+          always() && !cancelled() && github.event.repository.fork == false &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && inputs.ntfy_test == true))
+        timeout-minutes: 1
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          IS_FORK: ${{ github.event.repository.fork }}
+          TEST_ONLY: ${{ inputs.ntfy_test }}
+          SCAN: ${{ steps.scan.outcome }}
+          SECURITY_COMPLETE: ${{ steps.scan.outputs.complete }}
+          HEARTBEAT: ${{ steps.heartbeat.outcome }}
+          PUBLICATION: ${{ steps.publish.outcome }}
+          SECURITY_NTFY_INCLUDE_MODERATE: ${{ vars.SECURITY_NTFY_INCLUDE_MODERATE }}
+          SECURITY_NTFY_URL: ${{ secrets.SECURITY_NTFY_URL }}
+          SECURITY_NTFY_TOPIC: ${{ secrets.SECURITY_NTFY_TOPIC }}
+          SECURITY_NTFY_TOKEN: ${{ secrets.SECURITY_NTFY_TOKEN }}
+        run: timeout 15s python -I -S tools/monitor_ntfy.py
+      - name: Publish direct alert status
+        id: receipt
+        if: always() && steps.ntfy.outcome != 'skipped'
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v6
+        with:
+          name: dependency-alert-status
+          path: dependency-audit/ntfy.json
+          retention-days: 14
+          if-no-files-found: error
       - name: Apply monitoring outcome
         if: always()
         env:
           COMPLETE: ${{ steps.scan.outputs.complete }}
           ACTION: ${{ steps.scan.outputs.action }}
+          ALERT: ${{ steps.ntfy.outcome }}
+          RECEIPT: ${{ steps.receipt.outcome }}
           DELIVERY: ${{ steps.heartbeat.outcome }}
           PUBLICATION: ${{ steps.publish.outcome }}
         run: |
@@ -102,6 +139,10 @@ jobs:
           fi
           if [[ "$PUBLICATION" != success ]]; then
             echo 'Required evidence publication failed or unavailable.' >> "$GITHUB_STEP_SUMMARY"
+            result=1
+          fi
+          if [[ "$ALERT" != skipped && ( "$ALERT" != success || "$RECEIPT" != success ) ]]; then
+            echo 'Direct alert integration or status publication failed.' >> "$GITHUB_STEP_SUMMARY"
             result=1
           fi
           exit "$result"

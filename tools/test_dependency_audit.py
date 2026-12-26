@@ -80,7 +80,7 @@ def test_all_scans_run_after_timeout_without_exposing_diagnostics(
     monkeypatch.setattr(dependency_audit.subprocess, "run", run)
     dependency_audit.main()
     assert run.call_count == 3
-    assert [call.args[0][4] for call in run.call_args_list] == [
+    assert [call.args[0][call.args[0].index("-r") + 1] for call in run.call_args_list] == [
         "requirements/production.lock",
         "requirements/dev.txt",
         "deploy/acme/requirements.lock",
@@ -304,3 +304,137 @@ def test_update_time_budget_marks_remaining_packages_unavailable(monkeypatch, tm
     result = json.loads((tmp_path / "updates.json").read_text())
     assert result["production"]["status"] == "incomplete"
     assert result["acme"]["status"] == "complete"
+
+
+def test_real_offline_constrained_install_plan(tmp_path, monkeypatch):
+    from zipfile import ZipFile
+
+    monkeypatch.chdir(tmp_path)
+    Path("requirements").mkdir()
+    for name, version in [("fixturelib", "1"), ("fixturelib", "2"), ("fixturetool", "1")]:
+        stem = f"{name}-{version}"
+        meta = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
+        if name == "fixturetool":
+            meta += 'Provides-Extra: binary\nRequires-Dist: fixturelib; extra == "binary"\n'
+            meta += 'Requires-Dist: omitted; python_version < "2"\n'
+        with ZipFile(f"{stem}-py3-none-any.whl", "w") as wheel:
+            wheel.writestr(f"{stem}.dist-info/METADATA", meta)
+            wheel.writestr(f"{stem}.dist-info/WHEEL", "Wheel-Version: 1.0\nTag: py3-none-any\n")
+    Path("inputs.txt").write_text("--no-index\n--find-links .\nfixturetool[binary]==1\n")
+    for constraint, expected in [("", "2"), ("fixturelib==1", "1")]:
+        Path("requirements/production-constraints.txt").write_text(constraint)
+        assert dependency_audit.resolve_dev("inputs.txt", Path("plan.json"), 20) == (
+            {"fixturelib": expected, "fixturetool": "1"},
+            True,
+        )
+
+
+@pytest.mark.parametrize(
+    "pins", [{"prod": "1"}, {"tool": "2"}, {"prod": "2", "tool": "2"}, {"prod": "1", "tool": "3"}]
+)
+def test_safe_plan_discrepancies(tmp_path, monkeypatch, pins):
+    def plan(args, **kwargs):
+        Path(args[-1]).write_text(
+            json.dumps(
+                dict(
+                    version="1",
+                    install=[
+                        dict(metadata=dict(name=k, version=v), download_info="private")
+                        for k, v in pins.items()
+                    ],
+                )
+            )
+        )
+        return Mock(returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", plan)
+    required = {"prod": "1", "tool": "2"}
+    result = dependency_audit.audit("dev", tmp_path / "audit", required, development=True)
+    assert result.count is None and "unknown" in result.text and "private" not in str(result)
+    assert result.reconciliation == dict(
+        required=2,
+        resolved=len(pins),
+        satisfied=False,
+        missing=sorted(required.keys() - pins.keys()),
+        closure_complete=True,
+        mismatches={
+            n: dict(expected=required[n], observed=v) for n, v in pins.items() if required[n] != v
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [],
+        [{}],
+        [{"name": "bad/url", "version": "1"}],
+        [{"name": "tool", "version": "1"}] * 2,
+        [{"name": "tool", "version": "1", "requires_dist": ["missing"]}],
+    ],
+)
+def test_invalid_plan(tmp_path, monkeypatch, entries):
+    def plan(args, **kwargs):
+        Path(args[-1]).write_text(
+            json.dumps(dict(version="1", install=[dict(metadata=m) for m in entries]))
+        )
+        return Mock(returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", plan)
+    result = dependency_audit.audit("dev", tmp_path / "audit", {"tool": "1"}, development=True)
+    assert result.count is None and "bad/url" not in str(result)
+
+
+def test_installed_packaging_omitted_from_default_plan(tmp_path, monkeypatch):
+    from importlib.metadata import version
+    from zipfile import ZipFile
+
+    monkeypatch.chdir(tmp_path)
+    Path("requirements").mkdir()
+    installed = version("packaging")
+    stem = f"packaging-{installed}"
+    with ZipFile(f"{stem}-py3-none-any.whl", "w") as wheel:
+        wheel.writestr(
+            f"{stem}.dist-info/METADATA",
+            f"Metadata-Version: 2.1\nName: packaging\nVersion: {installed}\n",
+        )
+        wheel.writestr(f"{stem}.dist-info/WHEEL", "Wheel-Version: 1.0\nTag: py3-none-any\n")
+    constraint = "requirements/production-constraints.txt"
+    Path(constraint).write_text(f"packaging=={installed}")
+    Path("inputs.txt").write_text("--no-index\n--find-links .\npackaging\n")
+    old = dependency_audit.run_tool(
+        [
+            "pip",
+            "install",
+            "--isolated",
+            "--no-index",
+            "--dry-run",
+            "-c",
+            constraint,
+            "-r",
+            "inputs.txt",
+            "--report",
+            "old.json",
+        ],
+        20,
+    )
+    assert old.returncode == 0 and json.loads(Path("old.json").read_text())["install"] == []
+    assert dependency_audit.resolve_dev("inputs.txt", Path("new.json"), 20) == (
+        {"packaging": installed},
+        True,
+    )
+
+
+def test_scanner_disagreement_preserves_safe_diagnostics(tmp_path):
+    path = tmp_path / "dev.json"
+    path.write_text(
+        json.dumps(
+            dict(dependencies=[dict(name="Tool_Name", version="2", vulns=[], extra="private")])
+        )
+    )
+    result = dependency_audit.summarize(
+        path, 0, {"tool-name": "1", "transitive": "1"}, development=True
+    )
+    assert result.count is None and "private" not in result.text
+    assert result.reconciliation and result.reconciliation["missing"] == ["transitive"]
+    assert result.reconciliation["mismatches"] == {"tool-name": {"expected": "1", "observed": "2"}}

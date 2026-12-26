@@ -159,8 +159,11 @@ The HTTP result has the same schema and metrics described below, with
 #### External monitoring
 
 For repository dependency monitoring, scheduled execution freshness and
-optional Uptime Kuma delivery, follow [SEC-01](SEC-01.md). This is separate
-from the application health API.
+optional direct ntfy alerts, follow the [SEC-01 operator checklist](SEC-01.md#operator-checklist).
+Direct alerts report findings and technical failures. A separate Uptime
+Kuma push monitor detects missing complete scheduled scans within the
+48-hour freshness policy. Keep its credentials and notification path
+independent. Both operate outside the application health API.
 
 An HTTPS monitor such as Uptime Kuma can use these settings.
 

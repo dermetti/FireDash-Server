@@ -33,7 +33,7 @@ separately approved operator validation.
   accepted migration graph, approved forward extensions, and fresh vs.
   accepted-upgrade catalog/dump equivalence on PostgreSQL 17/PostGIS. Keep
   production-schema and runtime permissions intact.
-- [ ] Complete [SEC-01.2 monitoring acceptance](SEC-01.md) and review all actionable findings and coverage gaps.
+- [ ] Verify full constrained hosted development coverage, complete the [SEC-01.2 operator checklist](SEC-01.md#operator-checklist) and review all actionable findings and coverage gaps.
 - [ ] Publish completed CI advisory evidence and review native Debian 13 amd64
   hash install, imports and `pip check`, actual installed dependency inventory,
   ACME environment and bundled JavaScript. Apply the

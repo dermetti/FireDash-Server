@@ -7,6 +7,7 @@
 import json
 from datetime import date
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -138,13 +139,24 @@ def synthetic(monkeypatch, tmp_path):
         assert 0 < kwargs["timeout"] <= 240
         target = Path(args[-1])
         dev = target.name == "dev.json"
-        if dev:
-            assert kwargs["env"]["PIP_CONSTRAINT"] == str(
-                Path("requirements/production-constraints.txt").resolve()
+        if "pip" in args:
+            assert args[args.index("-c") + 1] == "requirements/production-constraints.txt"
+            assert "--ignore-installed" in args and "--dry-run" in args
+            target.write_text(
+                json.dumps(
+                    dict(
+                        version="1",
+                        install=[
+                            dict(metadata=dict(name=n, version=v))
+                            for n, v in [("example", "1"), ("tool", "2")]
+                        ],
+                    )
+                )
             )
-            assert "--disable-pip" not in args
-        else:
-            assert "--disable-pip" in args
+            return Mock(returncode=0)
+        assert "--disable-pip" in args and "--no-deps" in args
+        if dev:
+            assert Path(args[4]).read_text() == "example==1\ntool==2\n"
         hits = [] if "acme" in target.name else vulnerabilities
         deps = [dict(name="example", version="1", vulns=hits)]
         if dev:
@@ -326,17 +338,28 @@ def test_offline_workflow_contracts():
     job = wf["jobs"]["dependency-monitoring"]
     assert job["timeout-minutes"] == "15" and "continue-on-error" not in job
     steps = job["steps"]
-    scan, push_step, upload = [s for s in steps if "id" in s]
+    scan, push_step, upload, alert, receipt = [s for s in steps if "id" in s]
     assert "github.event.schedule == '23 5 * * 1'" in scan["env"]["UPDATES"]
     assert "inputs.updates" in scan["env"]["UPDATES"]
     assert "schedule" in push_step["if"] and "default_branch" in push_step["if"]
     assert "outputs.complete" in push_step["if"] and "action" not in push_step["if"]
-    assert [s for s in steps if "secrets.SECURITY" in str(s)] == [push_step]
+    assert [s for s in steps if "secrets.SECURITY" in str(s)] == [push_step, alert]
+    assert "SECURITY_NTFY" not in str(ci)
+    assert "SECURITY_MONITOR_HEARTBEAT_URL" not in str(alert)
+    assert "SECURITY_NTFY" not in str(push_step)
+    assert "always()" in alert["if"] and "success()" not in alert["if"]
+    assert all(
+        term in alert["if"]
+        for term in ("default_branch", "fork == false", "schedule", "inputs.ntfy_test == true")
+    )
+    assert wf["on"]["workflow_dispatch"]["inputs"]["ntfy_test"]["default"] == "false"
+    assert receipt["with"]["path"] == "dependency-audit/ntfy.json"
+    assert "python -I -S" in alert["run"]
     assert upload["with"]["retention-days"] == "14"
     assert upload["with"]["if-no-files-found"] == "error"
     assert "dependency-audit/\n" not in upload["with"]["path"]
     assert "exit" in steps[-1]["run"] and "outputs.action" in str(steps[-1])
-    assert monitor.BUDGET + 90 + audit.UPDATE_BUDGET < 60 * int(scan["timeout-minutes"])
+    assert monitor.BUDGET + 115 + audit.UPDATE_BUDGET < 60 * int(scan["timeout-minutes"])
 
 
 @pytest.mark.parametrize(
@@ -351,7 +374,18 @@ def test_offline_workflow_contracts():
         ("", "", "skipped", "skipped", True),
     ],
 )
-def test_final_workflow_status(tmp_path, complete, action, delivery, publication, failure):
+@pytest.mark.parametrize(
+    ("alert", "receipt"),
+    [
+        ("skipped", "skipped"),
+        ("success", "success"),
+        ("failure", "success"),
+        ("success", "failure"),
+    ],
+)
+def test_final_workflow_status(
+    tmp_path, complete, action, delivery, publication, failure, alert, receipt
+):
     import subprocess
 
     workflow = yaml.load(
@@ -365,13 +399,15 @@ def test_final_workflow_status(tmp_path, complete, action, delivery, publication
             COMPLETE=complete,
             ACTION=action,
             DELIVERY=delivery,
+            ALERT=alert,
+            RECEIPT=receipt,
             PUBLICATION=publication,
             GITHUB_STEP_SUMMARY=str(tmp_path / "summary"),
         ),
         timeout=3,
         check=False,
     )
-    assert result.returncode == int(failure)
+    assert result.returncode == int(failure or "failure" in (alert, receipt))
 
 
 def test_incomplete_coverage_prevents_heartbeat(push, synthetic, monkeypatch):
@@ -394,3 +430,86 @@ def test_invalid_register_action_separate_from_scan(synthetic):
     report = monitor.run()
     assert report["complete"] and report["action_required"]
     assert report["review_issues"] == ["invalid register"]
+
+
+@pytest.mark.parametrize(
+    ("score", "level"),
+    [
+        (0, "UNKNOWN"),
+        (0.1, "LOW"),
+        ("3.9", "LOW"),
+        (4, "MODERATE"),
+        (6.9, "MODERATE"),
+        (7, "HIGH"),
+        (8.9, "HIGH"),
+        (9, "CRITICAL"),
+        ("10.0", "CRITICAL"),
+        (10.1, "UNKNOWN"),
+        (-1, "UNKNOWN"),
+        (float("inf"), "UNKNOWN"),
+        (float("nan"), "UNKNOWN"),
+        ("CVSS:3.1/AV:N", "UNKNOWN"),
+        (None, "UNKNOWN"),
+    ],
+)
+def test_shared_severity(score, level):
+    for kind in ("CVSS_V3", "CVSS_V4"):
+        result = monitor.frontend.severity(
+            dict(severity=[dict(type=kind, score=score)]), "npm", "tool"
+        )
+        assert result["severity"] == level
+        if level != "UNKNOWN":
+            assert result["severity_evidence"] == [
+                dict(source="record." + kind, score=float(score), level=level)
+            ]
+
+
+def test_enrichment_aliases_reassessment(monkeypatch):
+    def lookup(path, deadline):
+        identifier = path.split("/")[-1]
+        return dict(
+            id=identifier,
+            affected=[dict(package=dict(name="Example", ecosystem="PyPI"))],
+            database_specific=dict(severity="MEDIUM" if identifier.startswith("GHSA") else "HIGH"),
+        )
+
+    request = Mock(side_effect=lookup)
+    monkeypatch.setattr(monitor.frontend, "request", request)
+    hits: list[dict[str, Any]] = [HIT.copy(), HIT | dict(scope="dev")]
+    monitor.frontend.enrich_python(hits, {}, 1)
+    assert request.call_count == 2
+    assert hits[0]["severity"] == "HIGH"
+    assert {e["level"] for e in hits[0]["severity_evidence"]} == {"MODERATE", "HIGH"}
+    decision = accepted() | monitor.logical_findings(hits)[0]
+    for hit in hits:
+        hit.update(severity="CRITICAL", fix_versions=["2"])
+    findings = monitor.logical_findings(hits)
+    assert not monitor.reconcile(findings, [decision], TODAY)
+    assert findings[0]["status"] == "reassess" and findings[0]["new_fix"]
+    assert findings[0]["previous_severity"] == "HIGH"
+
+
+def test_optional_outage_preserves_detection(synthetic, monkeypatch):
+    synthetic.append(dict(id="GHSA-example", fix_versions=[]))
+    monkeypatch.setattr(
+        monitor.frontend, "request", Mock(side_effect=[{"results": [{}]}, TimeoutError()])
+    )
+    result = monitor.run()
+    assert (
+        result["complete"] and result["action_required"] and result["unavailable_enrichment"] == 2
+    )
+    assert result["findings"][0]["severity"] == ["UNKNOWN"]
+
+
+def test_npm_conflicting_sources():
+    record = dict(
+        database_specific=dict(severity="LOW"),
+        affected=[
+            dict(
+                package=dict(name="tool", ecosystem="npm"),
+                severity=[dict(type="CVSS_V4", score="9.5")],
+            )
+        ],
+    )
+    result = monitor.frontend.severity(record, "npm", "tool")
+    assert result["severity"] == "CRITICAL" and len(result["severity_evidence"]) == 2

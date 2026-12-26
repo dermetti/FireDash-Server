@@ -158,9 +158,13 @@ Also review the [bundled JavaScript findings](frontend-dependencies.md#advisory-
 The [monitoring procedure](SEC-01.md) adds daily strict security outcomes,
 Monday stable-release comparison and manual dispatch. The standard CI audit
 remains informational. Both paths use pip-audit 2.9.0. Development resolution
-passes the absolute production constraints file through `PIP_CONSTRAINT` to
-the isolated pip dry-run resolver and reconciles every production pin and
-direct development tool against the resulting scan. Other development
-transitives remain freshly resolved. This does not inspect installed hosts.
+uses a wheel-only pip dry run with `--isolated --ignore-installed`, explicit
+`-c requirements/production-constraints.txt` and a temporary JSON report.
+Validate active dependency edges, markers and extras, every production pin
+and every directly pinned development tool. Audit the entire resulting set
+with `--no-deps --disable-pip` and check the returned set again. Other
+development transitives resolve afresh. Missing wheels or incomplete plans
+require investigation. See [SEC-F08](SEC-01.md#development-resolution)
+for the previous omission risk and hosted verification procedure. This does not inspect installed hosts.
 Raw scanner diagnostics and descriptions are not published. Review decisions
 never remove packages or advisories from scanning.
