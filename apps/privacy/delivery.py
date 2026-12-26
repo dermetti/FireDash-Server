@@ -82,7 +82,7 @@ def _template(version: PrivacyPortalVersion, *, confirmation: bool = False) -> t
             if confirmation
             else "Die veröffentlichte Einladungsvorlage ist ungültig oder fehlt."
         ) from None
-    return privacy_mail_subject(subject), body, url
+    return privacy_mail_subject(subject, confirmation=confirmation), body, url
 
 
 def invitation_message(version: PrivacyPortalVersion) -> tuple[str, str]:

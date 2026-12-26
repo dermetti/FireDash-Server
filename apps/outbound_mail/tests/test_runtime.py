@@ -163,7 +163,7 @@ def test_invalid_html(invalid):
         replace(_message(), html_body=invalid)
 
 
-@pytest.mark.parametrize("invalid", ["A\rB", "A\nB", "A\x00B", "A\u2028B"])
+@pytest.mark.parametrize("invalid", ["A\tB", "A\rB", "A\nB", "A\x00B", "A\u2028B"])
 def test_invalid_subject(invalid):
     with pytest.raises(ValidationError):
         replace(_message(), subject=invalid)

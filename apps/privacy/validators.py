@@ -85,16 +85,25 @@ def normalize_portal_url(value: str) -> str:
     return urlunsplit(("https", host, parsed.path, "", ""))
 
 
-def privacy_mail_subject(authored: str) -> str:
-    """The 255 character limit applies before adding the category."""
-    prefix = "FireDash – Datenschutzportal – "
-    wording = re.sub(
-        r"^FireDash\s*[–—:-]\s*(?:Datenschutzportal\s*[–—:-]\s*)?",
-        "",
-        authored.strip(),
-        flags=re.IGNORECASE,
-    )
-    return prefix + (wording or authored.strip())
+_MAIL_COMPONENT = re.compile(r"(?:FireDash|Datenschutzportal)\s*(?:[–—:-]\s*|$)", re.I)
+
+
+def _mail_header(authored: str) -> str:
+    # Only collapse space runs containing a horizontal tab. Validate before trimming.
+    text = re.sub(r" *\t[ \t]*", " ", authored) if "\t" in authored else authored
+    if invalid_header(text) or not text.strip():
+        raise ValidationError("Der Betreff muss gültigen einzeiligen Text enthalten.")
+    return text.strip()
+
+
+def privacy_mail_subject(authored: str, *, confirmation: bool = False) -> str:
+    """Only template validation limits authored length. Effective headers may be longer."""
+    text = _mail_header(authored)
+    start = 0
+    while component := _MAIL_COMPONENT.match(text, start):
+        start = component.end()
+    wording = text[start:] or ("Bestätigung deiner Entscheidungen" if confirmation else "Einladung")
+    return "FireDash – Datenschutzportal – " + wording
 
 
 def email_template_errors(subject: str, body: str, portal_url: str) -> dict[str, str]:
@@ -105,9 +114,13 @@ def email_template_errors(subject: str, body: str, portal_url: str) -> dict[str,
             errors[key] = "Füllen Sie dieses Feld vor der Veröffentlichung aus."
         elif len(text) > limit or "\x00" in text:
             errors[key] = f"Verwenden Sie gültigen Text mit höchstens {limit} Zeichen."
-        elif key == "subject" and invalid_header(text):
-            errors[key] = "Der Betreff darf keine Zeilenumbrüche enthalten."
         else:
+            if key == "subject":
+                try:
+                    text = _mail_header(text)
+                except ValidationError as error:
+                    errors[key] = error.messages[0]
+                    continue
             decoded = unquote(text)
             if any(
                 link.rstrip(".,;!?)]}") != portal_url for link in _EMAIL_LINK.findall(decoded)

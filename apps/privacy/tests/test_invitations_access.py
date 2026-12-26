@@ -176,7 +176,7 @@ def _publish_invitation(scope, *, body="Bitte besuchen Sie das Datenschutzportal
             privacy_information_content="Datenschutzhinweise",
             confirmation="Bestätigen",
             withdrawal="Widerruf",
-            invitation_email=PortalEmailTemplate("Ihre Einladung", body),
+            invitation_email=PortalEmailTemplate("Ihre \t\tEinladung", body),
             confirmation_email=CONTENT.confirmation_email,
         ),
     )

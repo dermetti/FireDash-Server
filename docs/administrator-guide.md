@@ -790,7 +790,9 @@ Configuration verification checks the provider without sending a message.
 
 For invitations and confirmations enter the authored subject only, for example
 `Einladung` or `Bestätigung deiner Entscheidungen`. The invitation review
-shows the actual prefixed subject. See [MAIL-01](MAIL-01.md).
+shows the actual prefixed subject. A product or category prefix alone selects
+the corresponding wording above. Tabs count toward the 255-character limit
+and become spaces for delivery. See [MAIL-01](MAIL-01.md).
 
 ### FireDash App Compatibility
 

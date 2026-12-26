@@ -78,6 +78,11 @@ def test_legacy_activation_confirmation_and_recovery(ready, settings):
             "privacy_contact": "alt",
         },
     }
+    for key in ("invitation_email", "confirmation_email"):
+        legacy.content_snapshot["content"][key] = {
+            **current.content_snapshot["content"][key],
+            "subject": "FireDash\t– Datenschutzportal",
+        }
     legacy.content_digest = _digest(legacy.content_snapshot)
     legacy.save()
     client = Client(enforce_csrf_checks=True)
@@ -93,6 +98,13 @@ def test_legacy_activation_confirmation_and_recovery(ready, settings):
     assert not PrivacyPolicy.objects.exists()
     assert client.post(url, data).status_code == 302
     assert PrivacyPolicy.objects.get().portal_enabled
+    digest = legacy.content_digest
+    assert delivery.invitation_message(legacy)[0] == "FireDash – Datenschutzportal – Einladung"
+    assert _digest(legacy.content_snapshot) == digest
+    legacy.refresh_from_db()
+    assert legacy.content_digest == _digest(legacy.content_snapshot) == digest
+    for key in ("invitation_email", "confirmation_email"):
+        assert legacy.content_snapshot["content"][key]["subject"] == "FireDash\t– Datenschutzportal"
     assert not PrivacyInvitation.objects.exists()
     assert not PrivacyDeclaration.objects.exists()
     assert b"Portal deaktivieren" in client.get(url).content
@@ -350,3 +362,103 @@ def test_subject_limit_is_applied_before_prefix():
     final = privacy_mail_subject(authored)
     assert final == "FireDash – Datenschutzportal – " + authored
     validate_subject(final)
+
+
+@pytest.mark.parametrize("confirmation", [False, True])
+@pytest.mark.parametrize(
+    ("authored", "wording"),
+    [
+        ("Einladung", "Einladung"),
+        ("FireDash – Einladung", "Einladung"),
+        ("FireDash: Einladung", "Einladung"),
+        ("FireDash - Datenschutzportal - Einladung", "Einladung"),
+        ("FireDash – Datenschutzportal – Einladung", "Einladung"),
+        ("FireDash – Datenschutzportal", None),
+        ("FireDash – Datenschutzportal –", None),
+        ("FireDash", None),
+        ("FireDash –", None),
+        ("Datenschutzportal", None),
+        ("Datenschutzportal – Einladung", "Einladung"),
+        ("FireDash – FireDash – Datenschutzportal – Einladung", "Einladung"),
+        ("FireDash – Datenschutzportal – Datenschutzportal – Einladung", "Einladung"),
+        (" firedash — DATENSCHUTZPORTAL: Grüße! ", "Grüße!"),
+        ("Einladung\tFeuerwehr Bramfeld", "Einladung Feuerwehr Bramfeld"),
+        ("Einladung\t\tFeuerwehr Bramfeld", "Einladung Feuerwehr Bramfeld"),
+        ("Einladung \t Feuerwehr Bramfeld", "Einladung Feuerwehr Bramfeld"),
+        ("\tEinladung\t", "Einladung"),
+        ("FireDash\t–\tDatenschutzportal\t–\tEinladung", "Einladung"),
+        ("Bestätigung\tdeiner Entscheidungen", "Bestätigung deiner Entscheidungen"),
+        *(
+            (word, word)
+            for word in (
+                "Feuerwehr Bramfeld – Deine Datenschutzeinstellungen in FireDash",
+                "Feuerwehr Bramfeld – Bestätigung deiner Datenschutzentscheidungen",
+                "Bestätigung deiner Entscheidungen",
+                "Grüße aus FireDash",
+                "Informationen zum Datenschutzportal",
+                "Feuerwehr Bramfeld – FireDash Rückmeldung",
+                "FireDashboard",
+                "Datenschutzportalzugang",
+                "Datenschutzeinstellungen in FireDash",
+                "Grüße  aus  FireDash",
+                "Ä" * 255,
+            )
+        ),
+    ],
+)
+def test_privacy_subject_normalization(authored, wording, confirmation):
+    from apps.outbound_mail.runtime import validate_subject
+    from apps.privacy.validators import email_template_errors, privacy_mail_subject
+
+    assert not email_template_errors(authored, "Text", "https://example.test/")
+    final = privacy_mail_subject(authored, confirmation=confirmation)
+    fallback = "Bestätigung deiner Entscheidungen" if confirmation else "Einladung"
+    assert final == "FireDash – Datenschutzportal – " + (wording or fallback)
+    assert privacy_mail_subject(final, confirmation=confirmation) == final
+    validate_subject(final)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "",
+        "  ",
+        "\t\t",
+        *(
+            pattern.format(control)
+            for control in (
+                "\r",
+                "\n",
+                "\r\n",
+                "\0",
+                "\v",
+                "\f",
+                "\u2028",
+                "\u2029",
+                "\x7f",
+                "\ud800",
+            )
+            for pattern in (
+                "{}FireDash",
+                "Einladung{}",
+                "FireDash\t{}\t– Datenschutzportal",
+                "A{}B",
+            )
+        ),
+    ],
+)
+def test_invalid_privacy_subject(invalid):
+    from apps.privacy.validators import email_template_errors, privacy_mail_subject
+
+    assert "subject" in email_template_errors(invalid, "Text", "https://example.test/")
+    with pytest.raises(ValidationError):
+        privacy_mail_subject(invalid)
+
+
+@pytest.mark.parametrize(
+    "subject", ["A" + "\t" * 255, "A\thttps://other.test/", "A\t/reports/access/example"]
+)
+def test_tab_compatibility_preserves_template_restrictions(subject):
+    from apps.privacy.validators import email_template_errors
+
+    assert "subject" in email_template_errors(subject, "Text", "https://example.test/")

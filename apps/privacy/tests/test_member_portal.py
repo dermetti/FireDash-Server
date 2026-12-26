@@ -943,6 +943,9 @@ def test_confirmation_contains_only_deduplicated_applicable_information(member, 
     _, department, _ = tenant
     before = replace(
         GERMAN,
+        confirmation_email=replace(
+            GERMAN.confirmation_email, subject="FireDash\t– Datenschutzportal –"
+        ),
         privacy_information_version="Alt",
         privacy_information_content="Information für frühere Einwilligungen. Grüße",
     )
@@ -951,6 +954,9 @@ def test_confirmation_contains_only_deduplicated_applicable_information(member, 
     assert _post(browser, url, data).status_code == 200
     after = replace(
         GERMAN,
+        confirmation_email=replace(
+            GERMAN.confirmation_email, subject="FireDash\t– Datenschutzportal –"
+        ),
         privacy_information_version="Aktuell",
         privacy_information_content="Ausgeschlossenes zusätzliches Dokument",
     )
@@ -959,6 +965,7 @@ def test_confirmation_contains_only_deduplicated_applicable_information(member, 
     delivery.run_delivery_batch()
     assert len(provider.messages) == 2
     for message in provider.messages:
+        assert message.subject == "FireDash – Datenschutzportal – Bestätigung deiner Entscheidungen"
         (attached,) = message.attachments
         assert (
             attached.filename == "Datenschutzinformationen.txt"

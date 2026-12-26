@@ -1,7 +1,9 @@
 # MAIL-01 · Transactional mail
 
-The product owner approved D1 C, D2 A and D3 A. Independent review, hosted
-CI, live delivery checks and Alpha acceptance for MAIL-01 remain open.
+The product owner approved D1 C, D2 A and D3 A. Independent source review
+of MAIL-01 identified MAIL-F01 and MAIL-F02. Hosted CI #383 was still running
+at the last independent check. MAIL-01.1 awaits independent review. Live
+delivery checks and practical Alpha acceptance remain open.
 
 ## D1 C · Sender
 
@@ -22,11 +24,23 @@ and [tracking checks](operations.md#brevo-privacy-checks-for-member-mail).
 | Confirmation | FireDash – Datenschutzportal – Bestätigung deiner Entscheidungen |
 
 The last two rows illustrate recommended wording. The builder retains blank
-initial fields and stores authored text. The 255-character limit applies to
-that text. The final header may be longer by the category prefix, without
-truncation. A leading FireDash prefix with a separator or the full category
-prefix is normalized once. Interior FireDash mentions remain. Header controls
-are rejected. Keep sensitive information out of authored subjects.
+initial fields and stores authored text. Keep sensitive information
+out of authored subjects.
+
+### MAIL-01.1 · Privacy subject compatibility
+
+- **MAIL-F01** removes repeated leading FireDash and Datenschutzportal
+  components case-insensitively, recognizing a colon, hyphen, en dash or em
+  dash as a separator. The effective subject has one canonical category.
+  Prefix-only input uses the invitation or confirmation wording above.
+  Interior mentions and partial words remain intact. Blank input is invalid.
+- **MAIL-F02** converts each run of spaces and horizontal tabs containing a
+  tab to one space for privacy subjects only. The 255-character limit applies
+  to the original input before normalization. The generated header may exceed
+  that limit without truncation. Other prohibited header characters still fail
+  validation. The outbound runtime continues to reject raw tabs.
+- Existing publications with tabs work without republication. Preparation
+  leaves snapshots, content digests and offline recovery checks unchanged.
 
 The invitation review and its digest use the effective subject and complete
 plain body along with the existing sender, configuration, publication and
