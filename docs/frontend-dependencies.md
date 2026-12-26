@@ -97,3 +97,42 @@ OSV/GHSA records linked in the JSON; upstream advisory pages for
 [Swagger](https://github.com/swagger-api/swagger-ui/security/advisories).
 Repeat version-specific advisory review at release time. Absence of reported
 advisories is not proof of complete dependency security.
+
+## SEC-01 maintained inventory
+
+The [JSON inventory](frontend-inventory.json) drives daily npm version queries.
+The package names in each vendor list identify the parent first, then its
+embedded components. Bootstrap CSS and JS share one query. Popper belongs
+to the JS bundle. Keep both Alpine builds and both Vue version sets distinct.
+The Swagger query covers the delivered `swagger-ui-dist` and the corresponding
+`swagger-ui` upstream release separately. The 90 supporting pairs represent
+the union of the two JavaScript maps, so both files are recorded as possible
+parents. Historical review fields are evidence only and never suppress a query.
+
+Django staticfiles also collects installed package resources. DRF 3.18.3's
+browsable renderer remains among the inherited tablet API renderers.
+Its base template references jQuery 3.7.1 and Bootstrap JS/CSS 3.4.1.
+The shipped banners establish these versions. Monitor them independently
+from the portal's Bootstrap. Prettify JS/CSS are hashed, but their exact
+version is unresolved and excluded from npm queries pending reliable evidence.
+DRF's own scripts and styles follow its Python distribution. Unreferenced
+theme and Font Awesome files, Redoc, OAuth redirect helpers and Django admin
+vendor resources are collected or available for collection. No supported
+admin or Redoc route or configured OAuth use was identified. Reclassify
+them if routing, templates, renderer defaults or collection changes. Installed
+package metadata outside static directories and browser-test fixtures are
+outside the runtime inventory. Collection alone does not establish page use.
+
+For a reviewed asset update, verify upstream distribution, license, build
+lock and archive integrity. Compare shipped bytes and update SHA-256 values,
+package identities, parent associations, provenance and any required CSP/SRI
+values together. Rebuild the Swagger map union when changing sidecar.
+`components_sha256` hashes Python's default JSON serialization of
+the sorted list of all distinct queried (name, version) pairs encoded as UTF-8. Review additions
+and removals before replacing the digest. Update explicit runtime file
+classifications in `tools/frontend_audit.py` and the inventory regressions.
+Run `.venv/bin/python -m tools.frontend_audit` after installing the reviewed
+dependencies. This offline CI check verifies committed bytes, installed
+sidecar and DRF versions and selected installed assets. Scheduled monitoring
+validates repository bytes, metadata and lock consistency without installing
+Django. [SEC-01](SEC-01.md) describes review and failure handling.

@@ -6,8 +6,14 @@ name: Dependency monitoring
 
 on:
   schedule:
+    - cron: "23 5 * * 0,2-6"
     - cron: "23 5 * * 1"
   workflow_dispatch:
+    inputs:
+      updates:
+        description: Include stable release comparison
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,23 +30,78 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install pinned audit tool
-        timeout-minutes: 5
+        timeout-minutes: 2
         run: python -m pip install "$(grep '^pip-audit==' requirements/dev.txt)"
-      - name: Report dependency advisories and available releases
-        run: python tools/dependency_audit.py
+      - name: Scan and validate dependency evidence
+        id: scan
+        timeout-minutes: 10
+        env:
+          UPDATES: ${{ github.event.schedule == '23 5 * * 1' || inputs.updates }}
+        run: |
+          args=(--defer-status)
+          if [[ "$UPDATES" == true ]]; then args+=(--updates); fi
+          python -m tools.monitoring "${args[@]}"
       - name: Report audit infrastructure failure
         if: failure()
         run: |
-          message='Dependency reporting did not complete successfully. Review the job and available artifacts.'
-          echo "::warning::$message"
-          echo "$message" >> "$GITHUB_STEP_SUMMARY"
-      - name: Publish dependency reports
-        if: always()
+          echo 'Security monitoring failed to produce validated evidence. Coverage unknown.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Report scheduled continuity
+        id: heartbeat
+        if: >-
+          success() && github.event_name == 'schedule' &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+          steps.scan.outputs.complete == 'true'
+        timeout-minutes: 1
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SECURITY_COMPLETE: ${{ steps.scan.outputs.complete }}
+          SECURITY_MONITOR_HEARTBEAT_URL: ${{ secrets.SECURITY_MONITOR_HEARTBEAT_URL }}
+        run: timeout 15s python -I -S tools/monitor_heartbeat.py
+      - name: Publish validated dependency reports
+        id: publish
+        if: always() && steps.scan.outcome == 'success'
+        timeout-minutes: 2
         uses: actions/upload-artifact@v6
         with:
           name: dependency-monitoring
           path: |
-            dependency-audit/
+            dependency-audit/summary.md
+            dependency-audit/production.json
+            dependency-audit/dev.json
+            dependency-audit/acme.json
+            dependency-audit/updates.json
+            dependency-audit/updates.md
             !dependency-audit/**/.secrets/**
             !dependency-audit/**/provider-signing.key
-          if-no-files-found: warn
+            dependency-audit/monitoring.json
+            dependency-audit/heartbeat.json
+          retention-days: 14
+          if-no-files-found: error
+      - name: Apply monitoring outcome
+        if: always()
+        env:
+          COMPLETE: ${{ steps.scan.outputs.complete }}
+          ACTION: ${{ steps.scan.outputs.action }}
+          DELIVERY: ${{ steps.heartbeat.outcome }}
+          PUBLICATION: ${{ steps.publish.outcome }}
+        run: |
+          result=0
+          if [[ "$COMPLETE" != true ]]; then
+            echo 'Security coverage incomplete or unavailable.' >> "$GITHUB_STEP_SUMMARY"
+            result=1
+          fi
+          if [[ "$ACTION" != false ]]; then
+            echo 'Review required or disposition unavailable.' >> "$GITHUB_STEP_SUMMARY"
+            result=1
+          fi
+          if [[ "$DELIVERY" == skipped ]]; then
+            echo 'Heartbeat skipped (no eligible complete scheduled scan).' >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$DELIVERY" != success ]]; then
+            echo 'Independent continuity integration failed.' >> "$GITHUB_STEP_SUMMARY"
+            result=1
+          fi
+          if [[ "$PUBLICATION" != success ]]; then
+            echo 'Required evidence publication failed or unavailable.' >> "$GITHUB_STEP_SUMMARY"
+            result=1
+          fi
+          exit "$result"

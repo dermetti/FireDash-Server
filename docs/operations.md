@@ -158,6 +158,10 @@ The HTTP result has the same schema and metrics described below, with
 
 #### External monitoring
 
+For repository dependency monitoring, scheduled execution freshness and
+optional Uptime Kuma delivery, follow [SEC-01](SEC-01.md). This is separate
+from the application health API.
+
 An HTTPS monitor such as Uptime Kuma can use these settings.
 
 | Setting | Recommended value |

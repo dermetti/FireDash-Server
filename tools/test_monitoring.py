@@ -1,0 +1,396 @@
+# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0).
+# Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
+# See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
+
+"""Synthetic strict monitoring, lifecycle, workflow and heartbeat tests."""
+
+import json
+from datetime import date
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+import yaml
+
+from tools import dependency_audit as audit
+from tools import monitor_heartbeat as kuma
+from tools import monitoring as monitor
+
+TODAY = date(2026, 1, 2)
+HIT = dict(
+    name="example",
+    version="1",
+    scope="production",
+    ecosystem="PyPI",
+    id="GHSA-example",
+    aliases=["CVE-example"],
+    fix_versions=[],
+)
+
+
+def accepted(hit=HIT):
+    return dict(
+        **monitor.logical_findings([hit])[0],
+        reviewer="Synthetic reviewer",
+        rationale="Fixture only",
+        decision="accepted",
+        reviewed="2026-01-01",
+        expires="2026-01-03",
+    )
+
+
+@pytest.mark.parametrize(
+    ("changes", "status"),
+    [
+        ({}, "accepted"),
+        ({"decision": "pending"}, "pending"),
+        ({"expires": "2026-01-02"}, "expired"),
+        ({"decision": "not_applicable"}, "not_applicable"),
+    ],
+)
+def test_review(changes, status):
+    findings = monitor.logical_findings([HIT])
+    issues = monitor.reconcile(findings, [accepted() | changes], TODAY)
+    assert bool(issues) == (status == "expired")
+    assert findings[0]["status"] == status
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"version": "*"},
+        {"reviewer": ""},
+        {"reviewed": "2026-01-03"},
+        {"environments": []},
+        {"ids": ["*"]},
+        {"decision": "allow"},
+        {"fingerprint": None},
+    ],
+)
+def test_bad_decisions(changes):
+    findings = monitor.logical_findings([HIT])
+    assert monitor.reconcile(findings, [accepted() | changes], TODAY)
+    assert findings[0]["status"] == "unreviewed"
+
+
+def test_conflicting_decisions_and_missing_advisory():
+    assert monitor.reconcile(monitor.logical_findings([HIT]), [accepted(), accepted()], TODAY)
+    assert "unmatched" in monitor.reconcile([], [accepted()], TODAY)[0]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"fix_versions": ["2"]},
+        {"severity": "HIGH"},
+        {"modified": "2026-01-03"},
+        {"version": "2"},
+        {"scope": "dev"},
+        {"description_sha256": "changed"},
+    ],
+)
+def test_reassess(changes):
+    findings = monitor.logical_findings([HIT | changes])
+    monitor.reconcile(findings, [accepted()], TODAY)
+    assert findings[0]["status"] in ["unreviewed", "reassess"]
+
+
+def test_changed_npm_parent():
+    hit = HIT | dict(ecosystem="npm", scope="frontend", version="1.0.0", parents=["bundle@1:path"])
+    findings = monitor.logical_findings([hit | dict(parents=["bundle@2:path"])])
+    assert not monitor.reconcile(findings, [accepted(hit)], TODAY)
+    assert findings[0]["status"] == "reassess"
+
+
+def test_aliases_only_merge_same_package_and_version():
+    findings = monitor.logical_findings(
+        [
+            HIT,
+            HIT | dict(id="CVE-example", scope="dev", aliases=[]),
+            HIT | dict(version="2"),
+            HIT | dict(id="GHSA-other", aliases=[]),
+        ]
+    )
+    assert len(findings) == 3
+    assert findings[0]["environments"] == ["dev", "production"]
+    assert findings[0]["severity"] == ["UNKNOWN"]
+    monitor.reconcile(findings, [accepted()], TODAY)
+    assert all(f["status"] != "accepted" for f in findings)
+
+
+@pytest.fixture
+def synthetic(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    for path in audit.SCANS.values():
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("example==1 --hash=sha256:" + "a" * 64 + "\n")
+    Path(audit.SCANS["dev"]).write_text("-r base.txt\ntool==2\n")
+    monitor.REGISTER.parent.mkdir()
+    monitor.REGISTER.write_text("[]")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(monitor.frontend, "inventory", lambda: {("sample", "1.0.0"): ["parent"]})
+    monkeypatch.setattr(monitor.frontend, "request", Mock(return_value={"results": [{}]}))
+    monkeypatch.setattr(audit, "latest_stable", Mock(side_effect=TimeoutError("private")))
+    vulnerabilities: list[dict[str, object]] = []
+
+    def scanner(args, **kwargs):
+        assert 0 < kwargs["timeout"] <= 240
+        target = Path(args[-1])
+        dev = target.name == "dev.json"
+        if dev:
+            assert kwargs["env"]["PIP_CONSTRAINT"] == str(
+                Path("requirements/production-constraints.txt").resolve()
+            )
+            assert "--disable-pip" not in args
+        else:
+            assert "--disable-pip" in args
+        hits = [] if "acme" in target.name else vulnerabilities
+        deps = [dict(name="example", version="1", vulns=hits)]
+        if dev:
+            deps.append(dict(name="tool", version="2", vulns=[]))
+        target.write_text(json.dumps(dict(dependencies=deps, extra="private")))
+        return Mock(returncode=int(bool(hits)))
+
+    monkeypatch.setattr(audit.subprocess, "run", scanner)
+    return vulnerabilities
+
+
+def test_clean_maintenance_failure_and_missing_required_report(synthetic):
+    report = monitor.run(True)
+    assert report["complete"] and not report["action_required"]
+    assert report["maintenance"] == "incomplete"
+    assert monitor.verify() == report
+    (monitor.DEST / "acme.json").unlink()
+    with pytest.raises(SystemExit):
+        monitor.verify()
+
+
+def test_strict_vs_informational_and_reviewed(synthetic, capsys):
+    synthetic.append(dict(id="GHSA-example", fix_versions=[], description="private"))
+    audit.main()
+    report = monitor.run()
+    assert report["complete"] and report["action_required"]
+    (finding,) = report["findings"]
+    assert finding["environments"] == ["dev", "production"]
+    record = accepted() | finding
+    record.pop("status")
+    record["expires"] = "2099-12-01"
+    monitor.REGISTER.write_text(json.dumps([record]))
+    reviewed = monitor.run()
+    assert reviewed["complete"] and not reviewed["action_required"]
+    assert reviewed["findings"][0]["status"] == "accepted"
+    synthetic[0]["fix_versions"] = ["2"]
+    assert monitor.run()["action_required"]
+    assert "private" not in capsys.readouterr().out
+    assert all("private" not in p.read_text() for p in monitor.DEST.iterdir())
+
+
+def test_partial_results_retained(synthetic, monkeypatch):
+    synthetic.append(dict(id="GHSA-example", fix_versions=[]))
+    monkeypatch.setattr(monitor.frontend, "request", Mock(side_effect=TimeoutError()))
+    result = monitor.run()
+    assert not result["complete"] and result["findings"]
+    assert not result["scopes"]["frontend"]["complete"]
+    assert result["scopes"]["production"]["complete"]
+
+
+def test_scanner_start_failure(synthetic, monkeypatch):
+    monkeypatch.setattr(audit.subprocess, "run", Mock(side_effect=OSError("private")))
+    report = monitor.run()
+    assert not report["complete"] and report["scopes"]["frontend"]["complete"]
+    assert "0 logical" not in (monitor.DEST / "summary.md").read_text()
+
+
+def test_shared_deadline(synthetic, monkeypatch):
+    scanner = Mock()
+    monkeypatch.setattr(audit.subprocess, "run", scanner)
+    _, scopes, _ = audit.collect(monitor.DEST, 0)
+    scanner.assert_not_called()
+    assert all(not scope["complete"] for scope in scopes.values())
+
+
+@pytest.mark.parametrize(
+    ("version", "code", "complete"),
+    [("1", 0, True), ("2", 0, False), ("1", 1, False), ("1", 2, False)],
+)
+def test_constrained_subset(tmp_path, version, code, complete):
+    path = tmp_path / "dev.json"
+    path.write_text(
+        json.dumps(
+            {
+                "dependencies": [
+                    dict(name="a", version=version, vulns=[]),
+                    dict(name="b", version="1", vulns=[]),
+                ]
+            }
+        )
+    )
+    assert (audit.summarize(path, code, {"a": "1"}, subset=True).count == 0) == complete
+    assert audit.summarize(path, code, {"missing": "1"}, subset=True).count is None
+
+
+@pytest.fixture
+def push(monkeypatch):
+    for k, v in dict(
+        DEFAULT_BRANCH="main",
+        GITHUB_REF="refs/heads/main",
+        GITHUB_EVENT_NAME="schedule",
+        SECURITY_COMPLETE="true",
+        SECURITY_MONITOR_HEARTBEAT_URL="https://invalid.example/api/push/synthetic",
+    ).items():
+        monkeypatch.setenv(k, v)
+    connection = Mock()
+    monkeypatch.setattr(kuma, "HTTPSConnection", connection)
+    response = connection.return_value.getresponse.return_value
+    response.status = 200
+    response.read.return_value = b'{"ok":true}'
+    return connection
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"GITHUB_EVENT_NAME": "push"},
+        {"GITHUB_EVENT_NAME": "pull_request"},
+        {"GITHUB_EVENT_NAME": "workflow_dispatch"},
+        {"GITHUB_REF": "refs/heads/other"},
+        {"SECURITY_COMPLETE": "false"},
+    ],
+)
+def test_restricted_push(push, override, monkeypatch):
+    for k, v in override.items():
+        monkeypatch.setenv(k, v)
+    assert kuma.heartbeat() == "skipped"
+    push.assert_not_called()
+
+
+def test_optional_push(push, monkeypatch):
+    monkeypatch.delenv("SECURITY_MONITOR_HEARTBEAT_URL")
+    assert kuma.heartbeat() == "not configured"
+    push.assert_not_called()
+
+
+@pytest.mark.parametrize(("action", "updates"), [(False, False), (True, False), (True, True)])
+def test_push_independent_of_finding_and_updates(push, synthetic, action, updates, monkeypatch):
+    if action:
+        synthetic.append(dict(id="GHSA-test", fix_versions=[]))
+    report = monitor.run(updates)
+    assert report["action_required"] == action
+    monkeypatch.setenv("SECURITY_COMPLETE", str(report["complete"]).lower())
+    assert kuma.heartbeat() == "delivered"
+    push.return_value.request.assert_called_once_with("GET", "/api/push/synthetic")
+    assert all("synthetic" not in f.read_text() for f in monitor.DEST.iterdir())
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://example.invalid/api/push/test",
+        "https://user@example.invalid",
+        "https://example.invalid/api/push/x?status=down",
+        "invalid",
+    ],
+)
+def test_bad_destination(push, url):
+    assert not kuma.deliver(url)
+    push.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [302, 500, 200, None])
+def test_no_redirect_or_disclosure(push, status, capsys):
+    response = push.return_value.getresponse.return_value
+    response.status = status
+    response.read.return_value = b'{"ok":false}'
+    if status is None:
+        push.return_value.request.side_effect = TimeoutError("synthetic private")
+    assert kuma.heartbeat() == "delivery failed"
+    push.return_value.request.assert_called_once()
+    assert not any(capsys.readouterr())
+
+
+def test_offline_workflow_contracts():
+    def workflow(name):
+        return yaml.load(
+            Path(".github/workflows/" + name + ".yml").read_text(), Loader=yaml.BaseLoader
+        )
+
+    ci = workflow("ci")
+    assert ci["jobs"]["dependency-audit"]["continue-on-error"] == "true"
+    assert "tools.frontend_audit" in str(ci["jobs"]["static-checks"])
+    assert "SECURITY_MONITOR_HEARTBEAT_URL" not in str(ci)
+    wf = workflow("dependency-monitoring")
+    assert wf["permissions"] == {"contents": "read"}
+    assert wf["on"]["schedule"] == [{"cron": "23 5 * * 0,2-6"}, {"cron": "23 5 * * 1"}]
+    assert wf["on"]["workflow_dispatch"]["inputs"]["updates"]["default"] == "false"
+    job = wf["jobs"]["dependency-monitoring"]
+    assert job["timeout-minutes"] == "15" and "continue-on-error" not in job
+    steps = job["steps"]
+    scan, push_step, upload = [s for s in steps if "id" in s]
+    assert "github.event.schedule == '23 5 * * 1'" in scan["env"]["UPDATES"]
+    assert "inputs.updates" in scan["env"]["UPDATES"]
+    assert "schedule" in push_step["if"] and "default_branch" in push_step["if"]
+    assert "outputs.complete" in push_step["if"] and "action" not in push_step["if"]
+    assert [s for s in steps if "secrets.SECURITY" in str(s)] == [push_step]
+    assert upload["with"]["retention-days"] == "14"
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert "dependency-audit/\n" not in upload["with"]["path"]
+    assert "exit" in steps[-1]["run"] and "outputs.action" in str(steps[-1])
+    assert monitor.BUDGET + 90 + audit.UPDATE_BUDGET < 60 * int(scan["timeout-minutes"])
+
+
+@pytest.mark.parametrize(
+    ("complete", "action", "delivery", "publication", "failure"),
+    [
+        ("true", "false", "success", "success", False),
+        ("true", "false", "skipped", "success", False),
+        ("true", "true", "success", "success", True),
+        ("false", "false", "skipped", "success", True),
+        ("true", "false", "failure", "success", True),
+        ("true", "false", "success", "failure", True),
+        ("", "", "skipped", "skipped", True),
+    ],
+)
+def test_final_workflow_status(tmp_path, complete, action, delivery, publication, failure):
+    import subprocess
+
+    workflow = yaml.load(
+        Path(".github/workflows/dependency-monitoring.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    final = workflow["jobs"]["dependency-monitoring"]["steps"][-1]
+    result = subprocess.run(
+        ["/bin/bash", "-eu", "-c", final["run"]],
+        cwd=tmp_path,
+        env=dict(
+            COMPLETE=complete,
+            ACTION=action,
+            DELIVERY=delivery,
+            PUBLICATION=publication,
+            GITHUB_STEP_SUMMARY=str(tmp_path / "summary"),
+        ),
+        timeout=3,
+        check=False,
+    )
+    assert result.returncode == int(failure)
+
+
+def test_incomplete_coverage_prevents_heartbeat(push, synthetic, monkeypatch):
+    monkeypatch.setattr(monitor.frontend, "inventory", Mock(side_effect=ValueError()))
+    result = monitor.run()
+    assert result["logical_count"] is None
+    monkeypatch.setenv("SECURITY_COMPLETE", str(result["complete"]).lower())
+    assert kuma.heartbeat() == "skipped"
+    push.assert_not_called()
+
+
+def test_valid_review_does_not_cover_other_advisories():
+    findings = monitor.logical_findings([HIT, HIT | dict(id="GHSA-unrelated", aliases=[])])
+    assert not monitor.reconcile(findings, [accepted()], TODAY)
+    assert [f["status"] for f in findings] == ["accepted", "unreviewed"]
+
+
+def test_invalid_register_action_separate_from_scan(synthetic):
+    monitor.REGISTER.write_text("invalid")
+    report = monitor.run()
+    assert report["complete"] and report["action_required"]
+    assert report["review_issues"] == ["invalid register"]

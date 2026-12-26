@@ -63,6 +63,7 @@ jobs:
           python -m pip install -r requirements/dev.txt -c requirements/production-constraints.txt
           python -m pip check
           python tools/production_lock.py check
+          python -m tools.frontend_audit
 
       - name: Check formatting
         run: ruff format --check .
@@ -540,7 +541,12 @@ jobs:
         with:
           name: dependency-advisories
           path: |
-            dependency-audit/
+            dependency-audit/summary.md
+            dependency-audit/production.json
+            dependency-audit/dev.json
+            dependency-audit/acme.json
+            dependency-audit/updates.json
+            dependency-audit/updates.md
             !dependency-audit/**/.secrets/**
             !dependency-audit/**/provider-signing.key
           if-no-files-found: warn

@@ -33,6 +33,7 @@ their design document.
 | Development and testing | [Development](development.md) |
 | Acceptance requirements | [Acceptance](acceptance.md) |
 | Dependency management | [Production dependencies](production-dependencies.md) and [frontend dependencies](frontend-dependencies.md) |
+| Dependency security monitoring | [SEC-01 operation and review](SEC-01.md) |
 
 Use the [Tablet API](tablet-api.md#document-snapshot-caching-and-supported-dataset-inventory)
 for the current dataset inventory and Document Generation v2 delivery.

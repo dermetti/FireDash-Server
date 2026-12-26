@@ -763,5 +763,113 @@
       ],
       "source": "https://osv.dev/vulnerability/GHSA-x5fp-wj9c-mxmx"
     }
-  }
+  },
+  "vendor": [
+    {
+      "path": "static/vendor/bootstrap/bootstrap.min.css",
+      "sha256": "3c8f27e6009ccfd710a905e6dcf12d0ee3c6f2ac7da05b0572d3e0d12e736fc8",
+      "packages": [
+        {
+          "name": "bootstrap",
+          "version": "5.3.3"
+        }
+      ]
+    },
+    {
+      "path": "static/vendor/bootstrap/bootstrap.bundle.min.js",
+      "sha256": "0833b2e9c3a26c258476c46266e6877fc75218625162e0460be9a3a098a61c6c",
+      "packages": [
+        {
+          "name": "bootstrap",
+          "version": "5.3.3"
+        },
+        {
+          "name": "@popperjs/core",
+          "version": "2.11.8"
+        }
+      ]
+    },
+    {
+      "path": "static/vendor/alpine/alpine.min.js",
+      "sha256": "689f513978d11d69f4d33794f7296c9a586a2e55de79bb447cddbc3f474f9f07",
+      "packages": [
+        {
+          "name": "alpinejs",
+          "version": "3.14.3"
+        },
+        {
+          "name": "@vue/reactivity",
+          "version": "3.1.5"
+        },
+        {
+          "name": "@vue/shared",
+          "version": "3.1.5"
+        }
+      ]
+    },
+    {
+      "path": "static/vendor/htmx/htmx.min.js",
+      "sha256": "b6768eed4f3af85b73a75054701bd60e17cac718aef2b7f6b254e5e0e2045616",
+      "packages": [
+        {
+          "name": "htmx.org",
+          "version": "2.0.6"
+        }
+      ]
+    }
+  ],
+  "drf_version": "3.18.3",
+  "drf_assets": [
+    {
+      "path": "rest_framework/js/jquery-3.7.1.min.js",
+      "sha256": "fc9a93dd241f6b045cbff0481cf4e1901becd0e12fb45166a8f17f95823f0b1a",
+      "packages": [
+        {
+          "name": "jquery",
+          "version": "3.7.1"
+        }
+      ]
+    },
+    {
+      "path": "rest_framework/js/bootstrap.min.js",
+      "sha256": "9ee2fcff6709e4d0d24b09ca0fc56aade12b4961ed9c43fd13b03248bfb57afe",
+      "packages": [
+        {
+          "name": "bootstrap",
+          "version": "3.4.1"
+        }
+      ]
+    },
+    {
+      "path": "rest_framework/css/bootstrap.min.css",
+      "sha256": "6d92dfc1700fd38cd130ad818e23bc8aef697f815b2ea5face2b5dfad22f2e11",
+      "packages": [
+        {
+          "name": "bootstrap",
+          "version": "3.4.1"
+        }
+      ]
+    },
+    {
+      "path": "rest_framework/js/prettify-min.js",
+      "sha256": "e2e576e3bc607cd179ff511947010f645d3441a35313aec0dbd06c4437f83b77",
+      "unresolved": "Prettify version unknown"
+    },
+    {
+      "path": "rest_framework/css/prettify.css",
+      "sha256": "f9932af1e67a6e5105b71715b9d335873bf8805c01c2a9603e31e96cc4a95819",
+      "unresolved": "Prettify version unknown"
+    }
+  ],
+  "swagger_packages": [
+    {
+      "name": "swagger-ui-dist",
+      "version": "5.33.1"
+    },
+    {
+      "name": "swagger-ui",
+      "version": "5.33.1"
+    }
+  ],
+  "components_sha256": "80db655b349c2885eb033f593b1121af643e3563fd22844191a687ad95a059d0"
 }

@@ -4,6 +4,7 @@
 
 """Bounded, informational CI dependency reports."""
 
+import hashlib
 import json
 import os
 import re
@@ -13,6 +14,7 @@ import urllib.request
 from dataclasses import dataclass
 from http.client import HTTPException
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic
 
 from packaging.utils import canonicalize_name
@@ -29,10 +31,19 @@ PIN = re.compile(
     r"(?:\s+--hash=sha256:[0-9a-f]{64})+"
 )
 PROJECT_NAME = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9])?")
-ADVISORY_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
+ADVISORY_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
 PYPI_TIMEOUT = 5
 UPDATE_BUDGET = 60
 MAX_METADATA_BYTES = 32 * 1024 * 1024
+
+
+def unique(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError("Duplicate JSON field")
+        result[key] = value
+    return result
 
 
 def project_name(value: str) -> str:
@@ -69,18 +80,22 @@ def lock_manifest(path: Path) -> dict[str, str]:
 class AuditSummary:
     text: str
     count: int | None
+    observed: int | None = None
 
 
 def summarize(
-    report: Path, returncode: int | None, manifest: dict[str, str] | None = None
+    report: Path, returncode: int | None, manifest: dict[str, str] | None = None, *, subset=False
 ) -> AuditSummary:
     """Only complete and consistent pip-audit results support vulnerability counts."""
     try:
-        data = json.loads(report.read_text(encoding="utf-8"))
+        if report.stat().st_size > MAX_METADATA_BYTES:
+            raise ValueError
+        data = json.loads(report.read_text(encoding="utf-8"), object_pairs_hook=unique)
         dependencies = data["dependencies"]
         if not isinstance(dependencies, list) or not dependencies:
             raise ValueError
         scanned = {}
+        safe = []
         affected = 0
         findings = []
         for dependency in dependencies:
@@ -92,23 +107,50 @@ def summarize(
             if name in scanned or not isinstance(vulnerabilities, list):
                 raise ValueError
             scanned[name] = version
+            clean: list[dict[str, object]] = []
+            safe.append(dict(name=name, version=version, vulns=clean))
             affected += bool(vulnerabilities)
             for vulnerability in vulnerabilities:
                 advisory_id = vulnerability["id"]
                 fixes = vulnerability["fix_versions"]
                 if not ADVISORY_ID.fullmatch(advisory_id) or not isinstance(fixes, list):
                     raise ValueError
+                aliases = vulnerability.get("aliases", [])
+                if not isinstance(aliases, list) or not all(
+                    ADVISORY_ID.fullmatch(a) for a in aliases
+                ):
+                    raise ValueError
+                description = vulnerability.get("description", "")
+                if not isinstance(description, str):
+                    raise ValueError
+                clean.append(
+                    dict(
+                        id=advisory_id,
+                        aliases=sorted(aliases),
+                        fix_versions=sorted(str(Version(f)) for f in fixes),
+                        description_sha256=hashlib.sha256(description.encode()).hexdigest(),
+                    )
+                )
                 fixes_text = ", ".join(str(Version(fix)) for fix in fixes) or "not reported"
                 findings.append(f"- {name} {version}: {advisory_id}; reported fixes: {fixes_text}")
-        if manifest is not None and scanned != manifest:
+        if subset and (not manifest or not manifest.items() <= scanned.items()):
+            return AuditSummary(
+                "**INCOMPLETE — constrained development pins missing or different.** "
+                "Vulnerability totals are unknown.",
+                None,
+                len(scanned),
+            )
+        if not subset and manifest is not None and scanned != manifest:
             return AuditSummary(
                 "**INCOMPLETE — scanned package names or versions differ from the lock.** "
                 "Vulnerability totals are unknown.",
                 None,
+                len(scanned),
             )
         count = len(findings)
         if returncode != (1 if count else 0):
             raise ValueError
+        report.write_text(json.dumps({"dependencies": safe}, indent=2) + "\n")
         return AuditSummary(
             "\n".join(
                 [
@@ -118,8 +160,9 @@ def summarize(
                 ]
             ),
             count,
+            len(scanned),
         )
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
         return AuditSummary(
             "**INCOMPLETE — execution, resolution, malformed advisory data "
             "or skipped dependencies.** "
@@ -188,7 +231,15 @@ def report_updates(destination: Path, manifests: dict[str, dict[str, str]]) -> s
                 if remaining > 0:
                     try:
                         latest[name] = latest_stable(name, min(PYPI_TIMEOUT, remaining))
-                    except (OSError, HTTPException, ValueError, KeyError, TypeError):
+                    except (
+                        OSError,
+                        HTTPException,
+                        ValueError,
+                        KeyError,
+                        TypeError,
+                        RecursionError,
+                        OverflowError,
+                    ):
                         pass  # Only publish the unavailable status, never raw response diagnostics.
             version = latest[name]
             if version is None:
@@ -227,7 +278,18 @@ def report_updates(destination: Path, manifests: dict[str, dict[str, str]]) -> s
     return summary
 
 
-def audit(requirements: str, report: Path, manifest: dict[str, str] | None) -> AuditSummary:
+def audit(
+    requirements: str,
+    report: Path,
+    manifest: dict[str, str] | None,
+    *,
+    development=False,
+    timeout=240,
+) -> AuditSummary:
+    env = os.environ.copy()
+    if development:
+        # pip-audit 2.9 runs pip install --dry-run --report in a temporary venv.
+        env["PIP_CONSTRAINT"] = str(Path("requirements/production-constraints.txt").resolve())
     try:
         result = subprocess.run(
             [
@@ -237,15 +299,22 @@ def audit(requirements: str, report: Path, manifest: dict[str, str] | None) -> A
                 "-r",
                 requirements,
                 # Complete locks enumerate the entire reviewed set.
-                *(["--no-deps", "--disable-pip"] if manifest is not None else []),
+                *(["--no-deps", "--disable-pip"] if not development else []),
                 "--vulnerability-service",
                 "pypi",
+                "--timeout",
+                "10",
+                "--aliases",
+                "on",
+                "--desc",
+                "on",
                 "--format",
                 "json",
                 "--output",
                 str(report),
             ],
-            timeout=240,
+            timeout=timeout,
+            env=env,
             # Raw resolver diagnostics can contain configured index credentials.
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -254,11 +323,25 @@ def audit(requirements: str, report: Path, manifest: dict[str, str] | None) -> A
         returncode = result.returncode
     except (OSError, subprocess.TimeoutExpired):
         returncode = None
-    return summarize(report, returncode, manifest)
+    return summarize(report, returncode, manifest, subset=development)
 
 
-def main() -> None:
-    destination = Path("dependency-audit")
+def dev_pins(production):
+    if not production:
+        return None
+    try:
+        pins = production.copy()
+        for line in Path(SCANS["dev"]).read_text().splitlines():
+            if line and not line.startswith(("#", "-r ")):
+                name, version = line.split("==")
+                pins[project_name(name)] = str(Version(version))
+        return pins
+    except (OSError, ValueError):
+        return None
+
+
+def collect(destination, deadline=None):
+    scopes = {}
     destination.mkdir(exist_ok=True)
     sections = [
         "# Dependency advisory report",
@@ -273,14 +356,15 @@ def main() -> None:
         except (OSError, ValueError):
             pass  # The affected advisory and update reports will show incomplete.
     for name, requirements in SCANS.items():
+        start = monotonic()
         report = destination / f"{name}.json"
         report.unlink(missing_ok=True)
         locked = name in LOCKED_SCANS
-        manifest = manifests.get(name)
+        manifest = manifests.get(name) if locked else dev_pins(manifests.get("production"))
         mode = (
             "Exact enumerated lock (--no-deps --disable-pip)"
             if locked
-            else "Requirements resolution"
+            else "Fresh constrained resolution (production and direct development pins required)"
         )
         if locked and manifest is None:
             result = AuditSummary(
@@ -289,7 +373,25 @@ def main() -> None:
                 None,
             )
         else:
-            result = audit(requirements, report, manifest)
+            timeout = 240 if deadline is None else min(240, deadline - monotonic())
+            with TemporaryDirectory() as work:
+                raw = Path(work) / report.name
+                if timeout <= 0:
+                    result = AuditSummary("**INCOMPLETE — security budget exhausted.**", None)
+                else:
+                    result = audit(
+                        requirements, raw, manifest, development=not locked, timeout=timeout
+                    )
+                if result.count is not None:
+                    report.write_bytes(raw.read_bytes())
+        scopes[name] = dict(
+            expected=len(manifest) if manifest else None,
+            observed=result.observed,
+            complete=result.count is not None,
+            seconds=round(monotonic() - start, 2),
+            mode=mode,
+            errors=[result.text] if result.count is None else [],
+        )
         sections.extend([f"## {requirements}\n\nMode: {mode}.", result.text])
         if result.count is None:
             # Incomplete JSON may contain diagnostic strings. Retain the summary only.
@@ -300,6 +402,12 @@ def main() -> None:
         elif result.count:
             warning(f"{name} dependency advisory scan reported {result.count} advisory entries.")
     summary = "\n\n".join(sections) + "\n"
+    return manifests, scopes, summary
+
+
+def main() -> None:
+    destination = Path("dependency-audit")
+    manifests, _, summary = collect(destination)
     (destination / "summary.md").write_text(summary, encoding="utf-8")
     updates = report_updates(destination, manifests)
     print(summary)

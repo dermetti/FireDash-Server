@@ -55,7 +55,7 @@ production libraries in a disposable Debian 13 amd64 container. Mandatory CI
 application and production-schema jobs first install the same hash-verified lock,
 then install development tools constrained to its exact versions and run
 `pip check`. Their native PostgreSQL, PDF and Nginx security tests remain intact.
-The advisory job in CI and the independent weekly and manually dispatched
+The advisory job in CI and the independent daily and manually dispatched
 dependency-monitoring workflow use the same PyPI advisory reporter. It checks
 the scanned production and ACME package names and versions against their
 enumerated locks and scans the development resolution separately. Review the
@@ -106,7 +106,7 @@ It audits the complete production and ACME locks without re-resolution and the
 development requirements with dependency resolution, publishes
 `dependency-advisories` JSON/Markdown artifacts and a job summary, and reports
 advisory-entry and affected-package counts separately for each scan. Counts can
-overlap between scans and advisory aliases. Each scan has a four-minute limit.
+overlap between scans and advisory aliases. Each Python scan has a four-minute ceiling within the applicable job budget.
 Timeouts, resolution/service errors and skipped dependencies are reported as
 **INCOMPLETE**, with unknown totals; they must never be interpreted as zero
 vulnerabilities. Tool-installation failures are also reported in the job summary.
@@ -152,3 +152,15 @@ patched ranges before closing a finding.
 | urllib3 | 2.7.0 | PYSEC-2026-4177, PYSEC-2026-4176, PYSEC-2026-4175 |
 
 Also review the [bundled JavaScript findings](frontend-dependencies.md#advisory-review).
+
+## SEC-01 monitoring contract
+
+The [monitoring procedure](SEC-01.md) adds daily strict security outcomes,
+Monday stable-release comparison and manual dispatch. The standard CI audit
+remains informational. Both paths use pip-audit 2.9.0. Development resolution
+passes the absolute production constraints file through `PIP_CONSTRAINT` to
+the isolated pip dry-run resolver and reconciles every production pin and
+direct development tool against the resulting scan. Other development
+transitives remain freshly resolved. This does not inspect installed hosts.
+Raw scanner diagnostics and descriptions are not published. Review decisions
+never remove packages or advisories from scanning.
