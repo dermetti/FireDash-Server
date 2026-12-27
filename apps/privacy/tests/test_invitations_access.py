@@ -169,6 +169,7 @@ def _publish_invitation(scope, *, body="Bitte besuchen Sie das Datenschutzportal
         actor=actor,
         department=department,
         definition_version_ids=(),
+        information_change="SEMANTIC",
         content=PortalContent(
             title="Datenschutz",
             preamble="Willkommen",
@@ -1386,6 +1387,7 @@ def test_invitation_template_refuses_bearer_link(client, enabled, provider):
         **_portal_identity(legacy),
     }
     legacy.content_snapshot["content"]["invitation_email"]["markdown_body"] = body
+    legacy.content_snapshot.pop("information_revision")
     legacy.content_digest = _digest(legacy.content_snapshot)
     legacy.save()
     client.force_login(actor)

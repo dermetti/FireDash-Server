@@ -375,6 +375,21 @@ it manually. Saving removes the separate entry. If you reword the information,
 confirm the transfer once in the builder. Paragraphs and Unicode are preserved.
 HTML and Markdown stay literal.
 
+FireDash assigns the department’s privacy information version on publication.
+The first version is **1.0**. After editing the text, save the draft and choose
+**Redaktionelle Änderung** for corrections that preserve the meaning (1.0 → 1.1)
+or **Inhaltliche Änderung** for substantive changes such as recipients,
+responsibilities or retention periods (1.1 → 2.0). Review the projected version
+in the preview. Further text edits require a fresh selection. Saving, previewing
+and failed publication attempts consume no numbers.
+
+Other form fields, consent blocks and mail templates leave the information
+version unchanged. Existing manual labels remain until the text changes.
+Canonical numbers continue from their old value. Other labels start from
+a calculation baseline of 1.0. Past declarations retain the original wording
+and label. Information edits alone require no new decisions. A changed consent
+purpose can require a new decision for that purpose.
+
 Save the draft and open **Vorschau des gespeicherten Entwurfs**. Try the
 answer labels, disclosures, progress and summary with the example member.
 For separate purposes, grant personnel consent before selecting report receipt.

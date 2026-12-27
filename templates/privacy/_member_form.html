@@ -47,7 +47,7 @@
 
   <section class="mb-4">
     <h2 class="h5 fw-semibold mb-3">Datenschutzinformationen</h2>
-    <p class="small text-body-secondary">Version {{ content.privacy_information_version }}</p>
+    {% if content.privacy_information_version %}<p class="small text-body-secondary">Version {{ content.privacy_information_version }}</p>{% endif %}
     <details>
       <summary>Vollständige Datenschutzinformationen lesen</summary>
       {{ content.privacy_information_content|linebreaks }}

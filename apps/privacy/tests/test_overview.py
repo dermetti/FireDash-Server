@@ -938,7 +938,7 @@ def test_builder_general_initially_expanded_and_version_help_is_permanent(client
     page = client.get(url)
     assert [section["id"] for section in page.context["sections"] if section["open"]] == ["general"]
     assert (
-        "Aktualisieren Sie die Version der Datenschutzinformationen, wenn Sie deren Inhalt ändern."
+        "FireDash vergibt die Version automatisch bei Veröffentlichung."
     ).encode() in page.content
     page = client.get(url, {"section": "blocks"})
     assert [section["id"] for section in page.context["sections"] if section["open"]] == ["blocks"]

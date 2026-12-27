@@ -16,6 +16,7 @@
   <a class="btn btn-outline-primary" href="?download=txt">Text herunterladen</a>
   <a class="btn btn-outline-primary" href="?download=json">Kanonisches JSON herunterladen</a>
 </div>
+<p class="text-break">Datenschutzinformationen · {{ content.privacy_information_version }} · {% if revision %}{{ revision.label }}{% if revision.from_legacy %} (vorher manuell vergeben){% endif %}{% else %}Historische Version ohne Einstufung{% endif %}</p>
 {% include "privacy/_published_form.html" %}
 <section class="mb-4 text-break">
   <h2 class="h5">E-Mail-Vorlagen</h2>

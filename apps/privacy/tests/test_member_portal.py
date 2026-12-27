@@ -393,9 +393,11 @@ def test_historical_contact_stays_in_canonical_evidence_only(member):
         "content": {
             **portal.content_snapshot["content"],
             "privacy_contact": old_contact,
+            "privacy_information_version": "Stand Frühjahr 2024",
             "controller": "Historische Stelle",
         },
     }
+    old.content_snapshot.pop("information_revision")
     old.content_digest = _digest(old.content_snapshot)
     old.save()
     page, url, data = _form(browser, department, versions)
@@ -409,6 +411,7 @@ def test_historical_contact_stays_in_canonical_evidence_only(member):
         assert page.status_code == 200 and old_contact.encode() not in page.content
         assert "Ursprüngliche Informationen" in page.content.decode()
         assert b"Historische Stelle" in page.content
+        assert "Stand Frühjahr 2024" in page.content.decode()
     exact = browser.get(evidence_url + "?download=json", secure=True)
     assert exact.status_code == 400 and old_contact.encode() not in exact.content
     assert old_contact.encode() in canonical_portal_bytes(verified_evidence(recorded))
@@ -946,7 +949,7 @@ def test_confirmation_contains_only_deduplicated_applicable_information(member, 
         confirmation_email=replace(
             GERMAN.confirmation_email, subject="FireDash\t– Datenschutzportal –"
         ),
-        privacy_information_version="Alt",
+        privacy_information_version="2.0",
         privacy_information_content="Information für frühere Einwilligungen. Grüße",
     )
     _publish(tenant, personnel, scope_free, content=before)
@@ -1011,10 +1014,10 @@ def test_confirmation_contains_multiple_historical_information_versions(member, 
     tenant, (personnel, scope_free), _, browser, _ = member
     _, department, _ = tenant
     first = replace(
-        GERMAN, privacy_information_version="Erste", privacy_information_content="Erster Wortlaut"
+        GERMAN, privacy_information_version="2.0", privacy_information_content="Erster Wortlaut"
     )
     second = replace(
-        GERMAN, privacy_information_version="Zweite", privacy_information_content="Zweiter Wortlaut"
+        GERMAN, privacy_information_version="3.0", privacy_information_content="Zweiter Wortlaut"
     )
     latest = replace(
         GERMAN,

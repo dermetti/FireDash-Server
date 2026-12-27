@@ -52,9 +52,12 @@ class DraftForm(forms.Form):
     preamble = text_field(
         "Einleitung", "Erläutern Sie, warum das Department um Einwilligung bittet.", rows=3
     )
-    privacy_information_version = text_field(
-        "Version der Datenschutzinformationen",
-        "Aktualisieren Sie die Version der Datenschutzinformationen, wenn Sie deren Inhalt ändern.",
+    information_change = forms.ChoiceField(
+        label="Art der Änderung",
+        required=False,
+        widget=forms.RadioSelect(attrs={"class": "form-check-input"}),
+        choices=[("EDITORIAL", "Redaktionelle Änderung"), ("SEMANTIC", "Inhaltliche Änderung")],
+        error_messages={"invalid_choice": "Wählen Sie eine gültige Änderungsart."},
     )
     privacy_information_content = text_field(
         "Datenschutzinformationen",
@@ -92,13 +95,13 @@ class DraftForm(forms.Form):
         values = {
             name: self.cleaned_data[name]
             for name in self.fields
-            if name not in {"expected_digest", "controller_transferred"}
+            if name not in {"expected_digest", "controller_transferred", "information_change"}
         }
         for template in ("invitation_email", "confirmation_email"):
             values[template] = PortalEmailTemplate(
                 values.pop(f"{template}_subject"), values.pop(f"{template}_markdown_body")
             )
-        return PortalContent(**values)
+        return PortalContent(privacy_information_version="", **values)
 
 
 class BlockForm(forms.Form):
@@ -175,6 +178,7 @@ def builder_forms(
     for template in ("invitation_email", "confirmation_email"):
         for key, value in vars(initial.pop(template)).items():
             initial[f"{template}_{key}"] = value
+    initial["information_change"] = draft.information_change
     form = DraftForm(data, initial={**initial, "expected_digest": draft.digest})
     if draft.content.controller and not draft.stale_base:
         form.fields["controller_transferred"] = forms.BooleanField(

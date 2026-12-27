@@ -60,9 +60,31 @@
           {% include "privacy/_builder_blocks.html" %}
         {% else %}
           {% if section.id == "email" %}<p class="text-body-secondary">Verwenden Sie einen einzeiligen Betreff. Als Link ist nur die Portaladresse dieses Departments zulässig. Sie wird beim Versand automatisch ergänzt.</p>{% endif %}
+          {% if section.id == "information" %}
+            <p class="text-break">Aktuelle Version <strong>{{ draft.latest.content_snapshot.content.privacy_information_version|default:"Noch nicht veröffentlicht" }}</strong></p>
+            <p>FireDash vergibt die Version automatisch bei Veröffentlichung. Speichern Sie Textänderungen, um sie einzuordnen.</p>
+          {% endif %}
           {% for field in section.fields %}
             {% include "components/_form_field.html" with field=field %}
           {% endfor %}
+          {% if section.id == "information" %}
+            {% if classify or draft_form.information_change.errors %}
+              <input type="hidden" name="information_text_digest" value="{{ information_text_digest }}">
+              <fieldset class="mb-3">
+                <legend class="h6">Art der Änderung</legend>
+                {% for option in draft_form.information_change %}
+                  <div class="form-check">
+                    {{ option.tag }}
+                    <label class="form-check-label" for="{{ option.id_for_label }}">{{ option.choice_label }}
+                      <span class="d-block small text-body-secondary">{% if forloop.first %}Korrekturen ohne Änderung der Bedeutung.{% else %}Änderungen an den Angaben zur Datenverarbeitung.{% endif %}</span>
+                    </label>
+                  </div>
+                {% endfor %}
+                {% for error in draft_form.information_change.errors %}<div class="invalid-feedback d-block" role="alert">{{ error }}</div>{% endfor %}
+              </fieldset>
+            {% endif %}
+            {% include "privacy/_information_revision.html" with stale=draft.stale_base %}
+          {% endif %}
         {% endif %}
       </div>
     </details>

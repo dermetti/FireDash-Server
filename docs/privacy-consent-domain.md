@@ -154,7 +154,7 @@ selects no retention periods and schedules no cleanup.
 ## Canonical portal, declaration and request digests
 
 Portal, declaration and request objects each carry a separate format identifier
-(`firedash-privacy-portal-v1`, `firedash-privacy-declaration-v1` and
+(`firedash-privacy-portal-v2`, historically `firedash-privacy-portal-v1`, `firedash-privacy-declaration-v1` and
 `firedash-consent-request-v1`). The encoder uses sorted object keys, compact
 JSON, UTF-8, direct Unicode, and no trailing newline. It rejects nonfinite
 numbers. UUIDs use lowercase hyphenated strings and timestamps use ISO 8601
@@ -458,6 +458,29 @@ before any consolidation. Once families exist, reversing the migration would
 discard identity and projection meaning and is rejected.
 
 
+## Privacy information revisions
+
+Each v2 portal digest covers an `information_revision` object alongside
+`content` and `blocks`. Its `major`, `minor`, `change`, `previous` display label
+and `from_legacy` flag describe that publication. `INITIAL` starts at 1.0.
+`EDITORIAL` increments minor. `SEMANTIC` increments major and resets minor.
+Only that publication records the semantic event. `UNCHANGED` preserves
+`content.privacy_information_version` exactly, including manual labels.
+
+The builder compares only the authored information text against the department’s
+latest verified publication, ignoring browser line-ending conversion. A changed
+text needs explicit classification before publication. Drafts and previews
+project the result. The locked publication transaction recalculates it.
+Unchanged v1 labels stay manual across unrelated publications. The first
+classified edit continues canonical nonnegative decimal pairs without
+leading zeros, otherwise using 1.0 as the baseline. The publication UUID and
+timestamp distinguish repeated labels. Historical snapshots, digests and
+declarations remain unchanged.
+
+Information edits alone preserve consent applicability and existing
+decisions. They send no notices. Purpose revisions and scope rules continue to
+determine selective reauthorization independently.
+
 ## Administrative Portal Builder
 
 Department Administrators reach the builder through System Settings
@@ -482,11 +505,14 @@ timestamps and an FK to its last editor. No forms, drafts, definitions or
 consent records are seeded. Reversing this migration drops the draft table,
 including any saved drafts. Published snapshots and decisions survive.
 
-The JSON document has format `firedash-privacy-portal-draft-v1` and two payload
-keys.
+The JSON document uses `firedash-privacy-portal-draft-v1` with these payload keys.
 
 - `content` uses the exact `PortalContent` fields and its two nested
-  `PortalEmailTemplate` objects. Drafts may have blank strings.
+  `PortalEmailTemplate` objects. Drafts may have blank strings. The server
+  recalculates the display version when reading a saved draft.
+- `information_change` holds the pending `EDITORIAL` or `SEMANTIC` selection.
+  It defaults to an empty string for older documents and clears on further
+  text edits, reversion or successful publication.
 - `blocks` is an ordered array. Every item has a server-issued UUID string
   `block_id`, a nullable published definition UUID `definition_id`, the
   `title`, `markdown_body`, `accept_label` and `decline_label` strings, a sorted

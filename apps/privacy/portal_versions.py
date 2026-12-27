@@ -5,6 +5,7 @@
 
 import hashlib
 import json
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any, TypedDict, cast
@@ -24,7 +25,7 @@ from apps.organizations.models import Department
 from apps.privacy.access import canonical_portal_url
 from apps.privacy.models import ConsentDefinitionVersion, PrivacyPortalVersion
 from apps.privacy.services import _lock_department_admin
-from apps.privacy.types import DataScope
+from apps.privacy.types import ConsentVersionChange, DataScope
 from apps.privacy.validators import email_template_errors
 
 
@@ -143,15 +144,133 @@ def get_latest_privacy_portal_version(
     return _latest_portal_versions(department.id).first()
 
 
+V1 = "firedash-privacy-portal-v1"
+V2 = "firedash-privacy-portal-v2"
+CLASSIFY = "Wählen Sie die Art der Änderung der Datenschutzinformationen."
+
+
+def _normalize_lines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+@dataclass(frozen=True)
+class InformationRevision:
+    major: int
+    minor: int
+    change: str
+    previous: str | None
+    from_legacy: bool
+
+    @property
+    def display(self) -> str:
+        if self.change == "UNCHANGED" and self.previous is not None:
+            return self.previous
+        return f"{self.major}.{self.minor}"
+
+    @property
+    def legacy(self) -> bool:
+        return self.from_legacy and self.change == "UNCHANGED"
+
+    @property
+    def label(self) -> str:
+        return {
+            "INITIAL": "Erstveröffentlichung",
+            "UNCHANGED": "Unverändert",
+            "EDITORIAL": "Redaktionelle Änderung",
+            "SEMANTIC": "Inhaltliche Änderung",
+        }[self.change]
+
+
+def _numbers(display: str) -> tuple[int, int]:
+    # Only canonical, bounded decimal labels have numeric continuity.
+    if re.fullmatch(r"(?:0|[1-9][0-9]{0,254})\.(?:0|[1-9][0-9]{0,254})", display):
+        major, minor = display.split(".")
+        return int(major), int(minor)
+    return 1, 0
+
+
+def _advance(major: int, minor: int, change: str) -> tuple[int, int]:
+    if change == ConsentVersionChange.EDITORIAL:
+        return major, minor + 1
+    if change == ConsentVersionChange.SEMANTIC:
+        return major + 1, 0
+    return major, minor
+
+
+def _verify_information(snapshot: dict[str, Any]) -> None:
+    if snapshot["format"] == V1 and "information_revision" not in snapshot:
+        return
+    try:
+        revision = InformationRevision(**snapshot["information_revision"])
+        previous = revision.previous
+        if snapshot["version_number"] == 1:
+            valid = revision == InformationRevision(1, 0, "INITIAL", None, False)
+        else:
+            valid = (
+                isinstance(previous, str)
+                and bool(previous.strip())
+                and revision.change in ("UNCHANGED", "EDITORIAL", "SEMANTIC")
+                and (revision.from_legacy or previous == "{}.{}".format(*_numbers(previous)))
+                and _advance(*_numbers(previous), revision.change)
+                == (revision.major, revision.minor)
+            )
+        if (
+            snapshot["format"] == V2
+            and valid
+            and type(revision.major) is int
+            and type(revision.minor) is int
+            and type(revision.from_legacy) is bool
+            and snapshot["content"]["privacy_information_version"] == revision.display
+            and snapshot["content"]["controller"] == ""
+        ):
+            return
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise ValidationError("Ungültige Version der Datenschutzinformationen.")
+
+
+def information_revision(
+    base: PrivacyPortalVersion | None, text: str, classification: str
+) -> InformationRevision | None:
+    """None denotes an edited draft awaiting explicit classification."""
+    if classification not in ("", ConsentVersionChange.EDITORIAL, ConsentVersionChange.SEMANTIC):
+        raise ValidationError({"information_change": CLASSIFY})
+    if base is None:
+        return InformationRevision(1, 0, "INITIAL", None, False)
+    snapshot = verified_portal_snapshot(base)
+    content = snapshot["content"]
+    previous = content["privacy_information_version"]
+    if _normalize_lines(text) == _normalize_lines(content["privacy_information_content"]):
+        classification = "UNCHANGED"
+    elif not classification:
+        return None
+    if snapshot["format"] == V1:
+        numbers = _numbers(previous)
+        legacy = True
+    else:
+        prior = InformationRevision(**snapshot["information_revision"])
+        numbers = prior.major, prior.minor
+        legacy = prior.legacy
+    return InformationRevision(
+        *_advance(*numbers, classification), classification, previous, legacy
+    )
+
+
 def verified_portal_snapshot(portal: PrivacyPortalVersion) -> dict[str, Any]:
     """Read the exact immutable publication without rebuilding it from other records."""
     snapshot = portal.content_snapshot
     if (
         not isinstance(snapshot, dict)
         or _digest(snapshot) != portal.content_digest
-        or any(snapshot.get(field) != value for field, value in _portal_identity(portal).items())
+        or snapshot.get("format") not in (V1, V2)
+        or type(snapshot.get("version_number")) is not int
+        or any(
+            snapshot.get(field) != value
+            for field, value in _portal_identity(portal, snapshot_format=snapshot["format"]).items()
+        )
     ):
         raise ValidationError("Portal version digest or identity is invalid.")
+    _verify_information(snapshot)
     return snapshot
 
 
@@ -193,9 +312,11 @@ def validate_report_scope_assignment(scopes) -> None:
         )
 
 
-def _portal_identity(portal: PrivacyPortalVersion) -> dict[str, str | int]:
+def _portal_identity(
+    portal: PrivacyPortalVersion, *, snapshot_format: str = V1
+) -> dict[str, str | int]:
     return {
-        "format": "firedash-privacy-portal-v1",
+        "format": snapshot_format,
         "id": str(portal.id),
         "department_id": str(portal.department_id),
         "version_number": portal.version_number,
@@ -230,6 +351,7 @@ def publish_privacy_portal_version(
     department: Department,
     content: PortalContent,
     definition_version_ids: tuple[int, ...],
+    information_change: str = "",
 ) -> PrivacyPortalVersion:
     """Publish without changing portal activation."""
     require_department_admin(actor, department)
@@ -243,7 +365,6 @@ def publish_privacy_portal_version(
     for text in (
         content.title,
         content.preamble,
-        content.privacy_information_version,
         content.privacy_information_content,
         content.confirmation,
         content.withdrawal,
@@ -261,6 +382,16 @@ def publish_privacy_portal_version(
     previous_blocks = (
         {block["definition_id"]: block for block in _verified_blocks(previous)} if previous else {}
     )
+    revision = information_revision(
+        previous, content.privacy_information_content, information_change
+    )
+    if revision is None:
+        raise ValidationError({"information_change": CLASSIFY})
+    fields["privacy_information_version"] = revision.display
+    if previous and revision.change == "UNCHANGED":
+        fields["privacy_information_content"] = previous.content_snapshot["content"][
+            "privacy_information_content"
+        ]
     number = previous.version_number + 1 if previous else 1
     blocks = []
     for version_id in definition_version_ids:
@@ -284,7 +415,13 @@ def publish_privacy_portal_version(
         published_by=actor,
         published_at=timezone.now(),
     )
-    portal.content_snapshot = {**_portal_identity(portal), "content": fields, "blocks": blocks}
+    portal.content_snapshot = {
+        **_portal_identity(portal, snapshot_format=V2),
+        "information_revision": asdict(revision),
+        "content": fields,
+        "blocks": blocks,
+    }
+    _verify_information(portal.content_snapshot)
     portal.content_digest = _digest(portal.content_snapshot)
     # Ordinary positive applicability changes still permit processing. Only
     # D-40 can make the applicable portal version change publication content.
@@ -314,13 +451,19 @@ def publish_privacy_portal_version(
         department=department,
         target_type="privacy_portal_version",
         target_uuid=portal.id,
-        metadata={"version_number": number, "block_count": len(blocks)},
+        metadata={
+            "version_number": number,
+            "block_count": len(blocks),
+            "information_change": revision.change,
+            "information_major": revision.major,
+            "information_minor": revision.minor,
+        },
     )
     return portal
 
 
 def verify_publication(portal: PrivacyPortalVersion) -> None:
-    """Verify durable v1 content and tenant-bound references, even during offline recovery."""
+    """Verify durable content and tenant-bound references, even during offline recovery."""
     try:
         blocks = _verified_blocks(portal)
         validate_report_scope_assignment({scope for block in blocks for scope in block["scopes"]})

@@ -20,12 +20,15 @@ from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department
 from apps.privacy.models import ConsentDefinitionVersion, PrivacyPortalDraft, PrivacyPortalVersion
 from apps.privacy.portal_versions import (
+    CLASSIFY,
     PortalBlock,
     PortalContent,
     PortalEmailTemplate,
     _digest,
     _latest_portal_versions,
+    _normalize_lines,
     _verified_blocks,
+    information_revision,
     publication_email_errors,
     publish_privacy_portal_version,
     validate_report_scope_assignment,
@@ -72,6 +75,7 @@ class BuilderDraft:
     base: PrivacyPortalVersion | None
     latest: PrivacyPortalVersion | None
     saved: PrivacyPortalDraft | None
+    information_change: str = ""
 
     @property
     def stale_base(self) -> bool:
@@ -100,14 +104,17 @@ class BuilderDraft:
                 "base": str(self.base.id) if self.base else None,
                 "latest": str(self.latest.id) if self.latest else None,
                 "updated_at": self.saved.updated_at.isoformat() if self.saved else None,
-                "draft": _document(self.content, self.blocks),
+                "draft": _document(self.content, self.blocks, self.information_change),
             }
         )
 
 
-def _document(content: PortalContent, blocks: tuple[DraftBlock, ...]) -> dict[str, Any]:
+def _document(
+    content: PortalContent, blocks: tuple[DraftBlock, ...], change: str
+) -> dict[str, Any]:
     return {
         "format": DRAFT_FORMAT,
+        "information_change": change,
         "content": asdict(content),
         "blocks": [
             {
@@ -162,6 +169,24 @@ def _initial(
     return BuilderDraft(department_id, _content(snapshot["content"]), blocks, latest, latest, saved)
 
 
+def _with_information(draft: BuilderDraft, change: str) -> BuilderDraft:
+    text = draft.content.privacy_information_content
+    revision = information_revision(draft.base, text, change)
+    if revision and revision.change == "UNCHANGED" and draft.base:
+        text = draft.base.content_snapshot["content"]["privacy_information_content"]
+    return replace(
+        draft,
+        content=replace(
+            draft.content,
+            privacy_information_content=text,
+            privacy_information_version=revision.display if revision else "",
+        ),
+        information_change=change
+        if revision and revision.change in ConsentVersionChange.values
+        else "",
+    )
+
+
 def _read(department: Department) -> BuilderDraft:
     saved = (
         PrivacyPortalDraft.objects.select_related("base_version")
@@ -178,9 +203,14 @@ def _read(department: Department) -> BuilderDraft:
         DraftBlock(**{**block, "scopes": tuple(normalize_consent_scopes(block["scopes"]))})
         for block in doc["blocks"]
     )
-    return BuilderDraft(
+    if latest and saved.base_version_id != latest.id:
+        verified_portal_snapshot(latest)
+    if saved.base_version and saved.base_version.department_id != department.id:
+        raise ValidationError("Ungültige Entwurfsbasis.")
+    draft = BuilderDraft(
         department.id, _content(doc["content"]), blocks, saved.base_version, latest, saved
     )
+    return _with_information(draft, doc.get("information_change", ""))
 
 
 def get_builder_draft(*, actor: User | AnonymousUser, department: Department) -> BuilderDraft:
@@ -223,7 +253,7 @@ def _lock_current(actor: User, department: Department, expected_digest: str) -> 
 
 
 def _persist(actor: User, draft: BuilderDraft, *, audit: bool) -> BuilderDraft:
-    document = _document(draft.content, draft.blocks)
+    document = _document(draft.content, draft.blocks, draft.information_change)
     base_id = draft.base.id if draft.base else None
     row = draft.saved or PrivacyPortalDraft(department_id=draft.department_id)
     if row.base_version_id == base_id and row.document == document:
@@ -244,10 +274,6 @@ def _persist(actor: User, draft: BuilderDraft, *, audit: bool) -> BuilderDraft:
             metadata={"block_count": len(draft.blocks)},
         )
     return replace(draft, saved=row)
-
-
-def _normalize_lines(text: str) -> str:
-    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _original(value: str, prior: str) -> str:
@@ -284,6 +310,8 @@ def save_builder_draft(
     structure: tuple[StructureAction, str] | None = None,
     prepare_publish: bool = False,
     controller_transferred: bool = False,
+    information_change: str = "",
+    information_text_digest: str = "",
 ) -> BuilderDraft:
     current = _lock_current(actor, department, expected_digest)
     if current.stale_base:
@@ -294,7 +322,9 @@ def save_builder_draft(
         b.block_id for b in current.blocks
     ]:
         raise ValidationError("Die Einwilligungsblöcke wurden geändert. Laden Sie die Seite neu.")
-    content = _preserve_content(replace(content, controller=""), current.content)
+    content = _preserve_content(
+        replace(content, controller="", privacy_information_version=""), current.content
+    )
     if (
         current.content.controller
         and controller_transferred is not True
@@ -353,6 +383,15 @@ def save_builder_draft(
                     raise ValidationError("Dieser Block kann nicht weiter verschoben werden.")
                 updated[index], updated[target] = updated[target], updated[index]
     draft = replace(current, content=content, blocks=tuple(updated))
+    if information_change and information_change not in ConsentVersionChange.values:
+        raise ValidationError({"information_change": CLASSIFY})
+    # A checked radio button survives edits in a native HTML form. Bind it
+    # only to the text shown with that choice, never to the version itself.
+    if information_change and information_text_digest != _digest(
+        _normalize_lines(content.privacy_information_content)
+    ):
+        information_change = ""
+    draft = _with_information(draft, information_change)
     if prepare_publish:
         _publication_plan(draft)
     return _persist(actor, draft, audit=True)
@@ -389,6 +428,8 @@ def _publication_plan(draft: BuilderDraft) -> tuple[PlannedBlock, ...]:
     previous = {block["definition_id"]: block for block in prior_blocks}
     errors: dict[str, str] = {}
     content = asdict(draft.content)
+    if not draft.content.privacy_information_version:
+        errors["information_change"] = CLASSIFY
     if draft.content.controller:
         raise ValidationError(
             "Prüfen und speichern Sie die Datenschutzinformationen vor der Veröffentlichung."
@@ -396,7 +437,13 @@ def _publication_plan(draft: BuilderDraft) -> tuple[PlannedBlock, ...]:
     errors.update(publication_email_errors(content, draft.department_id))
     for field, value in content.items():
         if (
-            field not in {"controller", "invitation_email", "confirmation_email"}
+            field
+            not in {
+                "privacy_information_version",
+                "controller",
+                "invitation_email",
+                "confirmation_email",
+            }
             and not value.strip()
         ):
             errors[field] = "Füllen Sie dieses Feld vor der Veröffentlichung aus."
@@ -526,9 +573,12 @@ def publish_builder_draft(
         actor=actor,
         department=department,
         content=draft.content,
+        information_change=draft.information_change,
         definition_version_ids=tuple(version_ids),
     )
     _persist(
-        actor, replace(draft, base=portal, latest=portal, blocks=tuple(new_blocks)), audit=False
+        actor,
+        replace(draft, information_change="", base=portal, latest=portal, blocks=tuple(new_blocks)),
+        audit=False,
     )
     return portal

@@ -83,6 +83,7 @@ def test_legacy_activation_confirmation_and_recovery(ready, settings):
             **current.content_snapshot["content"][key],
             "subject": "FireDash\t– Datenschutzportal",
         }
+    legacy.content_snapshot.pop("information_revision")
     legacy.content_digest = _digest(legacy.content_snapshot)
     legacy.save()
     client = Client(enforce_csrf_checks=True)
@@ -331,6 +332,7 @@ def test_recovery_rejects_malformed_subject_even_with_consistent_digest(ready, n
     )
     legacy.content_snapshot = {**current.content_snapshot, **_portal_identity(legacy)}
     legacy.content_snapshot["content"][name]["subject"] = "A\r\nB"
+    legacy.content_snapshot.pop("information_revision")
     legacy.content_digest = _digest(legacy.content_snapshot)
     legacy.save()
     with pytest.raises(ValidationError, match="Formularversion"):

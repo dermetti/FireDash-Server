@@ -9,5 +9,6 @@
   {% include "components/_page_header.html" with breadcrumb=department.name title=content.title|default:"Vorschau des Datenschutzformulars" %}
 </header>
 <p class="alert alert-info mb-4">Administrationsvorschau – es werden keine Daten übermittelt.</p>
+{% include "privacy/_information_revision.html" %}
 {% include "privacy/_member_form.html" with preview=True %}
 {% endblock %}

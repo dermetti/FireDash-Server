@@ -142,6 +142,7 @@ def _publish(tenant, *versions, content=CONTENT):
         actor=actor,
         department=department,
         content=content,
+        information_change=ConsentVersionChange.SEMANTIC,
         definition_version_ids=tuple(version.id for version in versions),
     )
 
@@ -529,6 +530,7 @@ def test_invalid_portal_and_definition_hashes_are_rejected_at_evidence_write(ten
         published_at=original.published_at,
     )
     source.update(id=str(forged.id), version_number=2)
+    source["information_revision"].update(previous="1.0", change="UNCHANGED")
     forged.content_snapshot = source
     forged.content_digest = _hash(source)
     forged.save()
@@ -1237,3 +1239,47 @@ def _test_supplement(declaration):
         digest=_hash(snapshot),
         request_digest="b" * 64,
     )
+
+
+def test_information_revision_preserves_decisions_and_selective_applicability(tenant):
+    from apps.privacy.models import PrivacyConfirmation, PrivacyInvitation
+
+    personnel = _version(tenant, PERSONNEL)
+    phone = _version(tenant, PHONEBOOK)
+    free = _version(tenant)
+    refused = _version(tenant)
+    blocks = (personnel, phone, free, refused)
+    first = _publish(tenant, *blocks)
+    declaration = _submit(
+        tenant,
+        first,
+        {
+            personnel.definition_id: GRANTED,
+            phone.definition_id: GRANTED,
+            free.definition_id: GRANTED,
+            refused.definition_id: DECLINED,
+        },
+    )
+    digest = declaration.evidence_digest
+    _withdraw(tenant, ConsentPurpose(free.definition_id, 1))
+    models = (ConsentEvent, PrivacyDeclaration, PrivacyConfirmation, PrivacyInvitation)
+    counts = [model.objects.count() for model in models]
+    for change in ("EDITORIAL", "SEMANTIC"):
+        portal = publish_privacy_portal_version(
+            actor=tenant[0],
+            department=tenant[1],
+            content=replace(CONTENT, privacy_information_content=f"Information {change}"),
+            definition_version_ids=tuple(block.id for block in blocks),
+            information_change=change,
+        )
+        assert portal.content_snapshot["blocks"] == first.content_snapshot["blocks"]
+        assert _state(tenant, PERSONNEL) == _state(tenant, PHONEBOOK) == GRANTED
+        assert _purpose_state(tenant, free) == _purpose_state(tenant, refused) == DECLINED
+        assert [model.objects.count() for model in models] == counts
+    changed = _version(tenant, PHONEBOOK, previous=phone)
+    latest = _publish(tenant, personnel, changed, free, refused)
+    assert latest.content_snapshot["information_revision"]["change"] == "SEMANTIC"
+    assert _state(tenant, PERSONNEL) == GRANTED
+    assert _state(tenant, PHONEBOOK) == UNDECIDED
+    declaration.refresh_from_db()
+    assert declaration.evidence_digest == digest == _hash(declaration.evidence_snapshot)

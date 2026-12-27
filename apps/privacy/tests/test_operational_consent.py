@@ -700,3 +700,34 @@ def test_cleanup_and_identity_review_serialize_before_deletion(tenant):
         result.result(timeout=10)
     assert not PhonebookEntry.objects.filter(pk=entry.pk).exists()
     assert not OperationalCleanup.objects.exists()
+
+
+def test_information_edits_keep_operational_assignments(tenant):
+    from dataclasses import replace
+
+    from apps.privacy.portal_versions import publish_privacy_portal_version
+    from apps.privacy.tests.test_consent_engine import CONTENT
+
+    actor, department, subject = tenant
+    person = _person(tenant, incident_commander_eligible=True)
+    entry = _entry(tenant)
+    station = Station.objects.create(department=department, name="Other", short_code="OTH")
+    assignment = create_temporary_assignment(
+        person=person, station=station, actor=actor, valid_until=timezone.now() + timedelta(days=1)
+    )
+    personnel, report = _version(tenant, PERSONNEL), _version(tenant, REPORT)
+    portal = _publish(tenant, personnel, report)
+    _submit(tenant, portal, {personnel.definition_id: GRANTED, report.definition_id: GRANTED})
+    for change in ("EDITORIAL", "SEMANTIC"):
+        publish_privacy_portal_version(
+            actor=actor,
+            department=department,
+            content=replace(CONTENT, privacy_information_content=f"Information {change}"),
+            definition_version_ids=(personnel.id, report.id),
+            information_change=change,
+        )
+        assignment.refresh_from_db()
+        person.refresh_from_db()
+        entry.refresh_from_db()
+        assert person.incident_commander_eligible
+        assert person.privacy_subject_id == entry.privacy_subject_id == subject.id

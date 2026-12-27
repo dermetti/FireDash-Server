@@ -51,7 +51,6 @@ pytestmark = pytest.mark.django_db
 VALUES = {
     "title": "Member privacy form",
     "preamble": "Welcome.\nPlease read.\n\nSecond paragraph.",
-    "privacy_information_version": "Example-1",
     "privacy_information_content": "  Complete privacy information.\r\n\r\nGrüße\r\n",
     "confirmation": "Confirm your decisions.",
     "withdrawal": "Contact the privacy office.",
@@ -579,9 +578,11 @@ def test_obsolete_contact_is_dropped_from_authoring_but_not_immutable_json(clien
         **_portal_identity(old),
         "content": old_content,
     }
+    old.content_snapshot.pop("information_revision")
     old.content_digest = _digest(old.content_snapshot)
     old.save()
     draft = PrivacyPortalDraft.objects.get(pk=department.id)
+    draft.document.pop("information_change")
     draft.document["content"] = old_content
     draft.base_version = old
     draft.save(update_fields=["document", "base_version"])
@@ -851,3 +852,219 @@ def test_preview_scope_interactions_without_publication(client, scope, combined)
     assert get_builder_draft(actor=actor, department=department).digest == before
     assert AuditEvent.objects.count() == events
     assert not ConsentEvent.objects.exists() and not PrivacyPortalVersion.objects.exists()
+
+
+def test_automatic_information_builder(client, scope):
+    actor, department = scope
+    _reauth(client)
+    assert not Markup(client.get(_url(department))).find(
+        "input", name="privacy_information_version"
+    )
+    assert (
+        _post(client, scope, {"privacy_information_version": "99.9"}, action="save").status_code
+        == 400
+    )
+    assert _confirm(client, scope, _prepare(client, scope, VALUES)).status_code == 302
+    first = PrivacyPortalVersion.objects.get()
+    assert first.content_snapshot["content"]["privacy_information_version"] == "1.0"
+    assert first.content_snapshot["information_revision"]["change"] == "INITIAL"
+    changes = {"privacy_information_content": " New text.\n"}
+    invalid = _post(client, scope, changes, action="prepare-publish")
+    assert invalid.status_code == 400
+    assert invalid.context["draft_form"]["information_change"].errors
+    assert len(Markup(invalid).find("input", name="information_change")) == 2
+    assert _post(client, scope, changes, action="save").status_code == 302
+    assert "Art der Änderung" in client.get(_url(department, "preview")).content.decode()
+    fields = {"information_text_digest": _digest(" New text.\n"), "information_change": "EDITORIAL"}
+    assert (
+        _post(client, scope, {**fields, "information_change": "UNKNOWN"}, action="save").status_code
+        == 400
+    )
+    for _ in range(2):
+        assert _post(client, scope, fields, action="save").status_code == 302
+        preview = client.get(_url(department, "preview"))
+        assert preview.context["content"].privacy_information_version == "1.1"
+        assert PrivacyPortalVersion.objects.count() == 1
+    assert (
+        _post(
+            client, scope, {**fields, "privacy_information_content": "New text.\n"}, action="save"
+        ).status_code
+        == 302
+    )
+    assert not get_builder_draft(actor=actor, department=department).information_change
+    assert _post(client, scope, VALUES, action="save").status_code == 302
+    assert get_builder_draft(actor=actor, department=department).matches_publication
+    url = _prepare(client, scope, {**changes, **fields})
+    assert _confirm(client, scope, url).status_code == 302
+    assert _confirm(client, scope, url).status_code == 409
+    draft = get_builder_draft(actor=actor, department=department)
+    assert draft.matches_publication and not draft.information_change
+    assert draft.content.privacy_information_version == "1.1"
+    assert _post(client, scope, action="prepare-publish").status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("label", "editorial", "semantic"),
+    [
+        ("Stand 2026-01", "1.1", "2.0"),
+        ("3.14", "3.15", "4.0"),
+        ("0.8", "0.9", "1.0"),
+        ("01.02", "1.1", "2.0"),
+    ],
+)
+def test_legacy_information_transition(
+    scope, label, editorial, semantic, django_assert_num_queries
+):
+    from dataclasses import asdict
+
+    from apps.privacy.portal_versions import information_revision, verify_publication
+    from apps.privacy.tests.test_consent_engine import CONTENT
+
+    actor, department = scope
+    content = replace(CONTENT, privacy_information_version=label)
+    old = PrivacyPortalVersion(
+        department=department, published_by=actor, published_at=timezone.now(), version_number=1
+    )
+    old.content_snapshot = {**_portal_identity(old), "content": asdict(content), "blocks": []}
+    digest = old.content_digest = _digest(old.content_snapshot)
+    old.save()
+    verify_publication(old)
+    carried = publish_privacy_portal_version(
+        actor=actor,
+        department=department,
+        content=replace(content, title="Unrelated", privacy_information_version="fake"),
+        definition_version_ids=(),
+    )
+    verify_publication(carried)
+    assert carried.content_snapshot["content"]["privacy_information_version"] == label
+    with django_assert_num_queries(0):
+        for base in (old, carried):
+            for change, expected in [("EDITORIAL", editorial), ("SEMANTIC", semantic)]:
+                revision = information_revision(base, "Changed", change)
+                assert revision and revision.display == expected and revision.from_legacy
+    transitioned = publish_privacy_portal_version(
+        actor=actor,
+        department=department,
+        content=replace(content, privacy_information_content="Changed"),
+        definition_version_ids=(),
+        information_change="EDITORIAL",
+    )
+    verify_publication(transitioned)
+    assert transitioned.content_snapshot["information_revision"]["from_legacy"] is True
+    assert transitioned.content_snapshot["content"]["privacy_information_version"] == editorial
+    old.refresh_from_db()
+    assert old.content_digest == digest == _digest(old.content_snapshot)
+
+
+def test_information_sequence_and_verification(scope):
+    from apps.privacy.portal_versions import verify_publication
+    from apps.privacy.tests.test_consent_engine import CONTENT
+
+    def publish(tenant, content, classification=""):
+        return publish_privacy_portal_version(
+            actor=tenant[0],
+            department=tenant[1],
+            content=content,
+            definition_version_ids=(),
+            information_change=classification,
+        )
+
+    publish(scope, CONTENT)
+    for invalid in ("", "unknown"):
+        with pytest.raises(ValidationError):
+            publish(scope, replace(CONTENT, privacy_information_content="Changed"), invalid)
+    for index, (change, expected) in enumerate(
+        [
+            ("EDITORIAL", "1.1"),
+            ("EDITORIAL", "1.2"),
+            ("SEMANTIC", "2.0"),
+            ("EDITORIAL", "2.1"),
+            ("SEMANTIC", "3.0"),
+            ("SEMANTIC", "4.0"),
+        ]
+    ):
+        content = replace(CONTENT, privacy_information_content=f"Text {index % 2}")
+        portal = publish(scope, content, change)
+        assert portal.version_number == index + 2
+        assert portal.content_snapshot["content"]["privacy_information_version"] == expected
+        assert portal.content_snapshot["information_revision"]["change"] == change
+        verify_publication(portal)
+    carried = publish(
+        scope,
+        replace(
+            content,
+            invitation_email=replace(content.invitation_email, subject="Invitation revised"),
+        ),
+        "SEMANTIC",
+    )
+    assert carried.content_snapshot["information_revision"]["change"] == "UNCHANGED"
+    assert carried.content_snapshot["content"]["privacy_information_version"] == "4.0"
+    assert (
+        publish(_tenant("TWO"), content).content_snapshot["content"]["privacy_information_version"]
+        == "1.0"
+    )
+    carried.content_snapshot["content"]["privacy_information_version"] = "99.9"
+    carried.content_digest = _digest(carried.content_snapshot)
+    with pytest.raises(ValidationError):
+        verify_publication(carried)
+    carried.content_snapshot["content"]["privacy_information_version"] = "4.0"
+    snapshot = carried.content_snapshot.copy()
+    for bad in (
+        None,
+        {},
+        {"major": True},
+        {"minor": False},
+        {"change": "SEMANTIC"},
+        {"previous": "3.0"},
+        {"from_legacy": 1},
+    ):
+        if bad is None:
+            carried.content_snapshot.pop("information_revision")
+        else:
+            carried.content_snapshot["information_revision"] = (
+                {**snapshot["information_revision"], **bad} if bad else {}
+            )
+        carried.content_digest = _digest(carried.content_snapshot)
+        with pytest.raises(ValidationError):
+            verify_publication(carried)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_information_publication_consumes_one_revision(client, scope):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from django.db import connections
+
+    actor, department = scope
+    _reauth(client)
+    assert _confirm(client, scope, _prepare(client, scope, VALUES)).status_code == 302
+    _prepare(
+        client,
+        scope,
+        {
+            "privacy_information_content": "Revised",
+            "information_change": "SEMANTIC",
+            "information_text_digest": _digest("Revised"),
+        },
+    )
+    digest = get_builder_draft(actor=actor, department=department).digest
+    start = Barrier(2)
+
+    def publish():
+        try:
+            start.wait(timeout=10)
+            return publish_builder_draft(actor=actor, department=department, expected_digest=digest)
+        except ValidationError as error:
+            assert "geändert" in str(error)
+            return None
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        futures = [workers.submit(publish) for _ in range(2)]
+        results = [future.result() for future in futures]
+    assert results.count(None) == 1
+    assert PrivacyPortalVersion.objects.count() == 2
+    latest = PrivacyPortalVersion.objects.get(version_number=2)
+    assert latest.content_snapshot["content"]["privacy_information_version"] == "2.0"

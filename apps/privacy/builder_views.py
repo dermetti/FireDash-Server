@@ -33,7 +33,14 @@ from apps.privacy.builder import (
     save_builder_draft,
 )
 from apps.privacy.builder_forms import BlockForm, DraftForm, builder_forms
-from apps.privacy.portal_versions import canonical_portal_bytes, verified_portal_snapshot
+from apps.privacy.portal_versions import (
+    InformationRevision,
+    _digest,
+    _normalize_lines,
+    canonical_portal_bytes,
+    information_revision,
+    verified_portal_snapshot,
+)
 from apps.privacy.services import get_privacy_policy
 from apps.privacy.templatetags.privacy_display import privacy_label
 from apps.privacy.types import ConsentVersionChange, DataScope
@@ -46,7 +53,7 @@ SECTIONS = (
     (
         "information",
         "Datenschutzinformationen",
-        ("privacy_information_version", "privacy_information_content"),
+        ("privacy_information_content",),
     ),
     ("blocks", "Einwilligungsblöcke", ()),
     ("confirmation", "Bestätigung und Widerruf", ("confirmation", "withdrawal")),
@@ -143,6 +150,7 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
             allowed_fields = {
                 "csrfmiddlewaretoken",
                 key,
+                "information_text_digest",
                 *draft_form.fields,
                 *(f"blocks-{name}" for name in formset.management_form.fields),
                 *(field.html_name for form in block_forms for field in form),
@@ -150,6 +158,10 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
             scope_fields = {form["scopes"].html_name for form in block_forms}
             if (
                 data.getlist("controller_transferred") not in ([], ["on"])
+                or any(
+                    len(data.getlist(name)) > 1
+                    for name in ("information_change", "information_text_digest")
+                )
                 or set(data) - allowed_fields
                 or any(
                     len(data.getlist(name)) != 1
@@ -158,6 +170,8 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
                     - {
                         "csrfmiddlewaretoken",
                         "controller_transferred",
+                        "information_change",
+                        "information_text_digest",
                         "blocks-MIN_NUM_FORMS",
                         "blocks-MAX_NUM_FORMS",
                     }
@@ -171,6 +185,8 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
                         department=department,
                         expected_digest=digests[0],
                         content=draft_form.content(),
+                        information_change=draft_form.cleaned_data["information_change"],
+                        information_text_digest=data.get("information_text_digest", ""),
                         controller_transferred=draft_form.cleaned_data.get(
                             "controller_transferred", False
                         ),
@@ -205,6 +221,17 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
         )
         for index, form in enumerate(block_forms)
     ]
+    text = draft_form["privacy_information_content"].value() or ""
+    text_digest = _digest(_normalize_lines(text))
+    change = draft_form["information_change"].value() or ""
+    if data is not None and (
+        data.get("information_text_digest") != text_digest
+        or change not in ConsentVersionChange.values
+    ):
+        change = ""
+        draft_form.data = data.copy()
+        draft_form.data["information_change"] = ""
+    revision = information_revision(draft.latest, text, change)
     sections = [
         {
             "id": key,
@@ -212,6 +239,13 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
             "fields": [draft_form[field] for field in names],
             "open": request.GET.get("section") == key
             or (key == "general" and data is None and not request.GET.get("section"))
+            or (
+                key == "information"
+                and (
+                    draft_form["information_change"].errors
+                    or (revision is None and not request.GET.get("section"))
+                )
+            )
             or any(draft_form[field].errors for field in names)
             or (
                 key == "blocks"
@@ -233,6 +267,9 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
         {
             "department": department,
             "draft": draft,
+            "revision": revision,
+            "information_text_digest": text_digest,
+            "classify": revision is None or revision.change in ConsentVersionChange.values,
             "portal_active": policy.portal_enabled,
             "draft_form": draft_form,
             "block_formset": formset,
@@ -295,6 +332,9 @@ def confirm_publication(request: HttpRequest, department_id: UUID) -> HttpRespon
         {
             "department": department,
             "builder_url": builder_url,
+            "revision": information_revision(
+                draft.base, draft.content.privacy_information_content, draft.information_change
+            ),
             "draft_digest": expected,
             "next_version": (draft.latest.version_number if draft.latest else 0) + 1,
             "semantic_changes": any(item.change == ConsentVersionChange.SEMANTIC for item in plan),
@@ -320,6 +360,10 @@ def preview(request: HttpRequest, department_id: UUID) -> HttpResponse:
         "privacy/member_preview.html",
         {
             "department": department,
+            "revision": information_revision(
+                draft.base, draft.content.privacy_information_content, draft.information_change
+            ),
+            "stale": draft.stale_base,
             "content": draft.content,
             "blocks": [{"block": block} for block in draft.blocks],
             "personnel_position": next(
@@ -348,6 +392,9 @@ def publication(request: HttpRequest, department_id: UUID, version_id: UUID) -> 
         "department": department,
         "version": portal,
         "snapshot": snapshot,
+        "revision": InformationRevision(**snapshot["information_revision"])
+        if "information_revision" in snapshot
+        else None,
         "content": snapshot["content"],
         "blocks": snapshot["blocks"],
     }
