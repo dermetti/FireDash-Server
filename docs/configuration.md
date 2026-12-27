@@ -14,7 +14,7 @@ Production uses three files; systemd loads only the generated runtime file:
 | `/etc/fire-backend/overrides.env` | `root:root 0640` | Optional operator tuning; empty commented file on fresh installs |
 | `/etc/fire-backend/fire-backend.env` | `root:fire_backend 0640` | Installer-generated runtime configuration, including managed database/Django secrets |
 
-Edit `overrides.env`, then rerun `sudo bash /srv/firedash/current/deploy/install.sh`
+Edit `overrides.env`, then rerun `sudo firedash update`
 to validate and apply it. Values are literal `KEY=VALUE` data: no quotes, shell
 expansion, inline comments, duplicates, or unknown settings. Diagnostics identify
 setting names without their values. An absent override uses the application default.

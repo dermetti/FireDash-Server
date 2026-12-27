@@ -474,7 +474,7 @@ def installer_harness(tmp_path, legacy, install):
     )
     write(etc / "install.conf", install)
     orchestrator = (ROOT / "deploy/install-local.sh").read_text()
-    orchestrator = orchestrator.replace("/usr/bin/python3 -I", "python3 -I")
+    orchestrator = orchestrator.replace("/usr/bin/python3 -I ", "python3 -I ")
     orchestrator = orchestrator.replace(
         "/run/lock/firedash-install.lock", (tmp_path / "lock").as_posix()
     )
@@ -490,6 +490,14 @@ def installer_harness(tmp_path, legacy, install):
     orchestrator = orchestrator.replace(
         "/usr/local/bin/firedash-migrate-domain", str(helper_target / "firedash-migrate-domain")
     )
+    owner = f"{os.getuid()}:{os.getgid()}"
+    orchestrator = (
+        orchestrator.replace("/usr/local/sbin/firedash", str(helper_target / "firedash"))
+        .replace("in /usr/local /usr/local/sbin;", f'in "{helper_target}";')
+        .replace("^0:0:7", f"^{owner}:7")
+        .replace("== 0:0:755:1", f"== {owner}:755:1")
+    )
+    shutil.copyfile(ROOT / "deploy/lib/admin_cli.py", lib / "admin_cli.py")
     sshd = etc / "sshd"
     sshd.write_text("#!/bin/sh\nexit 1\n", newline="\n")
     sshd.chmod(0o755)
@@ -550,7 +558,7 @@ def after_success(sha, stage, mode):
         + """
 require_root() { :; }
 is_debian_13() { :; }; is_amd64() { :; }; is_systemd() { :; }
-install_file_atomic() { cp "$1" "$2"; }
+chown() { [[ $1 == root:root ]]; }
 flock() { :; }
 systemctl() { printf '%s\n' "$*" >> "$FIREDASH_ETC/systemctl-calls"; }
 timeout() {
@@ -747,10 +755,17 @@ def test_orchestrator_completion_same_sha_convergence_and_failed_history(install
     assert (etc.parent / "maintenance").read_text().splitlines() == ["b" * 40 + " quiet"]
     assert c.read(etc / "install.conf")["FIREDASH_LAST_SUCCESSFUL_SHA"] == "b" * 40
     assert c.read(etc / "overrides.env") == {}
+    cli = etc.parent / "installed-helpers/firedash"
+    assert cli.stat().st_mode & 0o7777 == 0o755
+    assert cli.read_bytes() == (deploy / "lib/admin_cli.py").read_bytes()
+    cli.write_text(cli.read_text() + "# old version\n")
+    previous = cli.stat()
     runtime = (etc / "fire-backend.env").read_bytes()
     (etc / "overrides.env").write_text("REPORT_TRANSFER_MAX_REPORTS=100\n")
     result = run("quiet")
     assert result.returncode == 0, result.stderr
+    assert not os.path.samestat(previous, cli.stat())
+    assert cli.read_bytes() == (deploy / "lib/admin_cli.py").read_bytes()
     assert "No newer release available" in result.stdout
     assert c.read(etc / "fire-backend.env")["REPORT_TRANSFER_MAX_REPORTS"] == "100"
     (etc / "overrides.env").write_text("")
@@ -763,7 +778,9 @@ def test_orchestrator_completion_same_sha_convergence_and_failed_history(install
         "b" * 40 + " " + mode for mode in ("quiet", "quiet", "verbose")
     ]
     (deploy / "verify-deployment.sh").write_text("#!/usr/bin/env bash\nexit 9\n", newline="\n")
+    before_failure = cli.stat()
     result = run("quiet", sha="c" * 40)
+    assert os.path.samestat(before_failure, cli.stat())
     assert result.returncode != 0
     assert "maintenance/quiesce had begun" in result.stderr
     assert "Rerun this installer to converge" in result.stderr
@@ -1268,6 +1285,7 @@ def test_netcup_adoption_without_backup_gates_converges(installer_harness, failu
     assert result.returncode == 0, result.stderr
     assert "successfully deployed SHA" in result.stdout
     assert (etc.parent / "maintenance").exists()
+    assert (etc.parent / "installed-helpers/firedash").stat().st_mode & 0o7777 == 0o755
     assert not (etc / "backup-calls").exists()
     assert not (etc / "tls-backup.conf").exists()
     assert "enable --now fire-tls-renew.timer" in (etc / "systemctl-calls").read_text()
@@ -1431,6 +1449,7 @@ def test_fresh_managed_tls_without_backup_configuration(installer_harness, tls_m
     result = run(extra_args=args, backup_failure="preflight")
     assert result.returncode == 0, result.stderr
     assert (etc.parent / "maintenance").exists()
+    assert (etc.parent / "installed-helpers/firedash").stat().st_mode & 0o7777 == 0o755
     assert not (etc / "backup-calls").exists()
     assert not (etc / "tls-backup.conf").exists()
     assert "optional encrypted TLS backups are not configured" in result.stderr
@@ -1526,3 +1545,26 @@ def test_optional_cleanup_failure_and_health_gate(installer_harness):
     result = run("quiet", sha="d" * 40)
     assert result.returncode != 0 and "health" in result.stderr
     assert len((etc.parent / "maintenance").read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize("kind", ["file", "directory", "link", "hardlink"])
+def test_admin_cli_conflict(installer_harness, kind):
+    run, etc, deploy = installer_harness
+    target = etc.parent / "installed-helpers/firedash"
+    source = deploy / "lib/admin_cli.py"
+    if kind == "file":
+        target.write_text("#!/bin/sh\nexit 0\n")
+        target.chmod(0o755)
+    elif kind == "directory":
+        target.mkdir()
+    elif kind == "link":
+        target.symlink_to(etc / "missing")
+    else:
+        source.chmod(0o755)
+        target.hardlink_to(source)
+    before = target.lstat()
+    result = run()
+    assert result.returncode != 0
+    assert "administration command" in result.stderr or "unmanaged" in result.stderr
+    assert os.path.samestat(before, target.lstat())
+    assert not (etc / "release-activated").exists()

@@ -222,6 +222,24 @@ fi
 legal_preflight "$FIREDASH_STATE"
 FIREDASH_PHASE=configuration
 
+# Keep the standalone CLI independent of current, including during activation.
+admin_cli=/usr/local/sbin/firedash
+check_admin_destination() {
+    local dir
+    for dir in /usr/local /usr/local/sbin; do
+        [[ -d $dir && ! -L $dir && $(stat -c '%u:%g:%a' "$dir") =~ ^0:0:7[05][05]$ ]] \
+            || die "unsafe administration command directory: $dir"
+    done
+    [[ ! -L $admin_cli ]] || die "refusing administration command symlink"
+    if [[ -e $admin_cli ]]; then
+        [[ -f $admin_cli && $(stat -c '%u:%g:%a:%h' "$admin_cli") == 0:0:755:1 \
+            && $(head -n 2 "$admin_cli" | tail -n 1) == '# FireDash managed administration CLI' ]] \
+            || die "unsafe or unmanaged $admin_cli; resolve the conflict before retrying"
+    fi
+}
+check_admin_destination
+/usr/bin/python3 -ISB "$SELF_DIR/lib/admin_cli.py" --help >/dev/null
+
 # --- prompt only for still-missing required values, via /dev/tty ---
 prompt_for FIREDASH_BASE_URL "FireDash HTTPS base URL (e.g. https://firedash.example.org)"
 # Missing mode on any persisted installation means external/manual, including DNS-01.
@@ -467,6 +485,11 @@ run_step "$ROOT/deploy/initialize-firedash.sh" admin
 FIREDASH_PHASE=verify
 log "phase: verify"
 run_step "$ROOT/deploy/verify-deployment.sh" --installer-lock-fd=9
+
+check_admin_destination
+install_file_atomic "$SELF_DIR/lib/admin_cli.py" "$admin_cli" 0755 root:root
+check_admin_destination
+"$admin_cli" --help >/dev/null
 
 FIREDASH_PHASE=finalize
 log "phase: finalize"

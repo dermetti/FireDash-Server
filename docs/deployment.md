@@ -44,14 +44,21 @@ and same-release convergence. Legal preview and safety acknowledgment
 preparation exit before this check. SSH warnings are advisory and remain visible
 with `--quiet`. See the [SSH hardening procedure](security.md#administrative-ssh-and-hybrid-post-quantum-key-exchange).
 
-For existing installations, use the installed bootstrap script:
+Use `sudo firedash update` for routine upgrades. Fresh installations, upgrades
+and same-SHA convergence install the standalone administration command at
+`/usr/local/sbin/firedash` (root:root, 0755). The installer checks the destination
+before deployment and atomically publishes the command after verification.
+Resolve any conflict with a locally managed command or unsafe link before retrying.
 
-```bash
-sudo bash /srv/firedash/current/deploy/install.sh
-```
+On hosts without the CLI, run `sudo bash /srv/firedash/current/deploy/install.sh`
+once to upgrade to a supporting release. Keep using that bootstrap for
+installer-specific options such as legal preparation and TLS changes.
+The CLI delegates to the active release, so older releases can only provide
+the tools they ship. See the [administration CLI](operations.md#administration-cli).
 
 No `--ref` resolves the latest `main` to an exact SHA. Pin an approved commit with
-`sudo bash /srv/firedash/current/deploy/install.sh --ref <40-character-SHA>`.
+`sudo firedash update --ref <40-character-SHA>`.
+The installer also accepts supported branch and tag names with `--ref`.
 Use `--verbose` for additional sanitized diagnostics or `--quiet` for required
 prompts, warnings, errors and concise completion; these flags are mutually
 exclusive and apply to both stages and their child phases. Setup URLs retain their
@@ -327,7 +334,7 @@ rollback separately. Backups and restore drills are operational requirements.
 
 Use the normal installer for fresh installations, upgrades and retries.
 On an established installation pin the reviewed target with
-`sudo bash /srv/firedash/current/deploy/install.sh --ref <40-character-SHA>`.
+`sudo firedash update --ref <40-character-SHA>`.
 A complete immutable release can be reused. Its activation checks still run.
 Never invoke the switch helper separately.
 

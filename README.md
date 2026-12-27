@@ -17,6 +17,10 @@ The service is a Django 5.2 and Django REST Framework application backed by
 PostgreSQL/PostGIS. Gunicorn runs behind Nginx, and hardened systemd services
 run the publication and PDF-sanitisation boundaries on Debian LXC hosts.
 
+After installation, use the [FireDash administration CLI](docs/operations.md#administration-cli).
+Start with `firedash help`, `sudo firedash status` and `sudo firedash backup status`.
+For routine upgrades, run `sudo firedash update`.
+
 Start here:
 
 - [Documentation index](docs/README.md)

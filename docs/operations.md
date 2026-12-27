@@ -10,6 +10,34 @@ For installation, routine updates and interrupted-upgrade recovery, use
 [Deployment](deployment.md). Apply host tuning through the allowlist in
 [Configuration](configuration.md), then converge the installation.
 
+## Administration CLI
+
+Prefer `firedash` for routine administration. Run `firedash help` or append
+`--help` to any command. `firedash backup` and `firedash release` print help.
+Use `firedash version` to compare the active SHA with the last successful
+deployment. `firedash status` adds a local systemd overview. Both work without
+root where permissions allow. Use `sudo firedash status` for protected metadata.
+Updates, backup operations (including backup status) and cleanup require root.
+
+An inactive backend can wait on a listening socket. Application backup is
+optional. A timer or a successful service result alone cannot establish
+freshness, repository integrity or recovery readiness. Use the existing
+[backup configuration](configuration.md) before running backup commands.
+
+```sh
+sudo firedash backup status
+sudo firedash backup run
+sudo firedash backup prune
+```
+
+Help returns 0 and syntax errors return 2. Version and status return 1 for
+invalid or inaccessible essential state or a release mismatch. Older
+installations may lack a recorded SHA. Status also returns 1 for failed
+core units or disabled configured backup timers. Delegated operations retain
+their exit codes. The low-level scripts in `/srv/firedash/current/deploy/scripts/`
+remain available for systemd and troubleshooting where shipped, including
+`fire-backup status`, `fire-restore` and `fire-release-cleanup`.
+
 ## Administrator account upgrades
 
 The forward migration `accounts.0003_administrator_lifecycle` preserves
@@ -490,8 +518,8 @@ Run the preview from outside the release tree. Review **every eligible SHA**
 and the protected reasons, then supply the printed digest only after approval.
 
 ```sh
-sudo /srv/firedash/current/deploy/scripts/fire-release-cleanup
-sudo /srv/firedash/current/deploy/scripts/fire-release-cleanup --apply --review <digest>
+sudo firedash release cleanup
+sudo firedash release cleanup --apply --review <digest>
 ```
 
 Replace angle-bracket placeholders before running. Both modes recalculate the
@@ -533,8 +561,8 @@ identify and protect one predecessor for each missing slot. For example, with
 only the last success known, review and authorize using the same two full SHAs.
 
 ```sh
-sudo /srv/firedash/current/deploy/scripts/fire-release-cleanup --keep <sha1> --keep <sha2>
-sudo /srv/firedash/current/deploy/scripts/fire-release-cleanup --keep <sha1> --keep <sha2> --apply --review <digest>
+sudo firedash release cleanup --keep <sha1> --keep <sha2>
+sudo firedash release cleanup --keep <sha1> --keep <sha2> --apply --review <digest>
 ```
 
 Repeat these protections while history remains incomplete. They never become
@@ -547,7 +575,7 @@ absent from the next plan. Resolve any errors before authorizing a new plan.
 
 ## Backup and restore
 
-Run `sudo /srv/firedash/current/deploy/scripts/fire-backup status` to see the
+Run `sudo firedash backup status` to see the
 newest complete recovery point and its age. Check both timer states and the
 last service outcomes with `systemctl status fire-backup.timer
 fire-backup.service fire-backup-prune.timer fire-backup-prune.service`.
@@ -589,7 +617,7 @@ legacy snapshots cross the seven-day cutoff.
 
 ### Guided application recovery
 
-Run `sudo /srv/firedash/current/deploy/scripts/fire-restore` in an interactive
+Run `sudo firedash backup restore` in an interactive
 terminal on the existing installation or a replacement host prepared with
 the same FireDash release, public origin, PostgreSQL major and PostGIS. Set
 up local database roles and service identities and provide independent
