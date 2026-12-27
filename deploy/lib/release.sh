@@ -60,6 +60,8 @@ build_release() {
     actual=$(git -C "$root" rev-parse HEAD)
     [[ $actual == "$sha" ]] || { rm -rf "$staging"; die "source SHA $actual does not match requested $sha"; }
 
+    /usr/bin/python3 -I -B -S "$_LIB_DIR/release_layout.py" stage "$staging" "$sha"
+
     # 3-4. Create the final directory in an incomplete state, then move source in.
     log "creating release directory $final"
     install -d -m 0755 -o root -g root "$final"
@@ -89,6 +91,8 @@ build_release() {
 
     # 9. Verify the venv console-script shebangs resolve at the final path.
     verify_release_venv "$final"
+
+    /usr/bin/python3 -I -B -S "$_LIB_DIR/release_layout.py" verify "$final" "$sha"
 
     # 10. Mark complete last; remove the building marker.
     rm -f "$final/.firedash-release-building"

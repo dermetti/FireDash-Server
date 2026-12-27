@@ -434,6 +434,12 @@ Run between backup jobs. Cleanup takes the release-directory lock, installer
 lock and configured local backup lock in order. A competing job can fail fast.
 Check backup status afterwards.
 
+Cleanup rechecks live processes immediately before retirement. Only its own
+verified inspection descriptor for that candidate is excluded. Other open
+descriptors, including those in the same process, working directories,
+executables, process roots, mappings and command lines still protect releases.
+Keep the exclusive window throughout preview and manual execution.
+
 Run the preview from outside the release tree. Review **every eligible SHA**
 and the protected reasons, then supply the printed digest only after approval.
 
@@ -466,6 +472,15 @@ Recognizable local environment files, dumps, backup archives, SQLite databases
 and private credential filenames protect the entire affected release. Filename
 checks cannot detect every manual addition. Inspect eligible releases for local
 data before approving removal.
+
+Cleanup compares the installer layout record with the release SHA and actual
+top-level names and types. An unsafe, damaged or inconsistent record protects
+the release. Older builds without a record use the conservative legacy layout.
+Four historical additions (API documentation, an audit cache and two simulator
+directories) require exact approved Git object identities, checked locally
+within size and entry limits. Changes or unknown additions protect the release.
+These checks do not certify every nested file. Never add or repair a layout
+record manually to authorize deletion.
 
 With incomplete history, wait for three distinct verified successes or independently
 identify and protect one predecessor for each missing slot. For example, with

@@ -343,6 +343,15 @@ corrupt history from trusted configuration before retrying.
 Completed release removal is [manual maintenance](operations.md#manual-release-cleanup).
 The installer never performs retention cleanup.
 
+New builds write a root-owned `.firedash-release-layout.json` in staging.
+Version 1 records the resolved SHA and top-level source names and types plus
+the final `venv` directory. The installer checks the layout before marking
+the release complete. A generated `__pycache__` directory is optional.
+Reserve these generated names and the build markers for the installer.
+Source names at this level use ASCII letters, digits, dots, underscores and
+hyphens (128 characters each, 256 entries and 32 KiB of metadata at most).
+Completed releases are reused without adding or rewriting metadata.
+
 SEC-F16 moves filesystem checks ahead of permission changes. Under the
 installer lock, an existing FireDash tmpfiles definition triggers a read-only
 check before TLS prerequisite or bootstrap package installation. Both calls

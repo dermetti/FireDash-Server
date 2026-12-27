@@ -42,12 +42,14 @@ chown() { return 0; }
 BIN="$TMPROOT/bin"
 mkdir -p "$BIN"
 
-# Shim git: emit a valid empty tar archive and the expected SHA.
+# Shim git with a minimal source tree and the expected SHA.
+mkdir -p "$FIREDASH_REPO_ROOT/deploy" "$FIREDASH_REPO_ROOT/future"
+touch "$FIREDASH_REPO_ROOT/manage.py" "$FIREDASH_REPO_ROOT/future.md"
 cat > "$BIN/git" <<'EOF'
 #!/usr/bin/env bash
 while [[ $# -gt 0 && $1 == -C ]]; do shift 2; done
 case "${1:-}" in
-    archive) head -c 1024 /dev/zero ;;
+    archive) tar -C "$FIREDASH_REPO_ROOT" -cf - . ;;
     rev-parse) echo "$FIREDASH_RESOLVED_SHA" ;;
 esac
 exit 0
@@ -108,15 +110,18 @@ grep -Fq -- "install --no-cache-dir --require-hashes --only-binary=:all: -r $FIN
 grep -Fxq check "$PIP_TRACE" || fail "release did not check dependency consistency"
 
 # A completed release must never be silently rebuilt, including dependency upgrades.
+grep -Fq "future.md" "$FINAL/.firedash-release-layout.json" || fail "missing source layout"
+rm "$FINAL/.firedash-release-layout.json"
 before=$(cat "$PIP_TRACE")
 export FAIL_PIP=install
 build_release
 [[ $(cat "$PIP_TRACE") == "$before" ]] || fail "completed release was mutated"
+[[ ! -e "$FINAL/.firedash-release-layout.json" ]] || fail "legacy release retrofitted"
 
 # Real child shells preserve errexit even when the caller observes their status.
 export -f install chown
 for FAIL_PIP in install check; do
-    export FAIL_PIP FIREDASH_RESOLVED_SHA="failed-$FAIL_PIP"
+    printf -v FIREDASH_RESOLVED_SHA "%040d" "${#FAIL_PIP}"
     if bash -Eeuo pipefail -c 'source "$1/release.sh"; build_release' bash "$LIB_DIR"; then
         fail "release accepted failed pip $FAIL_PIP"
     fi
@@ -124,6 +129,14 @@ for FAIL_PIP in install check; do
     [[ -e "$failed/.firedash-release-building" ]] || fail "failed build lost incomplete marker"
     [[ ! -e "$failed/.firedash-release-complete" ]] || fail "failed build was marked complete"
 done
+
+# Reserved input must stop construction before anything reaches the final path.
+export FAIL_PIP="" FIREDASH_RESOLVED_SHA="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+touch "$FIREDASH_REPO_ROOT/.firedash-release-layout.json"
+if bash -Eeuo pipefail -c 'source "$1/release.sh"; build_release' bash "$LIB_DIR"; then
+    fail "source-controlled release metadata accepted"
+fi
+[[ ! -e "$FIREDASH_RELEASES_DIR/$FIREDASH_RESOLVED_SHA" ]] || fail "invalid staging published"
 
 if [[ $failures -eq 0 ]]; then
     echo "ok: release venv is created at the final path and gunicorn resolves"

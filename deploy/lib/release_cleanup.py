@@ -17,7 +17,7 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 from pathlib import Path
 
-from deploy.lib import backup, configuration, recovery, static_activation, tls
+from deploy.lib import backup, configuration, recovery, release_layout, static_activation, tls
 from deploy.lib.eula_evidence import EvidenceStore
 
 TIMERS = Path("/etc/systemd/system/timers.target.wants")
@@ -201,7 +201,17 @@ def active():
     return target.name
 
 
-def process_releases():
+def process_releases(inspection=None):
+    excluded = None
+    if inspection is not None:
+        fd, sha = inspection
+        info = os.fstat(fd)
+        require(
+            stat.S_ISDIR(info.st_mode) and os.path.samestat(info, (ROOT / sha).lstat()),
+            "release replaced",
+        )
+        excluded = PROC / str(os.getpid()) / "fd" / str(fd)
+        require(os.path.samestat(info, excluded.stat()), "inspection descriptor changed")
     pattern = re.compile(re.escape(os.fsencode(ROOT)) + rb"/([a-f0-9]{40})(?![a-f0-9])")
     found: set[str] = set()
 
@@ -226,7 +236,8 @@ def process_releases():
             collect((proc / "maps").read_bytes())
             for link in (proc / "cwd", proc / "exe", proc / "root", *(proc / "fd").iterdir()):
                 try:
-                    collect(os.fsencode(os.readlink(link)))
+                    if link != excluded:
+                        collect(os.fsencode(os.readlink(link)))
                 except FileNotFoundError:
                     # Exited process, closed descriptor or kernel thread.
                     continue
@@ -287,37 +298,107 @@ def operational_file(name):
     )
 
 
+# Git object IDs, maximum aggregate bytes and file count. Never inspect other payloads.
+HISTORICAL = {
+    "API_documentation.md": (
+        {
+            "945686720823077df8f4a783f21f88d18830843e",
+            "3ebac256feb59eff0bb44ddb12699ce79e35d355",
+            "442dc947b87b29f946b5e854b15737987e5c9088",
+        },
+        34579,
+        1,
+    ),
+    ".audit-cache": ({"b369347439ea1c8ab4a3f2037e4c76374c65259b"}, 20148979, 336),
+    ".firedash-fake-ipad": ({"c63ee481abddab6f6608361ea08b6cf923456592"}, 475, 1),
+    ".firedash-fake-ipad-dg": ({"b7d59c572cb56b1572cb770fda473c14243105f7"}, 604, 1),
+}
+UNRECOGNIZED = "unrecognized historical content"
+
+
+def git_blob(parent, name, info):
+    digest = hashlib.sha1(f"blob {info.st_size}\0".encode(), usedforsecurity=False)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(name, flags, dir_fd=parent), "rb") as stream:
+        require(identity(os.fstat(stream.fileno())) == identity(info), UNRECOGNIZED)
+        remaining = info.st_size
+        while remaining:
+            chunk = stream.read(min(65536, remaining))
+            require(chunk, UNRECOGNIZED)
+            digest.update(chunk)
+            remaining -= len(chunk)
+        require(identity(os.fstat(stream.fileno())) == identity(info), UNRECOGNIZED)
+    return digest.digest()
+
+
+def git_tree(children):
+    # Git sorts directory names as though suffixed by '/'.
+    body = b"".join(children[key] for key in sorted(children))
+    return hashlib.sha1(f"tree {len(body)}\0".encode() + body, usedforsecurity=False).digest()
+
+
 def inspect_tree(root, sha, manifest=None):
     """Fingerprint every entry without following any links, including venv links."""
     digest = hashlib.sha256()
     device = os.fstat(root).st_dev
 
-    def visit(parent, name, relative):
+    def visit(parent, name, relative, budget=None):
+        if relative in HISTORICAL:
+            _, limit, count = HISTORICAL[name]
+            budget = [limit, count, 1024]
+        if budget is not None:
+            budget[2] -= 1
+            require(budget[2] >= 0 and relative.count("/") <= 32, UNRECOGNIZED)
         info = entry(parent, name)
         require(
             (info.st_uid, info.st_gid) == OWNER and info.st_dev == device, "ownership or filesystem"
         )
+        if relative in HISTORICAL:
+            expected_type = stat.S_ISREG if name == "API_documentation.md" else stat.S_ISDIR
+            require(expected_type(info.st_mode), UNRECOGNIZED)
         if manifest is not None:
             manifest[relative] = identity(info)
         digest.update(os.fsencode(relative) + b"\0" + repr(identity(info)).encode())
         size = info.st_blocks * 512
         if stat.S_ISLNK(info.st_mode):
             require(relative.startswith("venv/") and info.st_nlink == 1, "unexpected link")
-            return size
+            return size, None
         require(not info.st_mode & 0o6022, "unsafe permissions")
         if stat.S_ISREG(info.st_mode):
             require(info.st_nlink == 1, "hard link")
             require(not operational_file(name), "unexpected operational file")
-            return size
+            if budget is None:
+                return size, None
+            budget[0] -= info.st_size
+            budget[1] -= 1
+            require(min(budget) >= 0, UNRECOGNIZED)
+            mode = b"100755" if info.st_mode & stat.S_IXUSR else b"100644"
+            return size, (mode, git_blob(parent, name, info))
         require(stat.S_ISDIR(info.st_mode), "unexpected file type")
         with directory(name, parent) as child:
             require(identity(os.fstat(child)) == identity(info), "changed directory")
-            names = sorted(os.listdir(child))
+            if budget is None:
+                names = os.listdir(child)
+            else:
+                names = []
+                with os.scandir(child) as entries:
+                    for item_entry in entries:
+                        require(len(names) < budget[2], UNRECOGNIZED)
+                        names.append(item_entry.name)
             if not relative:
                 require(
-                    set(names) <= TOP and {COMPLETE, "manage.py", "deploy", "venv"} <= set(names),
+                    {COMPLETE, "manage.py", "deploy", "venv"} <= set(names),
                     "unknown layout or incomplete build",
                 )
+                if release_layout.LAYOUT in names:
+                    try:
+                        release_layout.verify(child, sha, names, OWNER)
+                    except ValueError:
+                        raise Blocked("invalid release layout") from None
+                else:
+                    require(
+                        set(names) <= TOP | HISTORICAL.keys(), "unknown layout or incomplete build"
+                    )
                 marker = entry(child, COMPLETE)
                 require(
                     stat.S_ISREG(marker.st_mode)
@@ -333,12 +414,22 @@ def inspect_tree(root, sha, manifest=None):
                         stat.S_ISREG(gunicorn.st_mode) and gunicorn.st_mode & 0o111,
                         "unrecognized virtual environment",
                     )
-            for item in names:
-                size += visit(child, item, f"{relative}/{item}" if relative else item)
+            children = {}
+            for item in sorted(names):
+                amount, obj = visit(child, item, f"{relative}/{item}" if relative else item, budget)
+                size += amount
+                if obj is not None:
+                    mode, oid = obj
+                    if not relative:
+                        require(oid.hex() in HISTORICAL[item][0], UNRECOGNIZED)
+                    else:
+                        raw = os.fsencode(item)
+                        key = raw + (b"/" if mode == b"40000" else b"")
+                        children[key] = mode + b" " + raw + b"\0" + oid
             require(identity(os.fstat(child)) == identity(info), "tree changed")
-        return size
+        return size, (b"40000", git_tree(children)) if budget is not None else None
 
-    size = visit(root, sha, "")
+    size, _ = visit(root, sha, "")
     return digest.hexdigest(), size
 
 
@@ -442,7 +533,7 @@ def retire(root, sha, expected, current):
     with directory(sha, root) as target:
         manifest: dict[str, tuple[int, ...]] = {}
         require(inspect_tree(root, sha, manifest) == expected, "release changed since review")
-        require(sha not in process_releases(), "release now in use")
+        require(sha not in process_releases((target, sha)), "release now in use")
         require(sha != current == active(), "active release changed")
         require(not recovery.maintenance_pending(), "recovery pending")
         static_activation.check_mounts(ROOT)

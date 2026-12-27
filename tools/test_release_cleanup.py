@@ -4,12 +4,14 @@
 
 import json
 import os
+import subprocess
 from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
-from deploy.lib import backup, configuration
+from deploy.lib import backup, configuration, release_layout
 from deploy.lib import release_cleanup as cleanup
 
 A, B, C, D, E, F = (letter * 40 for letter in "abcdef")
@@ -68,14 +70,13 @@ def build(sha):
 
 
 @pytest.fixture
-def tree(tmp_path, monkeypatch):
+def release_tree(tmp_path, monkeypatch):
     root = tmp_path / "releases"
     etc = tmp_path / "etc"
     etc.mkdir()
     monkeypatch.setattr(cleanup, "ROOT", root)
     monkeypatch.setattr(cleanup, "ETC", etc)
     monkeypatch.setattr(cleanup, "OWNER", (os.getuid(), os.getgid()))
-    monkeypatch.setattr(cleanup, "process_releases", set)
     monkeypatch.setattr(cleanup.recovery, "maintenance_pending", lambda: False)
     monkeypatch.setattr(cleanup, "EvidenceStore", Mock(return_value=Mock(historical_releases=set)))
     write_history(A, B, C)
@@ -91,6 +92,12 @@ def tree(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cleanup, "maintenance", locked)
     return root
+
+
+@pytest.fixture
+def tree(release_tree, monkeypatch):
+    monkeypatch.setattr(cleanup, "process_releases", lambda inspection=None: set())
+    return release_tree
 
 
 def preview(capsys, *args):
@@ -469,3 +476,221 @@ def test_active_switch_during_apply(tree, monkeypatch, capsys):
     monkeypatch.setattr(cleanup, "active", changing)
     assert apply(digest) == 1
     assert (tree / D).exists()
+
+
+def test_linux_retirement(release_tree, monkeypatch, capsys):
+    tree = release_tree
+    # Limit enumeration to controlled PIDs. Read all evidence from real procfs.
+    pids = {os.getpid()}
+    original = Path.iterdir
+
+    def controlled(path):
+        if path == cleanup.PROC:
+            return iter(path / str(pid) for pid in pids)
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", controlled)
+    candidate = tree / D
+    sentinel = tree.parent / "sentinel"
+    sentinel.touch()
+    (candidate / "venv/bin/python").symlink_to(sentinel)
+    assert D not in cleanup.process_releases()
+    digest = preview(capsys)
+    with cleanup.directory(candidate) as target:
+        assert D in cleanup.process_releases()
+        assert D not in cleanup.process_releases((target, D))
+        with pytest.raises(cleanup.Blocked):
+            cleanup.process_releases((target, A))
+        with cleanup.directory(candidate):
+            assert D in cleanup.process_releases((target, D))
+        assert apply(digest) == 1
+        # Inherit the same descriptor number in a different process.
+        with subprocess.Popen(["sleep", "60"], pass_fds=(target,)) as proc:
+            try:
+                pids.add(proc.pid)
+                assert D in cleanup.process_releases((target, D))
+            finally:
+                pids.remove(proc.pid)
+                proc.terminate()
+
+    with subprocess.Popen(["sleep", "60"], cwd=candidate) as proc:
+        try:
+            pids.add(proc.pid)
+            assert D in cleanup.process_releases()
+            assert apply(digest) == 1
+        finally:
+            pids.remove(proc.pid)
+            proc.terminate()
+    assert candidate.exists()
+    assert apply(preview(capsys)) == 0
+    assert not candidate.exists()
+    assert sentinel.exists() and set(os.listdir(tree)) == {A, B, C}
+    assert apply(preview(capsys)) == 0
+
+
+@pytest.fixture
+def historical(tree, monkeypatch):
+    # Independent Git vectors for "hello\\n" and one 100644 entry named state.json.
+    blob = "ce013625030ba8dba906f756967f9e9ca394464a"
+    directory = "760401c671cdbc6f1c716ddee8691587a0d53710"
+    for name in cleanup.HISTORICAL:
+        doc = name == "API_documentation.md"
+        monkeypatch.setitem(cleanup.HISTORICAL, name, ({blob if doc else directory}, 128, 3))
+        path = tree / D / name
+        if not doc:
+            path.mkdir()
+            path = path / "state.json"
+        path.write_bytes(b"hello\n")
+        path.chmod(0o644)
+    return tree / D
+
+
+def test_historical_vectors_and_retirement(historical, capsys):
+    assert apply(preview(capsys)) == 0
+    assert not historical.exists()
+
+
+@pytest.mark.parametrize(
+    "issue", ["doc", "state", "missing", "extra", "link", "hardlink", "mode", "type", "building"]
+)
+def test_historical_rejection(historical, issue, capsys):
+    digest = preview(capsys)
+    state = historical / ".firedash-fake-ipad/state.json"
+    if issue == "doc":
+        (historical / "API_documentation.md").write_bytes(b"other\n")
+    elif issue == "state":
+        state.write_bytes(b"other\n")
+    elif issue == "missing":
+        state.unlink()
+    elif issue == "extra":
+        (historical / ".audit-cache/extra").touch()
+    elif issue == "link":
+        state.unlink()
+        state.symlink_to(historical / "API_documentation.md")
+    elif issue == "hardlink":
+        os.link(state, historical.parent.parent / "extra")
+    elif issue == "mode":
+        state.chmod(0o666)
+    elif issue == "type":
+        state.unlink()
+        state.mkdir()
+    else:
+        (historical / ".firedash-release-building").touch()
+    assert apply(digest) == 1
+    assert apply(preview(capsys)) == 0
+    assert historical.exists()
+
+
+def test_historical_pins(historical, tree, repository, capsys):
+    for sha in (A, B):
+        (tree / sha / "API_documentation.md").write_bytes(b"hello\n")
+    assert apply(preview(capsys)) == 0
+    output = capsys.readouterr().out
+    assert f"{A} active" in output and f"{B} previous" in output and f"{D} backup" in output
+    assert set(os.listdir(tree)) == {A, B, C, D}
+
+
+@pytest.fixture
+def future(tree):
+    path = tree / D
+    (path / "future.md").touch()
+    (path / "new_module").mkdir()
+    with cleanup.directory(path) as fd:
+        data = release_layout.record(fd, D, ["future.md", "new_module", "deploy", "manage.py"])
+    layout = path / release_layout.LAYOUT
+    layout.write_bytes(data)
+    layout.chmod(0o600)
+    (path / "__pycache__").mkdir()
+    return layout
+
+
+def test_mixed_layouts(future, capsys):
+    other = build(E)
+    assert apply(preview(capsys)) == 0
+    assert not future.parent.exists() and not other.exists()
+
+
+@pytest.mark.parametrize(
+    "issue",
+    [
+        "corrupt",
+        "large",
+        "sha",
+        "duplicate",
+        "traversal",
+        "absolute",
+        "mode",
+        "link",
+        "hardlink",
+        "added",
+        "sensitive",
+        "type",
+        "missing",
+        "incomplete",
+        "owner",
+    ],
+)
+def test_layout_rejection(tree, future, issue, capsys, monkeypatch):
+    digest = preview(capsys)
+    path = future.parent
+    data = future.read_text()
+    if issue == "corrupt":
+        future.write_text("{")
+    elif issue == "large":
+        future.write_bytes(b"x" * (release_layout.LIMIT + 1))
+    elif issue == "sha":
+        future.write_text(data.replace(D, A))
+    elif issue == "duplicate":
+        future.write_text(data.replace('"entries": {', '"entries": {"deploy": "dir", '))
+    elif issue in ("traversal", "absolute"):
+        future.write_text(
+            data.replace("future.md", "../local" if issue == "traversal" else "/local")
+        )
+    elif issue == "mode":
+        future.chmod(0o666)
+    elif issue == "link":
+        external = tree.parent / "layout"
+        future.rename(external)
+        future.symlink_to(external)
+    elif issue == "hardlink":
+        os.link(future, tree.parent / "extra")
+    elif issue == "added":
+        (path / "unexpected").touch()
+    elif issue == "sensitive":
+        (path / "new_module/.env").touch()
+    elif issue == "type":
+        (path / "future.md").unlink()
+        (path / "future.md").mkdir()
+    elif issue == "missing":
+        (path / "manage.py").unlink()
+    elif issue == "owner":
+        original = cleanup.entry
+
+        def foreign(fd, name):
+            info = original(fd, name)
+            if name == release_layout.LAYOUT:
+                fields = list(info)
+                fields[4] += 1
+                return os.stat_result(fields)
+            return info
+
+        monkeypatch.setattr(cleanup, "entry", foreign)
+    else:
+        (path / cleanup.COMPLETE).unlink()
+        (path / release_layout.BUILDING).touch()
+    assert apply(digest) == 1
+    assert apply(preview(capsys)) == 0
+    assert path.exists()
+
+
+@pytest.mark.parametrize(
+    "reserved", [release_layout.LAYOUT, release_layout.BUILDING, cleanup.COMPLETE, "venv"]
+)
+def test_reserved_source_layout(tmp_path, reserved):
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "manage.py").touch()
+    source = tmp_path / reserved
+    source.write_bytes(b"untrusted")
+    with pytest.raises(ValueError):
+        release_layout.install("stage", tmp_path, D)
+    assert source.read_bytes() == b"untrusted"
