@@ -75,6 +75,7 @@ def parse(argv):
     backup = commands.add_parser("backup", help="Manage application backups")
     actions = backup.add_subparsers(dest="action")
     for name, description in (
+        ("setup", "Set up a new local encrypted repository interactively (root)"),
         ("run", "Create an application backup"),
         ("status", "Check freshness and retention"),
         ("prune", "Reconcile retention and prune"),
@@ -96,6 +97,10 @@ def parse(argv):
     )
     cleanup.add_argument("--apply", action="store_true")
     cleanup.add_argument("--review", metavar="DIGEST", help="Digest from the reviewed preview")
+    # argparse normally repeats unknown arguments in diagnostics.
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:2] == ["backup", "setup"] and argv[2:] not in ([], ["-h"], ["--help"]):
+        backup.error("setup accepts no arguments. Enter the password only at the terminal prompt.")
     args = top.parse_args(argv)
     if args.command in (None, "help"):
         top.print_help()
@@ -185,6 +190,7 @@ def units():
                 "/usr/bin/systemctl",
                 "show",
                 "--no-pager",
+                "--all",
                 "--property=Id,LoadState,ActiveState,SubState,UnitFileState,Result,ExecMainExitTimestampMonotonic",
                 *names,
             ],
@@ -214,11 +220,6 @@ def health(name, fields):
         return "unknown"
     if name == BACKEND and state == "inactive":
         return "inactive (socket activated)"
-    if name.endswith(".timer"):
-        if fields.get("UnitFileState") == "disabled":
-            return "disabled"
-        if fields.get("UnitFileState") not in ("enabled", "enabled-runtime"):
-            return "unknown"
     if state == "inactive":
         return "failed (inactive)"
     if state != "active":
@@ -238,7 +239,16 @@ def status():
         print(name, label)
         ok &= label.startswith("healthy") or label == "inactive (socket activated)"
     try:
-        trusted(ETC / "backup.env")
+        directory = ETC.lstat()
+        if (
+            not stat.S_ISDIR(directory.st_mode)
+            or directory.st_uid != OWNER[0]
+            or directory.st_mode & 0o022
+        ):
+            raise ValueError
+        info = trusted(ETC / "backup.env")
+        if info.st_nlink != 1 or stat.S_IMODE(info.st_mode) not in (0o400, 0o440, 0o600, 0o640):
+            raise ValueError
         configured = "present"
     except FileNotFoundError:
         configured = "not configured"
@@ -248,24 +258,32 @@ def status():
     print("Application backup configuration:", configured)
     for job in JOBS:
         timer = job + ".timer"
-        label = health(timer, states.get(timer, {}))
-        print(timer, label)
+        fields = states.get(timer, {})
+        enabled = fields.get("UnitFileState", "unknown")
+        runtime = fields.get("ActiveState", "unknown")
+        expected = ("enabled", "active") if configured == "present" else ("disabled", "inactive")
+        consistent = fields.get("LoadState") == "loaded" and (enabled, runtime) == expected
+        print(timer, enabled, runtime, "" if consistent else "(inconsistent or unavailable)")
+        ok &= consistent
         service = states.get(job + ".service", {})
         result = service.get("Result")
         exited = service.get("ExecMainExitTimestampMonotonic", "")
         if service.get("ActiveState") == "failed" or (result and result != "success"):
             outcome = "failed"
-        elif service.get("LoadState") != "loaded" or not result:
+            ok = False
+        elif (
+            service.get("LoadState") != "loaded"
+            or not result
+            or service.get("ActiveState") not in ("active", "inactive", "activating")
+            or not re.fullmatch("[0-9]+", exited)
+        ):
             outcome = "unknown (service unavailable)"
-            if configured == "present":
-                ok = False
+            ok = False
         elif result == "success" and re.fullmatch("[1-9][0-9]*", exited):
             outcome = "success"
         else:
             outcome = "unknown (no recorded result available)"
         print(job + ".service last result:", outcome)
-        if configured == "present":
-            ok &= label == "healthy" and outcome != "failed"
     print("Check freshness and retention with firedash backup status.")
     return ok
 
@@ -276,7 +294,12 @@ def delegate(args):
     release = active()
     deploy = ROOT / "current/deploy"
     trusted(release / "deploy", stat.S_ISDIR)
-    if args.command == "update":
+    setup = args.command == "backup" and args.action == "setup"
+    if setup:
+        trusted(release / "deploy/lib", stat.S_ISDIR)
+        script = deploy / "lib/backup_setup.py"
+        command = ["/usr/bin/python3", "-ESB", "-m", "deploy.lib.backup_setup"]
+    elif args.command == "update":
         script = deploy / "install.sh"
         command = ["/bin/bash", str(script)]
         if args.ref:
@@ -318,7 +341,11 @@ def delegate(args):
         if key in os.environ:
             env[key] = os.environ[key]
     # Do not pin a release via cwd or inherited descriptors during maintenance.
-    os.chdir("/")
+    if setup:
+        os.chdir(release)
+        env = ENV.copy()
+    else:
+        os.chdir("/")
     os.closerange(3, resource.getrlimit(resource.RLIMIT_NOFILE)[1])
     # Fixed interpreter or trusted script, with separately parsed arguments.
     os.execve(command[0], command, env)  # nosec B606

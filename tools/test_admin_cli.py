@@ -50,6 +50,7 @@ def installation(tmp_path, monkeypatch):
                 "release",
                 "release cleanup",
                 "backup",
+                "backup setup",
                 "backup run",
                 "backup restore",
                 "backup prune",
@@ -73,7 +74,7 @@ def test_help(command, monkeypatch, capsys):
     [
         "-up",
         "up",
-        "backup setup",
+        "backup setup --password",
         "backup restore --files-only",
         "backup run --yes",
         "release list",
@@ -205,6 +206,12 @@ def test_history(installation, capsys):
     ("problem", "expected"),
     [
         ("optional", 0),
+        ("optional-enabled", 1),
+        ("optional-active", 1),
+        ("optional-fire-backup.service", 1),
+        ("optional-fire-backup-prune.service", 1),
+        ("inactive", 1),
+        ("unsafe", 1),
         ("healthy", 0),
         ("never", 0),
         ("partial", 1),
@@ -218,8 +225,10 @@ def test_history(installation, capsys):
     ],
 )
 def test_overview(installation, problem, expected, monkeypatch, capsys):
-    if problem != "optional":
-        (cli.ETC / "backup.env").touch()
+    if not problem.startswith("optional"):
+        (cli.ETC / "backup.env").touch(mode=0o600)
+        if problem == "unsafe":
+            (cli.ETC / "backup.env").chmod(0o644)
 
     def query(argv, **kwargs):
         assert argv[:2] == ["/usr/bin/systemctl", "show"]
@@ -227,12 +236,17 @@ def test_overview(installation, problem, expected, monkeypatch, capsys):
         if problem == "unavailable":
             raise subprocess.TimeoutExpired(argv, 5)
         blocks = []
-        for unit in argv[4:]:
+        for unit in argv[5:]:
             if problem == "partial" and unit == "fire-backup.service":
                 continue
             state = "inactive" if unit == cli.BACKEND else "active"
             enabled = "disabled" if problem in ("optional", "disabled") else "enabled"
-            if unit == problem:
+            if unit.endswith(".timer"):
+                if problem.startswith("optional") or problem == "inactive":
+                    state = "active" if problem == "optional-active" else "inactive"
+                if problem.startswith("optional") and problem != "optional-enabled":
+                    enabled = "disabled"
+            if unit == problem.removeprefix("optional-"):
                 state = "failed"
             blocks.append(
                 f"Id={unit}\nLoadState=loaded\nActiveState={state}\n"
@@ -254,6 +268,12 @@ def test_overview(installation, problem, expected, monkeypatch, capsys):
     assert "firedash backup status" in output
     if problem == "optional":
         assert "not configured" in output and "socket activated" in output
+    elif problem in ("optional-enabled", "optional-active", "inactive"):
+        assert "inconsistent" in output
+        if problem == "optional-active":
+            assert "disabled active" in output
+    elif problem == "unsafe":
+        assert "unsafe" in output
     elif problem == "never":
         assert "no recorded result" in output and "last result: success" not in output
     elif expected:
@@ -269,7 +289,7 @@ def test_overview(installation, problem, expected, monkeypatch, capsys):
 def test_privileged_operations_require_root(monkeypatch, capsys):
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
     monkeypatch.setattr(cli, "active", pytest.fail)
-    for command in ("update", "backup status", "backup restore", "release cleanup"):
+    for command in ("update", "backup setup", "backup status", "backup restore", "release cleanup"):
         assert cli.main(command.split()) == 1
         assert "root" in capsys.readouterr().err
 
@@ -279,3 +299,28 @@ def test_script_symlink_rejected(installation, monkeypatch):
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     monkeypatch.setattr(os, "execve", pytest.fail)
     assert cli.main(["update"]) == 1
+
+
+def test_setup_uses_trusted_module(installation, monkeypatch):
+    folder = installation / "deploy/lib"
+    folder.mkdir()
+    (folder / "backup_setup.py").touch()
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setenv("PGPASSFILE", "ignored")
+    monkeypatch.setenv("RESTIC_PASSWORD_FILE", "ignored")
+    change, execute = Mock(), Mock()
+    monkeypatch.setattr(os, "chdir", change)
+    monkeypatch.setattr(os, "closerange", Mock())
+    monkeypatch.setattr(os, "execve", execute)
+    cli.delegate(cli.parse(["backup", "setup"]))
+    change.assert_called_once_with(installation)
+    execute.assert_called_once_with(
+        "/usr/bin/python3", ["/usr/bin/python3", "-ESB", "-m", "deploy.lib.backup_setup"], cli.ENV
+    )
+
+
+def test_setup_does_not_repeat_invalid_argument(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["backup", "setup", "--password", "private-synthetic-value"])
+    assert exc.value.code == 2
+    assert "private-synthetic-value" not in "".join(capsys.readouterr())

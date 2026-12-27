@@ -17,6 +17,7 @@ from unittest.mock import Mock
 import pytest
 
 from deploy.lib import backup, recovery
+from deploy.lib import backup_setup as setup
 from deploy.lib.recovery_validation import FAILURE_MESSAGES, UNKNOWN_FAILURE, RecoveryCheck
 
 
@@ -1494,3 +1495,371 @@ def test_takeover_preflight_protects_independent_paths(
             recovery.wizard(prepared_backup)
         maintenance.assert_not_called()
         assert credential.exists()
+
+
+@pytest.fixture
+def onboarding(prepared_backup, monkeypatch, tmp_path):
+    instance = prepared_backup
+    etc = instance.etc
+    credentials = etc / "credentials"
+    for path in (
+        etc / "backup.env",
+        credentials / "backup-pgpass",
+        credentials / "restic-password",
+    ):
+        path.unlink()
+    instance.staging = tmp_path / "state/staging"
+    instance.staging.mkdir(mode=0o700, parents=True)
+    monkeypatch.setattr(backup, "STAGING", instance.staging)
+    instance.release = tmp_path / "releases" / instance.release.name
+    instance.release.mkdir(parents=True)
+    repo = tmp_path / "repository"
+    roots = {k: str(tmp_path / k) for k in backup.ROOTS}
+    for path in roots.values():
+        Path(path).mkdir()
+        (Path(path) / "sample").write_text("synthetic")
+    for path, content in (
+        (credentials / "backup-role-password", "fixture:role\\test"),
+        (
+            etc / "install.conf",
+            "FIREDASH_INSTALL_SCHEMA_VERSION=2\nFIREDASH_BASE_URL=https://test.invalid\n"
+            "FIREDASH_TLS_CERT_PATH=/etc/cert\nFIREDASH_TLS_KEY_PATH=/etc/key\nFIREDASH_REQUESTED_REF=main",
+        ),
+        (
+            etc / "fire-backend.env",
+            "POSTGRES_DB=fire_backend\nPOSTGRES_HOST=127.0.0.1\nPOSTGRES_USER=application_runtime\n"
+            "POSTGRES_PORT=5543\n" + "\n".join(f"{k}={v}" for k, v in roots.items()),
+        ),
+    ):
+        path.write_text(content + "\n")
+        path.chmod(0o600)
+    monkeypatch.setattr(backup, "RELEASE", instance.release)
+    monkeypatch.setattr(setup, "DEFAULT", str(repo))
+    monkeypatch.setattr(setup, "SYSTEM_PATHS", ())
+    monkeypatch.setattr(
+        setup.configuration, "validate_credential_metadata", backup.validate_credential_metadata
+    )
+    monkeypatch.setattr(setup.release_cleanup, "validate_maintenance", Mock())
+    monkeypatch.setattr(setup.tls, "LOCK", tmp_path / "installer.lock")
+    monkeypatch.setattr(setup.release_cleanup, "OWNER", (os.getuid(), os.getgid()))
+    trusted = setup.release_cleanup.trusted_directory
+
+    def fixture_directory(path):
+        if path.is_relative_to(tmp_path):
+            trusted(path)
+
+    monkeypatch.setattr(setup.release_cleanup, "trusted_directory", fixture_directory)
+    monkeypatch.setattr(setup.admin_cli, "active", lambda: instance.release)
+    monkeypatch.setattr(socket, "gethostname", lambda: "fixture-host")
+    real_restic = shutil.which("restic")
+    monkeypatch.setattr(shutil, "which", lambda tool: tool)
+    events = []
+
+    def units():
+        active = "enable" in events
+        return {
+            job + suffix: dict(
+                LoadState="loaded",
+                ActiveState="active" if active else "inactive",
+                UnitFileState="enabled" if active else "disabled",
+            )
+            for job in setup.admin_cli.JOBS
+            for suffix in (".timer", ".service")
+        }
+
+    monkeypatch.setattr(setup.admin_cli, "units", units)
+    original_run = backup.run
+
+    def run(label, tool, *args, **kwargs):
+        if tool == "findmnt":
+            return "ext4 / /"
+        if tool == "du":
+            return "1000"
+        if tool == "psql":
+            assert "backup_role" in args and "5543" in args
+            assert Path(kwargs["env"]["PGPASSFILE"]).read_text() == (
+                "127.0.0.1:5543:fire_backend:backup_role:fixture\\:role\\\\test\n"
+            )
+            return "160000"
+        if tool == "pg_dump":
+            Path(args[2]).write_text("fixture dump")
+            return ""
+        if tool == "systemctl":
+            assert args == ("enable", "--now", *setup.TIMERS)
+            with backup.Backup(etc=etc, staging=instance.staging).lock():
+                events.append("enable")
+            return ""
+        assert tool == "restic" and real_restic
+        return original_run(label, real_restic, *args, **kwargs)
+
+    monkeypatch.setattr(backup, "run", run)
+    return instance, repo, events, real_restic
+
+
+SECRET = "Synthetic secret : !"
+
+
+def prompts(monkeypatch, *values):
+    replies = iter(values)
+
+    def answer(tty, prompt, *, hidden=False):
+        assert hidden == ("password" in prompt)
+        return next(replies)
+
+    monkeypatch.setattr(setup, "ask", answer)
+
+
+@pytest.mark.parametrize("writer", ["", "yes", "n", "restic"])
+def test_guided_backup(onboarding, writer, monkeypatch, capsys):
+    instance, repo, events, real_restic = onboarding
+    if writer == "restic" and not real_restic:
+        pytest.skip("Restic is unavailable for disposable setup.")
+    if writer != "restic":
+
+        def restic(job, label, *args):
+            events.append(args)
+            if args == ("init",):
+                (repo / "config").touch()
+
+        monkeypatch.setattr(backup.Backup, "restic", restic)
+        monkeypatch.setattr(backup.Backup, "create", lambda job: events.append("backup"))
+        monkeypatch.setattr(backup.Backup, "status", lambda job: events.append("status"))
+        monkeypatch.setattr(
+            backup.Backup,
+            "completed",
+            lambda job, own: [
+                dict(hostname=job.host, tags=[backup.RELEASE_TAG + instance.release.name])
+            ],
+        )
+        monkeypatch.setattr(
+            backup.Backup, "metadata", lambda job, row: dict(release=instance.release.name)
+        )
+    prompts(monkeypatch, "", SECRET, SECRET, "" if writer == "restic" else writer, "")
+    setup.setup(None)
+    if writer != "restic":
+        assert events == [("init",), "backup", ("check", "--read-data"), "status", "enable"]
+    assert stat.S_IMODE(repo.stat().st_mode) == 0o700
+    config = instance.etc / "backup.env"
+    values = backup.read(config)
+    assert values["BACKUP_INSTALLATION_ID"] == "fixture-host"
+    assert values["BACKUP_EXCLUSIVE_WRITER"] == str(writer == "yes").lower()
+    assert values["RESTIC_REPOSITORY"] == str(repo)
+    assert SECRET not in config.read_text() and "fixture:role" not in config.read_text()
+    files = [
+        config,
+        *(instance.etc / "credentials" / n for n in backup.BACKUP_CREDENTIAL_FILES.values()),
+    ]
+    for path in files:
+        setup.private(path)
+    before = [p.stat() for p in files]
+    setup.setup(None)
+    assert before == [p.stat() for p in files] and events.count("enable") == 1
+    out, err = capsys.readouterr()
+    assert (
+        "already configured" in out and SECRET not in out + err and "fixture:role" not in out + err
+    )
+
+
+@pytest.mark.parametrize(
+    "failure", ["access", "init", "backup", "interrupt", "integrity", "metadata", "timer"]
+)
+def test_incomplete_setup(onboarding, failure, monkeypatch, capsys):
+    instance, repo, events, _ = onboarding
+
+    def fail(*args, **kwargs):
+        raise ValueError(SECRET)
+
+    def restic(job, label, *args):
+        if args[0] == "init":
+            (repo / "config").touch()
+            if failure == "init":
+                fail()
+        elif failure == "integrity":
+            fail()
+
+    def create(job):
+        if failure == "backup":
+            fail()
+        if failure == "interrupt":
+            raise KeyboardInterrupt
+
+    if failure == "access":
+        monkeypatch.setattr(
+            backup, "run", lambda label, tool, *args, **kw: "ext4 / /" if tool == "findmnt" else ""
+        )
+    monkeypatch.setattr(backup.Backup, "restic", restic)
+    monkeypatch.setattr(backup.Backup, "create", create)
+    monkeypatch.setattr(backup.Backup, "status", Mock())
+    monkeypatch.setattr(
+        backup.Backup,
+        "completed",
+        lambda job, own: [
+            dict(hostname=job.host, tags=[backup.RELEASE_TAG + instance.release.name])
+        ],
+    )
+    monkeypatch.setattr(
+        backup.Backup,
+        "metadata",
+        lambda job, row: dict(release="wrong" if failure == "metadata" else instance.release.name),
+    )
+    monkeypatch.setattr(setup, "activate", fail)
+    prompts(monkeypatch, "", SECRET, SECRET, "", "")
+    with pytest.raises(setup.SetupError) as error:
+        setup.setup(None)
+    assert SECRET not in str(error.value) + "".join(capsys.readouterr())
+    assert (instance.etc / "backup.env").exists() == (failure == "timer")
+    assert not events
+    if failure == "access":
+        assert not repo.exists() and not setup.existing()
+    else:
+        assert (repo / "config").exists()
+        assert (instance.etc / "credentials/restic-password").read_text() == SECRET + "\n"
+        if failure == "timer":
+            assert setup.existing()
+        else:
+            with pytest.raises(setup.SetupError, match="Incomplete"):
+                setup.setup(None)
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [(SECRET, SECRET, "", "n"), ("short",), (" " * 16,), ("a" * 16 + "\t",), (SECRET, "different")],
+)
+def test_setup_cancel_or_invalid(onboarding, answers, monkeypatch):
+    instance, repo, events, _ = onboarding
+    prompts(monkeypatch, "", *answers)
+    if len(answers) == 4:
+        setup.setup(None)
+    else:
+        with pytest.raises(setup.SetupError):
+            setup.setup(None)
+    assert not repo.exists() and not events and not setup.existing()
+    assert not (instance.staging / ".lock").exists()
+
+
+def test_setup_storage(onboarding, tmp_path):
+    instance, repo, _, _ = onboarding
+    runtime = backup.read(instance.etc / "fire-backend.env")
+    assert setup.repository(str(repo), {}, runtime) == (repo, False)
+    repo.mkdir(mode=0o700)
+    assert setup.repository(str(repo), {}, runtime) == (repo, True)
+    link = tmp_path / "link"
+    link.symlink_to(repo)
+    (repo / "data").touch()
+    for path in (
+        repo,
+        repo / "data",
+        link,
+        link / "child",
+        repo / ".." / "other",
+        instance.etc / "new",
+        instance.release / "new",
+        instance.staging / "new",
+        tmp_path / "PUBLICATION_ARTIFACT_ROOT" / "new",
+    ):
+        with pytest.raises((setup.SetupError, backup.BackupError, setup.release_cleanup.Blocked)):
+            setup.repository(str(path), {}, runtime)
+    repo.chmod(0o777)
+    with pytest.raises(setup.release_cleanup.Blocked):
+        setup.repository(str(repo / "child"), {}, runtime)
+
+
+def test_setup_external_unchanged(prepared_backup, monkeypatch):
+    monkeypatch.setattr(
+        setup.configuration, "validate_credential_metadata", backup.validate_credential_metadata
+    )
+    config = prepared_backup.etc / "backup.env"
+    value = (
+        "RESTIC_REPOSITORY=rest:https://example.invalid/repo\nBACKUP_PG_HOST=db\n"
+        "BACKUP_PG_DATABASE=fixture\nBACKUP_PG_USER=reader\nBACKUP_LEGACY_HOST=previous\n"
+    )
+    config.write_text(value)
+    assert setup.existing() and config.read_text() == value
+
+
+def test_setup_busy_and_missing_tool(onboarding, monkeypatch):
+    with setup.tls.renewal_lock(), pytest.raises(BlockingIOError):
+        setup.setup(None)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with pytest.raises(setup.SetupError, match="Missing required tool"):
+        setup.setup(None)
+
+
+def test_setup_no_terminal(monkeypatch, capsys):
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "umask", Mock())
+    monkeypatch.setattr(os, "environ", {})
+    monkeypatch.setattr(setup.signal, "signal", Mock())
+    monkeypatch.setattr(setup, "open", Mock(side_effect=OSError), raising=False)
+    assert setup.main() == 1
+    assert "controlling terminal" in capsys.readouterr().err
+
+
+def test_setup_rejects_ambiguous_database(onboarding):
+    instance, *_ = onboarding
+    with (instance.etc / "fire-backend.env").open("a") as stream:
+        stream.write("DATABASE_URL=unsupported\n")
+    with pytest.raises(setup.SetupError, match="managed local"):
+        setup.installation()
+
+
+def test_setup_rejects_tls_overlap_and_unconfirmed_directory(onboarding, monkeypatch):
+    instance, repo, events, _ = onboarding
+    repo.mkdir(mode=0o700)
+    prompts(monkeypatch, "", "")
+    setup.setup(None)
+    assert not events and not setup.existing()
+    setup.prepare(instance.etc / "tls-backup.conf", f"RESTIC_REPOSITORY={repo}/tls")
+    with pytest.raises(setup.SetupError, match="separate"):
+        setup.repository(str(repo), {}, {})
+
+
+def test_setup_never_replaces_files(onboarding):
+    instance, repo, *_ = onboarding
+    existing = instance.etc / "credentials/backup-role-password"
+    before = existing.read_bytes()
+    setup.prepare(repo, "synthetic")
+    with pytest.raises(FileExistsError):
+        setup.publish(repo, existing)
+    assert existing.read_bytes() == before
+    os.link(existing, instance.etc / "credentials/restic-password")
+    with pytest.raises(setup.SetupError, match="linked"):
+        setup.private(existing)
+
+
+def test_setup_backup_lock_and_retry(onboarding, monkeypatch):
+    instance, repo, events, _ = onboarding
+    prompts(monkeypatch, "", SECRET, SECRET, "", "")
+    with instance.lock(), pytest.raises(setup.SetupError, match="lock"):
+        setup.setup(None)
+    assert not events and not repo.exists() and not setup.existing()
+    prompts(monkeypatch, "", SECRET, SECRET, "", "n")
+    setup.setup(None)
+    assert not setup.existing()
+
+
+def test_setup_requires_active_timers(onboarding, monkeypatch):
+    monkeypatch.setattr(backup, "run", Mock())
+    with pytest.raises(setup.SetupError, match="fire-backup.timer"):
+        setup.activate()
+
+
+def test_hidden_setup_input_restores_terminal():
+    master, slave = os.openpty()
+    with os.fdopen(master, "rb", buffering=0), os.fdopen(slave, "r") as terminal:
+        saved = setup.termios.tcgetattr(slave)
+
+        def enter():
+            assert not setup.termios.tcgetattr(slave)[3] & setup.termios.ECHO
+            os.write(master, SECRET.encode() + b"\n")
+            return terminal.readline()
+
+        tty = Mock()
+        tty.fileno.return_value = slave
+        tty.readline.side_effect = enter
+        assert setup.ask(tty, "Password: ", hidden=True) == SECRET
+        assert setup.termios.tcgetattr(slave) == saved
+        tty.readline.side_effect = KeyboardInterrupt
+        with pytest.raises(KeyboardInterrupt):
+            setup.ask(tty, "Password: ", hidden=True)
+        assert setup.termios.tcgetattr(slave) == saved

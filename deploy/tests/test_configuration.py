@@ -1458,7 +1458,8 @@ def test_fresh_managed_tls_without_backup_configuration(installer_harness, tls_m
 
 
 @pytest.mark.parametrize("configured,failed", [(False, False), (True, False), (True, True)])
-def test_optional_backup_timer_activation(tmp_path, configured, failed):
+@pytest.mark.parametrize("application", ["absent", "interrupted", "verified"])
+def test_optional_backup_timer_activation(tmp_path, configured, failed, application):
     shutil.copyfile(ROOT / "deploy/lib/common.sh", tmp_path / "common.sh")
     script = tmp_path / "systemd.sh"
     script.write_text(
@@ -1467,6 +1468,11 @@ def test_optional_backup_timer_activation(tmp_path, configured, failed):
         .replace("/etc/fire-backend", tmp_path.as_posix()),
         newline="\n",
     )
+    if application != "absent":
+        for name in ("restic-password", "backup-pgpass"):
+            (tmp_path / name).touch()
+    if application == "verified":
+        (tmp_path / "backup.env").touch()
     if configured:
         (tmp_path / "tls-backup.conf").touch()
     result = subprocess.run(
@@ -1494,6 +1500,9 @@ activate_timers
         text=True,
     )
     assert result.returncode == 0, result.stderr
+    assert ("enable --now fire-backup.timer fire-backup-prune.timer" in result.stdout) == (
+        application == "verified"
+    )
     assert ("enable --now fire-tls-backup.timer" in result.stdout) == configured
     assert ("optional TLS backup timer could not be enabled" in result.stderr) == failed
 

@@ -175,11 +175,11 @@ def private_open(name, flags):
 
 
 class Backup:
-    def __init__(self, *, etc=ETC, staging=STAGING, release=RELEASE):
+    def __init__(self, *, etc=ETC, staging=STAGING, release=RELEASE, candidate=None):
         self.etc = etc
         self.staging = staging
         self.release = release
-        config = etc / "backup.env"
+        config = (candidate or etc) / "backup.env"
         if not config.exists():
             raise BackupError("Create the protected application backup.env configuration first.")
         regular_file(config)
@@ -191,7 +191,9 @@ class Backup:
         self.env.pop("BACKUP_EXCLUSIVE_WRITER", None)
         for key, filename in BACKUP_CREDENTIAL_FILES.items():
             # systemd credentials take precedence. CLI defaults to protected on-host files.
-            value = os.environ.get(key, str(etc / "credentials" / filename))
+            value = str((candidate or etc) / "credentials" / filename)
+            if candidate is None:
+                value = os.environ.get(key, value)
             if key == "RESTIC_PASSWORD_FILE":
                 regular_file(Path(value), allowed=0o600)
             self.env[key] = value

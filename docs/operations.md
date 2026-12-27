@@ -21,8 +21,7 @@ Updates, backup operations (including backup status) and cleanup require root.
 
 An inactive backend can wait on a listening socket. Application backup is
 optional. A timer or a successful service result alone cannot establish
-freshness, repository integrity or recovery readiness. Use the existing
-[backup configuration](configuration.md) before running backup commands.
+freshness, repository integrity or recovery readiness. For a first local repository, follow [guided setup](#backup-and-restore).
 
 ```sh
 sudo firedash backup status
@@ -33,7 +32,11 @@ sudo firedash backup prune
 Help returns 0 and syntax errors return 2. Version and status return 1 for
 invalid or inaccessible essential state or a release mismatch. Older
 installations may lack a recorded SHA. Status also returns 1 for failed
-core units or disabled configured backup timers. Delegated operations retain
+core units, failed backup or pruning services (even without configuration),
+unsafe configuration metadata or unavailable essential unit information.
+Both timers must be enabled and active with configuration, disabled and
+inactive without it. Status shows both states. A service with no recorded
+execution has an unknown historical result and can still be healthy. Delegated operations retain
 their exit codes. The low-level scripts in `/srv/firedash/current/deploy/scripts/`
 remain available for systemd and troubleshooting where shipped, including
 `fire-backup status`, `fire-restore` and `fire-release-cleanup`.
@@ -574,6 +577,53 @@ back to a release or manufacture markers. Previously removed releases are
 absent from the next plan. Resolve any errors before authorizing a new plan.
 
 ## Backup and restore
+
+### First local application backup
+
+On a successfully installed server with managed local PostgreSQL, run
+`sudo firedash backup setup` from an interactive terminal. The active release
+and installed CLI must both support setup. The wizard uses the existing
+read-only backup role and checks its access, the installed tools, staging
+space and systemd units. Start with both application timers disabled and
+inactive. Leave enough room for the dump and encrypted data.
+
+1. Choose a new dedicated local directory (default `/var/backups/firedash`).
+   Use an existing root-owned parent with no untrusted writers or links.
+   An empty root-owned 0700 directory needs explicit confirmation. Use a
+   canonical absolute path with letters, digits, dots, underscores or hyphens
+   in its components. Keep it separate from application, release, staging,
+   credential and TLS storage.
+2. Enter and confirm a password from a password manager (at least 16
+   printable characters without surrounding whitespace). **Preserve it
+   separately from the server.** Local backups alone cannot protect against
+   complete host or storage loss.
+3. Confirm exclusive writing only if this installation alone writes through
+   the coordinated FireDash backup lock. The default **no** blocks automatic
+   release removal while ordinary backup, retention and pruning continue.
+4. Review the summary. Cancelling here leaves configuration and storage
+   unchanged. Setup initializes the encrypted repository, creates one
+   combined backup and checks its identity, release, recovery metadata,
+   freshness and retention. Restic reads all data for this initial integrity
+   check. A restore drill remains a separate operation.
+5. After verification, setup publishes the configuration and enables and
+   starts both application timers. An overdue hourly job may run immediately.
+   Check `sudo firedash status` and `sudo firedash backup status`.
+
+### Interrupted setup
+
+Retry after correcting preflight errors if no backup files were published.
+If initialization or verification was interrupted, preserve the repository,
+password and protected credential files. Review any partial state privately
+before proceeding. Setup refuses adoption, replacement and automatic repair.
+Without the final `backup.env`, installer convergence cannot activate these
+jobs. If verification and configuration succeeded but activation failed,
+check both timer units, resolve the reported problem and retry
+`sudo systemctl enable --now fire-backup.timer fire-backup-prune.timer`.
+An existing complete configuration is left unchanged, including timer state.
+For shared or external repositories retain the
+[manual configuration procedure](configuration.md#tablets-backups-and-restore).
+
+### Routine checks
 
 Run `sudo firedash backup status` to see the
 newest complete recovery point and its age. Check both timer states and the

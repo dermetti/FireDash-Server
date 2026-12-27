@@ -810,6 +810,15 @@ already makes it eligible. Review any Department-specific requirement before
 resuming maintenance. Follow the established owner-run schema migration
 and role verification steps. The runtime can invoke the fixed-purpose
 functions and retains its existing append-only evidence and audit privileges.
+For a first local repository after successful installation, run
+`sudo firedash backup setup` from a terminal and follow the
+[backup onboarding procedure](operations.md#first-local-application-backup).
+Older releases without the dispatcher action or active setup module cannot
+run this workflow. Installation and updates do not initialize repositories.
+The installer can enable existing backup timers when both credentials and
+`backup.env` are present. Guided setup publishes that file only after initial
+backup verification.
+
 PM-12.2 schedules application backups hourly at minute 15 UTC and repository
 pruning at 04:45 UTC when operators provision the application backup
 configuration and credentials. The independent TLS and EULA recovery paths

@@ -787,6 +787,12 @@ def check_capacity(backup, snapshot, meta, runtime, port):
         (targets[next(iter(ROOTS))].parent, size),
         (targets["PUBLICATION_ARTIFACT_ROOT"].parent, size),
     ]
+    require_capacity(
+        demands, "Insufficient disk space for isolated restoration and protected takeover."
+    )
+
+
+def require_capacity(demands, message):
     devices: dict[int, tuple[Path, int]] = {}
     for path, needed in demands:
         device = path.stat().st_dev
@@ -794,9 +800,7 @@ def check_capacity(backup, snapshot, meta, runtime, port):
     if any(
         shutil.disk_usage(path).free < needed + 64 * 1024**2 for path, needed in devices.values()
     ):
-        raise BackupError(
-            "Insufficient disk space for isolated restoration and protected takeover."
-        )
+        raise BackupError(message)
 
 
 def restore_candidate(dump, port):

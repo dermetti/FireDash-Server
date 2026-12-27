@@ -318,7 +318,17 @@ days, with an allowed range of 3–365 days. Automatic check-in
 renewal occurs only with 48 hours or less remaining; authenticated tablet
 refresh explicitly tops up an eligible active installation.
 
-Configure the application backup in root-owned `/etc/fire-backend/backup.env`
+Prefer [guided setup](operations.md#first-local-application-backup) with
+`sudo firedash backup setup` for a new local encrypted application repository.
+It persists the validated hostname as the installation ID, derives the managed
+database endpoint, and uses the existing protected backup role credential.
+It creates root-owned 0600 configuration and credential files and a private
+0700 repository. The exclusive-writer declaration defaults to false. Keep
+the repository password separately. Setup leaves existing identities,
+legacy settings, credentials and repositories unchanged.
+
+For manual setup, including advanced and external repositories, configure
+the application backup in root-owned `/etc/fire-backend/backup.env`
 with mode `0640` or stricter and literal `KEY=VALUE` entries. Set
 `BACKUP_PG_HOST`, `BACKUP_PG_DATABASE`, `BACKUP_PG_USER` and optionally
 `BACKUP_PG_PORT` for the established read-only backup role. Set
