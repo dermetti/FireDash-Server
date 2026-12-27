@@ -184,6 +184,7 @@ class Backup:
             key: value for key, value in os.environ.items() if not key.startswith(("RESTIC_", "PG"))
         }
         self.env.update(self.config)
+        self.env.pop("BACKUP_EXCLUSIVE_WRITER", None)
         for key, filename in BACKUP_CREDENTIAL_FILES.items():
             # systemd credentials take precedence. CLI defaults to protected on-host files.
             value = os.environ.get(key, str(etc / "credentials" / filename))

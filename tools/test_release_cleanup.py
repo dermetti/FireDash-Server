@@ -8,6 +8,7 @@ import os
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 
 import pytest
@@ -736,7 +737,8 @@ def test_local_fast_paths(tree, automatic, monkeypatch):
     unexpected.assert_not_called()
 
 
-def test_automatic_recovery(tree, automatic, repository, monkeypatch):
+@pytest.fixture
+def configured(tree, automatic, repository, monkeypatch):
     repo, metadata = repository
     build(E)
     build(F)
@@ -744,42 +746,72 @@ def test_automatic_recovery(tree, automatic, repository, monkeypatch):
     duplicate = snapshot(tree, 5, "other", F, 15)
     metadata[duplicate["id"]] = metadata[rows[2]["id"]]
     rows.append(duplicate)
-    reader = object.__new__(maintenance.InstallerBackup)
-    reader.__dict__.update(host=repo.host, config=repo.config, staging=repo.staging, env={})
-    monkeypatch.setattr(reader, "independent_paths", repo.independent_paths)
-    monkeypatch.setattr(reader, "local_repository_path", repo.local_repository_path)
-    local = tree.parent / "repository"
-    (local / "snapshots").mkdir(parents=True)
-    reader.env["PGPASSFILE"] = str(tree.parent / "passfile")
-    monkeypatch.setattr(backup, "regular_file", Mock())
-    monkeypatch.setattr(reader, "database_connection", Mock())
+    staging = backup.STAGING
+    staging.mkdir(mode=0o700)
+    (staging / ".lock").touch(mode=0o600)
+    for row in rows:
+        row["paths"] = [str(staging / "recovery.json")]
+    credentials = cleanup.ETC / "credentials"
+    credentials.mkdir()
+    for key, name in backup.BACKUP_CREDENTIAL_FILES.items():
+        monkeypatch.delenv(key, raising=False)
+        (credentials / name).touch(mode=0o600)
+    original = backup.regular_file
+    monkeypatch.setattr(
+        backup, "regular_file", lambda path, **kw: original(path, owner=os.getuid(), **kw)
+    )
+    monkeypatch.setattr(configuration, "validate_credential_metadata", Mock())
+    monkeypatch.setattr(backup, "validate_credential_metadata", Mock())
+    config = cleanup.ETC / "backup.env"
+    config.touch(mode=0o600)
+
+    def configure(location, declaration="BACKUP_EXCLUSIVE_WRITER=true"):
+        config.write_text(
+            f"RESTIC_REPOSITORY={location}\nBACKUP_INSTALLATION_ID=own\nBACKUP_LEGACY_HOST=old\n"
+            f"BACKUP_PG_HOST=localhost\nBACKUP_PG_DATABASE=db\nBACKUP_PG_USER=role\n{declaration}\n"
+        )
 
     def restic(label, *args, **kwargs):
-        assert "/usr/bin/timeout" in args and "--no-lock" in args
+        assert "--no-lock" in args
+        assert "BACKUP_EXCLUSIVE_WRITER" not in kwargs["env"]
         if "snapshots" in args:
             return json.dumps(rows)
         return json.dumps(metadata[args[-2]])
 
     calls = Mock(side_effect=restic)
     monkeypatch.setattr(backup, "run", calls)
+    configure("s3:fixture")
+    return configure, calls
 
-    @contextmanager
-    def locked(cls):
-        assert cls is maintenance.InstallerBackup
-        reader._rows = None
-        yield reader
 
-    monkeypatch.setattr(cleanup, "backup_inventory", locked)
+@pytest.mark.parametrize("storage", ["local", "separate", "external"])
+def test_automatic_recovery(tree, automatic, repository, monkeypatch, configured, storage, request):
+    configure, calls = configured
+    repo, metadata = repository
+    rows = repo.snapshots.return_value
+    location = "s3:fixture"
+    if storage != "external":
+        base = tree.parent
+        if storage == "separate":
+            temporary = TemporaryDirectory(dir="/dev/shm")
+            request.addfinalizer(temporary.cleanup)
+            base = Path(temporary.name)
+            assert base.stat().st_dev != backup.STAGING.stat().st_dev
+        local = base / "repository"
+        (local / "snapshots").mkdir(parents=True)
+        location = str(local)
+    configure(location, "BACKUP_EXCLUSIVE_WRITER=false")
     with monkeypatch.context() as patch:
         for name in ("inspect_tree", "process_releases"):
             patch.setattr(cleanup, name, Mock(side_effect=AssertionError))
         assert automatic() == 0
         calls.assert_called_once()
+        assert calls.call_args.args[1] == "/usr/bin/timeout"
     candidate = build("8" * 40)
-    with pytest.raises(cleanup.Blocked, match="writer isolation"):
+    with pytest.raises(cleanup.Blocked, match="exclusive backup writer"):
         automatic()
     assert candidate.exists()
-    repo.local_repository_path.return_value = local
+    configure(location)
     for problem in ("unavailable", "tag", "metadata"):
         with monkeypatch.context() as patch:
             if problem == "unavailable":
@@ -795,6 +827,132 @@ def test_automatic_recovery(tree, automatic, repository, monkeypatch):
     assert automatic() == 1
     assert calls.call_count == 1 + len(rows)
     assert set(os.listdir(tree)) == {A, B, C, D, E, F}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [None, "", "1", "yes", "TRUE", "other", "true\nBACKUP_EXCLUSIVE_WRITER=true", "true\nbroken"],
+)
+def test_exclusive_declaration(tree, automatic, configured, monkeypatch, value):
+    configure, _ = configured
+    configure("rest:fixture", "" if value is None else f"BACKUP_EXCLUSIVE_WRITER={value}")
+    monkeypatch.setenv("BACKUP_EXCLUSIVE_WRITER", "true")
+    (cleanup.ETC / "overrides.env").write_text("BACKUP_EXCLUSIVE_WRITER=true\n")
+    target = build("8" * 40)
+    with pytest.raises((cleanup.Blocked, configuration.ConfigurationError)):
+        automatic()
+    assert target.exists()
+
+
+@pytest.mark.parametrize("problem", ["relative", "unsafe", "missing", "permissions", "database"])
+def test_writer_checks(tree, automatic, configured, problem):
+    configure, _ = configured
+    target = build("8" * 40)
+    local = tree.parent / "repository"
+    (local / "snapshots").mkdir(parents=True)
+    configure("relative" if problem == "relative" else local)
+    password = cleanup.ETC / "credentials/backup-pgpass"
+    if problem == "unsafe":
+        local.chmod(0o777)
+    elif problem == "missing":
+        password.unlink()
+    elif problem == "permissions":
+        password.chmod(0o644)
+    elif problem == "database":
+        config = cleanup.ETC / "backup.env"
+        config.write_text(
+            config.read_text().replace("BACKUP_PG_DATABASE=db", "BACKUP_PG_DATABASE=")
+        )
+    with pytest.raises((cleanup.Blocked, backup.BackupError, FileNotFoundError)):
+        automatic()
+    assert target.exists()
+
+
+@pytest.mark.parametrize("phase", ["inventory", "between", "metadata", "last", "plan", "timeout"])
+def test_repository_budget(tree, automatic, configured, monkeypatch, phase, capsys):
+    _, calls = configured
+    target = build("8" * 40)
+    now = 100.0
+    monkeypatch.setattr(maintenance, "time", Mock(monotonic=lambda: now))
+    run = calls.side_effect
+    durations = []
+
+    def slow(label, *args, **kwargs):
+        nonlocal now
+        durations.append(float(args[3][:-1]))
+        if phase == "timeout":
+            raise backup.BackupCommandError("private", 124)
+        result = run(label, *args, **kwargs)
+        if phase == "inventory":
+            now += 300
+        elif phase == "metadata":
+            now += [80, 80, 80, 59.75, 0.25][len(durations) - 1]
+        return result
+
+    calls.side_effect = slow
+    original = cleanup.inventory
+
+    def inventory(*args, **kwargs):
+        nonlocal now
+        if phase == "between":
+            now += 300
+        result = original(*args, **kwargs)
+        if phase == "plan":
+            now += 300
+        return result
+
+    metadata = backup.Backup.metadata
+
+    def read(reader, row):
+        nonlocal now
+        result = metadata(reader, row)
+        if phase == "last" and calls.call_count == 6:
+            now += 300
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cleanup, "inventory", inventory)
+        patch.setattr(backup.Backup, "metadata", read)
+        patch.setattr(maintenance, "maintain", lambda *_: automatic())
+        maintenance.after_success(A, 1, "quiet")
+    warning = capsys.readouterr().err
+    assert ("timed out" if phase == "timeout" else "time budget exceeded") in warning
+    assert "private" not in warning and target.exists()
+    if phase == "metadata":
+        assert durations == [90, 90, 90, 60, 0.25]
+    else:
+        assert durations == [90] * (6 if phase in ("last", "plan") else 1)
+    calls.side_effect = run
+    assert automatic() == 1
+    assert not target.exists()
+
+
+def test_manual_and_backup_without_declaration(tree, configured, monkeypatch, capsys):
+    configure, calls = configured
+    configure("s3:fixture", "")
+    target = build("8" * 40)
+
+    @contextmanager
+    def locked():
+        with cleanup.directory(tree) as root, cleanup.backup_inventory() as reader:
+            yield root, reader
+
+    monkeypatch.setattr(cleanup, "maintenance", locked)
+    respond = calls.side_effect
+    calls.side_effect = None
+    # Return the same synthetic snapshots through the untimed manual reader.
+    repo = backup.Backup(etc=cleanup.ETC, staging=backup.STAGING)
+    repo.restic("Fixture", "snapshots")
+    assert calls.call_args.args[1] == "restic"
+    calls.reset_mock()
+
+    def manual(label, *args, **kwargs):
+        assert args[0] == "restic" and "--no-lock" in args
+        return respond(label, *args, **kwargs)
+
+    calls.side_effect = manual
+    assert apply(preview(capsys)) == 0
+    assert calls.called and not target.exists()
 
 
 @pytest.mark.parametrize("layout", ["historical", "future"])

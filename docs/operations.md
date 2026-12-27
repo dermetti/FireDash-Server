@@ -441,13 +441,28 @@ and holds the configured backup lock through assessment and removal. All
 eligible releases are retired sequentially with reduced CPU and I/O priority.
 Large backlogs can extend the installer run. Use `--verbose` for elapsed time.
 
-Use immutable release storage and full host process visibility. The local
-backup lock covers one host. Automatic removal requires either no configured
-backup or a root-controlled local repository with snapshots on the backup
-staging mount and writers coordinated by this installation. External or
-separately mounted repositories require reviewed manual maintenance when
-the fast check finds possible candidates. Keep shared repositories and
-independent recovery material under coordinated administrative control.
+Use immutable release storage and full host process visibility. With
+application backups configured, automatic removal is disabled by default
+for local, separately mounted and external repositories alike. To enable it
+on an existing installation, first verify that this installation is the sole
+writer and all writes use its supported backup and recovery mechanisms.
+Then set a single literal `BACKUP_EXCLUSIVE_WRITER=true` in the protected
+`/etc/fire-backend/backup.env`. Upgrades never opt in. This declaration is
+an operator commitment. The backup lock coordinates only this installation.
+
+Remove the setting or set it to `false` **before** allowing other installations,
+external writers or independent Restic jobs to write outside that coordination.
+For shared writers use [reviewed manual cleanup](#manual-release-cleanup)
+with all writers excluded. Read-only access and historical installation
+identities are compatible with exclusive writing. Keep all retained combined
+recovery points verifiable, including those from previous identities.
+
+Automatic assessment has one 300-second budget from the first inventory
+through the final decision before removal. Each Restic command gets at most
+90 seconds or the remaining budget, whichever is shorter. Process shutdown
+can add up to five seconds of termination grace plus scheduling overhead.
+Timeouts defer removal without affecting deployment success. Retirement
+already underway runs to completion independently of this deadline.
 
 Busy locks, incomplete history and unresolved recovery references defer
 removal. Maintenance warnings remain visible in quiet mode and leave the

@@ -329,6 +329,17 @@ For a Restic REST backend, `RESTIC_REST_USERNAME` and a protected
 `RESTIC_REST_PASSWORD_FILE` may supply backend authentication. Preserve
 repository recovery credentials separately from the backed-up host.
 
+Safe default for automatic release cleanup in the protected `backup.env`:
+
+```dotenv
+# Enable only after verifying exclusive, coordinated repository writes.
+BACKUP_EXCLUSIVE_WRITER=false
+```
+
+Omission also disables automatic removal with configured application backups.
+Only literal `true` enables the [full assessment](operations.md#automatic-release-cleanup).
+This setting does not affect TLS backups.
+
 Use a unique, stable `BACKUP_INSTALLATION_ID` in a shared application
 repository. It defaults to the current hostname. Preserve this identity when
 moving an installation to a replacement host so logical retention continues

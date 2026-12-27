@@ -19,41 +19,56 @@ class InstallerBackup(backup.Backup):
     """One inventory per local backup lock. Bound only repository operations."""
 
     _rows = None
+    _deadline: float | None = None
 
-    def require_local_writer(self):
-        # The staging lock coordinates this installation only. A remote
-        # repository or a separate mount can have independent writers.
-        reason = "repository writer isolation unverified, use reviewed manual cleanup"
+    def require_exclusive_writer(self):
+        cleanup.require(
+            self.config.get("BACKUP_EXCLUSIVE_WRITER") == "true",
+            "exclusive backup writer not confirmed, use reviewed manual cleanup",
+        )
         path = self.local_repository_path()
-        cleanup.require(path and path.is_absolute() and path.resolve(strict=True) == path, reason)
-        for directory in (path, path / "snapshots"):
-            cleanup.trusted_directory(directory)
-        with (
-            cleanup.directory(self.staging) as staging,
-            cleanup.directory(path / "snapshots") as snapshots,
-        ):
-
-            def mount(fd):
-                fields = (cleanup.PROC / f"self/fdinfo/{fd}").read_text().splitlines()
-                return next(line for line in fields if line.startswith("mnt_id:"))
-
-            cleanup.require(mount(staging) == mount(snapshots), reason)
+        if path is not None:
+            cleanup.require(
+                path.is_absolute() and path.resolve(strict=True) == path,
+                "unsafe local backup repository",
+            )
+            for directory in (path, path / "snapshots"):
+                cleanup.trusted_directory(directory)
         backup.regular_file(Path(self.env["PGPASSFILE"]), allowed=0o600)
         self.database_connection()
 
+    def remaining(self):
+        now = time.monotonic()
+        if self._deadline is None:
+            self._deadline = now + 300
+        seconds = self._deadline - now
+        cleanup.require(seconds > 0, "backup repository assessment time budget exceeded")
+        return seconds
+
     def restic(self, label, *args):
-        return backup.run(
-            label,
-            "/usr/bin/timeout",
-            "-k",
-            "5s",
-            "90s",
-            "/usr/bin/restic",
-            "--no-cache",
-            "--no-lock",
-            *args,
-            env=self.env,
-        )
+        # Truncate to milliseconds. GNU timeout treats zero as unlimited.
+        millis = int(min(90, self.remaining()) * 1000)
+        cleanup.require(millis > 0, "backup repository assessment time budget exceeded")
+        try:
+            result = backup.run(
+                label,
+                "/usr/bin/timeout",
+                "-k",
+                "5s",
+                f"{millis // 1000}.{millis % 1000:03d}s",
+                "/usr/bin/restic",
+                "--no-cache",
+                "--no-lock",
+                *args,
+                env=self.env,
+            )
+        except backup.BackupCommandError as error:
+            self.remaining()
+            if error.returncode in (124, 137):
+                raise cleanup.Blocked("backup repository command timed out") from None
+            raise
+        self.remaining()
+        return result
 
     def snapshots(self):
         if self._rows is None:
@@ -108,14 +123,18 @@ def assess(root, stage, sha, remaining):
             remaining.difference_update(
                 cleanup.recovery_points(repository, tags_only=True).values()
             )
+            repository.remaining()
             if not remaining:
                 return 0
-            repository.require_local_writer()
+            repository.require_exclusive_writer()
         # The preliminary set is never a deletion plan.
         rows, candidates, _, _ = cleanup.inventory(root, repository, [], stage_zero=stage)
         cleanup.require(
             "active" in rows[sha] and "last successful" in rows[sha], "deployment changed"
         )
+        # No deadline interrupts a retirement after authorization.
+        if repository is not None:
+            repository.remaining()
         try:
             for candidate, expected in candidates.items():
                 cleanup.retire(root, candidate, expected, sha, stage_zero=stage)

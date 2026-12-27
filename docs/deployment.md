@@ -344,7 +344,9 @@ After verified deployment, history publication and initial administrator setup,
 the installer runs [optional release cleanup](operations.md#automatic-release-cleanup)
 once, including on successful same-SHA convergence. It retains the active release
 and two distinct successful predecessors, plus recovery, legal and live references.
-Incomplete history prevents automatic removal. Reserve enough space to finish
+Incomplete history prevents automatic removal. Configured application backups
+also require explicit `BACKUP_EXCLUSIVE_WRITER=true` in the protected
+`/etc/fire-backend/backup.env` for automatic removal. Reserve enough space to finish
 the build first. A maintenance warning leaves deployment success intact.
 Use [reviewed manual cleanup](operations.md#manual-release-cleanup) for exceptions.
 
