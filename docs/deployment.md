@@ -312,6 +312,28 @@ On an established installation pin the reviewed target with
 A complete immutable release can be reused. Its activation checks still run.
 Never invoke the switch helper separately.
 
+SEC-F16 moves filesystem checks ahead of permission changes. Under the
+installer lock, an existing FireDash tmpfiles definition triggers a read-only
+check before TLS prerequisite or bootstrap package installation. Both calls
+to `create-service-users.sh` independently check Linux mountinfo, trusted
+ancestry, both managed directories and the static tree with isolated system
+Python. A dedicated `/var` or trusted durable storage parent at
+`/var/lib/fire-backend` remains supported. The installer assumes that parent
+is dedicated to FireDash. Never substitute other storage or change mounts
+during installation. Mounts at or below `static`, including same-device
+binds, and missing or malformed mount evidence stop convergence.
+
+Missing directories start private. After validation, the installer pins
+directories without following links and sets the static root to 0755 and
+its parent to 0711. Only the installer sets these modes. Bootstrap replaces
+the previous tmpfiles definition before explicit creation. Child and runtime
+rules remain active. Old rules can still run at boot before this upgrade,
+and local overrides and OS activity outside the installer remain independent.
+On failure preserve the layout, check mount sources, ownership, permissions
+and links against the intended storage configuration, correct the cause
+under maintenance and retry the same installer. Do not normalize an unknown
+tree. An interrupted creation can safely resume from trusted private directories.
+
 Under the installer lock after quiesce, preflight checks the release, sidecar
 absence, production settings and the enabled Nginx site. Django's effective
 `STATIC_ROOT` must exactly equal `/var/lib/fire-backend/static`, matching

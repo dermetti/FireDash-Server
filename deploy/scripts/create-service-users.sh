@@ -5,6 +5,10 @@
 
 set -eu
 
+# Validate and pin both managed directories before any permission convergence.
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+/usr/bin/python3 -I -B -S "$script_dir/../lib/static_activation.py" converge
+
 if ! getent group fire_backend >/dev/null; then
     groupadd --system fire_backend
 fi
@@ -40,29 +44,15 @@ if ! id fire_publication >/dev/null 2>&1; then
         --shell /usr/sbin/nologin --no-create-home fire_publication
 fi
 
-# Match tmpfiles: services own their specific mutable children, never the parent
-# of root-only backup/restore trees or other service identities' directories.
-# Do not normalize a substituted static tree before activation can reject it.
-for managed in /var/lib/fire-backend /var/lib/fire-backend/static; do
-    if [ -L "$managed" ] || { [ -e "$managed" ] && {
-        [ ! -d "$managed" ] || [ "$(stat -c '%u:%g' "$managed")" != 0:0 ] ||
-        [ -n "$(find "$managed" -maxdepth 0 -perm /022 -print)" ]
-    }; }; then
-        echo "firedash error: unsafe managed static parent or root" >&2
-        exit 1
-    fi
-done
-install -d -o root -g root -m 0711 /var/lib/fire-backend
-install -d -o root -g root -m 0755 /var/lib/fire-backend/static
 monitoring_dir=/var/lib/fire-backend/monitoring
 monitoring_parent=$(dirname "$monitoring_dir")
-if [[ $(readlink -f "$monitoring_parent") != "$monitoring_parent" ]]; then
+if [ "$(readlink -f "$monitoring_parent")" != "$monitoring_parent" ]; then
     echo "Unsafe monitoring state parent directory." >&2
     exit 1
 fi
-if [[ -e $monitoring_dir || -L $monitoring_dir ]]; then
-    if [[ -L $monitoring_dir || ! -d $monitoring_dir ||
-          $(stat -c '%U:%G:%a' "$monitoring_dir") != fire_backend:fire_backend:700 ]]; then
+if [ -e "$monitoring_dir" ] || [ -L "$monitoring_dir" ]; then
+    if [ -L "$monitoring_dir" ] || [ ! -d "$monitoring_dir" ] ||
+          [ "$(stat -c '%U:%G:%a' "$monitoring_dir")" != fire_backend:fire_backend:700 ]; then
         echo "Unsafe monitoring state directory; review the protected directory before installing." >&2
         exit 1
     fi

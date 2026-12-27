@@ -37,6 +37,11 @@ separately approved operator validation.
   rejects HTML-only API requests and retains authorized sync on a real iPad.
   Check manifest refresh, protected dataset and document downloads and 304s.
   Verify local Swagger and offline schema generation separately.
+- [ ] On disposable Debian 13 LXC/KVM verify SEC-F16 before upgrade and
+  after reboot. Confirm an unexpected static mount at 0700 aborts without
+  changing either directory, ownership or content. Verify trusted fresh and
+  repeat installs converge to 0711/0755 and replaced tmpfiles rules leave
+  those modes alone.
 - [ ] Exercise [static activation](deployment.md#static-asset-activation) on a
   fresh host and a stale upgrade, interrupted retry and compatible rollback.
   Confirm the active environment lacks sidecar, both retired namespaces are

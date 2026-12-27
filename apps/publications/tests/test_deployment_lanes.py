@@ -162,8 +162,12 @@ def test_mutable_parent_remains_root_owned_across_activation_and_tmpfiles():
         for line in users.splitlines()
         if line.startswith("install -d ") and line.endswith(" /var/lib/fire-backend")
     ]
-    assert parent_installs == ["install -d -o root -g root -m 0711 /var/lib/fire-backend"]
-    assert "d /var/lib/fire-backend 0711 root root -" in tmpfiles.splitlines()
+    assert not parent_installs
+    assert '/usr/bin/python3 -I -B -S "$script_dir/../lib/static_activation.py" converge' in users
+    assert not any(
+        line.startswith(("d /var/lib/fire-backend ", "d /var/lib/fire-backend/static "))
+        for line in tmpfiles.splitlines()
+    )
     assert "install -d -o root -g root -m 0700 /etc/fire-backend/credentials" in users
     verifier = (ROOT / "deploy/verify-deployment.sh").read_text(encoding="utf-8")
     assert "mutable parent remains root:root 0711" in verifier

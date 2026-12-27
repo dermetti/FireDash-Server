@@ -364,6 +364,10 @@ FIREDASH_PHASE=tls
 # TLS prerequisites only: do not change application services on ACME failure.
 if [[ $FIREDASH_TLS_MODE == letsencrypt-http01 ]]; then
     if [[ ! -x /usr/bin/certbot ]] || ! command -v nginx >/dev/null || ! command -v ip >/dev/null || ! command -v openssl >/dev/null || ! command -v curl >/dev/null; then
+        # Package hooks may run the previous release's tmpfiles rules.
+        if [[ -f /etc/tmpfiles.d/fire-backend.conf ]]; then
+            /usr/bin/python3 -I -B -S "$SELF_DIR/lib/static_activation.py" inspect
+        fi
         run_step apt-get update
         run_step env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nginx certbot openssl curl iproute2
     fi

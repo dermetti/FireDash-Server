@@ -5,6 +5,7 @@
 """Filesystem tests use only the disposable pytest workspace."""
 
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -171,3 +172,251 @@ def test_upgrade_and_regenerate_prior_profile(tmp_path):
             switch(root)
             assert collect() == {p: v for p, v in prior.items() if p.parts[0] not in EXCLUDED}
         assert collect() == prior
+
+
+MOUNT_ROOT = "1 0 8:1 / / rw - ext4 /dev/root rw\n"
+
+
+@pytest.fixture
+def bootstrap(tmp_path, monkeypatch):
+    # The disposable workspace substitutes for the trusted host ancestry.
+    directory = activation.directory
+
+    def trusted(path, owner):
+        if path in tmp_path.parents:
+            return path.lstat()
+        return directory(path, owner)
+
+    monkeypatch.setattr(activation, "directory", trusted)
+    evidence = tmp_path / "mountinfo"
+    evidence.write_text(MOUNT_ROOT)
+    original = Path.open
+
+    def opened(path, *args, **kwargs):
+        if str(path) == "/proc/self/mountinfo":
+            path = evidence
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", opened)
+    return tmp_path / "lib/fire-backend/static", evidence
+
+
+def provision(root):
+    activation.converge(root, os.getuid(), os.getgid())
+
+
+def snapshot(base):
+    result = {}
+    for path in [base, *base.rglob("*")]:
+        info = path.lstat()
+        data = (
+            path.readlink() if path.is_symlink() else path.read_bytes() if path.is_file() else None
+        )
+        result[path] = (info.st_ino, info.st_uid, info.st_gid, info.st_mode, data)
+    return result
+
+
+@pytest.mark.parametrize("existing", [0, 1, 2])
+def test_bootstrap_convergence(bootstrap, existing):
+    root, evidence = bootstrap
+    root.parent.parent.mkdir()
+    if existing:
+        root.parent.mkdir(mode=0o700)
+    if existing == 2:
+        root.mkdir(mode=0o700)
+    evidence.write_text(
+        MOUNT_ROOT + f"2 1 8:2 / {root.parent.parent} rw - ext4 disk rw\n"
+        f"3 2 8:3 / {root.parent} rw shared:1 - ext4 storage rw\n"
+        f"4 3 8:3 /data {root}_old rw - ext4 storage rw\n"
+    )
+    for _ in range(2):
+        provision(root)
+        for path, mode in ((root.parent, 0o711), (root, 0o755)):
+            info = path.stat()
+            assert (info.st_uid, info.st_gid, info.st_mode & 0o7777) == (
+                os.getuid(),
+                os.getgid(),
+                mode,
+            )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "mount",
+        "bind",
+        "nested",
+        "missing",
+        "unreadable",
+        "empty",
+        "truncated",
+        "malformed",
+        "escape",
+        "symlink",
+        "dangling",
+        "parent-link",
+        "ancestor-link",
+        "file",
+        "parent-file",
+        "fifo",
+        "owner",
+        "group",
+        "writable",
+        "parent-writable",
+        "ancestor-writable",
+        "nested-link",
+    ],
+)
+def test_bootstrap_rejection_preserves_layout(bootstrap, bad, monkeypatch):
+    root, evidence = bootstrap
+    root.mkdir(parents=True, mode=0o700)
+    root.parent.chmod(0o700)
+    (root / "sentinel").write_text("unchanged")
+    (root.parent / "static_other").write_text("unrelated")
+    if bad in ("mount", "bind", "nested", "escape"):
+        device = "8:2" if bad == "mount" else "8:1"
+        suffix = {"nested": r"/old\040dir\011name\012x\134tail", "escape": r"\123"}.get(bad, "")
+        evidence.write_text(MOUNT_ROOT + f"2 1 {device} /source {root}{suffix} rw - ext4 disk rw\n")
+    elif bad == "missing":
+        evidence.unlink()
+    elif bad == "unreadable":
+        evidence.unlink()
+        evidence.mkdir()
+    elif bad == "empty":
+        evidence.write_bytes(b"")
+    elif bad == "truncated":
+        evidence.write_text(MOUNT_ROOT.rstrip())
+    elif bad == "malformed":
+        evidence.write_text(MOUNT_ROOT + "wrong fields\n")
+    elif bad in ("owner", "group"):
+        original = Path.lstat
+
+        def fake_stat(path):
+            info = original(path)
+            if path == root:
+                fields = list(info)
+                fields[4 if bad == "owner" else 5] += 1
+                return os.stat_result(fields)
+            return info
+
+        monkeypatch.setattr(Path, "lstat", fake_stat)
+    elif bad.endswith("writable"):
+        {"writable": root, "parent-writable": root.parent, "ancestor-writable": root.parent.parent}[
+            bad
+        ].chmod(0o722)
+    elif bad == "nested-link":
+        (root / "link").symlink_to(root.parent)
+    else:
+        path = (
+            root.parent
+            if bad.startswith("parent")
+            else root.parent.parent
+            if bad.startswith("ancestor")
+            else root
+        )
+        saved = path.rename(evidence.parent / "saved")
+        if bad.endswith("file"):
+            path.touch()
+        elif bad == "fifo":
+            os.mkfifo(path)
+        else:
+            path.symlink_to(saved if bad != "dangling" else saved / "missing")
+    before = snapshot(evidence.parent)
+    with pytest.raises((ValueError, OSError)):
+        provision(root)
+    assert snapshot(evidence.parent) == before
+    if bad in ("mount", "bind"):
+        assert root.stat().st_mode & 0o777 == 0o700
+        assert (root / "sentinel").read_text() == "unchanged"
+        # Demonstrate the old install -d behavior without ownership options.
+        control = evidence.parent / "control"
+        control.mkdir(mode=0o700)
+        subprocess.run(["install", "-d", "-m", "0755", control], check=True)
+        assert control.stat().st_mode & 0o777 == 0o755
+
+
+def test_bootstrap_substitution_before_open(bootstrap, monkeypatch):
+    root, _ = bootstrap
+    root.mkdir(parents=True, mode=0o700)
+    root.parent.chmod(0o700)
+    original = os.open
+
+    def substitute(path, *args, **kwargs):
+        if path == root.name:
+            root.rename(root.with_name("prior"))
+            root.mkdir(mode=0o700)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", substitute)
+    with pytest.raises(ValueError):
+        provision(root)
+    for path in (root, root.parent, root.with_name("prior")):
+        assert path.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_bootstrap_stops_before_tmpfiles(tmp_path, legacy):
+    scripts = tmp_path / "deploy/scripts"
+    scripts.mkdir(parents=True)
+    lib = tmp_path / "deploy/lib"
+    lib.mkdir()
+    root = tmp_path / "static"
+    root.mkdir(mode=0o700)
+    evidence = tmp_path / "mountinfo"
+    evidence.write_text(MOUNT_ROOT + f"2 1 8:1 /bind {root} rw - ext4 disk rw\n")
+    helper = (
+        Path(activation.__file__)
+        .read_text()
+        .replace(str(activation.ROOT), str(root))
+        .replace("/proc/self/mountinfo", str(evidence))
+    )
+    (lib / "static_activation.py").write_text(helper)
+    users = Path("deploy/scripts/create-service-users.sh").read_text()
+    script = scripts / "create-service-users.sh"
+    script.write_text(users[: users.index("if ! getent")] + "echo unexpected-convergence\n")
+    script.chmod(0o700)
+    bootstrap = Path("deploy/bootstrap-lxc.sh").read_text()
+    assert (
+        bootstrap.index("create-service-users.sh")
+        < bootstrap.index("fire-backend.tmpfiles.conf")
+        < bootstrap.index("systemd-tmpfiles --create")
+    )
+    phase = bootstrap[
+        bootstrap.index("# Package hooks") : bootstrap.index('log "installing packages"')
+    ]
+    phase = phase.replace("/etc/tmpfiles.d/fire-backend.conf", str(tmp_path / "legacy"))
+    if legacy:
+        (tmp_path / "legacy").touch()
+    call = next(line for line in bootstrap.splitlines() if "create-service-users.sh" in line)
+    result = subprocess.run(
+        [
+            "bash",
+            "-ec",
+            "ROOT=$1; SELF_DIR=$1/deploy\n"
+            + phase
+            + "echo packages\n"
+            + call
+            + "\necho tmpfiles activation collectstatic",
+            "fixture",
+            tmp_path,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "static bootstrap failed" in result.stderr
+    assert result.stdout == ("" if legacy else "packages\n")
+    assert root.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize("target", ["static", ".static-activation-new"])
+def test_late_mount_check_after_successful_bootstrap(bootstrap, target):
+    root, evidence = bootstrap
+    root.parent.parent.mkdir()
+    provision(root)
+    mount = root.parent / target / "nested"
+    evidence.write_text(MOUNT_ROOT + f"2 1 8:1 /bind {mount} rw - ext4 disk rw\n")
+    before = snapshot(root.parent)
+    with pytest.raises(activation.UnsafeMount):
+        activation.validate(root, str(root), EXCLUDED, os.getuid(), root.parent / "new")
+    assert snapshot(root.parent) == before

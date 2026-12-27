@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import sys
+from contextlib import ExitStack
 from importlib import metadata, util
 from pathlib import Path
 
@@ -46,16 +47,106 @@ def validate_tree(path, owner, device):
             )
 
 
+def mount_points():
+    # mountinfo field 5 is the attachment point, even for same-device binds.
+    # Split on literal spaces before decoding the kernel's path escapes.
+    escapes = {b"040": b" ", b"011": b"\t", b"012": b"\n", b"134": b"\\"}
+    seen_root = False
+    with Path("/proc/self/mountinfo").open("rb") as stream:
+        for line in stream:
+            fields = line.removesuffix(b"\n").split(b" ")
+            require(line.endswith(b"\n") and len(fields) >= 10 and all(fields))
+            require(
+                fields[0].isdigit() and fields[1].isdigit() and re.fullmatch(rb"\d+:\d+", fields[2])
+            )
+            require(fields[3].startswith(b"/") and fields[-4] == b"-")
+            raw = fields[4]
+            require(raw.startswith(b"/") and not re.search(rb"\\(?!040|011|012|134)|[\t\x00]", raw))
+            decoded = re.sub(rb"\\(\d{3})", lambda m: escapes[m[1]], raw)
+            require(decoded == b"/" or not {b"", b".", b".."}.intersection(decoded[1:].split(b"/")))
+            seen_root |= decoded == b"/"
+            yield Path(os.fsdecode(decoded))
+    require(seen_root)
+
+
+class UnsafeMount(ValueError):
+    """Mount evidence is incomplete or a protected tree contains a mount."""
+
+
+def check_mounts(*protected):
+    try:
+        for mount in mount_points():
+            require(not any(mount.is_relative_to(path) for path in protected))
+    except (OSError, ValueError) as error:
+        raise UnsafeMount from error
+
+
+def inspect_layout(root, owner, group):
+    # The parent can host dedicated durable storage. Only static must share
+    # its filesystem. Never descend into sibling application data.
+    check_mounts(root)
+    parent = root.parent
+    ancestors = [(path, directory(path, owner)) for path in reversed(parent.parents)]
+
+    def existing(path):
+        try:
+            info = directory(path, owner)
+        except FileNotFoundError:
+            return None
+        require(info.st_gid == group)
+        return info
+
+    parent_info = existing(parent)
+    root_info = existing(root) if parent_info else None
+    if root_info:
+        validate_tree(root, owner, parent_info.st_dev)
+
+    return ancestors, parent_info, root_info
+
+
+def converge(root, owner, group):
+    ancestors, parent_info, root_info = inspect_layout(root, owner, group)
+    parent = root.parent
+
+    def pin(base, path, prior):
+        if prior is None:
+            os.mkdir(path.name, 0o700, dir_fd=base)
+        fd = os.open(path.name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=base)
+        try:
+            info = os.fstat(fd)
+            require(info.st_uid == owner and info.st_gid == group and not info.st_mode & 0o022)
+            require(prior is None or os.path.samestat(info, prior))
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    # Pin both before changing either mode. All ancestors are trusted and
+    # non-writable by services. A substituted directory must not be adopted.
+    with ExitStack() as stack:
+        base = None
+        for path, prior in ancestors:
+            base = os.open(path.name or "/", os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=base)
+            stack.callback(os.close, base)
+            require(os.path.samestat(os.fstat(base), prior))
+        parent_fd = pin(base, parent, parent_info)
+        stack.callback(os.close, parent_fd)
+        root_fd = pin(parent_fd, root, root_info)
+        stack.callback(os.close, root_fd)
+        require(os.fstat(root_fd).st_dev == os.fstat(parent_fd).st_dev)
+        # Public static assets require Nginx read/traverse. The private
+        # siblings' parent permits traversal only, never service writes.
+        os.fchmod(root_fd, 0o755)  # nosec B103
+        os.fchmod(parent_fd, 0o711)  # nosec B103
+
+
 def validate(root, effective, namespaces, owner, release):
     require(effective == str(root))
     device = directory(root.parent, owner).st_dev
     require(directory(root, owner).st_dev == device)
     pending = root.parent / (".static-activation-" + release.name)
     require(all(p == pending for p in root.parent.glob(".static-activation-*")))
-    # Also reject same-device bind mounts. Managed paths have no mountinfo escapes.
-    for line in Path("/proc/self/mountinfo").read_text().splitlines():
-        mount = Path(line.split()[4])
-        require(not any(mount.is_relative_to(p) for p in (root, pending)))
+    check_mounts(root, pending)
     if os.path.lexists(pending):
         require(stat.S_IMODE(directory(pending, owner).st_mode) == 0o700)
         require(pending.stat().st_dev == device and set(os.listdir(pending)) <= set(namespaces))
@@ -147,6 +238,20 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] in (["inspect"], ["converge"]):
+        try:
+            if sys.argv[1] == "inspect":
+                inspect_layout(ROOT, 0, 0)
+            else:
+                converge(ROOT, 0, 0)
+        except UnsafeMount:
+            sys.exit("firedash error: static bootstrap failed. Check static mounts and mountinfo.")
+        except Exception:
+            sys.exit(
+                "firedash error: static bootstrap failed. Check directory ownership, "
+                "modes and links before retry."
+            )
+        sys.exit(0)
     try:
         main()
     except Exception:

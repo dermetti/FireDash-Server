@@ -39,6 +39,10 @@ is_systemd || die "systemd must be PID 1"
 [[ $(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo) -ge 1024 ]] || log_warn "less than 1 GiB RAM available"
 grep -qE 'container=(lxc|container)' /proc/1/environ 2>/dev/null || log_warn "LXC environment was not detected"
 
+# Package hooks may run the previous release's tmpfiles rules.
+if [[ -f /etc/tmpfiles.d/fire-backend.conf ]]; then
+    /usr/bin/python3 -I -B -S "$SELF_DIR/lib/static_activation.py" inspect
+fi
 log "installing packages"
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${PACKAGES[@]}"

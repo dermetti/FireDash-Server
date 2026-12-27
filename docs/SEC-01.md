@@ -21,7 +21,11 @@ Scheduled Kuma continuity and operational acceptance remain pending.
 
 Independent review passed SEC-01.3.1 (SEC-F12 and SEC-F13). Production
 omits HTTP documentation and uses JSON defaults. SEC-01.3.2 implements
-SEC-F14 and SEC-F15 locally. Independent review, hosted verification,
+SEC-F14 and SEC-F15. Independent review accepted the separation and
+recovery design but identified SEC-F16 in bootstrap permission ordering.
+Hosted CI #389 verified isolated production startup without sidecar.
+SEC-01.3.2.1 validates static storage before directory convergence and
+retires the two independent tmpfiles mode rules. Correction review, hosted verification,
 [deployment acceptance](deployment.md#static-asset-activation) and practical
 client checks remain separate.
 
