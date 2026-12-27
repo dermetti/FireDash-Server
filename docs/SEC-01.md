@@ -42,8 +42,8 @@ occurrences keep all labels in one finding. Read `scopes.frontend.packages`
 for per-pair exposure, including clean components. The summary and German
 alerts describe intended delivery only. Verify each deployed host separately.
 Development-only HIGH findings still alert at priority 4. All 103 pairs
-stay monitored. The ten historical Swagger findings, two DRF Bootstrap
-findings and one Pillow finding remain pending owner review. No automatic
+stay monitored. The [owner decisions](#owner-decisions) cover the 13
+findings reviewed on 2026-12-27. No automatic
 closure or acceptance follows from a deployment change.
 
 ## Development resolution
@@ -170,14 +170,23 @@ no cross-run memory of unreviewed scores.
 
 ## Owner decisions
 
-[The review register](dependency-advisory-reviews.json) starts empty.
-Previously documented findings remain **pending owner review**. Historical
+SEC-01.4 records the FireDash Project Owner's decisions of 2026-12-27 in
+[the review register](dependency-advisory-reviews.json). Complete monitoring
+run 52172125365 for `f5830b18974fc213b7f9b855da666293d2575b2b` matched all
+13 findings from run #6 (52104786109), including fingerprints. All remain visible.
+
+- The owner accepted residual risk for Pillow and the development-only Swagger
+  bundles (seven DOMPurify and three qs findings) until 2027-01-26 UTC, exclusive.
+- The two DRF Bootstrap findings are not applicable to the verified configuration
+  until 2027-03-27 UTC, exclusive. Operational acceptance confirmed removal and
+  HTTP 404 over HTTPS. Reassess any new use, environment or exposure change.
+
+Historical
 CI #384 reported Pillow 13.0.0 GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940) in
 production and development with no reported fix. No direct ImageMath usage was
 identified in the paths inspected in SEC-01.0. Indirect applicability remains
 unproven. Retain the five DOMPurify and three qs assessments in the
-[Swagger review](frontend-dependencies.md#advisory-review). No acceptance or
-review date has been assigned. Expect initial strict failures for any matches.
+[Swagger review](frontend-dependencies.md#advisory-review) as historical context.
 
 Use a JSON array. For each owner decision copy the complete matching entry in
 `monitoring.json` → `findings`, remove `status` and any derived `new_fix`, `previous_severity` and
@@ -213,7 +222,7 @@ parent identifiers. The fingerprint binds all sanitized occurrences including
 reported fixes, PyPI description hashes or OSV metadata. SEC-01.2 also
 binds severity evidence and enrichment availability. The severity list now
 holds the highest canonical category. Reassess changed fingerprints before
-renewal. The existing register contained no accepted records. Source changes can
+renewal. Source changes can
 conservatively reopen a finding.
 
 - `pending` remains actionable.
@@ -287,7 +296,7 @@ Repeat for configuration changes and record outstanding operator acceptance.
   and run link, no findings in the message and no Kuma heartbeat. The real
   scan still runs and can fail. Ordinary dispatch sends nothing.
 - [ ] Verify hosted development reconciliation and complete production, ACME
-  and frontend results. Review pending Pillow, DOMPurify, qs and DRF Bootstrap evidence.
+  and frontend results. Check decision matches, changes and expiry dates.
 - [ ] Configure a separate Kuma push monitor and independent ntfy channel.
   Verify scheduled freshness and a controlled missed-heartbeat alert within
   the 48-hour policy. Record evidence and restore normal monitoring.
