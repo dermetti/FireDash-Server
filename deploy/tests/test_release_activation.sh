@@ -9,6 +9,13 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 umask 022
 TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
+diagnose() {
+    printf 'FAIL: activation regression line %s (stage %s)\n' "$1" "${FAIL_STAGE:-switch}" >&2
+    if [[ -f $TMP/output ]]; then
+        grep -Ex '(preflight|switch): (protected mount|malformed mountinfo|unreadable mountinfo|missing root mount|invalid attachment|unsafe layout or recovery|filesystem error)' "$TMP/output" >&2 || :
+    fi
+}
+trap 'diagnose "$LINENO"' ERR
 export FIREDASH_ETC="$TMP/etc" FIREDASH_CURRENT_LINK="$TMP/current"
 export FIREDASH_RELEASE="$TMP/release" FIREDASH_REPO_ROOT="$TMP/repo"
 export HELPER_ROOT="$ROOT" FIXTURE="$TMP"
@@ -29,13 +36,25 @@ if [[ $1 == -I ]]; then
     exec python3 - "$4" "$FIXTURE" <<'PYTHON'
 import os, sys
 from pathlib import Path
-from deploy.lib.static_activation import activate, validate
+from deploy.lib import static_activation as helper
 root = Path(sys.argv[2]) / "static"
 args = (root, str(root), ("rest_framework", "drf_spectacular_sidecar"), os.getuid())
-if sys.argv[1] == "preflight":
-    validate(*args, root.parent / "release")
-else:
-    activate(*args, root.parent / "current", root.parent / "release")
+phase = sys.argv[1]
+if os.environ["FAIL_STAGE"] == "mount":
+    from unittest.mock import mock_open, patch
+    evidence = b"1 0 8:1 / / rw - ext4 disk rw\n2 1 0:4 net:[123] " + os.fsencode(root) + b" rw - nsfs nsfs rw\n"
+    patch.object(Path, "open", mock_open(read_data=evidence)).start()
+try:
+    if phase == "preflight":
+        helper.validate(*args, root.parent / "release")
+    else:
+        helper.activate(*args, root.parent / "current", root.parent / "release")
+except helper.UnsafeMount as error:
+    sys.exit(f"{phase}: {error}")
+except ValueError:
+    sys.exit(f"{phase}: unsafe layout or recovery")
+except OSError:
+    sys.exit(f"{phase}: filesystem error")
 PYTHON
 fi
 stage=$2
@@ -78,6 +97,13 @@ mv "$FIREDASH_RELEASE/venv/bin/gunicorn" "$TMP/gunicorn"
 expect_failure
 [[ ! -e $TRACE ]]
 mv "$TMP/gunicorn" "$FIREDASH_RELEASE/venv/bin/gunicorn"
+
+FAIL_STAGE=mount
+expect_failure
+[[ ! -e $TRACE ]]
+echo "unrestricted output must stay private" >> "$TMP/output"
+diagnose 0 2>"$TMP/diagnostic"
+[[ $(cat "$TMP/diagnostic") == $'FAIL: activation regression line 0 (stage mount)\npreflight: protected mount' ]]
 
 for FAIL_STAGE in migrate grants collectstatic deployment-check migration-check; do
     export FAIL_STAGE

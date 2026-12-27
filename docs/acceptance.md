@@ -42,6 +42,12 @@ separately approved operator validation.
   changing either directory, ownership or content. Verify trusted fresh and
   repeat installs converge to 0711/0755 and replaced tmpfiles rules leave
   those modes alone.
+- [ ] Verify SEC-F17 on disposable Debian 13, Proxmox LXC and KVM with
+  dedicated parent storage and unrelated namespace attachments. Confirm
+  static and pending mounts fail with sanitized diagnostics. Verify SEC-F18
+  provisions pristine hosts and stops before apt with legacy or partial
+  state and missing prerequisites. Check legal preview and a pinned retry
+  after prerequisite repair, including the older bootstrap limitation.
 - [ ] Exercise [static activation](deployment.md#static-asset-activation) on a
   fresh host and a stale upgrade, interrupted retry and compatible rollback.
   Confirm the active environment lacks sidecar, both retired namespaces are

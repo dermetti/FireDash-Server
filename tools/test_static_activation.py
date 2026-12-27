@@ -15,7 +15,7 @@ from deploy.lib import static_activation as activation
 
 
 @pytest.fixture
-def layout(tmp_path):
+def layout(tmp_path, mount_evidence):
     root = tmp_path / "static"
     root.mkdir()
     for name in (*EXCLUDED, "vendor", "rest_framework_old", "portal/rest_framework"):
@@ -144,7 +144,7 @@ def test_alias_and_effective_root(layout):
             activation.validate(layout, value, EXCLUDED, os.getuid(), layout.parent / "new")
 
 
-def test_upgrade_and_regenerate_prior_profile(tmp_path):
+def test_upgrade_and_regenerate_prior_profile(tmp_path, mount_evidence):
     from django.core.management import call_command
     from django.test import override_settings
 
@@ -178,16 +178,7 @@ MOUNT_ROOT = "1 0 8:1 / / rw - ext4 /dev/root rw\n"
 
 
 @pytest.fixture
-def bootstrap(tmp_path, monkeypatch):
-    # The disposable workspace substitutes for the trusted host ancestry.
-    directory = activation.directory
-
-    def trusted(path, owner):
-        if path in tmp_path.parents:
-            return path.lstat()
-        return directory(path, owner)
-
-    monkeypatch.setattr(activation, "directory", trusted)
+def mount_evidence(tmp_path, monkeypatch):
     evidence = tmp_path / "mountinfo"
     evidence.write_text(MOUNT_ROOT)
     original = Path.open
@@ -198,7 +189,21 @@ def bootstrap(tmp_path, monkeypatch):
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", opened)
-    return tmp_path / "lib/fire-backend/static", evidence
+    return evidence
+
+
+@pytest.fixture
+def bootstrap(tmp_path, monkeypatch, mount_evidence):
+    # The disposable workspace substitutes for the trusted host ancestry.
+    directory = activation.directory
+
+    def trusted(path, owner):
+        if path in tmp_path.parents:
+            return path.lstat()
+        return directory(path, owner)
+
+    monkeypatch.setattr(activation, "directory", trusted)
+    return tmp_path / "lib/fire-backend/static", mount_evidence
 
 
 def provision(root):
@@ -420,3 +425,65 @@ def test_late_mount_check_after_successful_bootstrap(bootstrap, target):
     with pytest.raises(activation.UnsafeMount):
         activation.validate(root, str(root), EXCLUDED, os.getuid(), root.parent / "new")
     assert snapshot(root.parent) == before
+
+
+def test_linux_mountinfo_compatibility():
+    # Exercise the actual kernel interface separately from the recovery fixtures.
+    assert Path("/") in set(activation.mount_points())
+
+
+def test_filesystem_specific_roots(mount_evidence):
+    mount_evidence.write_text(
+        MOUNT_ROOT + "2 1 0:4 net:[4026533000] /run/example rw - nsfs nsfs rw\n"
+        "3 1 8:2 / /var ro,nosuid shared:1 master:2 - ext4 /dev/example rw\n"
+        "4 3 8:3 / /var/lib/fire-backend rw - ext4 disk rw\n"
+        "5 4 0:4 mnt:[123] /var/lib/fire-backend/static_old rw - nsfs nsfs rw\n"
+        r"6 1 0:5 other /a\040b\011c\012d\134e rw - example - rw,label=a b"
+        "\n"
+    )
+    activation.check_mounts(activation.ROOT)
+    assert Path("/a b\tc\nd\\e") in set(activation.mount_points())
+
+
+@pytest.mark.parametrize(
+    "target", ["static", "static/sub", ".static-activation-new", ".static-activation-new/sub"]
+)
+def test_namespace_mount_protected(layout, mount_evidence, target):
+    mount_evidence.write_text(
+        MOUNT_ROOT + f"2 1 0:4 net:[777] {layout.parent / target} rw - nsfs nsfs rw\n"
+    )
+    before = snapshot(layout.parent)
+    with pytest.raises(activation.UnsafeMount, match="protected mount"):
+        switch(layout)
+    assert snapshot(layout.parent) == before
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        "x 1 8:1 / /tmp rw - ext4 disk rw",
+        "2 x 8:1 / /tmp rw - ext4 disk rw",
+        "2 1 8:x / /tmp rw - ext4 disk rw",
+        "2 1 8:1 / /tmp rw ext4 disk rw",
+        "2 1 8:1 / /tmp rw - ext4 disk",
+        "2 1 8:1 /  rw - ext4 disk rw",
+        "2 1 8:1 / /tmp/invalid path rw - ext4 disk rw",
+        "2 1 8:1 / relative rw - ext4 disk rw",
+        "2 1 8:1 / /tmp/../other rw - ext4 disk rw",
+        "2 1 8:1 / /tmp//other rw - ext4 disk rw",
+        "2 1 8:1 / /tmp/./other rw - ext4 disk rw",
+        r"2 1 8:1 / /tmp\057other rw - ext4 disk rw",
+    ],
+)
+def test_bad_record_among_valid_mounts(mount_evidence, record):
+    mount_evidence.write_text(
+        MOUNT_ROOT + record + "\n3 1 0:4 net:[88] /run/test rw - nsfs nsfs rw\n"
+    )
+    with pytest.raises(activation.UnsafeMount, match="malformed mountinfo|invalid attachment"):
+        activation.check_mounts(activation.ROOT)
+
+
+def test_missing_root(mount_evidence):
+    mount_evidence.write_text("2 1 0:4 net:[88] /run/test rw - nsfs nsfs rw\n")
+    with pytest.raises(activation.UnsafeMount, match="missing root mount"):
+        activation.check_mounts(activation.ROOT)

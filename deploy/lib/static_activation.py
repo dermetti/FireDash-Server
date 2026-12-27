@@ -47,38 +47,56 @@ def validate_tree(path, owner, device):
             )
 
 
+class UnsafeMount(ValueError):
+    """Only fixed diagnostic categories may be passed to this exception."""
+
+
 def mount_points():
-    # mountinfo field 5 is the attachment point, even for same-device binds.
-    # Split on literal spaces before decoding the kernel's path escapes.
+    # Fields 1-6 precede optional tags. Field 4 is filesystem-specific
+    # (e.g. nsfs), and superblock options can contain literal spaces.
     escapes = {b"040": b" ", b"011": b"\t", b"012": b"\n", b"134": b"\\"}
     seen_root = False
     with Path("/proc/self/mountinfo").open("rb") as stream:
         for line in stream:
             fields = line.removesuffix(b"\n").split(b" ")
-            require(line.endswith(b"\n") and len(fields) >= 10 and all(fields))
-            require(
-                fields[0].isdigit() and fields[1].isdigit() and re.fullmatch(rb"\d+:\d+", fields[2])
-            )
-            require(fields[3].startswith(b"/") and fields[-4] == b"-")
+            try:
+                separator = fields.index(b"-", 6)
+            except ValueError:
+                raise UnsafeMount("malformed mountinfo") from None
+            suffix = fields[separator + 1 :]
+            if not (
+                line.endswith(b"\n")
+                and all(fields[:separator])
+                and fields[0].isdigit()
+                and fields[1].isdigit()
+                and re.fullmatch(rb"\d+:\d+", fields[2])
+                # A literal space in a path would shift the mount options.
+                and fields[5].split(b",", 1)[0] in (b"ro", b"rw")
+                and len(suffix) >= 3
+                and all(suffix[:3])
+                and b"\x00" not in line
+            ):
+                raise UnsafeMount("malformed mountinfo")
+            # Only field 5 identifies the attachment, including same-device binds.
             raw = fields[4]
-            require(raw.startswith(b"/") and not re.search(rb"\\(?!040|011|012|134)|[\t\x00]", raw))
+            if not raw.startswith(b"/") or re.search(rb"\\(?!040|011|012|134)|\t", raw):
+                raise UnsafeMount("invalid attachment")
             decoded = re.sub(rb"\\(\d{3})", lambda m: escapes[m[1]], raw)
-            require(decoded == b"/" or not {b"", b".", b".."}.intersection(decoded[1:].split(b"/")))
+            if decoded != b"/" and {b"", b".", b".."}.intersection(decoded[1:].split(b"/")):
+                raise UnsafeMount("invalid attachment")
             seen_root |= decoded == b"/"
             yield Path(os.fsdecode(decoded))
-    require(seen_root)
-
-
-class UnsafeMount(ValueError):
-    """Mount evidence is incomplete or a protected tree contains a mount."""
+    if not seen_root:
+        raise UnsafeMount("missing root mount")
 
 
 def check_mounts(*protected):
     try:
         for mount in mount_points():
-            require(not any(mount.is_relative_to(path) for path in protected))
-    except (OSError, ValueError) as error:
-        raise UnsafeMount from error
+            if any(mount.is_relative_to(path) for path in protected):
+                raise UnsafeMount("protected mount")
+    except OSError as error:
+        raise UnsafeMount("unreadable mountinfo") from error
 
 
 def inspect_layout(root, owner, group):
@@ -244,8 +262,8 @@ if __name__ == "__main__":
                 inspect_layout(ROOT, 0, 0)
             else:
                 converge(ROOT, 0, 0)
-        except UnsafeMount:
-            sys.exit("firedash error: static bootstrap failed. Check static mounts and mountinfo.")
+        except UnsafeMount as error:
+            sys.exit(f"firedash error: static bootstrap failed. {error}.")
         except Exception:
             sys.exit(
                 "firedash error: static bootstrap failed. Check directory ownership, "
@@ -254,6 +272,8 @@ if __name__ == "__main__":
         sys.exit(0)
     try:
         main()
+    except UnsafeMount as error:
+        sys.exit(f"firedash error: static activation failed. {error}. Keep maintenance.")
     except Exception:
         sys.exit(
             "firedash error: static activation failed. Keep maintenance, inspect current, "

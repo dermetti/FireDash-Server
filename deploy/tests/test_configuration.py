@@ -758,23 +758,56 @@ def test_orchestrator_completion_same_sha_convergence_and_failed_history(install
 
 
 @pytest.mark.parametrize(
-    "ref,mode", [(None, "quiet"), ("d" * 40, "verbose"), (None, "default"), ("main", "quiet")]
+    "ref,mode,missing,marker",
+    [
+        (None, "quiet", "", "/var/lib/fire-backend"),
+        ("d" * 40, "verbose", "", "/etc/tmpfiles.d/fire-backend.conf"),
+        (None, "default", "", ""),
+        ("main", "quiet", "", ""),
+        (None, "default", "python3", ""),
+        (None, "quiet", "curl", "/run/lock/firedash-install.lock"),
+        ("main", "quiet", "curl", ""),
+        ("d" * 40, "verbose", "git", "/srv/firedash"),
+        (None, "quiet", "curl", "/etc/fire-backend"),
+        ("main", "default", "python3", "/var/lib/fire-backend"),
+        (None, "default", "ca-certificates", "/etc/tmpfiles.d/fire-backend.conf"),
+        (None, "quiet", "git", "/etc/systemd/system/nginx.service.d/90-firedash-recovery.conf"),
+    ],
 )
-def test_bootstrap_resolves_main_or_exact_sha_and_passes_output_mode(tmp_path, ref, mode):
+def test_bootstrap_resolves_main_or_exact_sha_and_passes_output_mode(
+    tmp_path, ref, mode, missing, marker
+):
     bootstrap = (ROOT / "deploy/install.sh").read_text()
     start = bootstrap.index("[[ ${EUID:")
     end = bootstrap.index("# Ensure minimal fetch prerequisites", start)
     # OS/root checks are a boundary; actual argument parsing and Git resolution run.
     bootstrap = bootstrap[:start] + bootstrap[end:]
+    for prefix in ("/run/lock/", "/etc/", "/srv/", "/var/lib/"):
+        bootstrap = bootstrap.replace(prefix, str(tmp_path) + prefix)
+    (tmp_path / "run/lock").mkdir(parents=True)
+    busy = marker.endswith(".lock")
+    if marker:
+        state = tmp_path / marker.lstrip("/")
+        state.parent.mkdir(parents=True, exist_ok=True)
+        if busy:
+            import fcntl
+
+            held = state.open("a")
+            fcntl.flock(held, fcntl.LOCK_EX)
+        elif marker.endswith(".conf"):
+            state.touch()
+        else:
+            state.mkdir()
     script = tmp_path / "install.sh"
     script.write_text(bootstrap, newline="\n")
     trace = tmp_path / "trace"
     runner = r"""
 command() {
-    if [[ $1 == -v ]]; then return 0; fi
+    if [[ $1 == -v ]]; then [[ $2 != "$MISSING" ]]; return; fi
     builtin command "$@"
 }
-dpkg-query() { echo 'install ok installed'; }
+apt-get() { printf '%s\n' "$*" >> "$APT_TRACE"; }
+dpkg-query() { [[ $MISSING != ca-certificates ]] || return 1; echo 'install ok installed'; }
 git() {
     printf '%s\n' "$*" >> "$TEST_GIT_TRACE"
     if [[ $* == *rev-parse* ]]; then printf '%s\n' "$TEST_SHA"; return; fi
@@ -790,11 +823,13 @@ printf 'explicit:%s\n' "$FIREDASH_REF_EXPLICIT"
 printf 'arg:<%s>\n' "$@"
 CHILD
 }
-export -f command dpkg-query git
+export -f apt-get command dpkg-query git
 bash "$TEST_BOOTSTRAP" "$@"
 """
     env = dict(
         os.environ,
+        MISSING=missing,
+        APT_TRACE=str(tmp_path / "apt"),
         TEST_BOOTSTRAP=script.as_posix(),
         TEST_GIT_TRACE=trace.as_posix(),
         TEST_SHA=ref if ref and len(ref) == 40 else "e" * 40,
@@ -808,6 +843,23 @@ bash "$TEST_BOOTSTRAP" "$@"
     result = subprocess.run(
         [BASH, "-c", runner, "test", *args], env=env, capture_output=True, text=True
     )
+    apt = tmp_path / "apt"
+    if missing and marker:
+        assert result.returncode != 0
+        if busy:
+            held.close()
+            assert "installer busy" in result.stderr
+        else:
+            assert "existing FireDash state" in result.stderr and missing in result.stderr
+        assert not apt.exists() and not trace.exists() and "child-mode" not in result.stdout
+        return
+    if missing:
+        assert apt.read_text().splitlines() == [
+            "update -qq",
+            f"install -qq -y --no-install-recommends {missing}",
+        ]
+    else:
+        assert not apt.exists()
     assert result.returncode == 0, result.stderr
     commands = trace.read_text()
     if ref and len(ref) == 40:

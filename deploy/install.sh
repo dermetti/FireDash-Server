@@ -47,8 +47,21 @@ command -v git >/dev/null 2>&1 || need="$need git"
 command -v python3 >/dev/null 2>&1 || need="$need python3"
 dpkg-query -W -f='${Status}' ca-certificates 2>/dev/null | grep -q 'install ok installed' || need="$need ca-certificates"
 if [[ -n $need ]]; then
-    apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends $need
+    # Package hooks could apply legacy tmpfiles policy before we have
+    # Python or the reviewed checkout. Serialize only this provisioning
+    # window, releasing the lock before install-local takes it independently.
+    (
+        exec 9>>/run/lock/firedash-install.lock
+        flock -n 9 || die "installer busy during prerequisite check; retry when idle"
+        for marker in /etc/tmpfiles.d/fire-backend.conf /etc/fire-backend /var/lib/fire-backend \
+            /srv/firedash /etc/systemd/system/nginx.service.d/90-firedash-recovery.conf; do
+            if [[ -e $marker || -L $marker ]]; then
+                die "existing FireDash state; check static storage and legacy tmpfiles before restoring missing prerequisites:$need"
+            fi
+        done
+        apt-get update -qq
+        DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends $need
+    )
 fi
 
 [[ $FIREDASH_OUTPUT_MODE == quiet ]] || printf 'firedash: resolving requested release\n'

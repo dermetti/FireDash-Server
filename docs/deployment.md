@@ -62,6 +62,25 @@ When no newer release is available, the installer says so and still converges
 configuration and verifies deployment. Routine updates need no manual Git lookup,
 bootstrap download or remote-code pipe.
 
+Stage zero checks curl, Git, Python 3 and ca-certificates before fetching
+any release, including for legal preview. With all four present, ordinary
+updates proceed unchanged. For missing prerequisites, SEC-F18 takes the
+installer lock just for provisioning. It stops before apt on contention
+or if it finds FireDash configuration, storage, release directories,
+tmpfiles policy or a recovery hold, including partial installations and
+pre-created storage. Only an unmarked host gets automatic provisioning.
+The fetched installer acquires its own lock before legal preflight.
+
+An older installed bootstrap can still run apt before transferring control,
+even with a corrected target SHA. Before using it verify all four prerequisites
+are present. If any are missing, use maintenance to verify the intended mounts,
+ownership, legacy tmpfiles policy and recovery state first. Package hooks may
+apply old rules. Resolve unsafe layouts before an administrator restores
+the listed Debian prerequisites. Then retry with the reviewed SHA. Where
+the installed bootstrap is suspect, use a separately verified copy of the
+corrected standalone script from the approved release. Do not edit the
+immutable release or remove state markers to force provisioning.
+
 For a first installation only, retain the remote bootstrap method:
 
 ```bash
@@ -322,6 +341,12 @@ Python. A dedicated `/var` or trusted durable storage parent at
 is dedicated to FireDash. Never substitute other storage or change mounts
 during installation. Mounts at or below `static`, including same-device
 binds, and missing or malformed mount evidence stop convergence.
+
+SEC-F17 checks the decoded Linux mount attachment point (field five).
+A filesystem-specific internal root such as an nsfs namespace identifier
+is valid. Its attachment remains subject to the same static and pending
+recovery boundaries. On mount evidence errors verify that the installer
+can read complete kernel mountinfo in its own namespace before retrying.
 
 Missing directories start private. After validation, the installer pins
 directories without following links and sets the static root to 0755 and

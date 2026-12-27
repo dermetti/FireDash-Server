@@ -25,7 +25,13 @@ SEC-F14 and SEC-F15. Independent review accepted the separation and
 recovery design but identified SEC-F16 in bootstrap permission ordering.
 Hosted CI #389 verified isolated production startup without sidecar.
 SEC-01.3.2.1 validates static storage before directory convergence and
-retires the two independent tmpfiles mode rules. Correction review, hosted verification,
+retires the two independent tmpfiles mode rules. CI #389 passed. CI #390
+failed with five mount parser regressions and a deployment helper failure
+whose precise cause remains unconfirmed. SEC-01.3.2.2 addresses SEC-F17
+by separating filesystem roots from mount attachments. SEC-F18 closes
+the stage-zero package ordering gap on marked hosts before possible
+legacy tmpfiles hooks. No actual hook-induced permission change was
+established. Correction review, hosted verification,
 [deployment acceptance](deployment.md#static-asset-activation) and practical
 client checks remain separate.
 
