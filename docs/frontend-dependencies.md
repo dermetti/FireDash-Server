@@ -110,7 +110,9 @@ the union of the two JavaScript maps, so both files are recorded as possible
 parents. Historical review fields are evidence only and never suppress a query.
 
 Django staticfiles also collects installed package resources. DRF 3.18.3's
-browsable renderer remains among the inherited tablet API renderers.
+browsable renderer is available in development and tests only. SEC-01.3.1
+retains production static discovery and collection of both DRF and sidecar.
+Removing developer routes leaves existing static URLs independently servable.
 Its base template references jQuery 3.7.1 and Bootstrap JS/CSS 3.4.1.
 The shipped banners establish these versions. Monitor them independently
 from the portal's Bootstrap. Prettify JS/CSS are hashed, but their exact

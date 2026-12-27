@@ -476,7 +476,12 @@ class FakeIPadClient:
         ]
         summaries = {"status": status["status"], "purge_provisioned_data": True, "denied": {}}
         for name, method, path in probes:
-            response = self.api.call(method, path, bearer=self.state.credential)
+            response = self.api.call(
+                method,
+                path,
+                bearer=self.state.credential,
+                default_json_accept=path != MANIFEST_PATH,
+            )
             if response.status < 400:
                 fail(f"Terminal credential unexpectedly accessed {name}: HTTP {response.status}")
             summaries["denied"][name] = {
@@ -493,7 +498,7 @@ class FakeIPadClient:
                     "GET",
                     f"/api/v1/tablet/datasets/{publication_id}/download",
                     bearer=self.state.credential,
-                    headers={"Accept": "application/octet-stream"},
+                    default_json_accept=False,
                 )
                 if response.status < 400:
                     fail(
@@ -528,7 +533,11 @@ class FakeIPadClient:
 
         for attempt in range(1, max_attempts + 1):
             response = self.api.call(
-                "GET", MANIFEST_PATH, bearer=self.state.credential, headers=headers
+                "GET",
+                MANIFEST_PATH,
+                bearer=self.state.credential,
+                headers=headers,
+                default_json_accept=False,
             )
             if response.status != 202:
                 return response
@@ -960,7 +969,7 @@ class FakeIPadClient:
             "GET",
             dataset["download_url"],
             bearer=self.state.credential,
-            headers={"Accept": "application/octet-stream"},
+            default_json_accept=False,
         )
         self.verification_stage("download", response)
         self.api.expect(response, 200, label=f"{dataset['type']} download")
@@ -1008,7 +1017,8 @@ class FakeIPadClient:
             "GET",
             dataset["download_url"],
             bearer=self.state.credential,
-            headers={"Accept": "application/octet-stream", "If-None-Match": expected_etag},
+            default_json_accept=False,
+            headers={"If-None-Match": expected_etag},
         )
         self.verification_stage("conditional_get", conditional)
         if conditional.status != 304:

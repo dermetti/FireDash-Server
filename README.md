@@ -26,7 +26,7 @@ Start here:
 - [Development](docs/development.md)
 - [Deployment](docs/deployment.md)
 
-The generated API schema is available from a running server at
+Only development and test profiles expose the generated API schema at
 `/api/v1/schema/`, with interactive documentation at `/api/v1/docs/`.
 
 ## License and operational safety

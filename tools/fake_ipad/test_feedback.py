@@ -38,12 +38,17 @@ def adopted(context, settings, tmp_path, monkeypatch):
 
     @contextmanager
     def open_request(req, timeout):
+        assert req.get_header("Accept") == "application/json"
         assert req.get_header("Authorization") == tablet.defaults["HTTP_AUTHORIZATION"]
         assert req.selector == "/api/v1/tablet/configuration" or req.selector.startswith(PATH)
         if req.data:
             uploads.append(req.data)
         response = tablet.generic(
-            req.method, req.selector, data=req.data or b"", content_type="application/json"
+            req.method,
+            req.selector,
+            data=req.data or b"",
+            content_type="application/json",
+            HTTP_ACCEPT=req.get_header("Accept"),
         )
         if req.data and len(uploads) == 1 and getattr(opener, "lose_response", False):
             raise TimeoutError

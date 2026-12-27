@@ -1,18 +1,30 @@
 # FireDash Tablet API integration contract
 
-This document is the authoritative iOS/tablet protocol contract. The generated
-OpenAPI schema at `/api/v1/schema/` and Swagger UI at `/api/v1/docs/` describe
-ordinary object shapes; this document defines lifecycle, retry behavior,
-headers, canonical bytes, and cryptographic verification.
+This document defines the iOS/tablet protocol, including lifecycle, retries,
+headers, canonical bytes and cryptographic verification. Development and test
+profiles expose object shapes through OpenAPI at `/api/v1/schema/` and
+Swagger UI at `/api/v1/docs/`. Production omits both documentation routes.
 
 ## API conventions
 
-All application API paths begin with `/api/v1/` and have **no trailing slash**.
-The exceptions are the generated `/api/v1/schema/` and `/api/v1/docs/` paths,
-which do have trailing slashes. Production uses HTTPS. Send JSON as
-`Content-Type: application/json`. JSON
-success uses `application/json`; errors use `application/problem+json`; a
-successful artifact transfer uses `application/octet-stream`.
+All operational API paths begin with `/api/v1/` and have **no trailing slash**.
+Production uses HTTPS. Send JSON as `Content-Type: application/json`. JSON
+success uses `application/json`, problem details use `application/problem+json`
+and successful artifact transfers use `application/octet-stream`.
+
+Production uses JSON as the only default DRF renderer. Omitted `Accept`,
+`*/*`, JSON and browser preferences allowing JSON select JSON for ordinary
+responses. HTML alone and `application/problem+json` alone yield 406 before
+authentication. Request JSON even when an error can return problem details.
+`?format=json` works. Unsupported `?format=api` and `?format=html` give 404
+inside the API. Missing documentation paths instead use normal Django 404
+handling. DRF no longer adds `Vary: Accept` to single-renderer views.
+Private no-store handling continues.
+
+Both protected download types also negotiate `application/octet-stream`.
+On success they deliver binary data even when JSON was negotiated. Clients
+can omit `Accept`. Keep validating ETags, empty conditional 304 responses
+and problem JSON on applicable failures.
 
 Use lower-case, hyphenated UUID strings. Binary fields use strict standard RFC
 4648 Base64 (`+` and `/`, with padding): reject URL-safe substitutions,

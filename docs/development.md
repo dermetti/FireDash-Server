@@ -86,6 +86,20 @@ reporter explicitly when checking that code.
 .venv/bin/mypy . .github/scripts/summarize-pytest.py
 ```
 
+Development and the test profiles opt into Swagger UI, HTTP schema delivery
+and browsable DRF responses independently of DEBUG. Use
+`.venv/bin/python manage.py spectacular --validate --settings=config.settings.development`
+for offline OpenAPI 3.1 generation and validation. Production retains the
+generator and omits both documentation routes.
+
+The fake iPad follows the reviewed Swift 1.0.6 build 64 request builder.
+It omits explicit `Accept` on main and generation manifests and both
+ciphertext download families, including existing conditional probes.
+Other requests default to JSON. Signed data, same-origin checks, protected
+binary types, ETags, ranges where supported, hashes and conditional checks
+remain enforced. Test both omitted and wildcard headers because URLSession
+wire behavior still requires device acceptance.
+
 The type gate includes tests and tools. API changes also need OpenAPI schema
 validation with `manage.py spectacular --validate`. Publication changes
 normally need publication, tablet manifest/API, and portal coverage. Review

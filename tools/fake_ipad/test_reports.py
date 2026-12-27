@@ -43,7 +43,7 @@ from tools.fake_ipad.errors import ClientError
 from tools.fake_ipad.output import Output
 from tools.fake_ipad.reports import ReportTest, canonical, envelope, synthetic
 from tools.fake_ipad.state import DeviceState
-from tools.fake_ipad.transport import ApiClient, HttpResponse
+from tools.fake_ipad.transport import ApiClient, HttpResponse, with_accept_default
 
 
 @pytest.fixture
@@ -60,13 +60,25 @@ def runner(context, tmp_path):
         server_url = "https://firedash.test"
         expect = ApiClient.expect
 
-        def call(self, method, path, *, json_body=None, bearer=None, headers=None):
+        def call(
+            self,
+            method,
+            path,
+            *,
+            json_body=None,
+            bearer=None,
+            headers=None,
+            default_json_accept=True,
+        ):
+            headers = with_accept_default(headers, default_json_accept=default_json_accept)
+            assert headers["Accept"] == "application/json"
             assert bearer == state.credential
             response = tablet.generic(
                 method,
                 path,
                 data=canonical(json_body) if json_body is not None else b"",
                 content_type="application/json",
+                headers=headers,
             )
             return HttpResponse(
                 response.status_code, dict(response.items()), response.content, path

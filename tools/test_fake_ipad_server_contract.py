@@ -28,7 +28,7 @@ from tools.fake_ipad.client import FakeIPadClient
 from tools.fake_ipad.crypto import CryptoState
 from tools.fake_ipad.output import Output
 from tools.fake_ipad.state import DeviceState, secure_write
-from tools.fake_ipad.transport import ApiClient, HttpResponse
+from tools.fake_ipad.transport import ApiClient, HttpResponse, with_accept_default
 
 
 @pytest.mark.django_db
@@ -56,9 +56,23 @@ def test_external_client_accepts_real_signed_file_generations(
         server_url = "https://tablet.example"
         expect = ApiClient.expect
 
-        def call(self, method, path, *, bearer=None, headers=None, json_body=None):
+        def call(
+            self,
+            method,
+            path,
+            *,
+            bearer=None,
+            headers=None,
+            json_body=None,
+            default_json_accept=True,
+        ):
+            headers = with_accept_default(headers, default_json_accept=default_json_accept)
             assert bearer == credential
             assert json_body in (None, {})
+            if path.endswith(("/manifest", "/download")):
+                assert "Accept" not in headers
+            else:
+                assert headers["Accept"] == "application/json"
             django_headers = {
                 f"HTTP_{key.upper().replace('-', '_')}": value
                 for key, value in (headers or {}).items()

@@ -515,6 +515,19 @@ def test_v2_manifest_grant_and_document_delivery(v2_delivery_context):
     assert response.status_code == 200 and response["X-Accel-Redirect"].endswith(
         reference.document_artifact.artifact_path
     )
+    for accept in ("*/*", "application/json", "application/octet-stream"):
+        headers = {"Authorization": f"Bearer {credential}", "Accept": accept}
+        binary = client.get(path, headers=headers)
+        assert binary.status_code == 200 and binary["Content-Type"] == "application/octet-stream"
+        assert binary["X-Accel-Redirect"] == response["X-Accel-Redirect"]
+        assert binary["ETag"] == response["ETag"]
+        cached = client.get(path, HTTP_IF_NONE_MATCH=binary["ETag"], headers=headers)
+        assert cached.status_code == 304 and not cached.content
+    for accept, status in (("text/html", 406), ("application/octet-stream", 403)):
+        denied = client.get(path, HTTP_ACCEPT=accept, HTTP_AUTHORIZATION="Bearer invalid")
+        assert denied.status_code == status
+        assert denied["Content-Type"] == "application/problem+json"
+        assert "X-Accel-Redirect" not in denied
     manifest_response = client.get(
         f"/api/v1/tablet/document-generations/{publication.id}/manifest",
         HTTP_AUTHORIZATION=f"Bearer {credential}",

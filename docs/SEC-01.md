@@ -12,9 +12,19 @@ SEC-01.2 implements the correction, severity enrichment and direct alerts
 with offline tests. Hosted CI #386 passed all seven jobs and 3,873 server
 tests. The development audit covered 73 packages and satisfied all 43
 required pins, independently confirming SEC-F08 resolved. Independent
-review identified SEC-F10 and SEC-F11. SEC-01.2.1 addresses both locally.
-Independent review of these corrections, live OSV compatibility, ntfy
-delivery, Uptime Kuma integration and operator acceptance remain pending.
+review confirmed the SEC-F10 and SEC-F11 fixes in SEC-01.2.1.
+Hosted CI #387 passed seven jobs and 3,902 server tests.
+Monitoring #5 covered 34 production packages, 73 development packages with
+43/43 required pins, 18 ACME packages and 103 npm pairs. The owner confirmed
+synthetic ntfy receipt. The run failed as expected on 13 unreviewed findings.
+Scheduled Kuma continuity and operational acceptance remain pending.
+
+SEC-01.3.1 implements SEC-F12 and SEC-F13 locally. Production omits HTTP
+documentation and uses JSON defaults. Independent review, hosted checks
+and practical client acceptance remain outstanding for this change.
+SEC-F14 (static removal and upgrade cleanup) and SEC-F15 (sidecar dependency,
+CI and monitoring scope) remain open for SEC-01.3.2. Keep monitoring all
+current assets and reviewing all findings, including DRF Bootstrap.
 
 ## Development resolution
 
@@ -246,7 +256,7 @@ monitoring.
 
 ## Operator checklist
 
-Pending owner action after source approval.
+Repeat for configuration changes and record outstanding operator acceptance.
 
 - [ ] Protect the dedicated topic, deny anonymous access, authorize subscribers
   separately and restrict the GitHub credential to publishing there.
@@ -257,7 +267,7 @@ Pending owner action after source approval.
   and run link, no findings in the message and no Kuma heartbeat. The real
   scan still runs and can fail. Ordinary dispatch sends nothing.
 - [ ] Verify hosted development reconciliation and complete production, ACME
-  and frontend results. Review pending Pillow, DOMPurify and qs evidence.
+  and frontend results. Review pending Pillow, DOMPurify, qs and DRF Bootstrap evidence.
 - [ ] Configure a separate Kuma push monitor and independent ntfy channel.
   Verify scheduled freshness and a controlled missed-heartbeat alert within
   the 48-hour policy. Record evidence and restore normal monitoring.

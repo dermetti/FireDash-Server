@@ -228,7 +228,12 @@ def verify_generation(client, dataset, config, crypto, key_cache) -> dict[str, A
     if dataset["manifest_url"] != f"{endpoint(dataset)}/manifest":
         fail("generation: manifest_url mismatch")
     for attempt in range(12):
-        response = client.api.call("GET", dataset["manifest_url"], bearer=client.state.credential)
+        response = client.api.call(
+            "GET",
+            dataset["manifest_url"],
+            bearer=client.state.credential,
+            default_json_accept=False,
+        )
         client.verification_stage("generation_manifest", response)
         if response.status != 202:
             break

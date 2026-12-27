@@ -84,6 +84,13 @@ def problem_text(response: HttpResponse) -> str:
     return f"HTTP {response.status} ({len(response.body)} bytes)"
 
 
+def with_accept_default(
+    headers: dict[str, str] | None, *, default_json_accept: bool
+) -> dict[str, str]:
+    result = {"Accept": "application/json"} if default_json_accept else {}
+    return {**result, **(headers or {})}
+
+
 class Transport(Protocol):
     def call(
         self,
@@ -93,6 +100,7 @@ class Transport(Protocol):
         json_body: dict[str, Any] | None = None,
         bearer: str | None = None,
         headers: dict[str, str] | None = None,
+        default_json_accept: bool = True,
     ) -> HttpResponse: ...
 
     def expect(self, response: HttpResponse, *ok: int, label: str) -> HttpResponse: ...
@@ -178,17 +186,18 @@ class ApiClient:
         json_body: dict[str, Any] | None = None,
         bearer: str | None = None,
         headers: dict[str, str] | None = None,
+        default_json_accept: bool = True,
     ) -> HttpResponse:
         report_request = path.startswith("/api/v1/tablet/report-")
         url = self.make_url(path)
         request_headers = {
-            "Accept": "application/json",
             "User-Agent": "FireDash-Fake-iPad/2.0",
         }
         if bearer:
             request_headers["Authorization"] = f"Bearer {bearer}"
-        if headers:
-            request_headers.update(headers)
+        request_headers.update(
+            with_accept_default(headers, default_json_accept=default_json_accept)
+        )
 
         body: bytes | None = None
         if json_body is not None:

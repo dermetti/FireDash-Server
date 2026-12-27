@@ -2,6 +2,7 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
+from django.conf import settings
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
@@ -29,12 +30,6 @@ urlpatterns = [
     path("privacy/", include("apps.privacy.public_urls")),
     path("reports/", include("apps.report_transfer.urls")),
     path("api/v1/", include("apps.tablets.api_urls")),
-    path("api/v1/schema/", SpectacularAPIView.as_view(), name="openapi-schema"),
-    path(
-        "api/v1/docs/",
-        SpectacularSwaggerView.as_view(url_name="openapi-schema"),
-        name="openapi-docs",
-    ),
     path("accounts/", include("apps.accounts.urls")),
     path("impressum/", public_impressum, name="accounts-impressum"),
     path("", include("apps.file_library.urls")),
@@ -46,3 +41,13 @@ urlpatterns = [
     path("", include("apps.tablets.urls")),
     path("health/", include("apps.health.urls")),
 ]
+
+if settings.API_DOCUMENTATION_ENABLED:
+    urlpatterns += [
+        path("api/v1/schema/", SpectacularAPIView.as_view(), name="openapi-schema"),
+        path(
+            "api/v1/docs/",
+            SpectacularSwaggerView.as_view(url_name="openapi-schema"),
+            name="openapi-docs",
+        ),
+    ]

@@ -23,7 +23,7 @@ from tools.fake_ipad.errors import ClientError
 from tools.fake_ipad.generations import RESPONSE_FIELDS, endpoint
 from tools.fake_ipad.output import Output
 from tools.fake_ipad.state import DeviceState
-from tools.fake_ipad.transport import HttpResponse
+from tools.fake_ipad.transport import HttpResponse, with_accept_default
 from tools.test_fake_ipad import _dangerous_goods_document
 
 
@@ -264,10 +264,12 @@ class Delivery:
         self.manifest["datasets"].append(descriptor)
         return descriptor, wire
 
-    def call(self, method, path, *, bearer=None, headers=None, json_body=None):
+    def call(
+        self, method, path, *, bearer=None, headers=None, json_body=None, default_json_accept=True
+    ):
+        headers = with_accept_default(headers, default_json_accept=default_json_accept)
         assert bearer == "synthetic-credential"
         assert json_body in (None, {})  # no capacity telemetry, including check-in/refresh
-        headers = headers or {}
         self.calls.append((method, path, headers))
         status = 200
         body: bytes | dict[str, Any] = {}
@@ -1172,3 +1174,63 @@ def test_signed_schema_two_rejects_an_extra_address_field(delivery):
     delivery.seal_main()
     with pytest.raises(ClientError, match="fields differ from the manifest schema"):
         delivery.client.verify()
+
+
+def test_swift_headers_at_opener(nine, monkeypatch):
+    from contextlib import contextmanager
+    from unittest.mock import Mock
+
+    from tools.fake_ipad.transport import ApiClient
+
+    api = ApiClient(nine.server_url)
+    requests = []
+
+    @contextmanager
+    def capture(req, timeout):
+        requests.append(req)
+        assert req.get_header("Authorization") == "Bearer synthetic-credential"
+        assert req.get_header("User-agent")
+        headers = {
+            key.title(): value
+            for key, value in req.header_items()
+            if key.lower() in {"accept", "if-none-match"}
+        }
+        response = nine.call(
+            req.method,
+            req.selector,
+            bearer=nine.state.credential,
+            headers=headers,
+            default_json_accept=False,
+        )
+        yield Mock(status=response.status, headers=response.headers, read=lambda: response.body)
+
+    monkeypatch.setattr(api._opener, "open", capture)
+    nine.client.api = api
+    nine.client.verify()
+    manifest = "/api/v1/tablet/manifest"
+    for path in [manifest, *nine.generations, *nine.artifacts]:
+        group = [req for req in requests if req.selector == path]
+        assert group and all(not req.has_header("Accept") for req in group)
+        if path not in nine.generations:
+            assert any(req.has_header("If-none-match") for req in group)
+    ordinary = [
+        req for req in requests if req.selector.endswith(("/configuration", "/signing-keys/1"))
+    ]
+    assert ordinary and all(req.get_header("Accept") == "application/json" for req in ordinary)
+    api.call("GET", manifest, bearer=nine.state.credential, headers={"Accept": "*/*"})
+    assert requests[-1].get_header("Accept") == "*/*"
+
+
+@pytest.mark.parametrize("media", ["text/html", "application/json"])
+def test_wrong_binary_type_still_rejected(nine, monkeypatch, media):
+    original = nine.call
+
+    def wrong_type(method, path, **kwargs):
+        response = original(method, path, **kwargs)
+        if path in nine.artifacts:
+            response.headers["content-type"] = media
+        return response
+
+    monkeypatch.setattr(nine, "call", wrong_type)
+    with pytest.raises(ClientError, match="expected application/octet-stream"):
+        nine.client.verify()

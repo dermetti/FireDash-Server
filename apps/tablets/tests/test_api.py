@@ -667,6 +667,20 @@ def test_download_accepts_octet_stream_content_negotiation(api_context, tmp_path
     assert response["X-Accel-Redirect"] == (
         f"/internal-protected-datasets/{publication.artifact_path}"
     )
+    path = f"/api/v1/tablet/datasets/{publication.id}/download"
+    for accept in ("*/*", "application/json", "application/octet-stream"):
+        headers = {"Authorization": f"Bearer {credential}", "Accept": accept}
+        binary = client.get(path, headers=headers)
+        assert binary.status_code == 200 and binary["Content-Type"] == "application/octet-stream"
+        assert binary["X-Accel-Redirect"] == response["X-Accel-Redirect"]
+        assert binary["ETag"] == response["ETag"]
+        cached = client.get(path, HTTP_IF_NONE_MATCH=binary["ETag"], headers=headers)
+        assert cached.status_code == 304 and not cached.content
+    for accept, status in (("text/html", 406), ("application/octet-stream", 403)):
+        denied = client.get(path, HTTP_ACCEPT=accept, HTTP_AUTHORIZATION="Bearer invalid")
+        assert denied.status_code == status
+        assert denied["Content-Type"] == "application/problem+json"
+        assert "X-Accel-Redirect" not in denied
     assert response["Accept-Ranges"] == "bytes"
     assert response["ETag"] == '"' + publication.artifact_sha256 + '"'
 
@@ -1502,3 +1516,58 @@ def test_bodyless_check_in_renews_without_storage(api_context):
     assert installation.free_storage_bytes is None
     assert installation.total_storage_bytes is None
     assert installation.storage_observed_at is None
+
+
+def test_production_configuration_negotiation(api_context, monkeypatch):
+    from django.utils.module_loading import import_string
+    from rest_framework.views import APIView
+
+    from config.settings.base import REST_FRAMEWORK
+
+    client, installation, credential, _ = api_context
+    # Use the production renderer policy with the disposable test database.
+    monkeypatch.setattr(
+        APIView,
+        "renderer_classes",
+        [import_string(name) for name in REST_FRAMEWORK["DEFAULT_RENDERER_CLASSES"]],
+    )
+    path = "/api/v1/tablet/configuration"
+    auth = _authorization(credential)
+    for accept in (
+        None,
+        "*/*",
+        "application/json",
+        "text/html,*/*;q=0.8",
+        "text/html,application/json",
+    ):
+        headers = {} if accept is None else {"HTTP_ACCEPT": accept}
+        response = client.get(path, **auth, **headers)
+        assert response.status_code == 200 and response["Content-Type"] == "application/json"
+        assert response.json()["installation_id"] == str(installation.pk)
+        assert "Accept" not in response.get("Vary", "").split(", ")
+        assert "no-store" in response["Cache-Control"]
+    assert client.get(path + "?format=json", **auth).status_code == 200
+    assert client.get(path + ".api", **auth).status_code == 404
+    for query, accept, status in (
+        ("", "text/html", 406),
+        ("", "application/problem+json", 406),
+        ("", "image/png", 406),
+        ("?format=api", "*/*", 404),
+        ("?format=html", "*/*", 404),
+        ("", "application/json", 403),
+    ):
+        response = client.get(path + query, HTTP_ACCEPT=accept)
+        assert response.status_code == status
+        assert response["Content-Type"] == "application/problem+json"
+        assert response.json()["status"] == status
+        assert {"code", "detail", "request_id"} <= response.json().keys()
+        assert "no-store" in response["Cache-Control"]
+        assert "WWW-Authenticate" not in response
+    for authorization in (auth, _authorization("invalid")):
+        rejected = client.get(path, HTTP_ACCEPT="text/html", **authorization)
+        assert rejected.status_code == 406 and rejected.json()["code"] == "not_acceptable"
+    head = client.head(path, **auth)
+    assert head.status_code == 200 and not head.content
+    options = client.options(path, **auth)
+    assert options.status_code == 200 and options.json()["renders"] == ["application/json"]
+    assert set(options["Allow"].split(", ")) == {"GET", "HEAD", "OPTIONS"}

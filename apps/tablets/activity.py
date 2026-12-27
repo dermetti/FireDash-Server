@@ -13,6 +13,7 @@ request, or leak secrets.
 import time
 
 from django.utils import timezone
+from rest_framework.exceptions import AuthenticationFailed
 
 from apps.tablets.models import AppInstallation, TabletApiActivity
 
@@ -34,7 +35,12 @@ def record_tablet_api_activity(request, response) -> None:
     never stored. Any persistence failure is swallowed so the request completes
     normally.
     """
-    user = getattr(request, "user", None)
+    # DRF may reject negotiation before authentication. A lazy user lookup
+    # must not replace the already selected error with a second exception.
+    try:
+        user = getattr(request, "user", None)
+    except AuthenticationFailed:
+        return
     installation = getattr(user, "installation", None)
     if not isinstance(installation, AppInstallation):
         return

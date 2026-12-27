@@ -33,6 +33,10 @@ separately approved operator validation.
   accepted migration graph, approved forward extensions, and fresh vs.
   accepted-upgrade catalog/dump equivalence on PostgreSQL 17/PostGIS. Keep
   production-schema and runtime permissions intact.
+- [ ] Confirm production returns ordinary 404s for both documentation URLs,
+  rejects HTML-only API requests and retains authorized sync on a real iPad.
+  Check manifest refresh, protected dataset and document downloads and 304s.
+  Verify local Swagger and offline schema generation separately.
 - [ ] Verify full constrained hosted development coverage, complete the [SEC-01.2 operator checklist](SEC-01.md#operator-checklist) and review all actionable findings and coverage gaps.
 - [ ] Publish completed CI advisory evidence and review native Debian 13 amd64
   hash install, imports and `pip check`, actual installed dependency inventory,

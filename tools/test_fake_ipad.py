@@ -76,6 +76,7 @@ class StubApi:
         json_body: dict[str, Any] | None = None,
         bearer: str | None = None,
         headers: dict[str, str] | None = None,
+        default_json_accept: bool = True,
     ) -> HttpResponse:
         self.calls.append(
             {
@@ -84,6 +85,7 @@ class StubApi:
                 "json_body": json_body,
                 "bearer": bearer,
                 "headers": headers or {},
+                "default_json_accept": default_json_accept,
             }
         )
         handler = self.handlers.get(path)
@@ -852,6 +854,9 @@ def test_terminal_matrix_allows_status_only_and_denies_operational_endpoints(tmp
     ):
         api.handlers[path] = lambda b, r: (403, {"code": "installation_replaced"}, {})
     result = _client(state, api).terminal_endpoint_matrix()
+    assert [call["path"] for call in api.calls if not call["default_json_accept"]] == [
+        "/api/v1/tablet/manifest"
+    ]
     assert result["status"] == "replaced"
     assert set(result["denied"]) == {
         "check-in",
