@@ -15,7 +15,20 @@ from time import monotonic, sleep
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from tools.dependency_audit import ADVISORY_ID, lock_manifest, project_name, unique
+from packaging.requirements import Requirement
+
+from tools.dependency_audit import ADVISORY_ID, dev_pins, lock_manifest, project_name, unique
+
+EXPOSURE = {
+    "static/vendor": "production-delivered",
+    "drf_spectacular_sidecar": "development-only",
+    "rest_framework": "production-installed-excluded",
+}
+
+
+def exposures(parents):
+    return sorted({p.rpartition("|")[2] for p in parents if "|" in p})
+
 
 PAIR = tuple[str, str]
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.+-]+)?")
@@ -95,6 +108,7 @@ def inventory(installed=False) -> dict[PAIR, list[str]]:
     require(
         set(data)
         == {
+            "exposure_by_source",
             "member_declaration",
             "review_date",
             "swagger_ui_version",
@@ -113,12 +127,28 @@ def inventory(installed=False) -> dict[PAIR, list[str]]:
     )
     require(isinstance(data["advisory_details"], dict) and isinstance(data["vendor"], list))
     lock = lock_manifest(Path("requirements/production.lock"))
+    require(data["exposure_by_source"] == EXPOSURE)
+    sidecar = "drf-spectacular-sidecar"
+    require(sidecar not in lock)
+    for filename in ("base.txt", "production-constraints.txt"):
+        for line in (Path("requirements") / filename).read_text().splitlines():
+            if line.strip() and not line.startswith("#"):
+                require(project_name(Requirement(line).name) != sidecar)
+    includes = [
+        line
+        for line in Path("requirements/dev.txt").read_text().splitlines()
+        if line.startswith("-r ")
+    ]
+    require(includes == ["-r base.txt"])
+    pins = dev_pins(lock)
+    require(pins and sidecar in pins and pins[sidecar] == data["sidecar_version"])
     roots = {}
     for dist, key, module in [
         ("drf-spectacular-sidecar", "sidecar_version", "drf_spectacular_sidecar"),
         ("djangorestframework", "drf_version", "rest_framework"),
     ]:
-        require(lock[dist] == data[key])
+        if dist != sidecar:
+            require(lock[dist] == data[key])
         if installed:
             package = metadata.distribution(dist)
             require(package.version == data[key])
@@ -134,10 +164,12 @@ def inventory(installed=False) -> dict[PAIR, list[str]]:
         ]
     }
 
-    def add(components, parent, paths):
+    def add(components, parent, paths, source):
         for pair in components:
             for path in paths:
-                result.setdefault(pair, []).append(f"{parent}:{path}#{hashes[path]}")
+                result.setdefault(pair, []).append(
+                    f"{parent}:{path}#{hashes[path]}|{EXPOSURE[source]}"
+                )
 
     vendor = assets([*data["vendor"], data["member_declaration"]], "static/vendor/", VENDOR, Path())
     require(data["member_declaration"]["path"] == "static/vendor/alpine/csp.min.js")
@@ -149,7 +181,7 @@ def inventory(installed=False) -> dict[PAIR, list[str]]:
         require([n for n, v in components] == VENDOR[path.removeprefix("static/vendor/")])
         name, version = components[0]
         require(versions.setdefault(name, version) == version)
-        add(components, f"{name}@{version}", [path])
+        add(components, f"{name}@{version}", [path], "static/vendor")
     drf = roots.get("djangorestframework")
     if drf:
         framework_files = {
@@ -176,7 +208,7 @@ def inventory(installed=False) -> dict[PAIR, list[str]]:
         require([n for n, v in components] == [expected])
         name, version = components[0]
         require(versions.setdefault("drf:" + name, version) == version)
-        add(components, "djangorestframework@" + data["drf_version"], [path])
+        add(components, "djangorestframework@" + data["drf_version"], [path], "rest_framework")
     root = roots.get("drf-spectacular-sidecar")
     prefix = "drf_spectacular_sidecar/swagger-ui-dist/"
     swagger = assets(data["swagger_assets"], prefix, SWAGGER, root)
@@ -198,9 +230,9 @@ def inventory(installed=False) -> dict[PAIR, list[str]]:
     top = pairs(data["swagger_packages"])
     require(top == [("swagger-ui-dist", version), ("swagger-ui", version)])
     parent = f"drf-spectacular-sidecar@{data['sidecar_version']}/swagger-ui-dist@{version}"
-    add(top, parent, swagger)
+    add(top, parent, swagger, "drf_spectacular_sidecar")
     bundled = pairs(data["swagger_bundled_packages"])
-    add(bundled, parent, [p for p in swagger if p.endswith(".js")])
+    add(bundled, parent, [p for p in swagger if p.endswith(".js")], "drf_spectacular_sidecar")
     require(
         hashlib.sha256(json.dumps(sorted(result)).encode()).hexdigest() == data["components_sha256"]
     )

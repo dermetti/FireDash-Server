@@ -42,6 +42,16 @@ fi
 
 # Match tmpfiles: services own their specific mutable children, never the parent
 # of root-only backup/restore trees or other service identities' directories.
+# Do not normalize a substituted static tree before activation can reject it.
+for managed in /var/lib/fire-backend /var/lib/fire-backend/static; do
+    if [ -L "$managed" ] || { [ -e "$managed" ] && {
+        [ ! -d "$managed" ] || [ "$(stat -c '%u:%g' "$managed")" != 0:0 ] ||
+        [ -n "$(find "$managed" -maxdepth 0 -perm /022 -print)" ]
+    }; }; then
+        echo "firedash error: unsafe managed static parent or root" >&2
+        exit 1
+    fi
+done
 install -d -o root -g root -m 0711 /var/lib/fire-backend
 install -d -o root -g root -m 0755 /var/lib/fire-backend/static
 monitoring_dir=/var/lib/fire-backend/monitoring

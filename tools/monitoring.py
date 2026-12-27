@@ -201,7 +201,10 @@ def run(updates=False):
         hits.extend(
             dict(**hit, scope="frontend", ecosystem="npm") for hit in result.pop("findings")
         )
-        result["packages"] = [dict(name=n, version=v, parents=p) for (n, v), p in packages.items()]
+        result["packages"] = [
+            dict(name=n, version=v, parents=p, exposures=frontend.exposures(p))
+            for (n, v), p in packages.items()
+        ]
         scopes["frontend"] = result
     except frontend.ERRORS:
         scopes["frontend"] = dict(complete=False, errors=["invalid inventory or production lock"])
@@ -259,7 +262,8 @@ def run(updates=False):
         f"{report['timestamp']} · {report['revision']}",
         f"**Security coverage: {coverage}**",
         f"Stable release comparison: {report['maintenance']}",
-        "Frontend scope: reviewed repository inventory. DRF Prettify version unresolved. "
+        "Frontend scope: repository delivery policy only, deployment unverified. "
+        "DRF Prettify version unresolved. "
         "Installed files verified separately in static-checks.",
     ]
     for name, s in scopes.items():
@@ -277,10 +281,11 @@ def run(updates=False):
         )
     for f in sorted(findings, key=lambda f: f["status"] in ("accepted", "not_applicable"))[:60]:
         parents = sorted({p.split(":")[0] for p in f["parents"]})
+        policy = ", ".join(frontend.exposures(f["parents"]))
         lines.append(
             f"- **{f['status']}** `{f['name']} {f['version']}` "
             f"{', '.join(f['ids'])} ({', '.join(f['environments'])}), "
-            f"{' '.join(parents)} {'/'.join(f['severity'])}, fixes: "
+            f"{' '.join(parents)} {policy} {'/'.join(f['severity'])}, fixes: "
             f"{', '.join(f['fixes']) or 'not reported'}"
         )
     if len(findings) > 60:

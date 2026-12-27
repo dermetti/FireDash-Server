@@ -667,3 +667,30 @@ def test_python_reviewed_outage(synthetic, monkeypatch):
     result = monitor.run()
     assert result["complete"] and result["findings"][0]["enrichment_gap"]
     assert ntfy.notification(result, False, [])["priority"] == 5
+
+
+def test_exposure_change_and_mixed_parent_alert(synthetic, monkeypatch):
+    parents = ["sample@1:file|development-only"]
+    monkeypatch.setattr(monitor.frontend, "inventory", lambda: {("sample", "1.0.0"): parents})
+    review_sample(monkeypatch, "HIGH")
+
+    def scan():
+        monkeypatch.setattr(
+            monitor.frontend, "request", Mock(side_effect=[BATCH, npm_detail("HIGH")])
+        )
+        return monitor.run()
+
+    assert scan()["findings"][0]["status"] == "accepted"
+    parents[0] = "sample@1:file|production-installed-excluded"
+    changed = scan()
+    assert changed["findings"][0]["status"] == "reassess"
+    monitor.REGISTER.write_text("[]")
+    parents[0] = "sample@1:file|development-only"
+    assert ntfy.notification(scan(), False, [])["priority"] == 4
+    parents.extend(["other:path|production-delivered", "extra:path|production-installed-excluded"])
+    result = scan()
+    assert result["complete"] and result["logical_count"] == 1
+    alert = ntfy.notification(result, False, [])
+    assert alert["priority"] == 4 and alert["message"].count("GHSA-sample") == 1
+    assert all(label in alert["message"] for label in ntfy.POLICY.values())
+    assert all(key in (monitor.DEST / "summary.md").read_text() for key in ntfy.POLICY)

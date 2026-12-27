@@ -107,13 +107,19 @@ activate_release() {
         || die "release $release is incomplete; refusing activation"
     verify_release_venv "$release"
 
+    static_activation() (
+        load_env_file "$ENV_FILE"
+        export DJANGO_SETTINGS_MODULE=config.settings.production
+        "$release/venv/bin/python" -I -B "$release/deploy/lib/static_activation.py" "$1" "$CURRENT_LINK" "$release"
+    )
+    static_activation preflight
     log "converging service identities and accepted document-source permissions"
     "$root/deploy/scripts/create-service-users.sh"
 
     log "running migrations as database_owner"
     (
-        export DJANGO_SETTINGS_MODULE=config.settings.production
         load_env_file "$ENV_FILE"
+        export DJANGO_SETTINGS_MODULE=config.settings.production
         export POSTGRES_USER=database_owner
         export POSTGRES_PASSWORD
         POSTGRES_PASSWORD=$(read_secret "$SECRET_DIR/database-owner-password")
@@ -129,20 +135,19 @@ activate_release() {
 
     log "collecting static files"
     (
-        export DJANGO_SETTINGS_MODULE=config.settings.production
         load_env_file "$ENV_FILE"
+        export DJANGO_SETTINGS_MODULE=config.settings.production
         "$release/venv/bin/python" "$release/manage.py" collectstatic --noinput
     )
 
     log "Django deployment checks"
     (
-        export DJANGO_SETTINGS_MODULE=config.settings.production
         load_env_file "$ENV_FILE"
+        export DJANGO_SETTINGS_MODULE=config.settings.production
         "$release/venv/bin/python" "$release/manage.py" check --deploy
         "$release/venv/bin/python" "$release/manage.py" migrate --check
     )
 
     log "switching current release to $release"
-    ln -sfn "$release" "$CURRENT_LINK.new"
-    mv -Tf "$CURRENT_LINK.new" "$CURRENT_LINK"
+    static_activation switch
 }

@@ -6,6 +6,7 @@
 bandit==1.8.6
 django-stubs==5.2.9
 djangorestframework-stubs==3.16.5
+drf-spectacular-sidecar==2026.10.1
 factory-boy==3.3.3
 mypy==1.17.1
 pip-audit==2.9.0

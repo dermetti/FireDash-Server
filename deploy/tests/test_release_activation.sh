@@ -6,10 +6,14 @@
 # Isolated control-flow checks; no database, service, or host configuration touched.
 set -Eeuo pipefail
 ROOT=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+umask 022
 TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
 export FIREDASH_ETC="$TMP/etc" FIREDASH_CURRENT_LINK="$TMP/current"
 export FIREDASH_RELEASE="$TMP/release" FIREDASH_REPO_ROOT="$TMP/repo"
+export HELPER_ROOT="$ROOT" FIXTURE="$TMP"
+mkdir -p "$TMP/static/rest_framework" "$TMP/static/drf_spectacular_sidecar"
+touch "$TMP/static/rest_framework/obsolete" "$TMP/static/drf_spectacular_sidecar/old" "$TMP/static/vendor"
 export TRACE="$TMP/trace" FAIL_STAGE=""
 mkdir -p "$FIREDASH_ETC" "$FIREDASH_RELEASE/venv/bin" "$FIREDASH_REPO_ROOT/deploy/scripts" "$TMP/bin"
 : > "$FIREDASH_ETC/fire-backend.env"
@@ -20,6 +24,20 @@ echo users >> "$TRACE"
 EOF
 cat > "$FIREDASH_RELEASE/venv/bin/python" <<'EOF'
 #!/usr/bin/env bash
+if [[ $1 == -I ]]; then
+    cd "$HELPER_ROOT"
+    exec python3 - "$4" "$FIXTURE" <<'PYTHON'
+import os, sys
+from pathlib import Path
+from deploy.lib.static_activation import activate, validate
+root = Path(sys.argv[2]) / "static"
+args = (root, str(root), ("rest_framework", "drf_spectacular_sidecar"), os.getuid())
+if sys.argv[1] == "preflight":
+    validate(*args, root.parent / "release")
+else:
+    activate(*args, root.parent / "current", root.parent / "release")
+PYTHON
+fi
 stage=$2
 [[ $stage != migrate || ${3:-} != --check ]] || stage=migration-check
 [[ $stage != check ]] || stage=deployment-check
@@ -46,6 +64,7 @@ expect_failure() {
     if attempt; then echo "FAIL: activation unexpectedly succeeded ($FAIL_STAGE)" >&2; exit 1; fi
     [[ $(cat "$FIREDASH_CURRENT_LINK") == 'previous release' ]]
     [[ ! -e "$FIREDASH_CURRENT_LINK.new" ]]
+    [[ -f $TMP/static/rest_framework/obsolete && -f $TMP/static/drf_spectacular_sidecar/old ]]
 }
 
 # Incomplete and conflicting markers must be rejected before mutable work.
@@ -74,6 +93,9 @@ if ln -s "$FIREDASH_RELEASE" "$TMP/probe" && [[ -L $TMP/probe ]]; then
     attempt
     [[ $(readlink "$FIREDASH_CURRENT_LINK") == "$FIREDASH_RELEASE" ]]
     [[ $(cat "$TRACE") == $'users\nmigrate\ngrants\ncollectstatic\ndeployment-check\nmigration-check' ]]
+    [[ ! -e $TMP/static/rest_framework && ! -e $TMP/static/drf_spectacular_sidecar && -f $TMP/static/vendor ]]
+    attempt
+    [[ -f $TMP/static/vendor && ! -e $TMP/.static-activation-release ]]
     echo 'ok: successful prerequisites precede the atomic release switch'
 else
     echo 'SKIP: real activation symlink check requires native Unix symlinks'

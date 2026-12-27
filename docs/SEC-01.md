@@ -19,12 +19,22 @@ Monitoring #5 covered 34 production packages, 73 development packages with
 synthetic ntfy receipt. The run failed as expected on 13 unreviewed findings.
 Scheduled Kuma continuity and operational acceptance remain pending.
 
-SEC-01.3.1 implements SEC-F12 and SEC-F13 locally. Production omits HTTP
-documentation and uses JSON defaults. Independent review, hosted checks
-and practical client acceptance remain outstanding for this change.
-SEC-F14 (static removal and upgrade cleanup) and SEC-F15 (sidecar dependency,
-CI and monitoring scope) remain open for SEC-01.3.2. Keep monitoring all
-current assets and reviewing all findings, including DRF Bootstrap.
+Independent review passed SEC-01.3.1 (SEC-F12 and SEC-F13). Production
+omits HTTP documentation and uses JSON defaults. SEC-01.3.2 implements
+SEC-F14 and SEC-F15 locally. Independent review, hosted verification,
+[deployment acceptance](deployment.md#static-asset-activation) and practical
+client checks remain separate.
+
+Every npm parent now ends in `|<exposure>` from the reviewed
+[delivery policy](frontend-dependencies.md). Copy the complete parent list
+and fingerprint for review. A policy change triggers reassessment. Mixed
+occurrences keep all labels in one finding. Read `scopes.frontend.packages`
+for per-pair exposure, including clean components. The summary and German
+alerts describe intended delivery only. Verify each deployed host separately.
+Development-only HIGH findings still alert at priority 4. All 103 pairs
+stay monitored. The ten historical Swagger findings, two DRF Bootstrap
+findings and one Pillow finding remain pending owner review. No automatic
+closure or acceptance follows from a deployment change.
 
 ## Development resolution
 
@@ -42,7 +52,7 @@ Follow the [resolution contract](production-dependencies.md#sec-01-monitoring-co
 Check the hosted summary and strict report under `scopes.dev.reconciliation`.
 Compare required and resolved counts, missing names, expected and observed
 versions, closure and exact scanner agreement. At implementation the minimum
-is 34 production pins plus nine tools. The total varies. A resolver failure
+is 33 production pins plus ten development pins. The total varies. A resolver failure
 before a valid plan leaves reconciliation unknown. Never publish raw pip
 reports, indexes or command diagnostics.
 

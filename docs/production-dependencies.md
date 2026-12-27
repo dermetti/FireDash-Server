@@ -12,6 +12,12 @@ binary-wheel SHA-256 per package. Use `requirements/dev.txt` in the
 repository-local Linux development environment, with
 `-c requirements/production-constraints.txt` to reproduce production versions.
 The generated constraints contain versions without wheel hashes.
+SEC-01.3.2 retains Django, DRF and drf-spectacular in production.
+The exact drf-spectacular-sidecar 2026.10.1 pin belongs only in dev.txt.
+It supplies local documentation assets and stays in the development audit.
+The regenerated lock has 33 packages from 12 direct inputs. No retained
+wheel changed. The ten additional development requirements bring the
+required union to 43. Recompute from manifests on each change.
 
 ## Generate or update
 
@@ -48,8 +54,12 @@ Before approval, install into a fresh native target environment:
 python3 -m venv /tmp/firedash-production
 /tmp/firedash-production/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements/production.lock
 /tmp/firedash-production/bin/python -m pip check
+/tmp/firedash-production/bin/python -I deploy/tests/production_profile.py
 ```
 
+The isolated profile check requires native GIS libraries. It rejects the sidecar
+module and distribution, starts Django with a dummy database, checks URL names,
+validates the generated schema and collects into temporary storage.
 The mandatory deployment-security job performs this check and imports the
 production libraries in a disposable Debian 13 amd64 container. Mandatory CI
 application and production-schema jobs first install the same hash-verified lock,

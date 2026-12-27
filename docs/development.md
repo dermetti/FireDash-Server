@@ -90,7 +90,12 @@ Development and the test profiles opt into Swagger UI, HTTP schema delivery
 and browsable DRF responses independently of DEBUG. Use
 `.venv/bin/python manage.py spectacular --validate --settings=config.settings.development`
 for offline OpenAPI 3.1 generation and validation. Production retains the
-generator and omits both documentation routes.
+generator and omits both documentation routes. The development install
+above provides the exact sidecar pin for local Swagger. Run
+`.venv/bin/python -m tools.frontend_audit` to verify installed assets.
+Use disposable static roots for profile comparisons. Production finders
+exclude the two framework namespaces during collection. Running collection
+alone leaves stale files in an existing root.
 
 The fake iPad follows the reviewed Swift 1.0.6 build 64 request builder.
 It omits explicit `Accept` on main and generation manifests and both

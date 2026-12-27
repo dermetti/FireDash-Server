@@ -24,9 +24,8 @@ actual shipped bytes, not merely upstream version labels.
 
 The eight original assets were byte-compared with the corresponding versioned npm
 tarballs. The four Swagger assets are delivered by
-`drf-spectacular-sidecar==2026.10.1` (BSD-3-Clause wrapper), whose wheel is
-hash-pinned in the production lock. Django staticfiles discovers its assets;
-existing collectstatic/Nginx serving is retained. Sidecar includes upstream
+`drf-spectacular-sidecar==2026.10.1` (BSD-3-Clause wrapper), pinned in
+development requirements only. Development and tests discover these assets. Sidecar includes upstream
 LICENSE and bundled JS license notices. Its Redoc 2.5.4 assets are present in the
 package but no Redoc route is exposed or loaded by FireDash.
 
@@ -110,16 +109,20 @@ the union of the two JavaScript maps, so both files are recorded as possible
 parents. Historical review fields are evidence only and never suppress a query.
 
 Django staticfiles also collects installed package resources. DRF 3.18.3's
-browsable renderer is available in development and tests only. SEC-01.3.1
-retains production static discovery and collection of both DRF and sidecar.
-Removing developer routes leaves existing static URLs independently servable.
-Its base template references jQuery 3.7.1 and Bootstrap JS/CSS 3.4.1.
+browsable renderer is available in development and tests only. Production excludes both
+framework namespaces during collection and [activation](deployment.md#static-asset-activation).
+DRF's base template references jQuery 3.7.1 and Bootstrap JS/CSS 3.4.1.
 The shipped banners establish these versions. Monitor them independently
 from the portal's Bootstrap. Prettify JS/CSS are hashed, but their exact
 version is unresolved and excluded from npm queries pending reliable evidence.
 DRF's own scripts and styles follow its Python distribution. Unreferenced
 theme and Font Awesome files, Redoc, OAuth redirect helpers and Django admin
-vendor resources are collected or available for collection. No supported
+vendor resources remain available in development. Production retains Django
+admin and GIS resources. The inventory's `exposure_by_source` classifies
+nine vendor pairs as `production-delivered`, two Swagger identities and 90
+bundled pairs as `development-only`, and DRF Bootstrap and jQuery as
+`production-installed-excluded`. The latter policy also covers unversioned
+Prettify. Sidecar's Redoc and OAuth helpers are development-only. No supported
 admin or Redoc route or configured OAuth use was identified. Reclassify
 them if routing, templates, renderer defaults or collection changes. Installed
 package metadata outside static directories and browser-test fixtures are

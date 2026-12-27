@@ -23,8 +23,6 @@ django-otp==1.7.0 --hash=sha256:406d2d7f797dc313569270e06d6c360c7d986c9f653eab80
 djangorestframework==3.18.3 --hash=sha256:8544bb674846731b1e3c9b309236ee1dc412905a0aa725be2ec193ca950a7d12
 # drf_spectacular-0.29.0-py3-none-any.whl
 drf-spectacular==0.29.0 --hash=sha256:d1ee7c9535d89848affb4427347f7c4a22c5d22530b8842ef133d7b72e19b41a
-# drf_spectacular_sidecar-2026.10.1-py3-none-any.whl
-drf-spectacular-sidecar==2026.10.1 --hash=sha256:fe1d005d8ac9b5d0472f2fe5deeb2e7d6dcffaa24118044f22578b4b8c4b31f2
 # gunicorn-23.0.0-py3-none-any.whl
 gunicorn==23.0.0 --hash=sha256:ec400d38950de4dfd418cff8328b2c8faed0edb0d517d3394e457c317908ca4d
 # idna-3.20-py3-none-any.whl

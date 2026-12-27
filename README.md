@@ -28,6 +28,9 @@ Start here:
 
 Only development and test profiles expose the generated API schema at
 `/api/v1/schema/`, with interactive documentation at `/api/v1/docs/`.
+Install the development requirements for local Swagger. Production keeps
+offline schema generation and excludes the Swagger and DRF browser assets
+from static delivery. See [upgrade and recovery](docs/deployment.md#static-asset-activation).
 
 ## License and operational safety
 

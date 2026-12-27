@@ -80,7 +80,7 @@ jobs:
           deploy/lib/eula.py deploy/lib/eula_acceptance.py deploy/lib/eula_modes.py
           deploy/lib/eula_evidence.py deploy/lib/eula_evidence_fs.py deploy/lib/eula_installer.py
           deploy/lib/eula_artifacts.py
-          deploy/lib/eula_status.py
+          deploy/lib/eula_status.py deploy/lib/static_activation.py
           --exclude "*/tests/*,*/migrations/*"
 
       - name: Django system check
@@ -347,7 +347,7 @@ jobs:
           docker run --rm --platform linux/amd64 -v "$source_snapshot:/source:ro" debian:13-slim bash -ceu '
             apt_options=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2)
             apt-get "${apt_options[@]}" --error-on=any update
-            apt-get "${apt_options[@]}" install -y python3-venv ca-certificates libmagic1 python3-pikepdf python3-magic qpdf util-linux
+            apt-get "${apt_options[@]}" install -y python3-venv gdal-bin ca-certificates libmagic1 python3-pikepdf python3-magic qpdf util-linux
             dpkg-query -W python3-pikepdf python3-magic qpdf
             install -d -o root -g root -m 0755 /usr/local/lib/fire-backend/pdf
             install -o root -g root -m 0644 /source/apps/reference_data/pdf_worker.py /source/apps/reference_data/pdf_validation.py /usr/local/lib/fire-backend/pdf/
@@ -358,7 +358,8 @@ jobs:
             /tmp/production/bin/python -m pip install --require-hashes --only-binary=:all: \
               -r /source/requirements/production.lock
             /tmp/production/bin/python -m pip check
-            /tmp/production/bin/python -I -c "import sys; assert sys.version_info[:2] == (3, 13); import django, rest_framework, drf_spectacular, drf_spectacular_sidecar, django_otp, gunicorn, cryptography, pikepdf, psycopg, PIL, magic, qrcode, requests; assert magic.from_buffer(bytes([37,80,68,70,45,49,46,55]), mime=True)"
+            /tmp/production/bin/python -I -c "import sys; assert sys.version_info[:2] == (3, 13); import django, rest_framework, drf_spectacular, django_otp, gunicorn, cryptography, pikepdf, psycopg, PIL, magic, qrcode, requests; assert magic.from_buffer(bytes([37,80,68,70,45,49,46,55]), mime=True)"
+            /tmp/production/bin/python -I /source/deploy/tests/production_profile.py
           '
 
       - name: Verify minimal GIS runtime and coordinate data

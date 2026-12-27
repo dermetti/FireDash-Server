@@ -20,6 +20,11 @@ LEVELS = {
     "CRITICAL": "kritisch",
 }
 SCOPES = {"dev": "Entwicklung", "production": "Produktion", "frontend": "Frontend", "acme": "ACME"}
+POLICY = {
+    "production-delivered": "Produktiv ausgeliefert",
+    "development-only": "Nur Entwicklung und Tests",
+    "production-installed-excluded": "Produktiv installiert, Web-Auslieferung ausgeschlossen",
+}
 STATUS = {
     "pending": "Prüfung offen",
     "expired": "Entscheidung abgelaufen",
@@ -67,6 +72,10 @@ def finding(row, moderate):
     scopes = row["environments"]
     check(isinstance(scopes, list) and 0 < len(scopes) <= 4 and isinstance(row["fixes"], list))
     scope = ", ".join(SCOPES[s] for s in scopes)
+    if "frontend" in scopes:
+        labels = sorted({POLICY[p.rpartition("|")[2]] for p in row.get("parents", []) if "|" in p})
+        if labels:
+            scope += " (Plan: " + ", ".join(labels) + ")"
     fix = (
         "Neues Sicherheitsupdate gemeldet"
         if new

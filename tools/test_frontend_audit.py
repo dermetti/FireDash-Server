@@ -58,7 +58,13 @@ def test_installed_assets_and_browser_defaults():
 def workspace(tmp_path, monkeypatch):
     for directory in ["docs", "requirements"]:
         (tmp_path / directory).mkdir()
-    for path in ["docs/frontend-inventory.json", "requirements/production.lock"]:
+    for path in [
+        "docs/frontend-inventory.json",
+        "requirements/production.lock",
+        "requirements/base.txt",
+        "requirements/dev.txt",
+        "requirements/production-constraints.txt",
+    ]:
         shutil.copy(path, tmp_path / path)
     shutil.copytree("static/vendor", tmp_path / "static/vendor")
     monkeypatch.chdir(tmp_path)
@@ -237,3 +243,55 @@ def test_detail_metadata_mismatch_and_unavailable_page(monkeypatch):
     assert not result["complete"] and result["observed"] == 1
     assert len(result["errors"]) == 3
     assert result["findings"][0]["id"] == HIT["id"]
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        "base.txt",
+        "production-constraints.txt",
+        "production.lock",
+        "missing",
+        "wrong",
+        "duplicate",
+        "policy",
+    ],
+)
+def test_delivery_evidence(workspace, file):
+    pin = "drf-spectacular-sidecar==2026.10.1"
+    if file == "policy":
+        workspace.write_text(
+            workspace.read_text().replace("development-only", "production-delivered")
+        )
+    elif file in {"missing", "wrong", "duplicate"}:
+        dev = Path("requirements/dev.txt")
+        dev.write_text(
+            dev.read_text().replace(
+                pin, {"missing": "", "wrong": pin + "1", "duplicate": pin + "\n" + pin}[file]
+            )
+        )
+    else:
+        path = Path("requirements") / file
+        path.write_text(
+            path.read_text()
+            + pin
+            + (" --hash=sha256:" + "a" * 64 if file.endswith("lock") else "")
+            + "\n"
+        )
+    with pytest.raises(ValueError):
+        audit.inventory()
+
+
+def test_exposure_partition():
+    from collections import Counter
+
+    packages = audit.inventory()
+    assert (
+        len(
+            json.loads(Path("docs/frontend-inventory.json").read_text())["swagger_bundled_packages"]
+        )
+        == 90
+    )
+    assert Counter(
+        scope for parents in packages.values() for scope in audit.exposures(parents)
+    ) == {"production-delivered": 9, "development-only": 92, "production-installed-excluded": 2}

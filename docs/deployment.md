@@ -304,6 +304,61 @@ Switching `/srv/firedash/current` can roll back application code, but it does
 not reverse database migrations or publication data. Plan and test database
 rollback separately. Backups and restore drills are operational requirements.
 
+### Static asset activation
+
+Use the normal installer for fresh installations, upgrades and retries.
+On an established installation pin the reviewed target with
+`sudo bash /srv/firedash/current/deploy/install.sh --ref <40-character-SHA>`.
+A complete immutable release can be reused. Its activation checks still run.
+Never invoke the switch helper separately.
+
+Under the installer lock after quiesce, preflight checks the release, sidecar
+absence, production settings and the enabled Nginx site. Django's effective
+`STATIC_ROOT` must exactly equal `/var/lib/fire-backend/static`, matching
+the managed `/static/` alias. Keep the parent and root owned by root:root
+with modes 0711 and 0755. Use ordinary root-owned files and directories,
+no group/world writes, links, special files, separate static mount or nested
+mounts. Resolve any drift under maintenance. Do not relax validation.
+
+Production finders skip only the top-level `rest_framework` and
+`drf_spectacular_sidecar` namespaces. Incremental collection and Django
+checks run before moving either directory. Activation then renames existing
+trees, including obsolete files, into the private 0700 sibling
+`/var/lib/fire-backend/.static-activation-<target-SHA>`. It checks absence,
+atomically switches the application link, verifies the link and static root,
+then discards the retired trees. The application switch and static changes
+are separate operations. Nginx can serve static files during maintenance.
+Previously cached responses can persist through the one-hour expiry.
+
+- Before reconciliation, a collection or check failure leaves the targeted
+  trees in place on an ordinary upgrade. Other static bytes may have changed.
+- A caught move or switch failure before changing releases restores validated
+  trees when safe. After the switch, cleanup or verification failure stops
+  the installer without switching back. Keep services quiesced. Inspect
+  `readlink /srv/firedash/current`, the static root and its private sibling.
+  A terminated process can leave one or both trees staged. Retry the **same
+  target SHA** to resume moves or cleanup, including after a partial cleanup.
+  A different pending SHA, duplicate source and staged namespace, untrusted
+  owner or unsafe layout blocks activation. Preserve the material and investigate
+  against trusted release and backup evidence before retrying. Never merge
+  conflicting trees, clear the shared directory or restart old workers blindly.
+- For a controlled return, resolve any pending activation first. Verify
+  migration, data, configuration and service compatibility as described below.
+  Use the approved earlier SHA with its own installer activation and intact
+  locked venv to regenerate required browser assets through its production
+  collection before restarting. Verify these files against that release.
+  Changing the application link alone cannot recover shared static content.
+  No automatic database downgrade or full deployment rollback is provided.
+
+For acceptance inspect the active SHA, run
+`/srv/firedash/current/venv/bin/python -m pip check` and compare installed
+packages with that release's lock. Confirm sidecar is absent. Check the
+effective Nginx alias and filesystem, including dangling links. Verify uncached
+origin 404s for previous Swagger bundle and DRF Bootstrap paths, and check
+the supported vendor, application, admin and GIS files against a clean
+collection. Confirm portal rendering, deployment verification and service
+health before signing off.
+
 ### Activation and rollback prerequisites
 
 The installer builds at the final SHA path and writes the completion marker only

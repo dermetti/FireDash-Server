@@ -1,4 +1,9 @@
 {
+  "exposure_by_source": {
+    "static/vendor": "production-delivered",
+    "drf_spectacular_sidecar": "development-only",
+    "rest_framework": "production-installed-excluded"
+  },
   "member_declaration": {
     "path": "static/vendor/alpine/csp.min.js",
     "source": "https://registry.npmjs.org/@alpinejs/csp/-/csp-3.17.6.tgz",

@@ -37,6 +37,11 @@ separately approved operator validation.
   rejects HTML-only API requests and retains authorized sync on a real iPad.
   Check manifest refresh, protected dataset and document downloads and 304s.
   Verify local Swagger and offline schema generation separately.
+- [ ] Exercise [static activation](deployment.md#static-asset-activation) on a
+  fresh host and a stale upgrade, interrupted retry and compatible rollback.
+  Confirm the active environment lacks sidecar, both retired namespaces are
+  absent from origin delivery, and admin, GIS, vendor and portal assets remain.
+  Verify the frontend digest and all three exposure labels in monitoring.
 - [ ] Verify full constrained hosted development coverage, complete the [SEC-01.2 operator checklist](SEC-01.md#operator-checklist) and review all actionable findings and coverage gaps.
 - [ ] Publish completed CI advisory evidence and review native Debian 13 amd64
   hash install, imports and `pip check`, actual installed dependency inventory,

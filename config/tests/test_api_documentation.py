@@ -82,7 +82,10 @@ if __name__ == "__main__":
 
     settings.DATABASES = {"default": {"ENGINE": "django.db.backends.dummy"}}
     django.setup()
-    from django.test import Client
+    from tempfile import TemporaryDirectory
+
+    from django.core.management import call_command
+    from django.test import Client, override_settings
     from django.urls import NoReverseMatch
     from drf_spectacular.generators import SchemaGenerator
     from drf_spectacular.validation import validate_schema
@@ -91,6 +94,37 @@ if __name__ == "__main__":
     from apps.tablets.api import OctetStreamRenderer
     from apps.tablets.api_urls import urlpatterns
 
+    production = settings.SETTINGS_MODULE == "config.settings.production"
+    assert ("drf_spectacular_sidecar" in settings.INSTALLED_APPS) != production
+    with TemporaryDirectory() as scratch:
+        root = Path(scratch) / "output"
+        extra = Path(scratch) / "input"
+        for name in (
+            "rest_framework",
+            "drf_spectacular_sidecar",
+            "nested/rest_framework",
+            "rest_framework_other",
+        ):
+            (extra / name).mkdir(parents=True)
+            (extra / name / "fixture").touch()
+        with override_settings(
+            STATIC_ROOT=str(root), STATICFILES_DIRS=[*settings.STATICFILES_DIRS, extra]
+        ):
+            call_command("collectstatic", interactive=False, verbosity=0)
+        for path in (
+            "admin/css/base.css",
+            "gis/js/OLMapWidget.js",
+            "vendor/bootstrap/bootstrap.min.css",
+            "portal/consolidation.css",
+            "nested/rest_framework/fixture",
+            "rest_framework_other/fixture",
+        ):
+            assert (root / path).is_file(), path
+        for name in ("rest_framework", "drf_spectacular_sidecar"):
+            assert (root / name).exists() != production
+        if not production:
+            assert (root / "rest_framework/js/bootstrap.min.js").is_file()
+            assert (root / "drf_spectacular_sidecar/swagger-ui-dist/swagger-ui-bundle.js").is_file()
     assert not settings.DEBUG
     if settings.SETTINGS_MODULE == "config.settings.development":
         from rest_framework.renderers import BrowsableAPIRenderer
