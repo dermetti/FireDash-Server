@@ -135,12 +135,17 @@ def recovery_points(repository):
     hosts = {repository.host, repository.config.get("BACKUP_LEGACY_HOST", repository.host)}
     require(all(backup.INSTALLATION.fullmatch(h) for h in hosts), "invalid backup identity")
     points = {}
+    configured_point = False
     for row in repository.snapshots():
         host = row["hostname"]
         require(backup.INSTALLATION.fullmatch(host), "invalid snapshot identity")
-        if host not in hosts:
+        tags = row.get("tags")
+        # Guided recovery lists COMPLETE across hosts. Keep stricter legacy
+        # and incomplete inventory checks for our configured identities.
+        if host not in hosts and (
+            tags is None or isinstance(tags, list) and backup.COMPLETE not in tags
+        ):
             continue
-        tags = row["tags"]
         require(
             isinstance(tags, list) and all(isinstance(t, str) for t in tags),
             "invalid snapshot tags",
@@ -155,7 +160,7 @@ def recovery_points(repository):
             and row["id"] not in points,
             "legacy, incomplete or ambiguous recovery point",
         )
-        meta = repository.metadata(row)
+        meta = repository.metadata(row)  # validates installation against this snapshot
         for prefix, expected in (
             (backup.RELEASE_TAG, meta["release"]),
             (backup.POSTGRES_TAG, str(meta["postgres_major"])),
@@ -169,7 +174,8 @@ def recovery_points(repository):
             "invalid recovery identity",
         )
         points[row["id"]] = meta["release"]
-    require(points, "no recovery points for configured backup identity")
+        configured_point |= host in hosts
+    require(configured_point, "no recovery points for configured backup identity")
     return points
 
 
@@ -247,6 +253,40 @@ def identity(info):
     )
 
 
+def operational_file(name):
+    """Recognizable local data only. Never open files to classify them."""
+    name = name.lower()
+    if name == ".env" or (
+        name.startswith(".env.") and not name.endswith((".example", ".sample", ".template"))
+    ):
+        return True
+    if name.endswith(("-private.pem", "-private.key", ".p12", ".pfx")) or name in {
+        ".pgpass",
+        ".netrc",
+        "credentials",
+        "credentials.json",
+        "id_rsa",
+        "id_ed25519",
+        "id_ecdsa",
+        "privkey.pem",
+        "private.pem",
+        "private.key",
+        "tls.key",
+        "server.key",
+        "private_key.pem",
+        "private-key.pem",
+        "backup.env",
+        "fire-backend.env",
+    }:
+        return True
+    base = re.sub(r"\.(gz|xz|bz2|zst)$", "", name)
+    return base.endswith((".bak", ".backup", ".dump", ".sqlite", ".sqlite3")) or (
+        base.endswith((".sql", ".tar", ".tgz", ".zip"))
+        and re.search(r"(^|[._-])(backup|dump|pg_dump|pgdump|db|database)([._-]|$)", base)
+        is not None
+    )
+
+
 def inspect_tree(root, sha, manifest=None):
     """Fingerprint every entry without following any links, including venv links."""
     digest = hashlib.sha256()
@@ -267,6 +307,7 @@ def inspect_tree(root, sha, manifest=None):
         require(not info.st_mode & 0o6022, "unsafe permissions")
         if stat.S_ISREG(info.st_mode):
             require(info.st_nlink == 1, "hard link")
+            require(not operational_file(name), "unexpected operational file")
             return size
         require(stat.S_ISDIR(info.st_mode), "unexpected file type")
         with directory(name, parent) as child:

@@ -448,15 +448,24 @@ means blocked or interrupted and 2 means invalid arguments. Estimated allocated
 bytes can differ from the measured filesystem free-space change during traffic.
 
 Keep the actual active release, the last success and two distinct predecessors,
-in-use releases, legal evidence references and every matching application
-recovery or rollback point regardless of age. Inventory reads Restic snapshots
-and their recovery metadata once per invocation. Confirm the stable installation
-and legacy host identities and independently retained recovery material before
-approval. Partial backup configuration, unavailable inventory, missing backup
-lock state, no matching points, ambiguous legacy points, recovery maintenance
+in-use releases, legal evidence references and every release referenced by a
+retained complete combined recovery or rollback point across **all installation
+identities** in the configured repository, regardless of age. Inventory reads
+Restic snapshots and relevant recovery metadata once per invocation. At least
+one point must still match the current or configured legacy identity. Review
+independently retained recovery material before approval. Partial backup
+configuration, unavailable inventory, missing backup lock state, unresolved
+recovery metadata, ambiguous legacy points, recovery maintenance
 or unsafe mounts block cleanup. A genuinely unconfigured host needs no repository.
 Retaining code alone cannot reverse migrations. Recovery needs the matching
 release and a compatible database and file recovery point.
+
+Release trees are immutable and exclusively installer-managed. Store persistent
+configuration, backups, credentials and manual operational data outside them.
+Recognizable local environment files, dumps, backup archives, SQLite databases
+and private credential filenames protect the entire affected release. Filename
+checks cannot detect every manual addition. Inspect eligible releases for local
+data before approving removal.
 
 With incomplete history, wait for three distinct verified successes or independently
 identify and protect one predecessor for each missing slot. For example, with

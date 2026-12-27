@@ -2,6 +2,7 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
+import json
 import os
 from contextlib import contextmanager
 from unittest.mock import Mock
@@ -225,33 +226,179 @@ def test_mount_lock_recovery_and_retry(tree, capsys, monkeypatch):
     assert (tree / (".retiring-" + D)).exists()
 
 
-def test_recovery_points(tree, monkeypatch):
+def snapshot(tree, number, host, sha, major=17):
+    return dict(
+        id=f"{number:064x}",
+        hostname=host,
+        time="2000-01-01T00:00:00Z",
+        tags=[backup.COMPLETE, backup.RELEASE_TAG + sha, backup.POSTGRES_TAG + str(major)],
+        paths=[str(tree.parent / "recovery.json")],
+    )
+
+
+@pytest.fixture
+def repository(tree, monkeypatch):
     repo = Mock(host="own", config={"BACKUP_LEGACY_HOST": "old"}, staging=tree.parent)
     repo.independent_paths.return_value = []
     repo.local_repository_path.return_value = None
-    row = dict(
-        id="0" * 64,
-        hostname="old",
-        time="2000-01-01T00:00:00Z",
-        tags=[backup.COMPLETE, backup.RELEASE_TAG + D, backup.POSTGRES_TAG + "17"],
-        paths=[str(tree.parent / "recovery.json")],
-    )
-    repo.snapshots.return_value = [row, dict(row, hostname="other", id="1" * 64)]
-    repo.metadata.return_value = {"release": D, "postgres_major": 17}
+    repo.snapshots.return_value = [
+        snapshot(tree, 1, "own", D),
+        snapshot(tree, 2, "old", E),
+        snapshot(tree, 3, "other", F, 15),
+        snapshot(tree, 4, "replacement", "9" * 40),
+    ]
+    metadata = {
+        row["id"]: dict(
+            format=backup.COMPLETE,
+            installation=row["hostname"],
+            started_at=row["time"],
+            database_bytes=100,
+            release=row["tags"][1].removeprefix(backup.RELEASE_TAG),
+            postgres_major=int(row["tags"][2].removeprefix(backup.POSTGRES_TAG)),
+        )
+        for row in repo.snapshots.return_value
+    }
+    repo.restic.side_effect = lambda label, command, key, path: json.dumps(metadata[key])
+    repo.metadata.side_effect = lambda row: backup.Backup.metadata(repo, row)
+    original = cleanup.maintenance
+
+    @contextmanager
+    def locked():
+        with original() as (fd, _):
+            yield fd, repo
+
+    monkeypatch.setattr(cleanup, "maintenance", locked)
+    return repo, metadata
+
+
+def test_recovery_points(tree, repository, capsys):
+    repo, metadata = repository
+    build(E)
+    build(F)
+    candidate = build("8" * 40)
     with cleanup.directory(tree) as root:
-        rows, candidates, _, _ = cleanup.inventory(root, repo, [])
-        assert rows[D] == ["backup"] and not candidates
+        rows, candidates, _, digest = cleanup.inventory(root, repo, [])
+        assert all(rows[sha] == ["backup"] for sha in (D, E, F))
+        assert list(candidates) == [candidate.name]
     repo.snapshots.assert_called_once()
-    repo.metadata.assert_called_once_with(row)
-    repo.metadata.return_value["release"] = E
-    with pytest.raises(cleanup.Blocked):
-        cleanup.recovery_points(repo)
-    row["tags"] = ["firedash", "database"]
-    with pytest.raises(cleanup.Blocked):
-        cleanup.recovery_points(repo)
-    repo.snapshots.side_effect = backup.BackupError("unavailable")
-    with pytest.raises(backup.BackupError):
-        cleanup.recovery_points(repo)
+    assert repo.restic.call_count == 4
+    # Another snapshot of the same release still changes the reviewed references.
+    duplicate = snapshot(tree, 5, "other", F, 15)
+    metadata[duplicate["id"]] = metadata[repo.snapshots.return_value[2]["id"]]
+    repo.snapshots.return_value.append(duplicate)
+    assert apply(digest) == 1
+    assert candidate.exists()
+    assert apply(preview(capsys)) == 0
+    assert not candidate.exists()
+    assert all((tree / sha).is_dir() for sha in (D, E, F))
+    assert f"{F} backup\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "issue",
+    [
+        "release",
+        "installation",
+        "major",
+        "missing",
+        "unreadable",
+        "ambiguous",
+        "legacy",
+        "pending",
+        "inventory",
+        "foreign-only",
+    ],
+)
+def test_invalid_recovery_points(tree, repository, issue, capsys):
+    repo, metadata = repository
+    digest = preview(capsys)
+    rows = repo.snapshots.return_value
+    foreign = rows[2]
+    meta = metadata[foreign["id"]]
+    if issue == "release":
+        meta["release"] = E
+    elif issue == "installation":
+        meta["installation"] = "own"
+    elif issue == "major":
+        meta["postgres_major"] = 16
+    elif issue == "missing":
+        del meta["release"]
+    elif issue == "unreadable":
+        repo.restic.side_effect = backup.BackupError("confidential")
+    elif issue == "ambiguous":
+        foreign["tags"].append(backup.RELEASE_TAG + E)
+    elif issue == "legacy":
+        rows[1]["tags"] = ["firedash", "database"]
+    elif issue == "pending":
+        rows[0]["tags"] = [backup.PENDING]
+    elif issue == "inventory":
+        repo.snapshots.side_effect = backup.BackupError("confidential")
+    else:
+        del rows[:2]
+    assert apply(digest) == 1
+    assert cleanup.main([]) == 1
+    assert "confidential" not in capsys.readouterr().err
+
+
+def test_legacy_inventory_and_unrelated_snapshot(tree, repository):
+    repo, _ = repository
+    legacy = repo.snapshots.return_value[1]
+    repo.snapshots.return_value = [legacy, dict(hostname="another", tags=["unrelated"])]
+    assert cleanup.recovery_points(repo) == {legacy["id"]: E}
+    repo.metadata.assert_called_once_with(legacy)
+
+
+def test_normal_release_resources(tree, capsys):
+    for name in (
+        ".env.example",
+        "config/.env.production.example",
+        "apps/models.py",
+        "deploy/postgresql/roles.sql",
+        "legal/public.key",
+        "tools/tests/fixture.json",
+        "venv/lib/certifi/cacert.pem",
+        "venv/lib/auth/common-passwords.txt.gz",
+        "venv/lib/data.zip",
+    ):
+        path = tree / D / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    (tree / D / "venv/bin/python").symlink_to("python3")
+    assert apply(preview(capsys)) == 0
+    assert not (tree / D).exists()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".env",
+        ".env.local",
+        "db.sqlite3",
+        "database.dump",
+        "backup-2025.tar.gz",
+        "db.sql.gz",
+        "settings.bak",
+        "privkey.pem",
+        "credentials.json",
+        "id_ed25519",
+    ],
+)
+def test_operational_files(tree, name, capsys):
+    candidate = build(E)
+    digest = preview(capsys)
+    path = tree / D / "venv/lib/resources/local" / name
+    path.parent.mkdir(parents=True)
+    path.write_text("synthetic-confidential")
+    assert apply(digest) == 1
+    assert candidate.exists()
+    assert cleanup.main([]) == 0
+    output = capsys.readouterr()
+    assert f"{D} unexpected operational file" in output.out
+    assert name not in output.out + output.err
+    assert "synthetic-confidential" not in output.out + output.err
+    assert apply(output.out.split("Review: ")[1].strip()) == 0
+    assert path.read_text() == "synthetic-confidential"
+    assert not candidate.exists()
 
 
 def test_process_inventory(tmp_path, monkeypatch):
