@@ -517,6 +517,10 @@ class Backup:
             raise BackupError("No complete application backup exists for this installation.")
         age = datetime.now(UTC) - snapshot_time(points[0])
         print(f"Last complete backup {snapshot_time(points[0]).isoformat()}, age {age}.")
+        if age < timedelta(0):
+            raise BackupError(
+                "Newest complete backup timestamp is in the future. Check the system clock."
+            )
         if age > timedelta(hours=2):
             raise BackupError("Backup is stale. Investigate the hourly backup timer and service.")
         return points

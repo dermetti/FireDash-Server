@@ -433,13 +433,36 @@ def test_pending_removal_must_be_verified(retention):
     assert operations(repo) == ["snapshots", "snapshots", "forget", "snapshots", "snapshots"]
 
 
-def test_recheck_freshness_after_forget(retention):
+@pytest.mark.parametrize("command", ["status", "prune"])
+@pytest.mark.parametrize("ahead", [timedelta(microseconds=1), timedelta(days=1)])
+def test_future_backup_blocks_retention(retention, command, ahead):
+    instance, repo, _ = retention
+    repo.return_value = json.dumps(
+        [
+            retention_point("a", ASSESSMENT),
+            retention_point("b", ASSESSMENT - timedelta(days=8)),
+            retention_point("c", ASSESSMENT + ahead),
+        ]
+    )
+    with pytest.raises(backup.BackupError, match="timestamp is in the future"):
+        getattr(instance, command)()
+    assert operations(repo) == ["snapshots"]
+
+
+@pytest.mark.parametrize(
+    ("clock_shift", "error"),
+    [
+        (timedelta(seconds=1), "Backup is stale"),
+        (-timedelta(hours=2, microseconds=1), "timestamp is in the future"),
+    ],
+)
+def test_recheck_freshness_after_forget(retention, clock_shift, error):
     instance, repo, clock = retention
     fresh = retention_point("a", ASSESSMENT - timedelta(hours=2))
     expired = retention_point("b", ASSESSMENT - timedelta(days=7))
-    clock.now.side_effect = [ASSESSMENT, ASSESSMENT, ASSESSMENT + timedelta(seconds=1)]
+    clock.now.side_effect = [ASSESSMENT, ASSESSMENT, ASSESSMENT + clock_shift]
     repo.side_effect = [json.dumps([fresh, expired]), "[]", "", json.dumps([fresh])]
-    with pytest.raises(backup.BackupError, match="Backup is stale"):
+    with pytest.raises(backup.BackupError, match=error):
         instance.prune()
     assert operations(repo) == ["snapshots", "snapshots", "forget", "snapshots"]
 

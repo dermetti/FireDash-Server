@@ -574,7 +574,9 @@ changes against the same fixed cutoff before Restic physically reclaims
 unreferenced data. Space reclamation can therefore lag logical expiry.
 Both jobs use lowered CPU and best-effort I/O priority.
 
-Missing or stale backups block both daily steps. Failed removal or verification
+Status and daily pruning reject a missing backup or a newest complete backup
+dated in the future or older than two hours. Both daily steps are blocked
+if the initial check fails. Failed removal or verification
 blocks physical pruning. Investigate failures, restore hourly backups if needed
 and retry the daily service or await its next run. Each retry reads current
 inventory. `fire-backup status` reports retention overruns without changing data.
