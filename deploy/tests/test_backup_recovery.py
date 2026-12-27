@@ -10,7 +10,7 @@ import socket
 import stat
 import subprocess
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -278,6 +278,190 @@ def test_combined_backup_restores_files_and_database(
     assert len(instance.completed(own=True)) == 3
 
 
+ASSESSMENT = datetime(2027, 1, 4, 0, 0, tzinfo=UTC)
+
+
+def retention_point(key, when, tag=backup.COMPLETE):
+    return {"id": key * 64, "hostname": "source-fixture", "time": when.isoformat(), "tags": [tag]}
+
+
+@pytest.fixture
+def retention(prepared_backup, monkeypatch):
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = ASSESSMENT
+    monkeypatch.setattr(backup, "datetime", clock)
+    repository = Mock()
+    monkeypatch.setattr(prepared_backup, "restic", repository)
+    return prepared_backup, repository, clock
+
+
+def operations(repository):
+    return [call.args[1] for call in repository.call_args_list]
+
+
+@pytest.mark.parametrize(
+    ("historical", "hourly", "daily"),
+    [
+        ("2026-12-18T04:15:15.945436", "2026-12-25T04:15:11.593799", "2026-12-25T04:45:13"),
+        ("2026-12-20T04:15:31.913653", "2026-12-27T04:15:18.349330", "2026-12-27T04:45:25"),
+    ],
+)
+def test_prune_between_hourly_decisions(retention, historical, hourly, daily):
+    instance, repo, clock = retention
+    old, created, prune_time = [
+        datetime.fromisoformat(t + "+00:00") for t in (historical, hourly, daily)
+    ]
+    fresh = retention_point("a", created)
+    inventory = json.dumps([retention_point("b", old), fresh])
+    clock.now.return_value = created
+    repo.side_effect = [inventory, "[]"]
+    instance.forget_expired()
+    assert operations(repo) == ["snapshots"] * 2
+    repo.reset_mock()
+    clock.now.return_value = prune_time
+    repo.side_effect = [inventory, "[]", "", json.dumps([fresh]), ""]
+    instance.prune()
+    assert operations(repo) == ["snapshots", "snapshots", "forget", "snapshots", "prune"]
+    assert repo.call_args_list[2].args[2:] == ("b" * 64,)
+
+
+def test_fixed_cutoff_and_pending_batch(retention):
+    instance, repo, clock = retention
+    cutoff = ASSESSMENT - timedelta(days=7)
+    kept = [
+        retention_point("a", ASSESSMENT),
+        retention_point("b", cutoff + timedelta(microseconds=1)),
+        retention_point("c", cutoff + timedelta(seconds=3)),
+    ]
+    expired = [
+        retention_point("d", cutoff.astimezone(timezone(timedelta(hours=3)))),
+        retention_point("e", cutoff - timedelta(microseconds=1)),
+    ]
+    pending = retention_point("f", cutoff - timedelta(seconds=3), backup.PENDING)
+    clock.now.side_effect = [ASSESSMENT, ASSESSMENT, ASSESSMENT + timedelta(minutes=1)]
+    repo.side_effect = [
+        json.dumps(kept + expired),
+        json.dumps([pending]),
+        "",
+        json.dumps(kept),
+        "[]",
+        "",
+    ]
+    instance.prune()
+    assert operations(repo) == [
+        "snapshots",
+        "snapshots",
+        "forget",
+        "snapshots",
+        "snapshots",
+        "prune",
+    ]
+    assert repo.call_args_list[2].args[2:] == tuple(c * 64 for c in "def")
+
+
+@pytest.mark.parametrize("age", [0, 7200])
+def test_daily_no_changes(retention, age, capsys):
+    instance, repo, _ = retention
+    repo.side_effect = [
+        json.dumps([retention_point("a", ASSESSMENT - timedelta(seconds=age))]),
+        "[]",
+        "",
+    ]
+    instance.prune()
+    assert operations(repo) == ["snapshots", "snapshots", "prune"]
+    assert "Daily encrypted repository pruning complete." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [],
+        [retention_point("a", ASSESSMENT - timedelta(seconds=7200, microseconds=1))],
+        [retention_point("a", ASSESSMENT - timedelta(days=8))],
+        [retention_point("a", ASSESSMENT)] * 2,
+        [dict(retention_point("a", ASSESSMENT), hostname="foreign")],
+        [retention_point("a", ASSESSMENT, "legacy")],
+        [retention_point("bad", ASSESSMENT)],
+        [retention_point("a", ASSESSMENT.replace(tzinfo=None))],
+    ],
+)
+def test_invalid_or_stale_inventory(retention, rows):
+    instance, repo, _ = retention
+    repo.return_value = json.dumps(rows)
+    with pytest.raises(backup.BackupError):
+        instance.prune()
+    assert operations(repo) == ["snapshots"]
+
+
+@pytest.mark.parametrize(
+    "failure", ["initial", "pending", "forget", "refresh", "unchanged", "missing", "empty", "prune"]
+)
+def test_failed_daily_reconciliation_and_retry(retention, failure):
+    instance, repo, _ = retention
+    fresh = retention_point("a", ASSESSMENT)
+    current = json.dumps([fresh])
+    before = json.dumps([fresh, retention_point("b", ASSESSMENT - timedelta(days=8))])
+    replies: list[str | backup.BackupError] = [before, "[]", "", current, ""]
+    commands = ["snapshots", "snapshots", "forget", "snapshots", "prune"]
+    if failure in ("unchanged", "missing", "empty"):
+        replies[3] = {
+            "unchanged": before,
+            "missing": json.dumps([retention_point("c", ASSESSMENT)]),
+            "empty": "[]",
+        }[failure]
+        index = 3
+    else:
+        index = ["initial", "pending", "forget", "refresh", "prune"].index(failure)
+        replies[index] = backup.BackupError("Repository operation failed.")
+    repo.side_effect = replies
+    with pytest.raises(backup.BackupError):
+        instance.prune()
+    assert operations(repo) == commands[: index + 1]
+    repo.reset_mock()
+    repo.side_effect = [current, "[]", ""]
+    instance.prune()
+    assert operations(repo) == ["snapshots", "snapshots", "prune"]
+
+
+def test_pending_removal_must_be_verified(retention):
+    instance, repo, _ = retention
+    current = json.dumps([retention_point("a", ASSESSMENT)])
+    pending = json.dumps([retention_point("b", ASSESSMENT - timedelta(days=8), backup.PENDING)])
+    repo.side_effect = [current, pending, "", current, pending]
+    with pytest.raises(backup.BackupError, match="Pending backup retention"):
+        instance.prune()
+    assert operations(repo) == ["snapshots", "snapshots", "forget", "snapshots", "snapshots"]
+
+
+def test_recheck_freshness_after_forget(retention):
+    instance, repo, clock = retention
+    fresh = retention_point("a", ASSESSMENT - timedelta(hours=2))
+    expired = retention_point("b", ASSESSMENT - timedelta(days=7))
+    clock.now.side_effect = [ASSESSMENT, ASSESSMENT, ASSESSMENT + timedelta(seconds=1)]
+    repo.side_effect = [json.dumps([fresh, expired]), "[]", "", json.dumps([fresh])]
+    with pytest.raises(backup.BackupError, match="Backup is stale"):
+        instance.prune()
+    assert operations(repo) == ["snapshots", "snapshots", "forget", "snapshots"]
+
+
+def test_status_is_strict_and_read_only(retention, capsys):
+    instance, repo, _ = retention
+    repo.return_value = json.dumps(
+        [retention_point("a", ASSESSMENT), retention_point("b", ASSESSMENT - timedelta(days=7))]
+    )
+    with pytest.raises(backup.BackupError, match="Logical retention overrun"):
+        instance.status()
+    assert "Last complete backup" in capsys.readouterr().out
+    assert operations(repo) == ["snapshots"]
+    with (
+        instance.lock(),
+        pytest.raises(backup.BackupError, match="holds the lock"),
+        instance.lock(),
+    ):
+        instance.prune()
+    assert operations(repo) == ["snapshots"]
+
+
 def test_wall_clock_retention_and_repository_isolation(encrypted_repository, tmp_path):
     instance = encrypted_repository
     file = tmp_path / "retained-file"
@@ -298,7 +482,7 @@ def test_wall_clock_retention_and_repository_isolation(encrypted_repository, tmp
     instance.restic(
         "Fresh fixture", "backup", "--host", instance.host, "--tag", backup.COMPLETE, file
     )
-    instance.forget_expired()
+    instance.prune()
     assert len(instance.snapshots()) == 3
     assert len(instance.completed(own=True)) == 1
     instance.prune()

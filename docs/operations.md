@@ -564,12 +564,21 @@ import staging, quarantine, sanitizer output, temporary publication builds,
 logs, host caches, repository access credentials, TLS and supplementary EULA
 evidence. The latter follows its [separate recovery procedure](../deploy/EULA-evidence.md#audit-and-privacy).
 
-By comparing snapshot timestamps with the current UTC clock, the backup job
-forgets identified snapshots older than seven days after creating a complete
-point. This avoids Restic's relative-to-newest duration semantics. The separate
-04:45 UTC job prunes unreferenced repository data. Both jobs use lowered CPU and
-best-effort I/O priority and share a host lock. A stale repository keeps its
-newest complete point during an outage and the jobs report the overrun.
+After each successful ordinary hourly backup, FireDash logically removes
+this installation's older complete and abandoned pending snapshots at or
+before the current UTC time minus seven days. The newest complete point
+is always protected. At 04:45 UTC the daily job checks for a complete point
+at most two hours old, then repeats the same selection under the shared host
+lock to catch snapshots that expired since the hourly decision. It verifies
+changes against the same fixed cutoff before Restic physically reclaims
+unreferenced data. Space reclamation can therefore lag logical expiry.
+Both jobs use lowered CPU and best-effort I/O priority.
+
+Missing or stale backups block both daily steps. Failed removal or verification
+blocks physical pruning. Investigate failures, restore hourly backups if needed
+and retry the daily service or await its next run. Each retry reads current
+inventory. `fire-backup status` reports retention overruns without changing data.
+Independent TLS and infrastructure backups follow their own policies.
 Keep each installation's repository or stable installation identity separate.
 Legacy snapshots require isolated validation of a combined point followed by
 explicit approval in the assistant. Return to the legacy action when remaining

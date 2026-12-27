@@ -128,6 +128,10 @@ def snapshot_time(snapshot):
     return datetime.fromisoformat(snapshot["time"]).astimezone(UTC)
 
 
+def retention_cutoff(now):
+    return now - timedelta(days=7)
+
+
 def unique_tree(path):
     if (
         not path.is_absolute()
@@ -309,15 +313,44 @@ class Backup:
         if ids:
             self.restic("Logical retention", "forget", *ids)
 
+    def _retention_points(self, tag):
+        rows = (
+            self.completed(own=True)
+            if tag == COMPLETE
+            else self.snapshots("--host", self.host, "--tag", PENDING)
+        )
+        seen = set()
+        for row in rows:
+            tags = row.get("tags")
+            if (
+                row.get("hostname") != self.host
+                or not isinstance(tags, list)
+                or tag not in tags
+                or (PENDING if tag == COMPLETE else COMPLETE) in tags
+                or row["id"] in seen
+                or datetime.fromisoformat(row["time"]).tzinfo is None
+            ):
+                raise BackupError("Repository returned an invalid snapshot inventory.")
+            seen.add(row["id"])
+        return rows
+
+    def _forget_due(self, points, cutoff):
+        pending = self._retention_points(PENDING)
+        if {s["id"] for s in points}.intersection(s["id"] for s in pending):
+            raise BackupError("Repository returned an ambiguous snapshot inventory.")
+        expired = [s["id"] for s in points[1:] if snapshot_time(s) <= cutoff]
+        abandoned = [s["id"] for s in pending if snapshot_time(s) <= cutoff]
+        self.forget(expired + abandoned)
+        return expired, abandoned
+
     def forget_expired(self):
-        cutoff = datetime.now(UTC) - timedelta(days=7)
-        points = self.completed(own=True)
+        cutoff = retention_cutoff(datetime.now(UTC))
+        points = self._retention_points(COMPLETE)
         if not points or snapshot_time(points[0]) <= cutoff:
             raise BackupError(
                 "Retention overrun. Preserve the newest backup until a fresh one succeeds."
             )
-        abandoned = self.snapshots("--host", self.host, "--tag", PENDING)
-        self.forget([s["id"] for s in [*points[1:], *abandoned] if snapshot_time(s) <= cutoff])
+        self._forget_due(points, cutoff)
 
     def create(self, *, recovery=False, connection: DatabaseConnection | None = None):
         started = datetime.now(UTC)
@@ -478,19 +511,40 @@ class Backup:
             dump.unlink(missing_ok=True)
             metadata.unlink(missing_ok=True)
 
-    def status(self):
-        points = self.completed(own=True)
+    def _fresh_points(self):
+        points = self._retention_points(COMPLETE)
         if not points:
             raise BackupError("No complete application backup exists for this installation.")
         age = datetime.now(UTC) - snapshot_time(points[0])
         print(f"Last complete backup {snapshot_time(points[0]).isoformat()}, age {age}.")
         if age > timedelta(hours=2):
             raise BackupError("Backup is stale. Investigate the hourly backup timer and service.")
-        if snapshot_time(points[-1]) <= datetime.now(UTC) - timedelta(days=7):
+        return points
+
+    @staticmethod
+    def _verify_retention(points, cutoff):
+        if snapshot_time(points[-1]) <= cutoff:
             raise BackupError("Logical retention overrun. Investigate the backup service.")
 
+    def status(self):
+        self._verify_retention(self._fresh_points(), retention_cutoff(datetime.now(UTC)))
+
     def prune(self):
-        self.status()
+        # Keep the retention boundary fixed even if more points expire during forget.
+        cutoff = retention_cutoff(datetime.now(UTC))
+        points = self._fresh_points()
+        newest = points[0]["id"]
+        expired, abandoned = self._forget_due(points, cutoff)
+        if expired or abandoned:
+            points = self._fresh_points()
+            remaining = {s["id"] for s in points}
+            if newest not in remaining or remaining.intersection(expired + abandoned):
+                raise BackupError("Complete backup retention verification failed.")
+            if abandoned and any(
+                snapshot_time(s) <= cutoff for s in self._retention_points(PENDING)
+            ):
+                raise BackupError("Pending backup retention verification failed.")
+        self._verify_retention(points, cutoff)
         self.restic("Repository pruning", "prune")
         print("Daily encrypted repository pruning complete.")
 
