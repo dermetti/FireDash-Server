@@ -331,6 +331,18 @@ On an established installation pin the reviewed target with
 A complete immutable release can be reused. Its activation checks still run.
 Never invoke the switch helper separately.
 
+After activation and successful verification the installer atomically publishes
+`FIREDASH_LAST_SUCCESSFUL_SHA` and `FIREDASH_SUCCESS_HISTORY` together in
+root-controlled `/etc/fire-backend/install.conf`. History holds up to three
+distinct resolved SHAs, newest first. Redeployment moves a SHA to the front.
+Upgrades seed it only from the previous successful SHA. Build markers, dates
+and ref names do not establish deployment success. An interrupted finalization
+can leave the previous pair intact. Rerun the installer to converge. Resolve
+corrupt history from trusted configuration before retrying.
+
+Completed release removal is [manual maintenance](operations.md#manual-release-cleanup).
+The installer never performs retention cleanup.
+
 SEC-F16 moves filesystem checks ahead of permission changes. Under the
 installer lock, an existing FireDash tmpfiles definition triggers a read-only
 check before TLS prerequisite or bootstrap package installation. Both calls

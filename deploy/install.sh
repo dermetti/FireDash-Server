@@ -34,6 +34,12 @@ done
 
 [[ ${EUID:-$(id -u)} -eq 0 ]] || die "must run as root (use: curl -fsSL .../install.sh | sudo bash)"
 
+# Stage zero may still be reading a release after current switches.
+if [[ -d /srv/firedash/releases ]]; then
+    exec 8</srv/firedash/releases
+    flock -sn 8 || die "release maintenance in progress"
+fi
+
 # shellcheck disable=SC1091
 . /etc/os-release 2>/dev/null || die "cannot read /etc/os-release"
 [[ ${ID:-} == debian && ${VERSION_ID:-} == 13 ]] || die "Debian 13 (trixie) is required"

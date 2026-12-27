@@ -62,6 +62,7 @@ INSTALL_KEYS = {
     "FIREDASH_OUTBOUND_MAIL_HTTPS_PROXY",
     "FIREDASH_REQUESTED_REF",
     "FIREDASH_LAST_SUCCESSFUL_SHA",
+    "FIREDASH_SUCCESS_HISTORY",
     "FIREDASH_TLS_MODE",
     "FIREDASH_ACME_EMAIL",
     "FIREDASH_ACME_AGREE_TOS",
@@ -364,6 +365,8 @@ def validate_install(values):
         r"[0-9a-f]{40}", values["FIREDASH_LAST_SUCCESSFUL_SHA"]
     ):
         fail("FIREDASH_LAST_SUCCESSFUL_SHA", "invalid release history")
+    successful_releases(values)
+
     if MIGRATION_KEYS & values.keys():
         if (
             MIGRATION_KEYS - values.keys()
@@ -381,6 +384,31 @@ def validate_install(values):
             normalize_origin(origin) != origin for origin in origins(values)
         ):
             fail("domain migration", "requires two distinct normalized HTTPS origins")
+
+
+def successful_releases(values):
+    last = values.get("FIREDASH_LAST_SUCCESSFUL_SHA")
+    if "FIREDASH_SUCCESS_HISTORY" not in values:
+        return [last] if last else []
+    history = values["FIREDASH_SUCCESS_HISTORY"].split(",")
+    if (
+        history[0] != last
+        or len(history) > 3
+        or len(set(history)) != len(history)
+        or any(not re.fullmatch("[0-9a-f]{40}", sha) for sha in history)
+    ):
+        fail("FIREDASH_SUCCESS_HISTORY", "invalid or inconsistent deployment history")
+    return history
+
+
+def record_success(values, sha):
+    validate_install(values)
+    history = list(dict.fromkeys([sha, *successful_releases(values)]))[:3]
+    updated = dict(
+        values, FIREDASH_LAST_SUCCESSFUL_SHA=sha, FIREDASH_SUCCESS_HISTORY=",".join(history)
+    )
+    validate_install(updated)
+    return updated
 
 
 def prepare(old, install, overrides, *, host=None, proxy=None, password="", secret=""):
@@ -500,6 +528,12 @@ def main():
     install_path, install = choose_install(directory, old, overrides)
     if command != "check-files" and MIGRATION_KEYS & install.keys():
         fail("domain migration", "resolve and finalize with firedash-migrate-domain first")
+    if command == "record-success":
+        if install_path != directory / "install.conf" or not install:
+            fail("install.conf", "cannot finalize an incomplete configuration")
+        for key, value in record_success(install, os.environ["FIREDASH_RESOLVED_SHA"]).items():
+            print(f"{key}={value}")
+        return
     if command == "install-source":
         print(install_path.as_posix())
         return

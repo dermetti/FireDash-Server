@@ -423,6 +423,58 @@ rewriting prior signatures or publication metadata. Staging remains under
 root-only staged private key only after the retention/recovery review, never
 the retained public-ring entry merely because it is no longer active.
 
+## Manual release cleanup
+
+Use an exclusive administrative window on the installation host with full
+process visibility. Keep mounts, configuration, release contents and repository
+identity stable. Exclude concurrent administrators, older installers, direct
+release commands, files-only drills and external repository writers, including
+on shared storage. Allow normal application traffic through `current`.
+Run between backup jobs. Cleanup takes the release-directory lock, installer
+lock and configured local backup lock in order. A competing job can fail fast.
+Check backup status afterwards.
+
+Run the preview from outside the release tree. Review **every eligible SHA**
+and the protected reasons, then supply the printed digest only after approval.
+
+```sh
+sudo /srv/firedash/current/deploy/scripts/fire-release-cleanup
+sudo /srv/firedash/current/deploy/scripts/fire-release-cleanup --apply --review <digest>
+```
+
+Replace angle-bracket placeholders before running. Both modes recalculate the
+inventory. A changed plan requires another review. Exit 0 means success, 1
+means blocked or interrupted and 2 means invalid arguments. Estimated allocated
+bytes can differ from the measured filesystem free-space change during traffic.
+
+Keep the actual active release, the last success and two distinct predecessors,
+in-use releases, legal evidence references and every matching application
+recovery or rollback point regardless of age. Inventory reads Restic snapshots
+and their recovery metadata once per invocation. Confirm the stable installation
+and legacy host identities and independently retained recovery material before
+approval. Partial backup configuration, unavailable inventory, missing backup
+lock state, no matching points, ambiguous legacy points, recovery maintenance
+or unsafe mounts block cleanup. A genuinely unconfigured host needs no repository.
+Retaining code alone cannot reverse migrations. Recovery needs the matching
+release and a compatible database and file recovery point.
+
+With incomplete history, wait for three distinct verified successes or independently
+identify and protect one predecessor for each missing slot. For example, with
+only the last success known, review and authorize using the same two full SHAs.
+
+```sh
+sudo /srv/firedash/current/deploy/scripts/fire-release-cleanup --keep <sha1> --keep <sha2>
+sudo /srv/firedash/current/deploy/scripts/fire-release-cleanup --keep <sha1> --keep <sha2> --apply --review <digest>
+```
+
+Repeat these protections while history remains incomplete. They never become
+success records. If predecessors cannot be established, wait. Unknown layouts,
+untrusted trees and unfinished builds remain protected. After interruption,
+review the inventory again. A partially removed tree stays isolated under
+`.retiring-<sha>` and requires separate operator inspection. Never rename it
+back to a release or manufacture markers. Previously removed releases are
+absent from the next plan. Resolve any errors before authorizing a new plan.
+
 ## Backup and restore
 
 Run `sudo /srv/firedash/current/deploy/scripts/fire-backup status` to see the

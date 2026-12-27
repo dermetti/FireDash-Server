@@ -210,6 +210,7 @@ def test_history_preserves_repeated_acceptances_organizations_and_revisions(
     no_explicit_ref = evidence.SoftwareRelease("2" * 40)
     second = store.persist(_manual(release_case), no_explicit_ref)
     assert store.read_historical(second.acceptance_id).software == no_explicit_ref
+    assert store.historical_releases() == {COMMIT.resolved_commit_sha, "2" * 40}
     assert second.acceptance_id != first.acceptance_id
     assert (
         _record_path(etc_base, first.acceptance_id) / "acceptance.json"

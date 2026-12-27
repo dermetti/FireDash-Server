@@ -388,21 +388,43 @@ class EvidenceStore:
                 raise
         return PersistenceResult(acceptance_id, synced, reference_updated, audit_written)
 
+    def historical_releases(self) -> set[str]:
+        """Read all release pins without publishing audit events during inventory."""
+        with _Files.open(self._etc) as files:
+            if files is None:
+                return set()
+            reference = self._read_reference(files)
+            records = {
+                name: self._read_bundle(files, _uuid(name))
+                for name in os.listdir(files.acceptances)
+            }
+            if reference is not None:
+                name, digest = reference
+                require(
+                    name in records and records[name].agreement_set_sha256 == digest,
+                    "Inconsistent EULA evidence reference",
+                )
+            return {record.software.resolved_commit_sha for record in records.values()}
+
+    @staticmethod
+    def _read_bundle(files: _Files, acceptance_id: str) -> StoredAcceptance:
+        with files.bundle(acceptance_id) as bundle:
+            expected = {"acceptance.json", *ARTIFACT_LIMITS}
+            with os.scandir(bundle) as entries:
+                for entry in entries:
+                    require(entry.name in expected, "Unexpected EULA evidence artifact")
+                    expected.remove(entry.name)
+            require(not expected, "Missing EULA evidence artifact")
+            raw = files.read(bundle, "acceptance.json", RECORD_LIMIT)
+            artifacts = {
+                name: files.read(bundle, name, limit) for name, limit in ARTIFACT_LIMITS.items()
+            }
+        return _read_record(raw, acceptance_id, _reconstruct(artifacts))
+
     @staticmethod
     def _load(files: _Files, acceptance_id: str) -> StoredAcceptance:
         try:
-            with files.bundle(acceptance_id) as bundle:
-                expected = {"acceptance.json", *ARTIFACT_LIMITS}
-                with os.scandir(bundle) as entries:
-                    for entry in entries:
-                        require(entry.name in expected, "Unexpected EULA evidence artifact")
-                        expected.remove(entry.name)
-                require(not expected, "Missing EULA evidence artifact")
-                raw = files.read(bundle, "acceptance.json", RECORD_LIMIT)
-                artifacts = {
-                    name: files.read(bundle, name, limit) for name, limit in ARTIFACT_LIMITS.items()
-                }
-            return _read_record(raw, acceptance_id, _reconstruct(artifacts))
+            return EvidenceStore._read_bundle(files, acceptance_id)
         except (OSError, EULAError):
             with suppress(OSError, EULAError):
                 _audit(files, "invalid_evidence", acceptance_id)

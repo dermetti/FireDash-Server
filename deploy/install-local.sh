@@ -326,7 +326,7 @@ export FIREDASH_INITIAL_ADMIN_EMAIL FIREDASH_INITIAL_ADMIN_DISPLAY_NAME
 
 # --- stage non-secret configuration; preserve successful history until completion ---
 persist_install_conf() {
-    local tmp sha
+    local tmp sha history
     install -d -m 0750 -o root -g fire_backend /etc/fire-backend
     tmp=$(mktemp)
     cat > "$tmp" <<EOF
@@ -350,9 +350,15 @@ FIREDASH_TLS_DNS_PROPAGATION_SECONDS=$FIREDASH_TLS_DNS_PROPAGATION_SECONDS
 FIREDASH_OUTBOUND_MAIL_HTTPS_PROXY=${FIREDASH_OUTBOUND_MAIL_HTTPS_PROXY:-}
 FIREDASH_REQUESTED_REF=$FIREDASH_REQUESTED_REF
 EOF
-    sha=$(env_value "$CONFIG_SOURCE" FIREDASH_LAST_SUCCESSFUL_SHA 2>/dev/null || true)
-    if [[ -n $sha ]]; then
-        printf 'FIREDASH_LAST_SUCCESSFUL_SHA=%s\n' "$sha" >> "$tmp"
+    if [[ -f $CONFIG_SOURCE ]]; then
+        sha=$(env_value "$CONFIG_SOURCE" FIREDASH_LAST_SUCCESSFUL_SHA)
+        if [[ -n $sha ]]; then
+            printf 'FIREDASH_LAST_SUCCESSFUL_SHA=%s\n' "$sha" >> "$tmp"
+        fi
+        history=$(env_value "$CONFIG_SOURCE" FIREDASH_SUCCESS_HISTORY)
+        if [[ -n $history ]]; then
+            printf 'FIREDASH_SUCCESS_HISTORY=%s\n' "$history" >> "$tmp"
+        fi
     fi
     install_file_atomic "$tmp" "${INSTALL_CONF}.pending" 0640 root:root
     rm -f "$tmp"
@@ -467,12 +473,8 @@ log "phase: finalize"
 record_success() {
     local tmp sha=$FIREDASH_RESOLVED_SHA
     tmp=$(mktemp)
-    if [[ -f $INSTALL_CONF ]]; then
-        grep -v '^FIREDASH_LAST_SUCCESSFUL_SHA=' "$INSTALL_CONF" > "$tmp" || true
-    else
-        : > "$tmp"
-    fi
-    printf 'FIREDASH_LAST_SUCCESSFUL_SHA=%s\n' "$sha" >> "$tmp"
+    # Publish both success fields in the same atomic replacement under fd 9.
+    python3 "$SELF_DIR/lib/configuration.py" record-success > "$tmp"
     install_file_atomic "$tmp" "$INSTALL_CONF" 0640 root:root
     rm -f "$tmp"
     log "deployment successful; active SHA: $sha"

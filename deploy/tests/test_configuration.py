@@ -753,6 +753,7 @@ def test_orchestrator_completion_same_sha_convergence_and_failed_history(install
     assert "maintenance/quiesce had begun" in result.stderr
     assert "Rerun this installer to converge" in result.stderr
     assert c.read(etc / "install.conf")["FIREDASH_LAST_SUCCESSFUL_SHA"] == "b" * 40
+    assert c.successful_releases(c.read(etc / "install.conf")) == ["b" * 40, "a" * 40]
     for secret in ("test-django-secret", "signing-previous", "http://proxy.test:3128"):
         assert secret not in result.stdout + result.stderr
 
@@ -1466,3 +1467,28 @@ def test_feedback_upgrade_and_rotation(install):
     assert upgraded["FEEDBACK_ACTIVE_KEY"] == "feedback-1"
     upgraded["FEEDBACK_ACTIVE_KEY"] = "feedback-2"
     assert c.prepare(upgraded, install, {}) == upgraded
+
+
+@pytest.mark.parametrize("phase", ["build", "activate"])
+def test_failed_release_never_updates_history(installer_harness, phase):
+    run, etc, deploy = installer_harness
+    (deploy / "deploy-release.sh").write_text(
+        f"#!/usr/bin/env bash\nif [[ $1 == {phase} ]]; then exit 9; fi\n"
+    )
+    assert run("quiet").returncode != 0
+    assert c.successful_releases(c.read(etc / "install.conf")) == ["a" * 40]
+
+
+def test_failed_finalization_preserves_complete_previous_history(installer_harness):
+    run, etc, deploy = installer_harness
+    assert run("quiet").returncode == 0
+    script = deploy / "install-local.sh"
+    script.write_text(
+        script.read_text().replace(
+            '    install_file_atomic "$tmp" "$INSTALL_CONF" 0640 root:root',
+            "    return 8",
+        )
+    )
+    result = run("quiet", sha="d" * 40)
+    assert result.returncode != 0 and "finalize" in result.stderr
+    assert c.successful_releases(c.read(etc / "install.conf")) == ["b" * 40, "a" * 40]
