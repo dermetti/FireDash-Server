@@ -511,6 +511,16 @@ def installer_harness(tmp_path, legacy, install):
         shutil.copyfile(ROOT / "deploy/lib" / filename, lib / filename)
     shutil.copyfile(ROOT / "deploy/firedash-migrate-domain", deploy / "firedash-migrate-domain")
     (deploy / "install-local.sh").write_text(orchestrator, newline="\n")
+    (lib / "release_maintenance.py").write_text("""
+from pathlib import Path
+def after_success(sha, stage, mode):
+    base = Path(__file__).parents[3]
+    assert "FIREDASH_LAST_SUCCESSFUL_SHA=" + sha in (base / "etc/install.conf").read_text()
+    with (base / "maintenance").open("a") as log:
+        print(sha, mode, file=log)
+    if (base / "fail-maintenance").exists():
+        raise RuntimeError("private diagnostic")
+""")
     legal = checkout / "legal"
     legal.mkdir()
     committed = tmp_path / "committed"
@@ -734,6 +744,7 @@ def test_orchestrator_completion_same_sha_convergence_and_failed_history(install
     assert "successfully deployed SHA: " + "b" * 40 in result.stdout
     assert "Unable to verify post-quantum SSH key exchange enforcement" in result.stderr
     assert "phase:" not in result.stdout
+    assert (etc.parent / "maintenance").read_text().splitlines() == ["b" * 40 + " quiet"]
     assert c.read(etc / "install.conf")["FIREDASH_LAST_SUCCESSFUL_SHA"] == "b" * 40
     assert c.read(etc / "overrides.env") == {}
     runtime = (etc / "fire-backend.env").read_bytes()
@@ -747,11 +758,16 @@ def test_orchestrator_completion_same_sha_convergence_and_failed_history(install
     assert result.returncode == 0, result.stderr
     assert (etc / "fire-backend.env").read_bytes() == runtime
     assert "configuration validated" in result.stdout
+    trace = etc.parent / "maintenance"
+    assert trace.read_text().splitlines() == [
+        "b" * 40 + " " + mode for mode in ("quiet", "quiet", "verbose")
+    ]
     (deploy / "verify-deployment.sh").write_text("#!/usr/bin/env bash\nexit 9\n", newline="\n")
     result = run("quiet", sha="c" * 40)
     assert result.returncode != 0
     assert "maintenance/quiesce had begun" in result.stderr
     assert "Rerun this installer to converge" in result.stderr
+    assert len(trace.read_text().splitlines()) == 3
     assert c.read(etc / "install.conf")["FIREDASH_LAST_SUCCESSFUL_SHA"] == "b" * 40
     assert c.successful_releases(c.read(etc / "install.conf")) == ["b" * 40, "a" * 40]
     for secret in ("test-django-secret", "signing-previous", "http://proxy.test:3128"):
@@ -933,6 +949,7 @@ if sys.argv[1] == "-I":
     runtime = (etc / "fire-backend.env").read_bytes()
     result = run(extra_args=args)
     assert result.returncode == 0, result.stderr
+    assert not (etc.parent / "maintenance").exists()
     assert destination.is_dir() == (action == "preview")
     assert (etc / "safety").is_dir() == (action == "prepare-safety")
     assert (etc / "install.conf").read_bytes() == config
@@ -1250,6 +1267,7 @@ def test_netcup_adoption_without_backup_gates_converges(installer_harness, failu
     result = run(extra_args=ADOPT_NETCUP, backup_failure=failure)
     assert result.returncode == 0, result.stderr
     assert "successfully deployed SHA" in result.stdout
+    assert (etc.parent / "maintenance").exists()
     assert not (etc / "backup-calls").exists()
     assert not (etc / "tls-backup.conf").exists()
     assert "enable --now fire-tls-renew.timer" in (etc / "systemctl-calls").read_text()
@@ -1412,6 +1430,7 @@ def test_fresh_managed_tls_without_backup_configuration(installer_harness, tls_m
     assert preparation.returncode == 0, preparation.stderr
     result = run(extra_args=args, backup_failure="preflight")
     assert result.returncode == 0, result.stderr
+    assert (etc.parent / "maintenance").exists()
     assert not (etc / "backup-calls").exists()
     assert not (etc / "tls-backup.conf").exists()
     assert "optional encrypted TLS backups are not configured" in result.stderr
@@ -1476,6 +1495,7 @@ def test_failed_release_never_updates_history(installer_harness, phase):
         f"#!/usr/bin/env bash\nif [[ $1 == {phase} ]]; then exit 9; fi\n"
     )
     assert run("quiet").returncode != 0
+    assert not (etc.parent / "maintenance").exists()
     assert c.successful_releases(c.read(etc / "install.conf")) == ["a" * 40]
 
 
@@ -1491,4 +1511,18 @@ def test_failed_finalization_preserves_complete_previous_history(installer_harne
     )
     result = run("quiet", sha="d" * 40)
     assert result.returncode != 0 and "finalize" in result.stderr
+    assert len((etc.parent / "maintenance").read_text().splitlines()) == 1
     assert c.successful_releases(c.read(etc / "install.conf")) == ["b" * 40, "a" * 40]
+
+
+def test_optional_cleanup_failure_and_health_gate(installer_harness):
+    run, etc, deploy = installer_harness
+    (etc.parent / "fail-maintenance").touch()
+    result = run("quiet")
+    assert result.returncode == 0 and "release cleanup failed" in result.stderr
+    assert "private diagnostic" not in result.stderr
+    with (deploy / "lib/systemd.sh").open("a") as helpers:
+        helpers.write("health_probe() { return 7; }\n")
+    result = run("quiet", sha="d" * 40)
+    assert result.returncode != 0 and "health" in result.stderr
+    assert len((etc.parent / "maintenance").read_text().splitlines()) == 1

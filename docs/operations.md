@@ -423,6 +423,37 @@ rewriting prior signatures or publication metadata. Staging remains under
 root-only staged private key only after the retention/recovery review, never
 the retained public-ring entry merely because it is no longer active.
 
+## Automatic release cleanup
+
+After successful deployment, including same-SHA convergence, the installer
+checks top-level release names against the active release and verified history.
+It can stop locally, including for pins from the invoking installer and EULA
+evidence. If needed, a single Restic inventory checks complete recovery tags
+across installation identities regardless of age. This fast path skips tree
+scans and individual metadata dumps. It cannot authorize removal or certify
+backup health. Continue monitoring backups independently.
+
+Deletion requires three distinct successful SHAs and the full manual safety
+assessment, including verification of every relevant recovery point. The
+installer keeps its installation lock, releases the verified shared bootstrap
+lock and tries the exclusive release lock without waiting. It rechecks state
+and holds the configured backup lock through assessment and removal. All
+eligible releases are retired sequentially with reduced CPU and I/O priority.
+Large backlogs can extend the installer run. Use `--verbose` for elapsed time.
+
+Use immutable release storage and full host process visibility. The local
+backup lock covers one host. Automatic removal requires either no configured
+backup or a root-controlled local repository with snapshots on the backup
+staging mount and writers coordinated by this installation. External or
+separately mounted repositories require reviewed manual maintenance when
+the fast check finds possible candidates. Keep shared repositories and
+independent recovery material under coordinated administrative control.
+
+Busy locks, incomplete history and unresolved recovery references defer
+removal. Maintenance warnings remain visible in quiet mode and leave the
+verified deployment and its history intact. After a failure inspect the
+manual preview for interrupted retirements before retrying.
+
 ## Manual release cleanup
 
 Use an exclusive administrative window on the installation host with full

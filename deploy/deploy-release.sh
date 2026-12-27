@@ -20,6 +20,12 @@ export FIREDASH_REPO_ROOT
 
 require_root
 
+# Direct helper invocations must also exclude concurrent release retirement.
+if [[ -d $RELEASES_DIR ]]; then
+    exec 7<"$RELEASES_DIR"
+    flock -sn 7 || die "release maintenance in progress"
+fi
+
 cmd=${1:-}
 case "$cmd" in
     build) build_release ;;

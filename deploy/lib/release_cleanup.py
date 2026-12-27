@@ -3,7 +3,7 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 
-"""Manual, reviewed release maintenance. Never invoked by the installer."""
+"""Release maintenance with mandatory review for manual execution."""
 
 import argparse
 import fcntl
@@ -80,9 +80,9 @@ class ReadOnlyBackup(backup.Backup):
 
 
 @contextmanager
-def backup_inventory():
+def backup_inventory(reader=ReadOnlyBackup):
     if present(ETC / "backup.env"):
-        repository = ReadOnlyBackup(etc=ETC, staging=backup.STAGING)
+        repository = reader(etc=ETC, staging=backup.STAGING)
         # Do not let Backup.lock initialize persistent state during preview.
         configuration.validate_credential_metadata(repository.staging, directory=True)
         configuration.validate_credential_metadata(repository.staging / ".lock")
@@ -102,34 +102,42 @@ def backup_inventory():
     yield None
 
 
-@contextmanager
-def maintenance():
+def validate_roots():
     require(os.geteuid() == 0, "root required")
     for path in (*reversed(ROOT.parents), ROOT, ETC.parent, ETC):
         trusted_directory(path)
     static_activation.check_mounts(ROOT)
+
+
+def validate_maintenance(fd):
+    info = os.fstat(fd)
+    require(
+        stat.S_ISREG(info.st_mode)
+        and info.st_uid == 0
+        and info.st_nlink == 1
+        and os.path.samestat(info, tls.LOCK.lstat()),
+        "unsafe installer lock",
+    )
+    require(not recovery.maintenance_pending(), "recovery pending")
+    tls.require_migration_reconciled()
+    require(not present(ETC / "install.conf.pending"), "installation pending")
+    configuration.validate_files(ETC)
+    require(present(ETC / "fire-backend.env"), "missing runtime configuration")
+    require(not present(ROOT.parent / "current.new"), "interrupted activation")
+
+
+@contextmanager
+def maintenance():
+    validate_roots()
     with directory(ROOT) as root:
         exclusive(root)
         with tls.renewal_lock() as lock:
-            info = os.fstat(lock.fileno())
-            require(
-                stat.S_ISREG(info.st_mode)
-                and info.st_uid == 0
-                and info.st_nlink == 1
-                and os.path.samestat(info, tls.LOCK.lstat()),
-                "unsafe installer lock",
-            )
-            require(not recovery.maintenance_pending(), "recovery pending")
-            tls.require_migration_reconciled()
-            require(not present(ETC / "install.conf.pending"), "installation pending")
-            configuration.validate_files(ETC)
-            require(present(ETC / "fire-backend.env"), "missing runtime configuration")
-            require(not present(ROOT.parent / "current.new"), "interrupted activation")
+            validate_maintenance(lock.fileno())
             with backup_inventory() as repository:
                 yield root, repository
 
 
-def recovery_points(repository):
+def recovery_points(repository, *, tags_only=False):
     if repository is None:
         return {}
     hosts = {repository.host, repository.config.get("BACKUP_LEGACY_HOST", repository.host)}
@@ -160,20 +168,25 @@ def recovery_points(repository):
             and row["id"] not in points,
             "legacy, incomplete or ambiguous recovery point",
         )
-        meta = repository.metadata(row)  # validates installation against this snapshot
-        for prefix, expected in (
-            (backup.RELEASE_TAG, meta["release"]),
-            (backup.POSTGRES_TAG, str(meta["postgres_major"])),
-        ):
-            require(
-                [tag for tag in tags if tag.startswith(prefix)] == [prefix + expected],
-                "inconsistent recovery tags",
-            )
+        releases = [
+            t.removeprefix(backup.RELEASE_TAG) for t in tags if t.startswith(backup.RELEASE_TAG)
+        ]
+        majors = [
+            t.removeprefix(backup.POSTGRES_TAG) for t in tags if t.startswith(backup.POSTGRES_TAG)
+        ]
         require(
-            backup.RELEASE_ID.fullmatch(meta["release"]) and 10 <= meta["postgres_major"] <= 99,
+            len(releases) == len(majors) == 1
+            and backup.RELEASE_ID.fullmatch(releases[0])
+            and re.fullmatch(r"[1-9][0-9]", majors[0]),
             "invalid recovery identity",
         )
-        points[row["id"]] = meta["release"]
+        if not tags_only:
+            meta = repository.metadata(row)  # validates installation against this snapshot
+            require(
+                releases[0] == meta["release"] and majors[0] == str(meta["postgres_major"]),
+                "inconsistent recovery tags",
+            )
+        points[row["id"]] = releases[0]
         configured_point |= host in hosts
     require(configured_point, "no recovery points for configured backup identity")
     return points
@@ -201,7 +214,7 @@ def active():
     return target.name
 
 
-def process_releases(inspection=None):
+def process_releases(inspection=None, *, stage_zero=None):
     excluded = None
     if inspection is not None:
         fd, sha = inspection
@@ -227,8 +240,14 @@ def process_releases(inspection=None):
             # installer/backup locks throughout their lifetime.
             require(
                 not any(
-                    arg.endswith((b"/deploy/install.sh", b"/fire-restore"))
-                    for arg in command.split(b"\0")
+                    arg.endswith(b"/fire-restore")
+                    or (
+                        arg.endswith(b"/deploy/install.sh")
+                        and not (
+                            proc == stage_zero and index == 1 and (proc / "fd/8").samefile(ROOT)
+                        )
+                    )
+                    for index, arg in enumerate(command.split(b"\0"))
                 ),
                 "installer or restore running",
             )
@@ -244,6 +263,8 @@ def process_releases(inspection=None):
         except (FileNotFoundError, ProcessLookupError):
             if present(proc):
                 raise
+    if stage_zero is not None:
+        require((stage_zero / "fd/8").samefile(ROOT), "installer no longer present")
     require(present(PROC / "1/status"), "process inventory unavailable")
     return found
 
@@ -447,7 +468,7 @@ def remove_contents(fd, manifest, prefix=""):
             os.unlink(name, dir_fd=fd)
 
 
-def dependencies(repository, keep):
+def dependencies(repository, keep, stage_zero=None):
     config = configuration.read(ETC / "install.conf")
     configuration.validate_install(config)
     history = configuration.successful_releases(config)
@@ -489,13 +510,13 @@ def dependencies(repository, keep):
             sha = resolved.relative_to(ROOT).parts[0]
             if "configuration" not in pins[sha]:
                 pins[sha].append("configuration")
-    for sha in process_releases():
+    for sha in process_releases(stage_zero=stage_zero):
         pins[sha].append("in use")
     return pins, history, points
 
 
-def inventory(root, repository, keep):
-    pins, history, points = dependencies(repository, keep)
+def inventory(root, repository, keep, *, stage_zero=None):
+    pins, history, points = dependencies(repository, keep, stage_zero)
     for predecessor in keep:
         inspect_tree(root, predecessor)
     rows = {}
@@ -526,14 +547,16 @@ def inventory(root, repository, keep):
     return rows, candidates, unknown, review
 
 
-def retire(root, sha, expected, current):
+def retire(root, sha, expected, current, *, stage_zero=None):
     require(backup.RELEASE_ID.fullmatch(sha), "invalid release")
     require(os.path.samestat(ROOT.lstat(), os.fstat(root)), "release root replaced")
     static_activation.check_mounts(ROOT)
     with directory(sha, root) as target:
         manifest: dict[str, tuple[int, ...]] = {}
         require(inspect_tree(root, sha, manifest) == expected, "release changed since review")
-        require(sha not in process_releases((target, sha)), "release now in use")
+        require(
+            sha not in process_releases((target, sha), stage_zero=stage_zero), "release now in use"
+        )
         require(sha != current == active(), "active release changed")
         require(not recovery.maintenance_pending(), "recovery pending")
         static_activation.check_mounts(ROOT)

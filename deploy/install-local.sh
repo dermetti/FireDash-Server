@@ -484,3 +484,16 @@ record_success
 log_complete "FireDash installation complete. Resolved SHA: $FIREDASH_RESOLVED_SHA; successfully deployed SHA: $FIREDASH_RESOLVED_SHA."
 
 display_admin_setup_url
+
+# Optional, synchronous maintenance. Keep fd 9 through the stage-zero handoff.
+# Lower priority only for this child. Never let a helper failure reach on_error.
+if ! /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root \
+    /usr/bin/nice -n 10 /usr/bin/ionice -c 2 -n 7 /usr/bin/python3 -I -B -S -c '
+import contextlib, os, sys
+sys.path.insert(0, sys.argv[1])
+from deploy.lib.release_maintenance import after_success
+with os.fdopen(3, "w") as warnings, contextlib.redirect_stderr(warnings):
+    after_success(sys.argv[2], int(sys.argv[3]), sys.argv[4])
+' "$ROOT" "$FIREDASH_RESOLVED_SHA" "$PPID" "${FIREDASH_OUTPUT_MODE:-default}" 3>&2 2>/dev/null; then
+    log_warn "release cleanup failed, inspect manual preview"
+fi

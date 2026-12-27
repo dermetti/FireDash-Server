@@ -2,6 +2,7 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
+import fcntl
 import json
 import os
 import subprocess
@@ -13,6 +14,7 @@ import pytest
 
 from deploy.lib import backup, configuration, release_layout
 from deploy.lib import release_cleanup as cleanup
+from deploy.lib import release_maintenance as maintenance
 
 A, B, C, D, E, F = (letter * 40 for letter in "abcdef")
 
@@ -96,7 +98,7 @@ def release_tree(tmp_path, monkeypatch):
 
 @pytest.fixture
 def tree(release_tree, monkeypatch):
-    monkeypatch.setattr(cleanup, "process_releases", lambda inspection=None: set())
+    monkeypatch.setattr(cleanup, "process_releases", lambda inspection=None, **kwargs: set())
     return release_tree
 
 
@@ -204,7 +206,7 @@ def test_changed_target_and_active(tree, capsys):
 def test_in_use_and_evidence(tree, capsys, monkeypatch):
     build(E)
     digest = preview(capsys)
-    monkeypatch.setattr(cleanup, "process_releases", lambda: {D})
+    monkeypatch.setattr(cleanup, "process_releases", lambda **kwargs: {D})
     monkeypatch.setattr(
         cleanup, "EvidenceStore", Mock(return_value=Mock(historical_releases=lambda: {E}))
     )
@@ -694,3 +696,303 @@ def test_reserved_source_layout(tmp_path, reserved):
     with pytest.raises(ValueError):
         release_layout.install("stage", tmp_path, D)
     assert source.read_bytes() == b"untrusted"
+
+
+@pytest.fixture
+def automatic(tree, monkeypatch):
+    monkeypatch.setattr(backup, "STAGING", tree.parent / "staging")
+    monkeypatch.setattr(cleanup, "TIMERS", tree.parent / "timers")
+
+    def run():
+        with cleanup.directory(tree) as root:
+            cleanup.exclusive(root)
+            remaining = maintenance.local_candidates(A)
+            return maintenance.assess(root, None, A, remaining) if remaining else 0
+
+    return run
+
+
+def test_local_fast_paths(tree, automatic, monkeypatch):
+    unexpected = Mock(side_effect=AssertionError)
+    for name in ("inspect_tree", "process_releases", "backup_inventory"):
+        monkeypatch.setattr(cleanup, name, unexpected)
+    monkeypatch.setattr(
+        cleanup, "EvidenceStore", Mock(return_value=Mock(historical_releases=lambda: {D}))
+    )
+    assert automatic() == 0
+    write_history(A, B)
+    with pytest.raises(cleanup.Blocked, match="incomplete history"):
+        automatic()
+    write_history(B, A, C)
+    with pytest.raises(cleanup.Blocked, match="deployment state changed"):
+        automatic()
+    (tree / D).rename(tree.parent / "outside")
+    write_history(A, B, C)
+    assert automatic() == 0
+    for sha in (B, C):
+        (tree / sha).rename(tree.parent / sha)
+    write_history(A)
+    assert automatic() == 0
+    unexpected.assert_not_called()
+
+
+def test_automatic_recovery(tree, automatic, repository, monkeypatch):
+    repo, metadata = repository
+    build(E)
+    build(F)
+    rows = repo.snapshots.return_value
+    duplicate = snapshot(tree, 5, "other", F, 15)
+    metadata[duplicate["id"]] = metadata[rows[2]["id"]]
+    rows.append(duplicate)
+    reader = object.__new__(maintenance.InstallerBackup)
+    reader.__dict__.update(host=repo.host, config=repo.config, staging=repo.staging, env={})
+    monkeypatch.setattr(reader, "independent_paths", repo.independent_paths)
+    monkeypatch.setattr(reader, "local_repository_path", repo.local_repository_path)
+    local = tree.parent / "repository"
+    (local / "snapshots").mkdir(parents=True)
+    reader.env["PGPASSFILE"] = str(tree.parent / "passfile")
+    monkeypatch.setattr(backup, "regular_file", Mock())
+    monkeypatch.setattr(reader, "database_connection", Mock())
+
+    def restic(label, *args, **kwargs):
+        assert "/usr/bin/timeout" in args and "--no-lock" in args
+        if "snapshots" in args:
+            return json.dumps(rows)
+        return json.dumps(metadata[args[-2]])
+
+    calls = Mock(side_effect=restic)
+    monkeypatch.setattr(backup, "run", calls)
+
+    @contextmanager
+    def locked(cls):
+        assert cls is maintenance.InstallerBackup
+        reader._rows = None
+        yield reader
+
+    monkeypatch.setattr(cleanup, "backup_inventory", locked)
+    with monkeypatch.context() as patch:
+        for name in ("inspect_tree", "process_releases"):
+            patch.setattr(cleanup, name, Mock(side_effect=AssertionError))
+        assert automatic() == 0
+        calls.assert_called_once()
+    candidate = build("8" * 40)
+    with pytest.raises(cleanup.Blocked, match="writer isolation"):
+        automatic()
+    assert candidate.exists()
+    repo.local_repository_path.return_value = local
+    for problem in ("unavailable", "tag", "metadata"):
+        with monkeypatch.context() as patch:
+            if problem == "unavailable":
+                patch.setattr(backup, "run", Mock(side_effect=backup.BackupError("private")))
+            elif problem == "tag":
+                patch.setitem(rows[2], "tags", [backup.COMPLETE])
+            else:
+                patch.setitem(metadata[rows[2]["id"]], "release", A)
+            with pytest.raises((cleanup.Blocked, backup.BackupError)):
+                automatic()
+            assert candidate.exists()
+    calls.reset_mock()
+    assert automatic() == 1
+    assert calls.call_count == 1 + len(rows)
+    assert set(os.listdir(tree)) == {A, B, C, D, E, F}
+
+
+@pytest.mark.parametrize("layout", ["historical", "future"])
+def test_automatic_all_eligible(layout, request, automatic, tree):
+    request.getfixturevalue(layout)
+    for sha in (E, F, "1" * 40, "2" * 40):
+        build(sha)
+    assert automatic() == 5
+    assert automatic() == 0
+    assert set(os.listdir(tree)) == {A, B, C}
+
+
+def test_automatic_full_protection(tree, automatic, monkeypatch):
+    build(E)
+    build(F)
+    (build("1" * 40) / cleanup.COMPLETE).unlink()
+    (build("2" * 40) / "unknown").touch()
+    (cleanup.ETC / "fire-backend.env").write_text(f"REF={tree / D}/files\n")
+    monkeypatch.setattr(cleanup, "process_releases", lambda **kwargs: {E})
+    monkeypatch.setattr(
+        cleanup, "EvidenceStore", Mock(return_value=Mock(historical_releases=lambda: {F}))
+    )
+    assert automatic() == 0
+    assert len(os.listdir(tree)) == 8
+
+
+def test_automatic_revalidation(tree, automatic, monkeypatch):
+    original = cleanup.retire
+
+    def replace(root, sha, *args, **kwargs):
+        (tree / sha).rename(tree.parent / "original")
+        build(sha)
+        original(root, sha, *args, **kwargs)
+
+    for name, effect in (
+        ("retire", replace),
+        ("remove_contents", Mock(side_effect=PermissionError)),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(cleanup, name, effect)
+            with pytest.raises(maintenance.RetirementFailure):
+                automatic()
+    assert (tree / (".retiring-" + D)).exists()
+    assert automatic() == 0
+
+
+def test_automatic_diagnostics(monkeypatch, capsys):
+    for error, expected in [
+        (backup.BackupError("private"), "deferred"),
+        (BlockingIOError(), "busy"),
+        (maintenance.RetirementFailure(), "failed"),
+    ]:
+        monkeypatch.setattr(maintenance, "maintain", Mock(side_effect=error))
+        maintenance.after_success(A, 1, "quiet")
+        message = capsys.readouterr()
+        assert expected in message.err and "private" not in message.err and not message.out
+    monkeypatch.setattr(maintenance, "maintain", Mock(return_value=0))
+    maintenance.after_success(A, 1, "quiet")
+    assert not capsys.readouterr().out
+    maintenance.after_success(A, 1, "verbose")
+    result = capsys.readouterr().out
+    assert "elapsed" in result and "no cleanup required" in result
+
+
+def test_installer_handoff(release_tree, tmp_path):
+    """Run both Bash lock sites and the actual final maintenance invocation."""
+    deploy = Path(cleanup.__file__).parents[1]
+    bootstrap = (deploy / "install.sh").read_text()
+    local = (deploy / "install-local.sh").read_text()
+    stage_zero = (
+        bootstrap[bootstrap.index("if [[ -d /srv/firedash/releases") :].split("fi\n", 1)[0] + "fi\n"
+    )
+    lock = local[local.index("exec 9>") : local.index("# A failed or interrupted recovery")]
+    tail = local[local.index("# Optional, synchronous maintenance") :]
+    original = release_tree / D / "deploy/install.sh"
+    original.write_text(
+        "set -eu\ndie() { exit 1; }\n"
+        + stage_zero.replace("/srv/firedash/releases", '"$PWD/releases"')
+        + 'bash "$PWD/install-local.sh"\nexit $?\n'
+    )
+    (tmp_path / "install-local.sh").write_text(
+        'set -eu\nWAIT=0\nROOT=$PWD\ndie() { exit 1; }\nlog_warn() { echo "$*" >&2; }\n'
+        + lock.replace("/run/lock/firedash-install.lock", '"$PWD/lock"')
+        + f"FIREDASH_RESOLVED_SHA={A}\nFIREDASH_OUTPUT_MODE=verbose\n"
+        + f'ln -sfn "$PWD/releases/{A}" current\n'
+        + tail.replace("from deploy.lib.release_maintenance", "from fixture")
+    )
+    # Substitute only host paths, privileged ownership and the visible PID set.
+    # Both flock descriptions and all process evidence come from the kernel.
+    (tmp_path / "fixture.py").write_text(
+        f"import sys\nsys.path.insert(0, {str(deploy.parent)!r})\n"
+        + """
+import os
+from pathlib import Path
+from deploy.lib import release_cleanup as c, release_maintenance as m
+base = Path.cwd()
+m.__file__ = str(base / "lib/release_maintenance.py")
+c.ROOT = base / "releases"
+c.ETC = base / "etc"
+c.TIMERS = base / "timers"
+c.backup.STAGING = base / "staging"
+c.tls.LOCK = base / "lock"
+c.OWNER = (os.getuid(), os.getgid())
+c.validate_roots = lambda: c.static_activation.check_mounts(c.ROOT)
+c.recovery.maintenance_pending = lambda: (base / "pending").exists()
+c.tls.ETC = c.ETC
+c.configuration.validate_files = lambda etc: None
+class Evidence:
+    def __init__(self, etc): pass
+    def historical_releases(self): return set()
+c.EvidenceStore = Evidence
+fstat = os.fstat
+def fixture_stat(fd):
+    info = fstat(fd)
+    if fd == 9:
+        return os.stat_result((*info[:4], 0, *info[5:]))
+    return info
+os.fstat = fixture_stat
+iterate = Path.iterdir
+def after_success(sha, stage, mode):
+    pids = (os.getpid(), os.getppid(), stage)
+    Path.iterdir = lambda path: (iter(path / str(p) for p in pids)
+        if path == c.PROC else iterate(path))
+    m.after_success(sha, stage, mode)
+"""
+    )
+    (cleanup.ETC / "fire-backend.env").touch()
+    target = build(E)
+    held = build(F)
+
+    def invoke():
+        current = tmp_path / "current"
+        current.unlink()
+        current.symlink_to(original.parents[1])
+        result = subprocess.run(
+            ["bash", current / "deploy/install.sh"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=True,
+        )
+        return result.stdout + result.stderr
+
+    with cleanup.directory(release_tree) as competing:
+        fcntl.flock(competing, fcntl.LOCK_SH)
+        assert "busy" in invoke()
+    (tmp_path / "pending").touch()
+    assert "recovery pending" in invoke()
+    (tmp_path / "pending").unlink()
+    assert target.exists()
+    # Simulate changed finalization evidence during the handoff.
+    driver = tmp_path / "fixture.py"
+    source = driver.read_text()
+    driver.write_text(
+        source
+        + """
+check = c.validate_maintenance
+def changed(fd):
+    check(fd)
+    (base / "pending").touch()
+c.validate_maintenance = changed
+"""
+    )
+    assert "recovery pending" in invoke()
+    assert target.exists()
+    driver.write_text(source)
+    (tmp_path / "pending").unlink()
+    # Inherit an ordinary release reference in the local installer.
+    script = tmp_path / "install-local.sh"
+    script.write_text(f'exec 6<"{held}"\n' + script.read_text())
+    assert "removed 1" in invoke()
+    assert not target.exists() and held.exists() and original.exists()
+    assert "no cleanup required" in invoke()
+
+
+def test_automatic_backup_lock(tree, automatic, monkeypatch):
+    staging = backup.STAGING
+    staging.mkdir()
+    (cleanup.ETC / "backup.env").touch()
+    reader = object.__new__(maintenance.InstallerBackup)
+    reader.staging = staging
+    monkeypatch.setattr(maintenance, "InstallerBackup", Mock(return_value=reader))
+    monkeypatch.setattr(configuration, "validate_credential_metadata", Mock())
+    monkeypatch.setattr(backup, "validate_credential_metadata", Mock())
+    with (staging / ".lock").open("w") as lock:
+        cleanup.exclusive(lock)
+        with pytest.raises(backup.BackupError, match="holds the lock"):
+            automatic()
+    assert (tree / D).exists()
+
+
+def test_manual_has_no_automatic_bypass(tree, monkeypatch, capsys):
+    monkeypatch.setenv("FIREDASH_RESOLVED_SHA", A)
+    monkeypatch.setenv("FIREDASH_AUTOMATIC_CLEANUP", "1")
+    for args in (["--automatic"], ["--apply"], ["--apply", "--force"]):
+        with pytest.raises(SystemExit) as error:
+            cleanup.main(args)
+        assert error.value.code == 2
+    preview(capsys)
+    assert (tree / D).exists()

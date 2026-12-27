@@ -340,8 +340,13 @@ and ref names do not establish deployment success. An interrupted finalization
 can leave the previous pair intact. Rerun the installer to converge. Resolve
 corrupt history from trusted configuration before retrying.
 
-Completed release removal is [manual maintenance](operations.md#manual-release-cleanup).
-The installer never performs retention cleanup.
+After verified deployment, history publication and initial administrator setup,
+the installer runs [optional release cleanup](operations.md#automatic-release-cleanup)
+once, including on successful same-SHA convergence. It retains the active release
+and two distinct successful predecessors, plus recovery, legal and live references.
+Incomplete history prevents automatic removal. Reserve enough space to finish
+the build first. A maintenance warning leaves deployment success intact.
+Use [reviewed manual cleanup](operations.md#manual-release-cleanup) for exceptions.
 
 New builds write a root-owned `.firedash-release-layout.json` in staging.
 Version 1 records the resolved SHA and top-level source names and types plus
