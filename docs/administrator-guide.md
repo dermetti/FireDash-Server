@@ -9,6 +9,8 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 This guide is for departmental application administrators. Server credentials,
 systemd units, and cryptographic key files are operator responsibilities; see
 [deployment.md](deployment.md) and [operations.md](operations.md).
+Before a hostname change, coordinate the [separate TLS backup and restore
+check](tls-management.md#local-tls-preparation) with the server operator.
 
 Entering the Report Portal replaces the current authentication session in the
 same browser, including across tabs. Previously opened administrator forms may

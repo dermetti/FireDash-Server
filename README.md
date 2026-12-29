@@ -19,7 +19,9 @@ run the publication and PDF-sanitisation boundaries on Debian LXC hosts.
 
 After installation, use the [FireDash administration CLI](docs/operations.md#administration-cli).
 Start with `firedash help`, `sudo firedash status` and `sudo firedash backup status`.
-For routine upgrades, run `sudo firedash update`.
+For routine upgrades, run `sudo firedash update`. Before a managed HTTP-01
+hostname change, prepare a [separate TLS backup](docs/tls-management.md#local-tls-preparation)
+with `sudo firedash domain backup`.
 
 Start here:
 

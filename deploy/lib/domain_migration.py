@@ -648,6 +648,7 @@ def status(values):
     print(f"Canonical origin: {values['FIREDASH_BASE_URL']}")
     print(f"Certificate currently valid: {'yes' if certificate_valid else 'no'} ({validity})")
     print(f"Certificate hostname coverage: {coverage}")
+    tls_backup.summary(values)
     print(f"Active installations awaiting acknowledgement: {pending}")
     print(f"Active installations acknowledged: {acknowledged}")
     permitted = active is not None and pending == 0 and certificate_valid
@@ -680,7 +681,9 @@ def main(argv=None):
         )
         return
     with (
-        tls.renewal_lock(read_only=True) if args.command == "check" else tls.renewal_lock() as lock
+        tls.renewal_lock(read_only=True)
+        if args.command in {"check", "status"}
+        else tls.renewal_lock() as lock
     ):
         if args.command == "recover":
             recover()

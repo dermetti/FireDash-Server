@@ -1204,6 +1204,13 @@ and may retain delivery metadata. FireDash cannot guarantee provider deletion.
 ## Managed hostname change
 
 Follow the [ordered HTTP-01 procedure](tls-management.md#migrate-a-managed-http-01-hostname).
+Run `sudo firedash domain backup` for a separate TLS snapshot and isolated
+restore test. Review [package approvals and interruption handling](tls-management.md#local-tls-preparation).
+Repeat after changes or within 48 hours before migration. Keep the application
+backup within two hours. `sudo firedash domain status` reports local receipts
+and UTC time. A recorded pass describes the last restore. A fresh dependency
+check and snapshot verification still require `sudo firedash domain check
+--base-url https://example.org` with the proposed hostname.
 Preparation, backup and assessment leave the canonical origin intact.
 Keep both DNS records through recovery. Inspect scheduling and delivery totals
 with `firedash domain status`. A pending journal requires `firedash domain recover`.

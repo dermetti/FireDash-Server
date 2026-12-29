@@ -413,7 +413,7 @@ and installation settings. To resume tablet announcements after restore, also
 retain the matching `fire-backend.env` and `domain-transition.json` in a separate
 protected backup. See the [domain migration procedure](#migrate-a-managed-http-01-hostname).
 
-After reviewed unit/helper installation and explicit repository provisioning:
+For scheduled HTTPS REST backups, after reviewed unit/helper installation and explicit repository provisioning:
 
 ```sh
 sudo systemctl enable --now fire-tls-backup.timer
@@ -478,6 +478,83 @@ no automatic pruning is added.
 Record separate [optional backup acceptance](acceptance.md#optional-tls-backup)
 after the actual Debian 13/systemd restore drill.
 
+## Local TLS preparation
+
+On an established Debian 13 server with FireDash-managed HTTP-01, system
+Certbot, Restic and application backup already configured, run
+`sudo firedash domain backup`. Review the hostname, certificate expiry,
+release SHA, Debian packages and Python versions. Confirm with `yes` only
+after review. Enter a separate password twice at the hidden prompts
+(at least 16 printable characters without surrounding whitespace). Save it
+separately. Type `initialize` to create the encrypted repository and start
+the backup and isolated restore test. Cancellation before this step writes
+no setup files.
+
+The local repository is `/var/backups/firedash-domain-tls` (root:root 0700).
+It has no timer or automatic pruning. Preserve independent off-host copies.
+Local encryption cannot protect against total VPS or disk loss. Run the same
+command again for another verified snapshot. It reuses the repository and
+password. After package changes, review the old and new versions before
+approving. Declining preserves the old approval. Unexpected changes require
+a separate investigation. Existing manual approvals and scheduled HTTPS REST
+settings stay under operator control.
+
+### What the offline check establishes
+
+FireDash checks the installed package state, file owners, Python interpreter,
+distribution metadata and local dpkg integrity. It uses Debian's `sqv` and
+archive keyring to verify cached Debian 13 InRelease signatures, checks the
+uncompressed main Packages indexes by SHA-256, then records exact version,
+architecture and archive SHA-256 for the selected recovery packages.
+Package revisions can differ from Python versions. These checks rely on a
+trusted local system. They do not authenticate the installed bytes against a
+downloaded archive, establish repository freshness or guarantee future
+availability. No package is downloaded or installed. An existing installation can use the
+same guided setup without preparing files if its exact installed revisions
+are still covered. An unchanged, approved repeat checks installed packages
+without rescanning archive indexes.
+
+- Missing local main indexes, missing InRelease signatures or expired metadata
+  require a clock check and separate operator-managed Debian maintenance.
+  Check the Debian archive keyring and `sqv` if authentication fails.
+  FireDash checks the signed Date and any published Valid-Until. Debian
+  stable may omit an expiry. FireDash never refreshes lists itself.
+- The check considers local trixie or stable main, updates and security
+  indexes for the installed architecture. Each matching index needs valid
+  signed metadata. Identical mirrored indexes are processed once. A newer
+  candidate is harmless if the installed revision still appears. If it has
+  disappeared, refreshing alone may be insufficient. Review package upgrades
+  or pre-provision both [independently reviewed files](#backup-ownership-and-repository)
+  before local setup.
+- Missing dependency records, unsupported alternatives or multiple Python
+  distributions need operator review. Unexpected file owners, conflicting
+  hashes or changed installed files require investigation before proceeding.
+  Custom environments and DNS plugins require manual review.
+
+### Independent records and interruptions
+
+Keep protected, independent copies of `plugin-provenance.json` and
+`dependency-lock.txt` from `/etc/fire-backend/tls-backup` with the full
+snapshot ID, installation settings and repository access details. The
+`firedash-debian-13-v1` lock is canonical JSON with a selected Debian
+inventory, distinct from a pip hash lock or a complete system image.
+Before replacing an approval, FireDash preserves both JSON objects in
+`approval-<previous-lock-SHA256>.json` in the same private directory.
+Copy the archive off-host too. For a historical restore use the matching
+independent pair on the [isolated replacement](#isolated-replacement-host-restore).
+If extracting from the archive, serialize each named object separately as
+sorted compact JSON without a trailing newline (root:root 0600). Recreate
+the reviewed package versions, paths and files there. Keep current approvals
+on the live server intact. Never authorize a restore using only evidence
+inside the snapshot.
+
+After interruption, preserve credentials, approvals and repository together.
+If configuration and approvals are complete, retry `sudo firedash domain backup`.
+For a partial setup, mixed approval pair or unknown directory, stop and
+privately reconcile the repository identity, password and matching independent
+records before retrying. Never reinitialize over existing data. Only proceed
+after a successful isolated restore and fresh domain assessment.
+
 ## Migrate a managed HTTP-01 hostname
 
 Use the same server and database with the FireDash-managed Let's Encrypt
@@ -496,19 +573,9 @@ checks. Plan a short application restart at activation and finalization.
    sudo firedash domain check --base-url https://firedash.department.example.de
    ```
 
-   Domain backup uses the existing dedicated HTTPS REST configuration when
-   present. Otherwise, supply the independently reviewed release SHA, artifact
-   source, approval reference, package versions including certbot and acme,
-   and absolute path of the approved root-only `dependency-lock.txt` (0600).
-   Review the provenance requirements above before proceeding. Type
-   `initialize` only for a new dedicated repository. Enter a separate password
-   twice at the hidden prompt and preserve it independently. The root-only
-   configuration `/etc/fire-backend/domain-tls-backup.conf` selects
-   `/var/backups/firedash-domain-tls` (0700). No timer or application pruning
-   applies. After interrupted initialization preserve all files, verify repository
-   identity and credentials privately before resuming. Never initialize over an
-   existing directory. Local encryption protects against migration mistakes.
-   Total VPS loss requires independent off-host copies.
+   Follow [local TLS preparation](#local-tls-preparation) on first use.
+   A configured dedicated HTTPS REST repository takes precedence when it
+   is the only configuration. Resolve conflicting configurations privately.
 
    The command verifies isolated restoration. The assessment checks the encrypted
    snapshot manifest and current inventory. Repeat preparation after changes

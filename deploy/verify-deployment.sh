@@ -648,12 +648,17 @@ else
     fail "TLS certificate lifecycle; renew through the configured certificate owner"
 fi
 if [[ $(env_value "$INSTALL_CONF" FIREDASH_TLS_MODE 2>/dev/null || true) == letsencrypt-* ]]; then
-    if [[ -e $FIREDASH_ETC/tls-backup.conf || -L $FIREDASH_ETC/tls-backup.conf ]]; then
+    if [[ -e $FIREDASH_ETC/domain-tls-backup.conf || -L $FIREDASH_ETC/domain-tls-backup.conf ]]; then
+        python3 "$SELF_DIR/lib/tls_backup.py" "${TLS_BACKUP_LOCK_ARGS[@]}" summary \
+            || log_warn "optional local TLS backup unavailable; review firedash domain status"
+    elif [[ -e $FIREDASH_ETC/tls-backup.conf || -L $FIREDASH_ETC/tls-backup.conf ]]; then
         if python3 "$SELF_DIR/lib/tls_backup.py" "${TLS_BACKUP_LOCK_ARGS[@]}" verify; then
-            ok "optional encrypted TLS/ACME backup coverage"
+            ok "optional encrypted TLS/ACME backup coverage (scheduled HTTPS REST)"
         else
             log_warn "optional TLS backup coverage missing, stale or invalid; inspect fire-tls-backup.service privately"
         fi
+    elif [[ -e $FIREDASH_ETC/tls-backup || -L $FIREDASH_ETC/tls-backup ]]; then
+        log_warn "optional TLS backup setup incomplete; review protected TLS files"
     else
         log_warn "optional encrypted TLS backups are not configured; certificate renewal remains independent"
     fi

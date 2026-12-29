@@ -35,7 +35,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from deploy.lib import configuration, tls, tls_backup
+from deploy.lib import configuration, tls, tls_backup, tls_debian
 from deploy.lib import domain_migration as migration
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -2858,3 +2858,418 @@ def test_domain_handoff_never_masks_failure(migration_install, monkeypatch, dama
         migration.main(["begin", "--base-url", NEW, "--confirm-origin", NEW])
     assert configuration.origins(tls.settings()) == (NEW, OLD)
     assert migration.journal_path().exists() == (damage in ("invalid", "mismatch"))
+
+
+@pytest.mark.parametrize(
+    "line", ["#!/usr/bin/python3", "#! /usr/bin/python3", "#!\t/usr/bin/python3"]
+)
+def test_debian_interpreter(tree, line):
+    path = Path(tls.CERTBOT)
+    path.write_text(line + "\n")
+    assert tls_debian.interpreter(path) == Path("/usr/bin/python3")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "#!python3",
+        "#! ",
+        "#!/bin/sh",
+        "#!/usr/bin/env python3",
+        "#!/usr/bin/python3 -s",
+        "#!/usr/bin/python3\r",
+        "#!/usr/bin/python3\x00",
+        "#!/usr/bin/python3x",
+        "#!/usr/../python3",
+    ],
+)
+def test_unreviewed_interpreter(tree, line):
+    path = Path(tls.CERTBOT)
+    path.write_bytes(line.encode() + b"\n")
+    with pytest.raises(tls.TLSError):
+        tls_debian.interpreter(path)
+
+
+@pytest.fixture
+def debian_tree(backup_tree, openssl, monkeypatch, tmp_path):
+    b, values, _ = backup_tree
+    d = tls_debian
+    for name in ("INFO", "LISTS", "MODULES", "RUNTIME"):
+        path = tmp_path / name
+        path.mkdir()
+        monkeypatch.setattr(d, name, path)
+    monkeypatch.setattr(d, "SYSTEM", tmp_path / "os-release")
+    d.SYSTEM.write_text('ID=debian\nVERSION_ID="13"\n')
+    monkeypatch.setattr(d, "CURRENT", tmp_path / "current")
+    sha = "a" * 40
+    release = tmp_path / "releases" / sha
+    release.mkdir(parents=True)
+    (release / ".firedash-release-complete").touch()
+    d.CURRENT.symlink_to(release)
+    values["FIREDASH_LAST_SUCCESSFUL_SHA"] = sha
+    with (tls.ETC / "install.conf").open("a") as out:
+        out.write(f"FIREDASH_LAST_SUCCESSFUL_SHA={sha}\n")
+    monkeypatch.setattr(d, "CERTBOT", Path(tls.CERTBOT))
+    monkeypatch.setattr(d, "PYTHON", tmp_path / "python3")
+    runtime = tmp_path / "python3.13"
+    runtime.write_bytes(b"fixture")
+    d.PYTHON.symlink_to(runtime)
+    d.CERTBOT.write_text(f"#! {d.PYTHON}\n")
+    owners = {d.PYTHON: "python3-minimal", runtime: "python3.13-minimal", d.CERTBOT: "certbot"}
+    monkeypatch.setattr(d, "LOCAL_PYTHON", (tmp_path / "local-python", tmp_path / "user-python"))
+    monkeypatch.setattr(d, "STATUS", d.SYSTEM)
+    monkeypatch.setattr(d, "TOOLS", {str(tmp_path / name): name for name in ("openssl", "restic")})
+    for tool, owner in d.TOOLS.items():
+        Path(tool).touch()
+        owners[Path(tool)] = owner
+    for name in ("certbot", "acme"):
+        module = d.MODULES / name / "__init__.py"
+        meta = d.MODULES / (name + "-4.0.0.dist-info") / "METADATA"
+        module.parent.mkdir()
+        module.touch()
+        meta.parent.mkdir()
+        meta.write_text(f"Name: {name}\nVersion: 4.0.0\n")
+        owners[module] = owners[meta] = "python3-" + name
+    for path, owner in owners.items():
+        with (d.INFO / (owner + ".md5sums")).open("a") as file:
+            file.write("0" * 32 + "  " + str(path).lstrip("/") + "\n")
+    monkeypatch.setattr(d, "database_stamp", lambda: 1)
+    (d.LISTS / "mirror_dists_trixie_InRelease").touch()
+    index = d.LISTS / "mirror_dists_trixie_main_binary-amd64_Packages.lz4"
+    index.touch()
+    state = SimpleNamespace(
+        values=values,
+        owners=owners,
+        commands=[],
+        restic=[],
+        version="4.0.0-2+deb13u1",
+        fail="",
+        password="independent synthetic passphrase",
+    )
+
+    def chunks(args, *limits):
+        tool = Path(args[0]).name
+        state.commands.append(tool)
+        if args[1] == "-S":
+            yield "".join(f"{o}: {p}\n" for p, o in owners.items()).encode()
+        elif "Depends" in args[2]:
+            if state.fail == "depends":
+                return
+            yield b"python3:any, python3-distro (>= 1.0)\npython3-acme, python3:any\n"
+        elif args[1] == "-W":
+            state.packages = {
+                name: {
+                    "certbot": state.version,
+                    "python3-certbot": state.version,
+                    "python3-acme": "4.0.0-1",
+                    "python3.13-minimal": "1.0-2" if state.fail == "runtime-update" else "1.0-1",
+                    "restic": "0.18.0-1+b4",
+                }.get(name, "1.0-1")
+                for name in args[3:]
+            }
+            yield "".join(
+                f"{name} amd64 {v} install ok installed\n" for name, v in state.packages.items()
+            ).encode()
+        elif args[1] == "--verify":
+            if state.fail == "changed":
+                yield b"changed"
+        elif tool == "sqv":
+            if state.fail == "signature":
+                raise tls.TLSError(d.UNAVAILABLE)
+            state.data = "".join(
+                f"Package: {name}\nArchitecture: amd64\nVersion: {v}\nSHA256: {'b' * 64}\n\n"
+                for name, v in state.packages.items()
+            ).encode()
+            if state.fail in {"superseded", "candidate"}:
+                other = state.data.replace(state.version.encode(), b"5.0.0-1")
+                state.data = other + (state.data if state.fail == "candidate" else b"")
+            date = "Date: Wed, 01 Jan 2025 00:00:00 UTC\n"
+            if state.fail == "expired":
+                date += "Valid-Until: Thu, 02 Jan 2025 00:00:00 UTC\n"
+            Path(args[-2]).write_text(
+                date
+                + "Origin: Debian\nCodename: trixie\nSHA256:\n "
+                + hashlib.sha256(state.data).hexdigest()
+                + f" {len(state.data)} main/binary-amd64/Packages\n"
+            )
+        else:
+            assert tool == "apt-helper"
+            yield state.data + (b"tamper" if state.fail == "index" else b"")
+
+    monkeypatch.setattr(d, "chunks", chunks)
+    (tls.ETC / "tls-backup.conf").unlink()
+    shutil.rmtree(b.state())
+    monkeypatch.setattr(b, "LOCAL", tmp_path / "local")
+    monkeypatch.setattr(b, "RESTORE_ROOT", tmp_path / "isolated")
+    (tls.ETC / "backup.env").write_text(f"RESTIC_REPOSITORY={tmp_path}/other\n")
+    (tls.ETC / "credentials").mkdir()
+    (tls.ETC / "credentials/restic-password").write_text("synthetic application password")
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("getpass.getpass", lambda prompt: state.password)
+    answers = iter(["yes", "initialize"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    run = tls.run
+
+    def execute(args, **kw):
+        if args[0] == b.RESTIC:
+            state.restic.append(args[-1])
+            if state.fail == "init":
+                raise InterruptedError
+            return b""
+        return run(args, **kw)
+
+    monkeypatch.setattr(tls, "run", execute)
+
+    def restic(args):
+        command = args[1] if args[0] == "--no-lock" else args[0]
+        state.restic.append(command)
+        if state.fail == command:
+            raise tls.TLSError("Interrupted")
+        snapshot = "1" * 64
+        manifest = b.state() / "manifest.json"
+        if command == "cat":
+            return json.dumps(dict(id=snapshot, version=2)).encode()
+        if command == "backup":
+            return json.dumps(dict(message_type="summary", snapshot_id=snapshot)).encode()
+        if command == "snapshots":
+            return json.dumps([dict(id=snapshot, tags=[b.TAG])]).encode()
+        if command == "restore":
+            destination = Path(args[3])
+            for name in [*json.loads(manifest.read_bytes())["files"], str(manifest)]:
+                target = b.restored_path(destination, name)
+                if Path(name).is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(name, target)
+        else:
+            assert command == "dump"
+        return manifest.read_bytes()
+
+    monkeypatch.setattr(b, "restic", restic)
+    return state
+
+
+def test_debian_roundtrip_and_approval(debian_tree, monkeypatch, capsys):
+    t = debian_tree
+    b = tls_backup
+    b.prepare_migration(t.values)
+    assert t.commands == ["dpkg-query", "dpkg-query", "dpkg-query", "dpkg", "sqv", "apt-helper"]
+    assert "python3-distro" in t.packages
+    assert t.restic == ["init", "cat", "backup", "snapshots", "restore", "dump"]
+    proof = b.provenance(t.values)
+    assert proof["packages"]["certbot"] == "4.0.0"
+    assert b.approved(proof)["packages"]["certbot"]["version"] == t.version
+    previous = tuple((b.state() / name).read_bytes() for name in b.EVIDENCE)
+    t.commands.clear()
+    t.restic.clear()
+    b.prepare_migration(t.values)
+    assert len(t.commands) == 4 and t.restic == ["cat", "backup", "snapshots", "restore", "dump"]
+    t.commands.clear()
+    t.restic.clear()
+    b.summary(t.values)
+    output = capsys.readouterr().out
+    assert "Local encrypted" in output and "Passed" in output and t.password not in output
+    assert not t.restic and not t.commands
+    t.version = "4.0.0-2+deb13u2"
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
+    with pytest.raises(tls.TLSError, match="Cancelled"):
+        b.prepare_migration(t.values)
+    assert not t.restic and previous == tuple((b.state() / n).read_bytes() for n in b.EVIDENCE)
+    monkeypatch.setattr("builtins.input", lambda prompt: "yes")
+    b.prepare_migration(t.values)
+    assert "4.0.0-2+deb13u1 -> 4.0.0-2+deb13u2" in capsys.readouterr().out
+    (archive,) = b.state().glob("approval-*.json")
+    assert tuple(b.encode(json.loads(archive.read_bytes())[n]) for n in b.EVIDENCE) == previous
+    (b.state() / b.EVIDENCE[0]).write_bytes(previous[0])
+    with pytest.raises(tls.TLSError, match="Incomplete Debian"):
+        b.prepare_migration(t.values)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "owner",
+        "ambiguous",
+        "signature",
+        "changed",
+        "index",
+        "cancel",
+        "reuse",
+        "mismatch",
+        "unknown",
+        "custom",
+        "dns",
+        "adopted",
+        "eof",
+    ],
+)
+def test_debian_preparation_rejected(debian_tree, failure, monkeypatch, capsys):
+    t = debian_tree
+    t.fail = failure
+    if failure == "owner":
+        t.owners[tls_debian.CERTBOT] = "other"
+    if failure == "ambiguous":
+        t.owners[Path("duplicate")] = "certbot"
+    if failure == "cancel":
+        answers = iter(["yes", ""])
+        monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    if failure == "eof":
+
+        def eof(prompt):
+            raise EOFError
+
+        monkeypatch.setattr("builtins.input", eof)
+    if failure == "reuse":
+        t.password = "synthetic application password"
+    if failure == "mismatch":
+        passwords = iter([t.password, "mismatch"])
+        monkeypatch.setattr("getpass.getpass", lambda prompt: next(passwords))
+    if failure == "unknown":
+        tls_backup.LOCAL.mkdir()
+        (tls_backup.LOCAL / "unknown").touch()
+    if failure == "custom":
+        t.values["FIREDASH_TLS_CERTBOT_PATH"] = str(tls_debian.CERTBOT.parent / "custom/certbot")
+    if failure == "dns":
+        t.values["FIREDASH_TLS_MODE"] = "letsencrypt-dns01"
+    if failure == "adopted":
+        t.values["FIREDASH_TLS_ADOPT_DNS01"] = "yes"
+    with pytest.raises(tls.TLSError) as exc:
+        tls_backup.prepare_migration(t.values)
+    assert not tls_backup.state().exists() and not t.restic
+    assert tls_backup.LOCAL.exists() == (failure == "unknown")
+    assert t.password not in str(exc.value) + capsys.readouterr().out
+
+
+@pytest.mark.parametrize("failure", ["init", "backup", "restore", "dump"])
+def test_interrupted_debian_setup(debian_tree, failure):
+    t = debian_tree
+    t.fail = failure
+    with pytest.raises(tls.TLSError):
+        tls_backup.prepare_migration(t.values)
+    assert (tls_backup.state() / "repository-password").read_text() == t.password
+    assert not (tls_backup.state() / "restore-verified.json").exists()
+    t.fail = ""
+    if failure == "init":
+        with pytest.raises(tls.TLSError, match="existing TLS directory"):
+            tls_backup.prepare_migration(t.values)
+    else:
+        tls_backup.prepare_migration(t.values)
+    assert t.restic.count("init") == 1
+
+
+@pytest.mark.parametrize("problem", ["missing", "stale", "conflict", "replaced", "historical"])
+def test_debian_status_and_host_approval(debian_tree, problem, monkeypatch, capsys):
+    t = debian_tree
+    b = tls_backup
+    b.prepare_migration(t.values)
+    capsys.readouterr()
+    proof = b.state() / "restore-verified.json"
+    if problem == "missing":
+        proof.unlink()
+    elif problem == "stale":
+        now = time.time()
+        monkeypatch.setattr(time, "time", lambda: now + 49 * 3600)
+    elif problem == "conflict":
+        (tls.ETC / "tls-backup.conf").touch()
+    elif problem == "replaced":
+        tls_debian.CERTBOT.write_text(f"#! {tls_debian.PYTHON}\n# changed\n")
+        with pytest.raises(tls.TLSError, match="replacement"):
+            b.prepare_migration(t.values)
+        return
+    else:
+        snapshot = "1" * 64
+        destination = b.RESTORE_ROOT / "earlier"
+        destination.mkdir()
+        b.restore(t.values, snapshot, destination)
+        previous = tuple((b.state() / name).read_bytes() for name in b.EVIDENCE)
+        t.version = "4.0.0-2+deb13u2"
+        monkeypatch.setattr("builtins.input", lambda prompt: "yes")
+        b.prepare_migration(t.values)
+        with pytest.raises(tls.TLSError, match="provenance"):
+            b.restore_check(t.values, destination)
+        for name, data in zip(b.EVIDENCE, previous, strict=True):
+            (b.state() / name).write_bytes(data)
+        with pytest.raises(tls.TLSError, match="dependencies changed"):
+            b.restore_check(t.values, destination)
+        t.version = "4.0.0-2+deb13u1"
+        b.restore_check(t.values, destination)
+        return
+    t.restic.clear()
+    t.commands.clear()
+    before = {p: p.read_bytes() for p in b.state().iterdir()}
+    b.summary(t.values)
+    assert (
+        not t.restic
+        and not t.commands
+        and before == {p: p.read_bytes() for p in b.state().iterdir()}
+    )
+    assert ("Conflicting" if problem == "conflict" else "outdated") in capsys.readouterr().out
+
+
+def test_debian_interrupted_approval_publication(debian_tree, monkeypatch):
+    t = debian_tree
+    b = tls_backup
+    b.prepare_migration(t.values)
+    previous = {p: p.read_bytes() for p in b.state().iterdir()}
+    t.version = "4.0.0-2+deb13u2"
+    monkeypatch.setattr("builtins.input", lambda prompt: "yes")
+    atomic = tls.atomic
+
+    def interrupt(path, *args, **kwargs):
+        if path.name == b.EVIDENCE[0]:
+            raise InterruptedError
+        atomic(path, *args, **kwargs)
+
+    monkeypatch.setattr(tls, "atomic", interrupt)
+    with pytest.raises(tls.TLSError, match="evidence publication"):
+        b.prepare_migration(t.values)
+    assert all(p.read_bytes() == data for p, data in previous.items())
+    assert len(list(b.state().glob("approval-*.json"))) == 1
+
+
+@pytest.mark.parametrize(
+    ("problem", "message"),
+    [
+        ("missing", "Missing local Debian"),
+        ("unsigned", "Missing Debian InRelease"),
+        ("expired", "metadata has expired"),
+        ("superseded", "Installed revisions absent"),
+        ("depends", "dependency metadata"),
+        ("changed", "package files changed"),
+        ("index", "differs from signed metadata"),
+    ],
+)
+def test_existing_debian_evidence_diagnostics(debian_tree, problem, message):
+    t = debian_tree
+    t.fail = problem
+    if problem == "missing":
+        next(tls_debian.LISTS.glob("*Packages*")).unlink()
+    if problem == "unsigned":
+        next(tls_debian.LISTS.glob("*InRelease")).unlink()
+    with pytest.raises(tls.TLSError, match=message):
+        tls_backup.prepare_migration(t.values)
+    assert not t.restic and not tls_backup.state().exists()
+
+
+def test_debian_multiple_mirrors_and_newer_candidate(debian_tree):
+    t = debian_tree
+    t.fail = "candidate"
+    for path in list(tls_debian.LISTS.iterdir()):
+        path.with_name(path.name.replace("mirror_dists_trixie", "second_dists_stable")).touch()
+    tls_backup.prepare_migration(t.values)
+    assert t.commands.count("sqv") == 2 and t.commands.count("apt-helper") == 1
+    proof = tls_backup.provenance(t.values)
+    assert tls_backup.approved(proof)["packages"]["certbot"]["version"] == t.version
+
+
+def test_debian_runtime_revision_preserves_interpreter_identity(debian_tree, monkeypatch):
+    t = debian_tree
+    tls_backup.prepare_migration(t.values)
+    t.fail = "runtime-update"
+    tls_debian.PYTHON.resolve().write_bytes(b"updated runtime")
+    monkeypatch.setattr("builtins.input", lambda prompt: "yes")
+    tls_backup.prepare_migration(t.values)
+    record = tls_backup.approved(tls_backup.provenance(t.values))
+    assert record["packages"]["python3.13-minimal"]["version"] == "1.0-2"
+    assert record["packages"]["python3-minimal"]["version"] == "1.0-1"

@@ -571,7 +571,8 @@ jobs:
           docker run --rm -v "$source_snapshot:/source:ro" debian:13-slim bash -ceu '
             apt_options=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2)
             apt-get "${apt_options[@]}" --error-on=any update
-            apt-get "${apt_options[@]}" install -y python3-venv ca-certificates util-linux
+            apt-get "${apt_options[@]}" install -y python3-venv ca-certificates util-linux certbot openssl restic sqv
+            (cd /source && /usr/bin/python3 -E -S -B -m deploy.tests.native_tls_backup_linux --debian)
             python3 -m venv /tmp/download
             /tmp/download/bin/python -m pip download --only-binary=:all: --require-hashes \
               -r /source/deploy/acme/requirements.lock -d /tmp/wheels

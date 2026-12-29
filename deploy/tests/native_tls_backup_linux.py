@@ -9,15 +9,17 @@ import io
 import json
 import os
 import re
+import resource
 import secrets
 import sys
 import tempfile
-from contextlib import redirect_stderr, redirect_stdout
+import time
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from deploy.lib import tls
+from deploy.lib import tls, tls_debian
 from deploy.lib import tls_backup as backup
 
 
@@ -92,8 +94,28 @@ def installation(root):
     return values
 
 
-def exercise(root):
+def exercise(root, debian, calls):
     values = installation(root)
+    if debian:
+        sha = "a" * 40
+        values.update(
+            FIREDASH_LAST_SUCCESSFUL_SHA=sha,
+            FIREDASH_TLS_CERTBOT_PATH="/usr/bin/certbot",
+            FIREDASH_TLS_LINEAGE="firedash",
+            FIREDASH_TLS_ADOPT_DNS01="no",
+        )
+        tls.atomic(
+            tls.ETC / "install.conf",
+            "".join(f"{k}={v}\n" for k, v in values.items()).encode(),
+            0o640,
+        )
+        release = root / "releases" / sha
+        release.mkdir(parents=True)
+        (release / ".firedash-release-complete").touch()
+        tls_debian.CURRENT = root / "current"
+        tls_debian.CURRENT.symlink_to(release)
+        assert tls_debian.interpreter(Path("/usr/bin/certbot")) == Path("/usr/bin/python3")
+
     app = root / "application-repository"
     app.mkdir()
     password = tls.ETC / "credentials/restic-password"
@@ -104,12 +126,19 @@ def exercise(root):
     )
     lock = root / "dependency-lock.txt"
     lock.write_text("certbot==5.7.0\nacme==5.7.0\n")
-    answers = [
-        "a" * 40 + " synthetic offline test approval",
-        "certbot=5.7.0 acme=5.7.0",
-        str(lock),
-        "initialize",
-    ]
+    if not debian:
+        backup.state().mkdir()
+        (backup.state() / "dependency-lock.txt").write_bytes(lock.read_bytes())
+        (backup.state() / "plugin-provenance.json").write_bytes(
+            backup.encode(
+                dict(
+                    source="synthetic offline test approval",
+                    packages={"acme": "5.7.0", "certbot": "5.7.0"},
+                    plugin_package="",
+                )
+            )
+        )
+    answers = ["yes", "initialize"] if debian else ["initialize"]
     secret = secrets.token_hex(24)
     output = io.StringIO()
 
@@ -123,11 +152,23 @@ def exercise(root):
         }
 
     before = active()
+    inputs = iter(answers)
+    start = time.monotonic()
+
+    def respond(prompt):
+        if debian and "Approve" in prompt:
+            print(
+                f"Debian preparation to approval: {time.monotonic() - start:.2f}s, "
+                f"Python peak RSS {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss} KiB",
+                file=sys.__stdout__,
+            )
+        return next(inputs)
+
     with (
         patch.object(sys.stdin, "isatty", return_value=True),
-        patch("builtins.input", side_effect=answers),
+        patch("builtins.input", side_effect=respond),
         patch("getpass.getpass", return_value=secret),
-        patch.object(backup, "check_versions", installed_versions),
+        nullcontext() if debian else patch.object(backup, "check_versions", installed_versions),
         redirect_stdout(output),
         redirect_stderr(output),
     ):
@@ -138,6 +179,30 @@ def exercise(root):
         record = json.loads((state / "last-success.json").read_bytes())
         assert re.fullmatch("[a-f0-9]{64}", record["snapshot"])
         assert json.loads(proof.read_bytes()) == record
+        if debian:
+            approved = backup.approved(backup.provenance(values))
+            assert approved["owners"]["/usr/bin/certbot"] == "certbot"
+            assert approved["python"]["acme"] and approved["packages"]["python3-acme"]["version"]
+            first = len(calls)
+            backup.prepare_migration(values)
+            second = len(calls)
+            backup.summary(values)
+            assert len(calls) == second
+            print(
+                f"Debian tools: setup {first}, repeat {second - first}, status 0",
+                file=sys.__stdout__,
+            )
+            assert json.loads(proof.read_bytes())["snapshot"] != record["snapshot"]
+            evidence = state / "dependency-lock.txt"
+            evidence.write_bytes(evidence.read_bytes() + b" ")
+            try:
+                backup.verify(values, migration=True)
+            except tls.TLSError:
+                pass
+            else:
+                raise AssertionError("Corrupt Debian inventory accepted")
+            assert before == active() and secret not in output.getvalue()
+            return
         assert (state / "dependency-lock.txt").read_bytes() == lock.read_bytes()
         assert backup.repository()["RESTIC_REPOSITORY"] == str(backup.LOCAL)
         assert not any(app.iterdir())
@@ -180,10 +245,21 @@ def main():
     if not __debug__ or sys.platform != "linux" or os.geteuid() != 0:
         raise RuntimeError("Requires Linux root and enabled assertions")
     commands = []
+    calls: list[str] = []
+    debian = sys.argv[1:] == ["--debian"]
+    assert debian or not sys.argv[1:]
 
     def observe(event, args):
         if event == "subprocess.Popen":
             executable, argv = args[:2]
+            if debian and executable in (
+                "/usr/bin/sqv",
+                "/usr/bin/dpkg",
+                "/usr/bin/dpkg-query",
+                "/usr/lib/apt/apt-helper",
+            ):
+                calls.append(executable)
+                return
             if executable not in ("openssl", backup.RESTIC):
                 raise RuntimeError("Unexpected external command")
             if executable == backup.RESTIC:
@@ -192,7 +268,9 @@ def main():
     sys.addaudithook(observe)
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir="/var/lib", prefix="firedash-tls-ci-") as directory:
-        exercise(Path(directory))
+        exercise(Path(directory), debian, calls)
+    if debian:
+        assert len(commands) == 11 and sum("restore" in argv for argv in commands) == 2
     assert sum("init" in argv for argv in commands) == 1
     for operation in ("cat", "backup", "snapshots", "restore", "dump"):
         assert any(operation in argv for argv in commands)

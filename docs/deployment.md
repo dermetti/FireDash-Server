@@ -858,6 +858,10 @@ See [feedback operations](operations.md#feedback-operations).
 
 Install the release and schema migration before starting the
 [controlled domain change](tls-management.md#migrate-a-managed-http-01-hostname).
+On Debian 13 with managed HTTP-01 use `sudo firedash domain backup` for
+[local preparation](tls-management.md#local-tls-preparation). Convergence
+reports local receipts without enabling a TLS backup timer, approving packages
+or preparing a repository. Scheduled HTTPS REST coverage retains its own checks.
 Normal convergence leaves the hostname unchanged. Verify the installed helper
 and privacy worker unit. Updates remain blocked during active transitions
 and interrupted recovery. Finalize explicitly before the next release.

@@ -1266,6 +1266,7 @@ def verify(values):
     for filename in (
         "tls.py",
         "dns_auth.py",
+        "tls_debian.py",
         "tls_backup.py",
         "domain_migration.py",
         "configuration.py",

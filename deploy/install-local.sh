@@ -397,7 +397,7 @@ if [[ $FIREDASH_TLS_MODE == letsencrypt-http01 ]]; then
     fi
 fi
 install -d -m 0755 -o root -g root /usr/local/lib/fire-backend
-for helper in tls.py dns_auth.py tls_backup.py domain_migration.py configuration.py legacy-schema-1.json; do
+for helper in tls.py dns_auth.py tls_debian.py tls_backup.py domain_migration.py configuration.py legacy-schema-1.json; do
     install_file_atomic "$SELF_DIR/lib/$helper" "/usr/local/lib/fire-backend/$helper" 0644 root:root
 done
 install_file_atomic "$SELF_DIR/firedash-migrate-domain" /usr/local/bin/firedash-migrate-domain 0755 root:root

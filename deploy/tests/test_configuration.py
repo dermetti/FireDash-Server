@@ -510,6 +510,7 @@ def installer_harness(tmp_path, legacy, install):
     for filename in (
         "tls.py",
         "dns_auth.py",
+        "tls_debian.py",
         "tls_backup.py",
         "domain_migration.py",
         "configuration.py",
@@ -1577,3 +1578,14 @@ def test_admin_cli_conflict(installer_harness, kind):
     assert "administration command" in result.stderr or "unmanaged" in result.stderr
     assert os.path.samestat(before, target.lstat())
     assert not (etc / "release-activated").exists()
+
+
+def test_local_tls_installer_summary_only(installer_harness):
+    run, etc, deploy = installer_harness
+    install_lifecycle_verifier(deploy)
+    (etc / "domain-tls-backup.conf").touch()
+    result = run(extra_args=ADOPT_NETCUP)
+    assert result.returncode == 0
+    assert (etc / "backup-calls").read_text().splitlines() == ["summary"]
+    assert "not configured" not in result.stderr
+    assert "enable --now fire-tls-backup.timer" not in (etc / "systemctl-calls").read_text()

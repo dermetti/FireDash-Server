@@ -462,7 +462,12 @@ Existing managed DNS configurations without backend keys retain their Netcup ren
 changes are refused for separate transition review. See the [three workflows,
 versioned dependency process and credential rules](tls-management.md).
 
-TLS backups are a separate opt-in using root-only `tls-backup.conf`; no repository,
+For [local TLS preparation](tls-management.md#local-tls-preparation), the domain
+helper creates root-only `domain-tls-backup.conf`, a private `tls-backup/`
+directory and an independent `repository-password`. Keep this configuration
+separate from application backup and scheduled TLS repositories.
+
+Scheduled HTTPS REST backups use root-only `tls-backup.conf`. No repository,
 repository password or backup provenance file is required for normal adoption or
 managed issuance. The installer enables the TLS renewal timer for managed modes
 regardless of backup configuration. It attempts to enable the backup timer only
