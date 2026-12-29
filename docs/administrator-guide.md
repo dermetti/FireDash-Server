@@ -431,6 +431,27 @@ correct outdated links and publish again before explicitly reactivating.
 Publish the form and check the version, date and address. Publishing a later
 version updates the form for an active portal immediately.
 
+Before confirming, check the estimated email count and the number needing a
+new decision. Confirmation also queues the messages. FireDash checks the
+current official address, access, Department recipient policy and previous
+successful invitation. A disabled portal queues nothing. Activation does
+not send missed announcements.
+
+A substantive information change sends an update. A new purpose for a
+respondent or a substantive change to an answered purpose (including its
+data scopes) asks for a decision. A refusal or withdrawal counts as an
+answer. A first invitation awaiting a response triggers no decision reminder.
+The two reasons share one message per person and publication. The fixed
+messages link to the general portal. Members sign in as usual.
+
+In **Veröffentlichte Versionen**, **ausstehend** includes delivery in
+progress. **Versendet** means the provider accepted the message. Mailbox
+receipt is unknown. **Entfallen** means delivery no longer applies. For
+**fehlgeschlagen**, check the provider configuration, open **Versandprobleme
+prüfen** and confirm an individual retry. **Versandstatus unklar** cannot be
+retried. Counts cover retained attempts. Completed records expire after seven
+days. Older releases recorded no change mail history.
+
 The active Department needs a complete verified publication, a published
 Impressum, valid HTTPS origin and usable delivery under **E-Mail-Einstellungen**.
 An intentionally unrestricted list allows all otherwise eligible domains.

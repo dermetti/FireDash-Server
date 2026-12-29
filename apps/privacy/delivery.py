@@ -50,6 +50,7 @@ from apps.privacy.models import (
     InvitationState,
     PrivacyAccessGrant,
     PrivacyAccessRequest,
+    PrivacyChangeNotification,
     PrivacyConfirmation,
     PrivacyDeclaration,
     PrivacyInvitation,
@@ -556,6 +557,16 @@ def deliver_confirmation(attempt_id: int, department_id: UUID) -> None:
     _finish_confirmation_delivery(attempt_id, department_id, state)
 
 
+@sensitive_variables()
+def deliver_change(pk: int, department_id: UUID) -> None:
+    from apps.privacy import notifications
+
+    claimed = notifications.prepare(pk, department_id)
+    if claimed:
+        attempt, message = claimed
+        notifications.finish(pk, department_id, attempt, _send(*message))
+
+
 def _delete_transient(query) -> int:
     with transaction.atomic():
         ids = list(
@@ -591,6 +602,7 @@ def cleanup_transient() -> int:
             PrivacyRateBucket.objects.filter(expires_at__lte=now),
             PrivacyAccessRequest.objects.filter(expires_at__lte=now),
             PrivacyConfirmation.objects.filter(finished_at__lte=delivery_cutoff),
+            PrivacyChangeNotification.objects.filter(finished_at__lte=delivery_cutoff),
             PrivacyInvitation.objects.filter(finished_at__lte=delivery_cutoff),
             sessions,
             grants,
@@ -636,12 +648,33 @@ def run_delivery_batch(limit: int = 50) -> None:
         .order_by("pk")
         .values_list("pk", "department_id")[:limit]
     )
-    for request, invitation, confirmation in zip_longest(magic, invitations, confirmations):
+    from apps.privacy import notifications
+
+    for pk, tenant, attempt in (
+        PrivacyChangeNotification.objects.filter(
+            delivery=DeliveryState.SENDING, claimed_at__lte=now - UNCERTAIN_AFTER
+        )
+        .order_by("claimed_at")
+        .values_list("pk", "department_id", "attempt")[:limit]
+    ):
+        if monotonic() >= deadline:
+            return
+        notifications.finish(pk, tenant, attempt, DeliveryState.UNKNOWN)
+    changes = list(
+        PrivacyChangeNotification.objects.filter(delivery=DeliveryState.PENDING)
+        .order_by("pk")
+        .values_list("pk", "department_id")[: min(limit, 10)]
+    )
+    for request, invitation, confirmation, change in zip_longest(
+        magic, invitations, confirmations, changes
+    ):
         if request is not None and monotonic() < deadline:
             deliver_magic(*request)
         if invitation is not None and monotonic() < deadline:
             deliver_invitation(*invitation)
         if confirmation is not None and monotonic() < deadline:
             deliver_confirmation(*confirmation)
+        if change is not None and monotonic() < deadline:
+            deliver_change(*change)
         if monotonic() >= deadline:
             return

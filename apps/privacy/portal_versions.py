@@ -433,7 +433,9 @@ def publish_privacy_portal_version(
     )
 
     before = _report_reauthorization_required(department.id, tuple(previous_blocks.values()))
-    portal.save()
+    from apps.privacy.notifications import save_and_schedule
+
+    scheduled = save_and_schedule(portal, previous_blocks)
     gate = OperationalConsent(department, prepare_reviews=True)
     invalidate_publication_targets(
         department,
@@ -457,6 +459,7 @@ def publish_privacy_portal_version(
             "information_change": revision.change,
             "information_major": revision.major,
             "information_minor": revision.minor,
+            "notifications": scheduled,
         },
     )
     return portal

@@ -68,6 +68,25 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'Privacy subject identity trigger missing or unsafe';
     END IF;
+    IF EXISTS (
+        SELECT FROM (VALUES
+            ('public.privacy_privacysubject'::regclass, 'privacy_change_access'),
+            ('public.privacy_privacypolicy'::regclass, 'privacy_change_policy'),
+            ('public.organizations_department'::regclass, 'privacy_change_status')
+        ) AS required(relation_id, guard_name)
+        WHERE NOT EXISTS (
+            SELECT FROM pg_trigger WHERE tgrelid = required.relation_id
+                AND tgname = required.guard_name AND tgenabled = 'O' AND tgtype = 17
+                AND tgfoid = 'public.privacy_cancel_change_mail()'::regprocedure
+        )
+    ) OR (
+        SELECT count(*) FROM pg_constraint
+        WHERE conrelid = 'public.privacy_privacychangenotification'::regclass AND convalidated
+          AND conname IN ('privacy_change_subject_fk', 'privacy_change_publication_fk',
+                          'privacy_change_once', 'privacy_change_binding', 'privacy_change_lifecycle')
+    ) <> 5 THEN
+        RAISE EXCEPTION 'Privacy change mail protections missing or unsafe';
+    END IF;
     IF NOT has_table_privilege('application_runtime', 'public.privacy_declarationidentity', 'SELECT')
         OR NOT has_table_privilege('application_runtime', 'public.privacy_declarationidentity', 'INSERT')
         OR has_table_privilege('application_runtime', 'public.privacy_declarationidentity', 'UPDATE,DELETE,TRUNCATE')

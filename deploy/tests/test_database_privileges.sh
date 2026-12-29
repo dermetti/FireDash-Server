@@ -139,6 +139,8 @@ broken 'GRANT UPDATE (department_id) ON public.privacy_consentdefinition TO appl
 broken 'REVOKE UPDATE (id) ON public.privacy_consentdefinition FROM application_runtime'
 broken 'ALTER TABLE public.privacy_consentevent DISABLE TRIGGER privacy_event_immutable'
 broken 'ALTER TABLE public.privacy_privacysubject DISABLE TRIGGER privacy_subject_identity_immutable'
+broken 'ALTER TABLE public.privacy_privacysubject DISABLE TRIGGER privacy_change_access'
+broken 'ALTER TABLE public.privacy_privacychangenotification DROP CONSTRAINT privacy_change_once'
 broken 'GRANT USAGE ON SEQUENCE public.fd_security_sequence TO backup_role'
 broken 'GRANT UPDATE ON public.fd_security_probe TO backup_role'
 broken 'GRANT CREATE ON SCHEMA public TO application_runtime'

@@ -2,10 +2,11 @@
 {% load department_presentation %}
 <section class="mb-4" aria-labelledby="published-versions-heading">
   <h2 class="h5" id="published-versions-heading">Veröffentlichte Versionen</h2>
+  <p class="small text-body-secondary">Abgeschlossene Versandvorgänge bleiben sieben Tage sichtbar. „Versendet“ bedeutet, dass der E-Mail-Anbieter die Nachricht angenommen hat.</p>
   <div class="table-responsive" tabindex="0" role="region" aria-labelledby="published-versions-heading">
     <table class="table table-hover align-middle">
       <thead>
-        <tr><th scope="col">Formularversion</th><th scope="col">Version der Datenschutzinformationen</th><th scope="col">Veröffentlicht</th><th scope="col">Veröffentlicht von</th><th scope="col">Status</th><th scope="col">Aktionen</th></tr>
+        <tr><th scope="col">Formularversion</th><th scope="col">Version der Datenschutzinformationen</th><th scope="col">Veröffentlicht</th><th scope="col">Veröffentlicht von</th><th scope="col">Status</th><th scope="col">Benachrichtigungen</th><th scope="col">Aktionen</th></tr>
       </thead>
       <tbody>
         {% for version in page %}
@@ -15,6 +16,9 @@
             <td><time datetime="{{ version.published_at|date:'c' }}">{{ version.published_at|department_datetime:department }}</time></td>
             <td>{{ version.published_by.display_name|default:"—" }}</td>
             <td>{% if version.id == draft.latest.id %}<span class="badge text-bg-success">Aktuell</span>{% else %}<span class="badge text-bg-secondary">Historisch</span>{% endif %}</td>
+            <td>{{ version.summary }}
+              {% if version.problems %}<a href="{% url 'privacy-change-mail' department.id version.id %}">Versandprobleme prüfen</a>{% endif %}
+            </td>
             <td>
               {% url 'privacy-portal-version' department.id version.id as version_url %}
               <div class="d-flex gap-2 flex-wrap">
@@ -25,7 +29,7 @@
             </td>
           </tr>
         {% empty %}
-          <tr><td colspan="6">Es wurden noch keine Formularversionen veröffentlicht.</td></tr>
+          <tr><td colspan="7">Es wurden noch keine Formularversionen veröffentlicht.</td></tr>
         {% endfor %}
       </tbody>
     </table>

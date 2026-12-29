@@ -230,7 +230,7 @@ The decision writers are private server primitives. The authentication-method
 field records an assertion from the future authenticated member workflow.
 The decision engine provides no authentication mechanism or public or
 administrative submission path. The Portal Builder preview uses synthetic
-identity data and cannot record decisions. Notifications, data transfers and
+identity data and cannot record decisions. Data transfers and
 automatic restoration of operational records remain deferred.
 
 ## Policy evaluator
@@ -478,8 +478,36 @@ timestamp distinguish repeated labels. Historical snapshots, digests and
 declarations remain unchanged.
 
 Information edits alone preserve consent applicability and existing
-decisions. They send no notices. Purpose revisions and scope rules continue to
+decisions. Purpose revisions and scope rules continue to
 determine selective reauthorization independently.
+
+## Publication change notifications
+
+Only a verified `information_revision.change` of `SEMANTIC` triggers information
+mail. Initial publication, editorial edits, removals and unchanged purposes
+create no requests for decisions. New applicability windows identify changed
+purposes independently. New or reintroduced blocks affect previous respondents
+in the canonical family. Revised blocks require a previously applicable
+decision, including refusal or withdrawal. An unrelated unanswered block
+neither triggers nor suppresses mail. Delivery never writes consent.
+
+The confirmation estimate and locked publication use the same set-based
+selection. Current admitted identities need active portal access, a permitted
+official mailbox with a valid binding and evidence of a dispatched invitation.
+The successful invitation timestamp survives failed resends. Short-lived
+dispatch records can also prove success in the current access generation.
+Address changes clear the timestamp. A merged predecessor’s dispatch timestamp
+can establish invitation history for the family. Only the current canonical
+address is eligible.
+
+Migration `privacy.0017_change_notifications` adds a nullable publication plan
+outside the snapshot. Null means no historical scheduling data. There is no
+backfill. Publication inserts bounded batches of `PrivacyChangeNotification`
+in the same transaction. Composite tenant keys and publication/subject uniqueness
+protect each combined or single-reason record. It binds the access epoch and
+address digest. Revocation, closure, consolidation or portal deactivation
+invalidate outstanding attempts. Final family deletion cascades to remaining
+records. Attempt numbers and audit events distinguish explicit retries.
 
 ## Administrative Portal Builder
 
@@ -1469,7 +1497,7 @@ acceptance are pending the separate Swift implementation.
 | D-56 | Closed canonical privacy families | Three calendar years by default from the original offboarding timestamp, calculated in UTC. The Department can change the number of years. The current policy applies to every still-retained closed family. The existing privacy worker deletes eligible families atomically. |
 | D-56 | Active consent, refusals and restrictions | Retained for ongoing processing and enforcement. Evidence age alone never expires an active identity or an active refusal. |
 | D-57 | Privacy grants and sessions | Eligible 24 hours after consumption, expiry, revocation, closure or the session idle deadline, as applicable. A grant remains while a session or confirmation still refers to it. An unsuccessful grant without a terminal timestamp uses its expiry time. |
-| D-57 | Completed privacy invitations and confirmations | Seven days from the terminal delivery timestamp. The server-side invitation preview expires in 15 minutes. Current invitation state lives on the subject and declaration replay uses the declaration idempotency key. The rolling confirmation quota remains 24 hours. |
+| D-57 | Completed privacy invitations, change notifications and confirmations | Seven days from the terminal delivery timestamp. The server-side invitation preview expires in 15 minutes. Current invitation state lives on the subject and declaration replay uses the declaration idempotency key. The rolling confirmation quota remains 24 hours. |
 | D-57 | Personnel and phonebook imports | Applied, cancelled and unrecoverably failed imports release their source data. Pending previews remain available for the existing seven-day period. Database payloads are cleared in the terminal transaction. Files are unlinked after commit and remaining opaque staging keys allow retry. |
 | D-58 | Unnecessary personal audit data | At 90 days from the event timestamp, remove actor and target identifiers, installation UUID, request correlation, source IP, user agent and metadata. Preserve the event action, time and Department or station context. |
 | Existing | Reports and publications | The 48-hour report content deadline and 96-hour submission replay retention remain. Historical personal bundles follow Fail Forward. |

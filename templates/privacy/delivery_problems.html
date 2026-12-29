@@ -1,0 +1,28 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "privacy/admin_base.html" %}
+{% load department_presentation %}
+{% block title %}Versandprobleme{% endblock %}
+{% block content %}
+<h1 class="h4">Versandprobleme · Formularversion {{ version.version_number }}</h1>
+<p>Bei unklarem Versandstatus wurde die Nachricht möglicherweise bereits übergeben. Ein erneuter Versand ist ausgeschlossen.</p>
+<ul class="list-group mb-3">
+  {% for item, token in rows %}
+    <li class="list-group-item">
+      {{ item.finished_at|department_datetime:department }} · {{ item.get_reason_display }} · Versuch {{ item.attempt }} · {{ item.get_delivery_display }}
+      {% if item.delivery == "FAILED" %}
+        <details>
+          <summary>Erneut versuchen</summary>
+          <form method="post">
+            {% csrf_token %}
+            <input type="hidden" name="retry" value="{{ token }}">
+            <p>Nach Prüfung der Versandkonfiguration einen weiteren Versuch für diese Nachricht einplanen?</p>
+            <button type="submit" class="btn btn-primary" name="confirm" value="yes">Erneuten Versand bestätigen</button>
+          </form>
+        </details>
+      {% endif %}
+    </li>
+  {% empty %}<li class="list-group-item">Keine Versandprobleme.</li>{% endfor %}
+</ul>
+{% include "privacy/_pagination.html" %}
+<a href="{{ builder_url }}">Zur Portal-Konfiguration</a>
+{% endblock %}

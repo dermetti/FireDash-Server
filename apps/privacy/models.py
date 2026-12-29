@@ -321,6 +321,8 @@ class _ImmutableEvidence(models.Model):
 
 
 class PrivacyPortalVersion(_ImmutableEvidence):
+    # Null identifies publications before automatic notifications.
+    notification_plan = models.CharField(max_length=8, null=True, editable=False)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="+")
     version_number = models.PositiveIntegerField()
@@ -946,5 +948,80 @@ class OperationalSeparation(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=("department", "first", "second"), name="privacy_separate_pair"
+            ),
+        ]
+
+
+class NotificationReason(models.TextChoices):
+    INFORMATION = "INFORMATION", "Datenschutzinformationen"
+    DECISION_REQUIRED = "DECISION_REQUIRED", "Erneute Entscheidung"
+    COMBINED = "COMBINED", "Datenschutzinformationen und erneute Entscheidung"
+
+
+class PrivacyChangeNotification(models.Model):
+    department = models.ForeignKey(Department, on_delete=models.PROTECT)
+    subject = models.ForeignKey(PrivacySubject, on_delete=models.CASCADE, db_constraint=False)
+    publication = models.ForeignKey(
+        PrivacyPortalVersion, on_delete=models.PROTECT, db_constraint=False
+    )
+    reason = models.CharField(max_length=17, choices=NotificationReason)
+    access_epoch = models.DateTimeField()
+    address_digest = models.CharField(max_length=64)
+    attempt = models.PositiveIntegerField(default=1)
+    queued_at = models.DateTimeField()
+    claimed_at = models.DateTimeField(null=True)
+    finished_at = models.DateTimeField(null=True)
+    delivery = models.CharField(
+        max_length=8,
+        choices=[*DeliveryState.choices, ("OBSOLETE", "Entfallen")],
+        default=DeliveryState.PENDING,
+    )
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["delivery", "id"], name="privacy_change_work"),
+            models.Index(
+                fields=["claimed_at"],
+                condition=models.Q(delivery="SENDING"),
+                name="privacy_change_timeout",
+            ),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=["publication", "subject"], name="privacy_change_once"),
+            models.CheckConstraint(
+                condition=models.Q(
+                    reason__in=NotificationReason.values,
+                    attempt__gt=0,
+                    address_digest__regex=r"^[0-9a-f]{64}$",
+                ),
+                name="privacy_change_binding",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(delivery="PENDING", claimed_at__isnull=True, finished_at__isnull=True)
+                    | models.Q(
+                        delivery="SENDING", claimed_at__isnull=False, finished_at__isnull=True
+                    )
+                    | models.Q(delivery="OBSOLETE", finished_at__isnull=False)
+                    | models.Q(
+                        delivery__in=["FAILED", "SENT", "UNKNOWN"],
+                        claimed_at__isnull=False,
+                        finished_at__isnull=False,
+                    )
+                )
+                & (
+                    models.Q(claimed_at__isnull=True)
+                    | models.Q(claimed_at__gte=models.F("queued_at"))
+                )
+                & (
+                    models.Q(finished_at__isnull=True)
+                    | models.Q(finished_at__gte=models.F("queued_at"))
+                )
+                & (
+                    models.Q(claimed_at__isnull=True)
+                    | models.Q(finished_at__isnull=True)
+                    | models.Q(finished_at__gte=models.F("claimed_at"))
+                ),
+                name="privacy_change_lifecycle",
             ),
         ]

@@ -941,6 +941,28 @@ retention still needs an explicit privacy policy. The daily
 at every ingress. Native filesystem, systemd credentials and real timer execution
 require [target acceptance](acceptance.md#report-transfer-beta-acceptance).
 
+## Privacy publication mail
+
+The existing `fire-privacy-delivery.timer` interleaves up to ten publication
+messages per run with authentication, invitations and confirmations under
+the worker deadline. A separate rolling Department counter uses the configured
+`PRIVACY_INVITATION_DEPARTMENT_HOUR` ceiling. Publication commits the queue
+without contacting a provider. The worker checks current access, address
+binding, decision applicability and later publications before handoff.
+A later editorial edit preserves an information update. A newer substantive
+update replaces it. Completed decisions drop out of combined messages.
+
+Check **Versandprobleme prüfen** in publication history. A confirmed retry
+is available only after definite failure. An interrupted claim becomes
+unknown after five minutes. Unknown outcomes never retry. A handoff already
+in progress can finish after revocation. Completed change mail records
+expire after seven days. The history distinguishes expired data from
+publications made before scheduling existed.
+
+With writers and ingress stopped, `prepare_firedash_recovery` retires pending
+and failed change mail and marks interrupted claims unknown. Re-enabling a
+restored portal cannot replay these messages.
+
 ## Privacy cleanup and evidence
 
 The existing `fire-privacy-delivery.timer` runs confirmation delivery and

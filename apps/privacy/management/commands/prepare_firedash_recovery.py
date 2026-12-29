@@ -25,6 +25,7 @@ from apps.privacy.models import (
     DeliveryState,
     PrivacyAccessGrant,
     PrivacyAccessRequest,
+    PrivacyChangeNotification,
     PrivacyConfirmation,
     PrivacyInvitation,
     PrivacyPolicy,
@@ -52,6 +53,13 @@ def invalidate_restored_credentials():
     PrivacyAccessGrant.objects.filter(delivery=DeliveryState.SENDING).update(
         delivery=DeliveryState.UNKNOWN
     )
+    for states, outcome in (
+        (["PENDING", "FAILED"], "OBSOLETE"),
+        (["SENDING"], DeliveryState.UNKNOWN),
+    ):
+        PrivacyChangeNotification.objects.filter(delivery__in=states).update(
+            delivery=outcome, finished_at=Greatest(F("queued_at"), F("claimed_at"), Value(now))
+        )
     for model in (PrivacyInvitation, PrivacyConfirmation):
         for before, after in (
             (DeliveryState.PENDING, DeliveryState.FAILED),

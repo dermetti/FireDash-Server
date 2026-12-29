@@ -23,6 +23,7 @@ from django.views.decorators.http import require_http_methods, require_POST, req
 from apps.accounts.models import User
 from apps.accounts.reauth import require_recent_reauthentication
 from apps.portal.views import _department_or_403
+from apps.privacy import notifications
 from apps.privacy.builder import (
     MAX_BLOCKS,
     DraftBlock,
@@ -36,6 +37,7 @@ from apps.privacy.builder import (
     save_builder_draft,
 )
 from apps.privacy.builder_forms import BlockForm, DraftForm, builder_forms
+from apps.privacy.models import PrivacyChangeNotification
 from apps.privacy.portal_versions import (
     InformationRevision,
     _digest,
@@ -404,7 +406,9 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
             "block_rows": block_rows,
             "sections": sections,
             "draft_matches_publication": draft.matches_publication,
-            "page": Paginator(versions, 10).get_page(request.GET.get("page")),
+            "page": notifications.history(
+                Paginator(versions, 10).get_page(request.GET.get("page"))
+            ),
             "max_blocks": MAX_BLOCKS,
             "builder_url": builder_url,
             "missing_scopes": _warning_scopes(
@@ -465,6 +469,7 @@ def confirm_publication(request: HttpRequest, department_id: UUID) -> HttpRespon
             ),
             "draft_digest": expected,
             "next_version": (draft.latest.version_number if draft.latest else 0) + 1,
+            "mail": notifications.estimate(department, draft, plan),
             "semantic_changes": any(item.change == ConsentVersionChange.SEMANTIC for item in plan),
             "missing_scopes": _warning_scopes(
                 get_privacy_policy(actor=actor, department=department),
@@ -592,3 +597,55 @@ def _publication_text(snapshot: dict[str, Any], digest: str) -> str:
         )
     )
     return "\n".join(sections) + "\n"
+
+
+@login_required
+@never_cache
+@require_http_methods(["GET", "POST"])
+def delivery_problems(request: HttpRequest, department_id: UUID, version_id: UUID) -> HttpResponse:
+    department = _department_or_403(request, department_id)
+    actor = cast(User, request.user)
+    version = get_portal_publication(actor=actor, department=department, version_id=version_id)
+    if not version:
+        raise Http404
+    signer = signing.TimestampSigner(
+        salt=f"privacy.change.{actor.pk}.{request.session.session_key}.{version.id}"
+    )
+    if request.method == "POST":
+        require_recent_reauthentication(request, return_url=request.path)
+        if request.POST.getlist("confirm") != ["yes"] or len(request.POST.getlist("retry")) != 1:
+            return HttpResponseBadRequest("Bestätigung fehlt.")
+        try:
+            pk, attempt = signer.unsign_object(request.POST["retry"], max_age=900)
+        except signing.BadSignature:
+            return HttpResponseBadRequest("Die Bestätigung ist ungültig oder abgelaufen.")
+        if notifications.prepare(
+            pk,
+            department_id,
+            actor=actor,
+            publication_id=version_id,
+            expected_attempt=attempt,
+        ):
+            messages.success(request, "Erneuter Versand eingeplant.")
+        else:
+            messages.warning(request, "Dieser Versand ist nicht mehr möglich.")
+        return redirect(request.path)
+    problems = PrivacyChangeNotification.objects.filter(
+        department=department, publication=version, delivery__in=["FAILED", "UNKNOWN"]
+    ).order_by("pk")
+    page = Paginator(problems, 25).get_page(request.GET.get("page"))
+    rows = [
+        (item, signer.sign_object([item.pk, item.attempt]) if item.delivery == "FAILED" else None)
+        for item in page
+    ]
+    return render(
+        request,
+        "privacy/delivery_problems.html",
+        {
+            "department": department,
+            "version": version,
+            "page": page,
+            "rows": rows,
+            "builder_url": reverse(BUILDER, args=(department.id,)),
+        },
+    )

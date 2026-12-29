@@ -1,0 +1,262 @@
+{
+  "columns": [
+    [
+      "privacy_privacychangenotification",
+      "access_epoch",
+      "timestamp with time zone",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacychangenotification",
+      "address_digest",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacychangenotification",
+      "attempt",
+      "integer",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacychangenotification",
+      "claimed_at",
+      "timestamp with time zone",
+      false,
+      "",
+      null
+    ],
+    [
+      "privacy_privacychangenotification",
+      "delivery",
+      "character varying(8)",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacychangenotification",
+      "department_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacychangenotification",
+      "finished_at",
+      "timestamp with time zone",
+      false,
+      "",
+      null
+    ],
+    [
+      "privacy_privacychangenotification",
+      "id",
+      "bigint",
+      true,
+      "d",
+      null
+    ],
+    [
+      "privacy_privacychangenotification",
+      "publication_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacychangenotification",
+      "queued_at",
+      "timestamp with time zone",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacychangenotification",
+      "reason",
+      "character varying(17)",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacychangenotification",
+      "subject_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacyportalversion",
+      "notification_plan",
+      "character varying(8)",
+      false,
+      "",
+      null
+    ]
+  ],
+  "constraints": [
+    [
+      "privacy_privacychangenotification",
+      "privacy_change_binding",
+      "c",
+      "CHECK ((((address_digest)::text ~ '^[0-9a-f]{64}$'::text) AND (attempt > 0) AND ((reason)::text = ANY ((ARRAY['INFORMATION'::character varying, 'DECISION_REQUIRED'::character varying, 'COMBINED'::character varying])::text[]))))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacychangenotification",
+      "privacy_change_lifecycle",
+      "c",
+      "CHECK (((((claimed_at IS NULL) AND ((delivery)::text = 'PENDING'::text) AND (finished_at IS NULL)) OR ((claimed_at IS NOT NULL) AND ((delivery)::text = 'SENDING'::text) AND (finished_at IS NULL)) OR (((delivery)::text = 'OBSOLETE'::text) AND (finished_at IS NOT NULL)) OR ((claimed_at IS NOT NULL) AND ((delivery)::text = ANY ((ARRAY['FAILED'::character varying, 'SENT'::character varying, 'UNKNOWN'::character varying])::text[])) AND (finished_at IS NOT NULL))) AND ((claimed_at IS NULL) OR (claimed_at >= queued_at)) AND ((finished_at IS NULL) OR (finished_at >= queued_at)) AND ((claimed_at IS NULL) OR (finished_at IS NULL) OR (finished_at >= claimed_at))))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacychangenotification",
+      "privacy_change_once",
+      "u",
+      "UNIQUE (publication_id, subject_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacychangenotification",
+      "privacy_change_publication_fk",
+      "f",
+      "FOREIGN KEY (publication_id, department_id) REFERENCES privacy_privacyportalversion(id, department_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacychangenotification",
+      "privacy_change_subject_fk",
+      "f",
+      "FOREIGN KEY (subject_id, department_id) REFERENCES privacy_privacysubject(id, department_id) ON DELETE CASCADE",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacychangenotification",
+      "privacy_privacychang_department_id_890a5702_fk_organizat",
+      "f",
+      "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED",
+      true,
+      true,
+      true
+    ],
+    [
+      "privacy_privacychangenotification",
+      "privacy_privacychangenotification_attempt_check",
+      "c",
+      "CHECK ((attempt >= 0))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacychangenotification",
+      "privacy_privacychangenotification_pkey",
+      "p",
+      "PRIMARY KEY (id)",
+      false,
+      false,
+      true
+    ]
+  ],
+  "indexes": [
+    [
+      "privacy_privacychangenotification",
+      "privacy_change_once",
+      "CREATE UNIQUE INDEX privacy_change_once ON public.privacy_privacychangenotification USING btree (publication_id, subject_id)"
+    ],
+    [
+      "privacy_privacychangenotification",
+      "privacy_change_timeout",
+      "CREATE INDEX privacy_change_timeout ON public.privacy_privacychangenotification USING btree (claimed_at) WHERE ((delivery)::text = 'SENDING'::text)"
+    ],
+    [
+      "privacy_privacychangenotification",
+      "privacy_change_work",
+      "CREATE INDEX privacy_change_work ON public.privacy_privacychangenotification USING btree (delivery, id)"
+    ],
+    [
+      "privacy_privacychangenotification",
+      "privacy_privacychangenotification_department_id_890a5702",
+      "CREATE INDEX privacy_privacychangenotification_department_id_890a5702 ON public.privacy_privacychangenotification USING btree (department_id)"
+    ],
+    [
+      "privacy_privacychangenotification",
+      "privacy_privacychangenotification_pkey",
+      "CREATE UNIQUE INDEX privacy_privacychangenotification_pkey ON public.privacy_privacychangenotification USING btree (id)"
+    ],
+    [
+      "privacy_privacychangenotification",
+      "privacy_privacychangenotification_publication_id_6ed6db8c",
+      "CREATE INDEX privacy_privacychangenotification_publication_id_6ed6db8c ON public.privacy_privacychangenotification USING btree (publication_id)"
+    ],
+    [
+      "privacy_privacychangenotification",
+      "privacy_privacychangenotification_subject_id_a4301639",
+      "CREATE INDEX privacy_privacychangenotification_subject_id_a4301639 ON public.privacy_privacychangenotification USING btree (subject_id)"
+    ]
+  ],
+  "functions": [
+    [
+      "privacy_cancel_change_mail",
+      "",
+      "CREATE OR REPLACE FUNCTION public.privacy_cancel_change_mail()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n            DECLARE tenant uuid; recipient uuid;\n            BEGIN\n                IF TG_TABLE_NAME = 'organizations_department' THEN\n                    tenant := OLD.id;\n                ELSE\n                    tenant := OLD.department_id;\n                    IF TG_TABLE_NAME = 'privacy_privacysubject' THEN\n                        recipient := OLD.id;\n                    END IF;\n                END IF;\n                UPDATE public.privacy_privacychangenotification\n                SET delivery = CASE WHEN delivery = 'SENDING' THEN 'UNKNOWN' ELSE 'OBSOLETE' END,\n                    finished_at = greatest(statement_timestamp(), queued_at, claimed_at)\n                WHERE department_id = tenant AND (recipient IS NULL OR subject_id = recipient)\n                  AND delivery IN ('PENDING','SENDING','FAILED');\n                RETURN NEW;\n            END $function$\n",
+      "$OWNER",
+      null
+    ]
+  ],
+  "triggers": [
+    [
+      "organizations_department",
+      "privacy_change_status",
+      "CREATE TRIGGER privacy_change_status AFTER UPDATE ON public.organizations_department FOR EACH ROW WHEN (((old.status)::text IS DISTINCT FROM (new.status)::text)) EXECUTE FUNCTION privacy_cancel_change_mail()",
+      "O"
+    ],
+    [
+      "privacy_privacypolicy",
+      "privacy_change_policy",
+      "CREATE TRIGGER privacy_change_policy AFTER UPDATE ON public.privacy_privacypolicy FOR EACH ROW WHEN ((old.portal_enabled IS DISTINCT FROM new.portal_enabled)) EXECUTE FUNCTION privacy_cancel_change_mail()",
+      "O"
+    ],
+    [
+      "privacy_privacysubject",
+      "privacy_change_access",
+      "CREATE TRIGGER privacy_change_access AFTER UPDATE ON public.privacy_privacysubject FOR EACH ROW WHEN (((old.access_changed_at IS DISTINCT FROM new.access_changed_at) OR (old.closed_at IS DISTINCT FROM new.closed_at))) EXECUTE FUNCTION privacy_cancel_change_mail()",
+      "O"
+    ]
+  ],
+  "ownership": [
+    [
+      "privacy_privacychangenotification",
+      "r",
+      "$OWNER",
+      null
+    ],
+    [
+      "privacy_privacychangenotification_id_seq",
+      "S",
+      "$OWNER",
+      null
+    ]
+  ]
+}
