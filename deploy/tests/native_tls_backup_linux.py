@@ -183,9 +183,14 @@ def exercise(root, debian, calls):
             approved = backup.approved(backup.provenance(values))
             assert approved["owners"]["/usr/bin/certbot"] == "certbot"
             assert approved["python"]["acme"] and approved["packages"]["python3-acme"]["version"]
+            assert not any(name.startswith("python3-acme-abi-") for name in approved["packages"])
+            assert "/usr/bin/sqv" in calls and "/usr/lib/apt/apt-helper" in calls
             first = len(calls)
             backup.prepare_migration(values)
             second = len(calls)
+            assert calls[first:].count("/usr/bin/dpkg-query") == 3
+            assert calls[first:].count("/usr/bin/dpkg") == calls[:first].count("/usr/bin/dpkg")
+            assert set(calls[first:]) == {"/usr/bin/dpkg", "/usr/bin/dpkg-query"}
             backup.summary(values)
             assert len(calls) == second
             print(

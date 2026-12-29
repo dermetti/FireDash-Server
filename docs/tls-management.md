@@ -514,14 +514,21 @@ same guided setup without preparing files if its exact installed revisions
 are still covered. An unchanged, approved repeat checks installed packages
 without rescanning archive indexes.
 
-- Missing local main indexes, missing InRelease signatures or expired metadata
-  require a clock check and separate operator-managed Debian maintenance.
+- FireDash checks direct Python dependencies against installed packages,
+  including alternatives and virtual capabilities declared by `Provides`.
+  It uses Debian version comparisons and records the concrete packages that
+  satisfy each relationship. Missing or insufficient providers block approval.
+- Without complete authenticated coverage, check the clock and review Debian
+  package maintenance separately. Missing signatures, corrupt indexes or
+  expired metadata can leave exact installed revisions unverifiable.
   Check the Debian archive keyring and `sqv` if authentication fails.
   FireDash checks the signed Date and any published Valid-Until. Debian
   stable may omit an expiry. FireDash never refreshes lists itself.
 - The check considers local trixie or stable main, updates and security
-  indexes for the installed architecture. Each matching index needs valid
-  signed metadata. Identical mirrored indexes are processed once. A newer
+  indexes for the installed architecture. Valid indexes can complement one
+  another. FireDash warns about unusable additional sources and discards all
+  their evidence. Unsafe paths, trust failures and conflicting authenticated
+  hashes still block approval. Verified identical mirrors share one scan. A newer
   candidate is harmless if the installed revision still appears. If it has
   disappeared, refreshing alone may be insufficient. Review package upgrades
   or pre-provision both [independently reviewed files](#backup-ownership-and-repository)

@@ -2955,8 +2955,29 @@ def debian_tree(backup_tree, openssl, monkeypatch, tmp_path):
         elif "Depends" in args[2]:
             if state.fail == "depends":
                 return
-            yield b"python3:any, python3-distro (>= 1.0)\npython3-acme, python3:any\n"
+            yield (
+                b"python3:any, python3-distro (>= 1.0)\n"
+                b"python3-acme, python3:any, python3-importlib-metadata | "
+                b"python3-supported-min (>= 3.10), python3-acme-abi-4 (>= 4.0)\n"
+            )
+        elif args[1] == "--compare-versions":
+            assert tuple(args[2:]) in {
+                ("1.0-1", ">=", "1.0"),
+                ("3.13", ">=", "3.10"),
+                ("4.0", ">=", "4.0"),
+            }
         elif args[1] == "-W":
+            assert len(args) == 3 and "Provides" in args[2]
+            names = set(owners.values()) | {
+                "python3",
+                "python3.13",
+                "libpython3.13-stdlib",
+                "python3-distro",
+                "python3-cryptography",
+                "python3-openssl",
+                "python3-josepy",
+                "python3-requests",
+            }
             state.packages = {
                 name: {
                     "certbot": state.version,
@@ -2965,12 +2986,18 @@ def debian_tree(backup_tree, openssl, monkeypatch, tmp_path):
                     "python3.13-minimal": "1.0-2" if state.fail == "runtime-update" else "1.0-1",
                     "restic": "0.18.0-1+b4",
                 }.get(name, "1.0-1")
-                for name in args[3:]
+                for name in sorted(names)
+            }
+            provides = {
+                "python3": "python3-supported-min (= 3.13)",
+                "python3-acme": "python3-acme-abi-4 (= 4.0)",
             }
             yield "".join(
-                f"{name} amd64 {v} install ok installed\n" for name, v in state.packages.items()
+                f"{name}\tamd64\t{v}\tinstall ok installed\t{provides.get(name, '')}\n"
+                for name, v in state.packages.items()
             ).encode()
         elif args[1] == "--verify":
+            assert list(args[2:]) == sorted(state.packages)
             if state.fail == "changed":
                 yield b"changed"
         elif tool == "sqv":
@@ -3054,7 +3081,7 @@ def test_debian_roundtrip_and_approval(debian_tree, monkeypatch, capsys):
     t = debian_tree
     b = tls_backup
     b.prepare_migration(t.values)
-    assert t.commands == ["dpkg-query", "dpkg-query", "dpkg-query", "dpkg", "sqv", "apt-helper"]
+    assert t.commands == ["dpkg-query"] * 3 + ["dpkg"] * 4 + ["sqv", "apt-helper"]
     assert "python3-distro" in t.packages
     assert t.restic == ["init", "cat", "backup", "snapshots", "restore", "dump"]
     proof = b.provenance(t.values)
@@ -3064,7 +3091,7 @@ def test_debian_roundtrip_and_approval(debian_tree, monkeypatch, capsys):
     t.commands.clear()
     t.restic.clear()
     b.prepare_migration(t.values)
-    assert len(t.commands) == 4 and t.restic == ["cat", "backup", "snapshots", "restore", "dump"]
+    assert len(t.commands) == 7 and t.restic == ["cat", "backup", "snapshots", "restore", "dump"]
     t.commands.clear()
     t.restic.clear()
     b.summary(t.values)
@@ -3077,7 +3104,9 @@ def test_debian_roundtrip_and_approval(debian_tree, monkeypatch, capsys):
         b.prepare_migration(t.values)
     assert not t.restic and previous == tuple((b.state() / n).read_bytes() for n in b.EVIDENCE)
     monkeypatch.setattr("builtins.input", lambda prompt: "yes")
+    t.commands.clear()
     b.prepare_migration(t.values)
+    assert len(t.commands) == 9 and len(t.restic) == 5
     assert "4.0.0-2+deb13u1 -> 4.0.0-2+deb13u2" in capsys.readouterr().out
     (archive,) = b.state().glob("approval-*.json")
     assert tuple(b.encode(json.loads(archive.read_bytes())[n]) for n in b.EVIDENCE) == previous
@@ -3273,3 +3302,194 @@ def test_debian_runtime_revision_preserves_interpreter_identity(debian_tree, mon
     record = tls_backup.approved(tls_backup.provenance(t.values))
     assert record["packages"]["python3.13-minimal"]["version"] == "1.0-2"
     assert record["packages"]["python3-minimal"]["version"] == "1.0-1"
+
+
+@pytest.mark.parametrize(
+    ("dependency", "offer", "selected"),
+    [
+        ("python3-extra:any | python3-missing", "", {"python3-extra"}),
+        ("python3-missing | python3-feature", "python3-feature", {"python3-lib"}),
+        ("python3-extra | python3-feature", "python3-feature", {"python3-extra", "python3-lib"}),
+        ("python3-feature, python3-feature", "python3-feature (= 4.0)", {"python3-lib"}),
+        ("python3-feature (>= 4.0)", "python3-feature (= 4.0~rc1)", None),
+        ("python3-feature (>= 4.0)", "python3-feature", None),
+        ("python3-feature", "python3-feature (>= 4.0)", None),
+        ("python3-feature", "python3-feature, python3-feature", None),
+        ("python3-feature", "", None),
+        ("python3-missing | python3-absent", "", None),
+        ("python3-extra |", "", None),
+        ("python3-extra (=> 1)", "", None),
+    ],
+)
+def test_installed_debian_alternatives(monkeypatch, dependency, offer, selected):
+    rows = [
+        ("python3", "amd64", "3.13-1", "install ok installed", ""),
+        ("python3-extra", "all", "1.0-1", "install ok installed", ""),
+        ("python3-lib", "all", "4.1-2", "hold ok installed", offer),
+        ("python3-missing", "all", "9", "deinstall ok config-files", "python3-feature (= 9)"),
+    ]
+
+    def query(*args):
+        if args[1] == "--compare-versions":
+            assert args[2:] == ("4.0~rc1", ">=", "4.0")
+            raise tls.TLSCommandError("insufficient", 1)
+        return ["python3:any", dependency]
+
+    monkeypatch.setattr(tls_debian, "query", query)
+    monkeypatch.setattr(tls_debian, "installed_rows", lambda: iter(rows))
+    if selected is None:
+        with pytest.raises(tls.TLSError, match="dependency metadata"):
+            tls_debian.installed({"python3"})
+    else:
+        packages = tls_debian.installed({"python3"})
+        assert list(packages) == sorted(selected | {"python3"})
+        rows.reverse()
+        assert packages == tls_debian.installed({"python3"})
+
+
+@pytest.fixture
+def debian_indexes(tmp_path, monkeypatch):
+    d = tls_debian
+    monkeypatch.setattr(d, "LISTS", tmp_path)
+    monkeypatch.setattr(d, "RUNTIME", tmp_path)
+    monkeypatch.setattr(tls, "protected_acme_file", lambda path: None)
+    packages = {
+        name: dict(architecture=arch, version="1.0-1")
+        for name, arch in [("python3", "amd64"), ("python3-acme", "all")]
+    }
+    sources = {}
+    calls = []
+
+    def add(label, names=packages, issue="", sha="a"):
+        prefix = label + "_dists_trixie_"
+        release = tmp_path / (prefix + "InRelease")
+        index = tmp_path / (prefix + "main_binary-amd64_Packages")
+        if issue != "missing":
+            release.touch()
+        index.touch()
+        data = "".join(
+            f"Package: {name}\nArchitecture: {packages[name]['architecture']}\n"
+            f"Version: 1.0-1\nSHA256: {sha * 64}\n\n"
+            for name in names
+        ).encode()
+        if issue == "metadata":
+            data += b"Package: python3\nVersion: 1\n\n"
+        if issue == "architecture":
+            data = data.replace(b"Architecture: all", b"Architecture: amd64")
+        sources[index] = sources[release] = (issue, data)
+        return index
+
+    def chunks(args, *limits):
+        path = Path(args[-1])
+        issue, data = sources[path]
+        if args[0] == "/usr/bin/sqv":
+            if issue == "signature":
+                raise tls.TLSCommandError("rejected", 1)
+            expiry = "Valid-Until: Thu, 02 Jan 2025 00:00:00 UTC\n" if issue == "expired" else ""
+            size = len(data) + (issue == "size")
+            Path(args[-2]).write_text(
+                "Date: Wed, 01 Jan 2025 00:00:00 UTC\n"
+                + expiry
+                + "Origin: Debian\nCodename: trixie\nSHA256:\n "
+                + hashlib.sha256(data).hexdigest()
+                + f" {size} main/binary-amd64/Packages\n"
+            )
+        else:
+            assert args[:2] == ["/usr/lib/apt/apt-helper", "cat-file"]
+            calls.append(path)
+            yield data[:13]
+            yield data[13:]
+            if issue == "digest":
+                yield b"corrupt"
+            if issue == "decompress":
+                raise tls.TLSCommandError("failed", 1)
+            if issue == "limit":
+                raise tls.TLSError(d.UNAVAILABLE)
+
+    monkeypatch.setattr(d, "chunks", chunks)
+    return add, lambda: d.archives(dict(architecture="amd64", packages=packages)), calls
+
+
+@pytest.mark.parametrize(
+    "issue", ["expired", "missing", "signature", "digest", "size", "metadata", "decompress"]
+)
+@pytest.mark.parametrize("label", ["first", "zlast"])
+def test_debian_rejected_source_isolation(debian_indexes, issue, label, capsys):
+    add, verify, _ = debian_indexes
+    add(label, issue=issue, sha="b")
+    add("middle", ["python3"])
+    with pytest.raises(tls.TLSError, match="python3-acme 1.0-1"):
+        verify()
+    add("other", ["python3-acme"])
+    assert verify() == ({"python3": "a" * 64, "python3-acme": "a" * 64}, float("inf"))
+    assert "ignored 1" in capsys.readouterr().err
+
+
+def test_debian_conflict_and_architecture(debian_indexes):
+    add, verify, _ = debian_indexes
+    add("first", issue="architecture")
+    with pytest.raises(tls.TLSError, match="python3-acme 1.0-1"):
+        verify()
+    add("second", sha="b")
+    with pytest.raises(tls.TLSError, match="Conflicting authenticated"):
+        verify()
+
+
+def test_debian_mirror_retry_and_limits(debian_indexes):
+    add, verify, calls = debian_indexes
+    first = add("first", issue="digest")
+    second = add("second")
+    add("third")
+    verify()
+    assert calls == [first, second]
+    add("fourth", ["python3"], issue="limit")
+    with pytest.raises(tls.TLSError, match="Cannot verify"):
+        verify()
+    for i in range(5):
+        add(str(i))
+    with pytest.raises(tls.TLSError, match="Too many"):
+        verify()
+
+
+def test_debian_global_trust_and_deadline(debian_indexes, monkeypatch):
+    add, verify, _ = debian_indexes
+    add("first")
+    unsafe = add("second")
+    unsafe.unlink()
+    unsafe.symlink_to("other")
+    with pytest.raises(tls.TLSError, match="Unsafe"):
+        verify()
+
+    def trust(path):
+        if path == tls_debian.KEYRING:
+            raise tls.TLSError("unsafe")
+
+    monkeypatch.setattr(tls, "protected_acme_file", trust)
+    with pytest.raises(tls.TLSError, match="keyring"):
+        verify()
+    with pytest.raises(tls.TLSError, match="expired during approval"):
+        tls_backup.recheck({}, None, time.time() - 1)
+
+
+def test_debian_stream_limits_and_executable_trust(monkeypatch):
+    def reject(path):
+        raise tls.TLSError("untrusted")
+
+    monkeypatch.setattr(tls, "protected_acme_file", reject)
+    with pytest.raises(tls.TLSError, match="ownership of sqv"):
+        list(tls_debian.chunks(["/usr/bin/sqv"]))
+    with pytest.raises(tls.TLSError, match="Cannot verify"):
+        tls_debian.scan([b"x" * (1048576 + 1)], None, {})
+
+
+def test_debian_comparison_is_bounded_and_reused(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tls_debian, "query", lambda *args: calls.append(args))
+    cache: dict[tuple[str, str, str], bool] = {}
+    for _ in range(2):
+        assert tls_debian.satisfies("1:4.0-1", ">=", "4.0", cache)
+    assert calls == [("/usr/bin/dpkg", "--compare-versions", "1:4.0-1", ">=", "4.0")]
+    with pytest.raises(tls.TLSError, match="dependency metadata"):
+        for n in range(64):
+            tls_debian.satisfies(str(n), "=", "0", cache)
+    assert len(calls) == 64

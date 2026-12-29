@@ -9,6 +9,7 @@ import os
 import re
 import selectors
 import subprocess  # nosec B404
+import sys
 import tempfile
 import time
 from email.utils import parsedate_to_datetime
@@ -64,7 +65,10 @@ def interpreter(binary):
 
 def chunks(args, limit=1048576):
     """Bound even decompressed index output, without buffering a host inventory."""
-    tls.protected_acme_file(Path(args[0]))
+    try:
+        tls.protected_acme_file(Path(args[0]))
+    except (OSError, tls.TLSError) as error:
+        raise tls.TLSError(f"Check availability and ownership of {Path(args[0]).name}.") from error
     with (
         subprocess.Popen(  # nosec B603
             args,
@@ -90,7 +94,10 @@ def chunks(args, limit=1048576):
                 limit -= len(block)
                 tls.require(limit >= 0, UNAVAILABLE)
                 yield block
-            tls.require(process.wait(timeout=3) == 0, UNAVAILABLE)
+            code = process.wait(timeout=3)
+            tls.require(code >= 0, UNAVAILABLE)
+            if code:
+                raise tls.TLSCommandError(UNAVAILABLE, code)
         finally:
             if process.poll() is None:
                 process.kill()
@@ -99,6 +106,8 @@ def chunks(args, limit=1048576):
 def query(*args):
     try:
         return b"".join(chunks(args)).decode("ascii").splitlines()
+    except tls.TLSError:
+        raise
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         if args[0] == "/usr/bin/dpkg-query":
             raise tls.TLSError(INCOMPLETE) from error
@@ -113,27 +122,125 @@ def owners(paths):
     )
 
 
-def installed(names):
-    result = {}
-    rows = query(
-        "/usr/bin/dpkg-query",
-        "-W",
-        "-f=${Package} ${Architecture} ${Version} ${Status}\\n",
-        *sorted(names),
-    )
+VERSION = r"[0-9][a-zA-Z0-9.+:~-]{0,127}"
+PACKAGE = r"[a-z0-9][a-z0-9.+-]{1,86}"
+RELATION = re.compile(rf"({PACKAGE})(?::any)?(?: *\((<<|<=|=|>=|>>) *({VERSION})\))?")
+
+
+def relationships(rows):
+    """Only direct Python relationships of the two reviewed Debian packages."""
+    tls.require(len(rows) == 2, INCOMPLETE)
+    groups: list[list[tuple[str, str | None, str | None]]] = []
     for row in rows:
-        name, arch, version, status = row.split(" ", 3)
+        tls.require(len(row) <= 16384, INCOMPLETE)
+        before = len(groups)
+        for group in row.split(","):
+            if "python3" not in group:
+                continue
+            alternatives = []
+            for item in group.split("|"):
+                match = RELATION.fullmatch(item.strip())
+                if not match:
+                    raise tls.TLSError(INCOMPLETE)
+                alternatives.append((match[1], match[2], match[3]))
+            groups.append(alternatives)
+        tls.require(len(groups) > before, INCOMPLETE)
+    tls.require(sum(map(len, groups)) <= 128, INCOMPLETE)
+    return groups
+
+
+def installed_rows():
+    # dpkg-query has no reverse Provides filter. Stream its compact status
+    # projection once, retaining only relevant concrete packages.
+    fields = "-f=${Package}\\t${Architecture}\\t${Version}\\t${Status}\\t${Provides}\\n"
+    pending = b""
+    for block in chunks(["/usr/bin/dpkg-query", "-W", fields]):
+        *lines, pending = (pending + block).split(b"\n")
+        for line in lines:
+            fields = line.decode("ascii").split("\t")
+            tls.require(len(fields) == 5, INCOMPLETE)
+            yield fields
+    tls.require(not pending, INCOMPLETE)
+
+
+def satisfies(advertised, operator, required, comparisons):
+    if not operator:
+        return True
+    if not advertised:  # Unversioned Provides cannot meet a version constraint.
+        return False
+    key = (advertised, operator, required)
+    if key not in comparisons:
+        tls.require(len(comparisons) < 64, INCOMPLETE)
+        try:
+            query("/usr/bin/dpkg", "--compare-versions", *key)
+            comparisons[key] = True
+        except tls.TLSCommandError as error:
+            tls.require(error.returncode == 1, INCOMPLETE)
+            comparisons[key] = False
+    return comparisons[key]
+
+
+def installed(names):
+    groups = relationships(
+        query("/usr/bin/dpkg-query", "-W", "-f=${Depends}\\n", "python3-acme", "python3-certbot")
+    )
+    providers: dict[str, list[tuple[str, str | None]]] = {
+        name: [] for group in groups for name, _, _ in group
+    }
+    result: dict[str, dict[str, str]] = {}
+    for name, arch, version, status, provides in installed_rows():
+        if status not in {"install ok installed", "hold ok installed"}:
+            continue
+        offers = {name: version} if name in providers else {}
+        for item in provides.split(","):
+            item = item.strip()
+            if not item or re.split(r"[: (]", item, maxsplit=1)[0] not in providers:
+                continue
+            match = RELATION.fullmatch(item)
+            if not match or match[2] not in (None, "=") or match[1] in offers:
+                raise tls.TLSError(INCOMPLETE)
+            offers[match[1]] = match[3]
+        if name not in names and not offers:
+            continue
         tls.require(
-            name in names
+            re.fullmatch(PACKAGE, name)
             and name not in result
-            and status in {"install ok installed", "hold ok installed"}
+            and len(result) < 64
             and re.fullmatch("[a-z0-9-]{1,32}", arch)
-            and re.fullmatch("[0-9][a-zA-Z0-9.+:~-]{0,127}", version),
-            UNAVAILABLE,
+            and re.fullmatch(VERSION, version),
+            INCOMPLETE,
         )
         result[name] = {"architecture": arch, "version": version}
-    tls.require(result.keys() == names, INCOMPLETE)
-    return result
+        for capability, advertised in offers.items():
+            providers[capability].append((name, advertised))
+
+    tls.require(names <= result.keys(), INCOMPLETE)
+    native = result["python3"]["architecture"]
+    selected = names.copy()
+    comparisons: dict[tuple[str, str, str], bool] = {}
+    for group in groups:
+        matches = {
+            name
+            for capability, operator, required in group
+            for name, advertised in providers[capability]
+            if satisfies(advertised, operator, required, comparisons)
+        }
+        tls.require(matches, f"No suitable installed provider for {group[0][0]}. " + INCOMPLETE)
+        selected.update(matches)
+    tls.require(
+        native != "all" and all(result[n]["architecture"] in {native, "all"} for n in selected),
+        INCOMPLETE,
+    )
+    return {name: result[name] for name in sorted(selected)}
+
+
+class UnusableIndex(tls.TLSError):
+    """Only source-local failures may be ignored with complete coverage."""
+
+
+def source_check(condition, message):
+    if not condition:
+        raise UnusableIndex(message)
 
 
 def valid_until(data):
@@ -141,33 +248,36 @@ def valid_until(data):
     try:
         (date,) = re.findall(r"^Date: (.+)$", data, re.M)
         issued = parsedate_to_datetime(date)
-        tls.require(
+        source_check(
             issued.tzinfo and issued.timestamp() <= time.time() + 10,
-            "Debian release date is invalid or in the future. " + LIST_ERROR,
+            "Debian release date is invalid or in the future.",
         )
         if not re.search(r"^Valid-Until:", data, re.M | re.I):
             return float("inf")
         (expiry,) = re.findall(r"^Valid-Until: (.+)$", data, re.M | re.I)
         end = parsedate_to_datetime(expiry)
-        tls.require(
+        source_check(
             end.tzinfo and end.timestamp() > time.time() and end > issued,
-            "Signed Debian metadata has expired. " + LIST_ERROR,
+            "Signed Debian metadata has expired.",
         )
         return end.timestamp()
     except tls.TLSError:
         raise
     except (ValueError, TypeError, OverflowError) as error:
-        raise tls.TLSError("Invalid Debian release dates. " + LIST_ERROR) from error
+        raise UnusableIndex("Invalid Debian release dates.") from error
 
 
 def signed_index(release, arch):
-    tls.require(release.is_file(), "Missing Debian InRelease metadata. " + LIST_ERROR)
-    tls.protected_acme_file(release)
     try:
-        tls.protected_acme_file(KEYRING)
-        tls.require(release.stat().st_size <= 2**20, UNAVAILABLE)
-        with tempfile.TemporaryDirectory(dir=RUNTIME) as temp:
-            output = Path(temp) / "release"
+        release.lstat()
+    except FileNotFoundError as error:
+        raise UnusableIndex("Missing Debian InRelease metadata.") from error
+    tls.require(not release.is_symlink(), "Unsafe Debian release path.")
+    tls.protected_acme_file(release)
+    tls.require(release.stat().st_size <= 2**20, UNAVAILABLE)
+    with tempfile.TemporaryDirectory(dir=RUNTIME) as temp:
+        output = Path(temp) / "release"
+        try:
             query(
                 "/usr/bin/sqv",
                 "--keyring",
@@ -178,30 +288,31 @@ def signed_index(release, arch):
                 str(release),
             )
             data = output.read_text()
-    except (ValueError, OSError, subprocess.SubprocessError) as error:
-        raise tls.TLSError(
-            "Cannot authenticate Debian InRelease. Check sqv and the Debian archive keyring. "
-            + LIST_ERROR
-        ) from error
-    tls.require(
-        "Origin: Debian" in data.splitlines()
-        and re.search(r"^Codename: trixie(?:-security|-updates)?$", data, re.M),
-        UNAVAILABLE,
+        except (tls.TLSCommandError, UnicodeError) as error:
+            raise UnusableIndex("Cannot authenticate Debian InRelease.") from error
+    source_check(
+        re.findall(r"^Origin: (.*)$", data, re.M) == ["Debian"]
+        and re.findall(r"^Codename: (.*)$", data, re.M)
+        in (["trixie"], ["trixie-security"], ["trixie-updates"]),
+        "Unsupported Debian release.",
     )
     expires = valid_until(data)
     target = f"main/binary-{arch}/Packages"
-    match = re.search(
+    matches = re.findall(
         r"^ +([a-f0-9]{64}) +([0-9]+) " + re.escape(target) + "$",
         data.partition("\nSHA256:\n")[2],
         re.M,
     )
-    if not match:
-        raise tls.TLSError(UNAVAILABLE)
-    return (match[1], int(match[2])), expires
+    source_check(len(matches) == 1, "Missing or ambiguous authenticated index metadata.")
+    digest, size = matches[0]
+    tls.require(len(size) <= 10 and int(size) <= 256 * 1024 * 1024, UNAVAILABLE)
+    return (digest, int(size)), expires
 
 
-def scan(blocks, expected, packages, hashes):
+def scan(blocks, expected, packages):
     """Stream signed Packages data, retaining only an unfinished stanza and selected hashes."""
+    hashes: dict[str, str] = {}
+    conflict = False
     digest = hashlib.sha256()
     size = 0
     pending = b""
@@ -217,24 +328,32 @@ def scan(blocks, expected, packages, hashes):
             name = wanted.get(record[: record.find(b"\n")])
             if not name:
                 continue
-            fields = dict(
-                line.split(b": ", 1)
-                for line in record.splitlines()
-                if not line.startswith(b" ") and b": " in line
+            fields = {}
+            for line in record.splitlines():
+                key, _, value = line.partition(b": ")
+                if key in (b"Package", b"Architecture", b"Version", b"SHA256"):
+                    source_check(value and key not in fields, "Invalid Debian package metadata.")
+                    fields[key] = value
+            source_check(
+                len(fields) == 4 and re.fullmatch(rb"[0-9a-f]{64}", fields[b"SHA256"]),
+                "Incomplete Debian package metadata.",
             )
             if (
-                fields[b"Version"].decode() == packages[name]["version"]
-                and fields[b"Architecture"].decode() == packages[name]["architecture"]
+                fields[b"Version"] == packages[name]["version"].encode()
+                and fields[b"Architecture"] == packages[name]["architecture"].encode()
             ):
                 sha = fields[b"SHA256"].decode()
-                tls.require(
-                    re.fullmatch("[0-9a-f]{64}", sha) and hashes.setdefault(name, sha) == sha,
-                    "Conflicting or incomplete Debian archive hashes. Investigate package sources.",
-                )
-    tls.require(
+                if hashes.setdefault(name, sha) != sha:
+                    conflict = True
+    source_check(
         (digest.hexdigest(), size) == expected,
-        "Cached Packages index differs from signed metadata. " + LIST_ERROR,
+        "Cached Packages index differs from signed metadata.",
     )
+    tls.require(not conflict, CONFLICT)
+    return hashes
+
+
+CONFLICT = "Conflicting authenticated Debian archive hashes. Investigate package sources."
 
 
 def archives(inventory):
@@ -254,26 +373,51 @@ def archives(inventory):
     )
     tls.require(indexes, "Missing local Debian 13 main package indexes. " + LIST_ERROR)
     tls.require(len(indexes) <= 8, "Too many Debian main indexes. Review configured mirrors.")
-    seen = set()
+    try:
+        tls.protected_acme_file(KEYRING)
+    except (OSError, tls.TLSError) as error:
+        raise tls.TLSError("Check the protected Debian archive keyring.") from error
+    seen: dict[tuple[str, int], dict[str, str]] = {}
+    rejected = []
     deadline = float("inf")
     for index in indexes:
+        tls.require(not index.is_symlink(), "Unsafe Debian index path.")
         tls.protected_acme_file(index)
         release = LISTS / (index.name.rsplit(suffix, 1)[0] + "_InRelease")
-        expected, expires = signed_index(release, arch)
-        deadline = min(deadline, expires)
-        # Multiple mirrors can authenticate the very same uncompressed index.
-        if expected not in seen:
-            blocks = chunks(["/usr/lib/apt/apt-helper", "cat-file", str(index)], 256 * 1024 * 1024)
-            scan(blocks, expected, packages, hashes)
-            seen.add(expected)
+        try:
+            expected, expires = signed_index(release, arch)
+            if expected not in seen:
+                blocks = chunks(
+                    ["/usr/lib/apt/apt-helper", "cat-file", str(index)], 256 * 1024 * 1024
+                )
+                seen[expected] = scan(blocks, expected, packages)
+        except UnusableIndex as error:
+            rejected.append(str(error))
+            continue
+        except tls.TLSCommandError:
+            rejected.append("Cannot decompress cached Debian index.")
+            continue
+        verified = seen[expected]
+        if verified:
+            deadline = min(deadline, expires)
+        for name, sha in verified.items():
+            tls.require(hashes.setdefault(name, sha) == sha, CONFLICT)
+    reasons = " ".join(sorted(set(rejected)))
     missing = sorted(packages.keys() - hashes.keys())
     if missing:
         detail = ", ".join(f"{name} {packages[name]['version']}" for name in missing[:4])
         raise tls.TLSError(
-            "Installed revisions absent from signed Debian indexes: "
+            (reasons + " " + LIST_ERROR + " " if rejected else "")
+            + "Installed revisions absent from signed Debian indexes: "
             + detail
             + ". A different candidate cannot establish origin. Review package maintenance "
             "or supply independent evidence."
+        )
+    if rejected:
+        print(
+            f"Warning: ignored {len(rejected)} unusable Debian index(es). {reasons} "
+            "All installed revisions verified from authenticated sources.",
+            file=sys.stderr,
         )
     return hashes, deadline
 
@@ -425,21 +569,9 @@ def inventory(values):
         "openssl",
         "restic",
     }
-    # Direct Python dependencies only. Never pass arbitrary dpkg field values as options.
-    rows = query("/usr/bin/dpkg-query", "-W", "-f=${Depends}\\n", "python3-acme", "python3-certbot")
-    tls.require(len(rows) == 2 and all("python3" in row for row in rows), INCOMPLETE)
-    for dependency in ",".join(rows).split(","):
-        if "python3-" in dependency:
-            match = re.fullmatch(
-                r" *(python3-[a-z0-9.+-]{1,80})(?::any)?(?: \([^)]+\))? *", dependency
-            )
-            if not match:
-                raise tls.TLSError(INCOMPLETE)
-            names.add(match[1])
-    tls.require(len(names) <= 64, UNAVAILABLE)
     packages = installed(names)
     tls.require(
-        not query("/usr/bin/dpkg", "--verify", *sorted(names)),
+        not query("/usr/bin/dpkg", "--verify", *sorted(packages)),
         "Debian package files changed. Review package integrity before backup.",
     )
     tls.require(database_stamp() == stamp, UNAVAILABLE)
