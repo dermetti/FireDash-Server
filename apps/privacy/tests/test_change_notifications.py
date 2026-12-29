@@ -219,11 +219,16 @@ def test_obsolete_epoch(tenant, provider, change):
     assert not provider.messages and Notice.objects.get().delivery == "OBSOLETE"
 
 
+@pytest.mark.parametrize("domain", [True, False])
 @pytest.mark.parametrize("unknown", [True, False])
-def test_admin_retry(tenant, client, provider, unknown):
+def test_admin_retry(tenant, client, provider, unknown, domain):
     actor, dept, _ = tenant
-    portal = _publish(tenant, content=UPDATED)
-    url = reverse("privacy-change-mail", args=(dept.id, portal.id))
+    if domain:
+        notifications.domain_recipients(migration_event())
+        url = reverse("privacy-domain-mail", args=(dept.id,))
+    else:
+        portal = _publish(tenant, content=UPDATED)
+        url = reverse("privacy-change-mail", args=(dept.id, portal.id))
     provider.failure = RuntimeError("private") if unknown else MessageRejectedError()
     delivery.run_delivery_batch()
     delivery.run_delivery_batch()
@@ -448,19 +453,24 @@ def test_worker_priority_limit_and_retention(tenant, provider, settings):
     assert Notice.objects.get().publication == portal and Notice.objects.get().delivery == "PENDING"
 
 
-def test_removed_trigger_leaves_only_previously_unanswered_purpose(tenant, provider):
+@pytest.mark.parametrize("already_sent", [True, False])
+def test_removed_trigger_leaves_only_previously_unanswered_purpose(tenant, provider, already_sent):
     first = _version(tenant)
     _submit(tenant, _publish(tenant, first), {first.definition_id: DECLINED})
     extra = _version(tenant)
     _publish(tenant, first, extra)
+    if already_sent:
+        delivery.run_delivery_batch()
+        assert len(provider.messages) == 1
+        provider.messages.clear()
     changed = _version(tenant, previous=extra, title="Neu")
     revised = _version(tenant, previous=first, title="Anderer Zweck")
     _publish(tenant, revised, changed)
     assert Notice.objects.count() == 2
     _publish(tenant, changed)
     delivery.run_delivery_batch()
-    assert not provider.messages
-    assert Notice.objects.filter(delivery="OBSOLETE").count() == 2
+    assert len(provider.messages) == int(not already_sent)
+    assert Notice.objects.filter(delivery="OBSOLETE").count() == 1
 
 
 def test_late_timeout_cannot_complete_a_retry(tenant, provider):
@@ -480,3 +490,228 @@ def test_late_timeout_cannot_complete_a_retry(tenant, provider):
         item.pk, dept.id, actor=actor, publication_id=publication.pk, expected_attempt=1
     )
     assert Notice.objects.get().delivery == "FAILED"
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_consecutive_revision_preserves_only_pending_requirement(tenant, provider, complete):
+    first = _version(tenant)
+    prior = _submit(tenant, _publish(tenant, first), {first.definition_id: DECLINED})
+    for i in range(3):
+        if i == 1:
+            Notice.objects.update(renewal_ids=None)  # Pending before the upgrade.
+        first = _version(tenant, previous=first, title=f"Fassung {i}")
+        last = _publish(tenant, first, content=UPDATED if i == 2 else CONTENT)
+    assert Notice.objects.count() == 3
+    assert Notice.objects.latest("pk").reason == "COMBINED"
+    if complete:
+        _submit(tenant, last, {first.definition_id: GRANTED}, previous=prior)
+    delivery.run_delivery_batch()
+    assert len(provider.messages) == 1
+    assert ("erneute Entscheidung" in provider.messages[0].subject) != complete
+    assert Notice.objects.filter(delivery="OBSOLETE").count() == 2
+
+
+def migration_event():
+    from apps.tablets.domain_transition import DomainTransition
+
+    return DomainTransition(uuid4(), "https://previous.test", "https://firedash.test")
+
+
+def test_domain_handoff_and_retention(tenant, provider, settings, monkeypatch, tmp_path):
+    import json
+    from io import StringIO
+
+    from django.core.management import call_command
+    from django.core.management.base import CommandError
+
+    from apps.privacy.management.commands import domain_privacy
+    from apps.privacy.models import PortalMigration
+
+    actor, dept, person = tenant
+    _admit((actor, dept), "never@example.test")
+    event = migration_event()
+    settings.ALLOWED_HOSTS = ["previous.test", "firedash.test"]
+    announcement = tmp_path / "domain-transition.json"
+    monkeypatch.setattr(domain_privacy, "ANNOUNCEMENT", announcement)
+    announcement.write_text(
+        json.dumps(
+            {
+                "migration_id": str(event.migration_id),
+                "previous_origin": event.previous_origin,
+                "new_origin": event.new_origin,
+            }
+        )
+    )
+
+    def command(*args):
+        output = StringIO()
+        call_command("domain_privacy", *args, stdout=output)
+        return json.loads(output.getvalue())
+
+    assert command("impact")["eligible"] == 1
+    with pytest.raises(CommandError):
+        command("schedule", str(uuid4()))
+    assert not PortalMigration.objects.exists()
+    for _ in range(2):
+        assert command("schedule", str(event.migration_id))["PENDING"] == 1
+    assert Notice.objects.get().subject == person
+    delivery.run_delivery_batch()
+    assert command("status")["SENT"] == 1
+    (message,) = provider.messages
+    assert message.subject == "FireDash – Datenschutzportal – Neue Portaladresse"
+    assert "previous.test" in message.body and event.previous_origin not in message.html_body
+    assert message.body.endswith(access.canonical_portal_url(dept.pk))
+    assert message.html_body.count("href=") == 1 and not message.attachments
+    then = timezone.now() - timedelta(days=8)
+    Notice.objects.update(queued_at=then, claimed_at=then, finished_at=then)
+    delivery.cleanup_transient()
+    assert command("schedule", str(event.migration_id))["recipients"] == 1
+    assert not Notice.objects.exists()
+
+
+@pytest.mark.parametrize("operation", ["restore", "revoke", "supersede"])
+def test_domain_obsolete(tenant, provider, operation):
+    notifications.domain_recipients(migration_event())
+    if operation == "restore":
+        invalidate_restored_credentials()
+    elif operation == "revoke":
+        PrivacySubject.objects.filter(pk=tenant[2].pk).update(access_changed_at=timezone.now())
+    else:
+        notifications.domain_recipients(replace(migration_event(), new_origin="https://third.test"))
+    delivery.run_delivery_batch()
+    assert not provider.messages
+    assert set(Notice.objects.values_list("delivery", flat=True)) == {"OBSOLETE"}
+
+
+def test_quota_blocked_department_does_not_hide_work(tenant, provider, settings):
+    from time import monotonic
+
+    settings.PRIVACY_INVITATION_DEPARTMENT_HOUR = 1
+    for i in range(12):
+        invited(tenant[:2], f"mail{i}@example.test")
+    _publish(tenant, content=UPDATED)
+    delivery.run_delivery_batch()
+    other = builder._tenant("TWO")
+    PrivacyPolicy.objects.create(department=other[1], updated_by=other[0], portal_enabled=True)
+    other_member = invited(other, "other@example.test")
+    notifications.domain_recipients(migration_event())
+    with CaptureQueriesContext(connection) as queries:
+        work = notifications.fair_work(10, monotonic() + 10)
+    assert len(queries) <= 2 and len(work) == 1 and work[0][1] == other[1].pk
+    delivery.run_delivery_batch()
+    assert Notice.objects.get(subject=other_member).delivery == "SENT"
+    assert Notice.objects.filter(department=tenant[1], delivery="SENT").count() == 1
+
+
+def test_historical_portal_links(tenant, settings):
+    from urllib.parse import quote
+
+    from apps.privacy.validators import current_links, email_template_errors
+
+    event = migration_event()
+    settings.FIREDASH_PUBLIC_ORIGIN = event.previous_origin
+    old = access.canonical_portal_url(tenant[1].pk)
+    mail = replace(CONTENT.invitation_email, markdown_body=f"({old}).")
+    version = _publish(
+        tenant, content=replace(CONTENT, invitation_email=mail, confirmation_email=mail)
+    )
+    digest = version.content_digest
+    settings.FIREDASH_PUBLIC_ORIGIN = event.new_origin
+    url = access.canonical_portal_url(tenant[1].pk)
+    assert email_template_errors("Info", old, url)
+    notifications.domain_recipients(event)
+    for confirmation in (True, False):
+        assert delivery._template(version, confirmation=confirmation)[1] == f"({url})."
+    assert current_links(quote(old, safe=""), url) == url
+    for bad in (
+        old + "?",
+        old + "#test",
+        old + "extra",
+        old.replace("previous", "x@previous"),
+        old.replace(".test", ".test.evil"),
+        old.replace(str(tenant[1].pk), str(uuid4())),
+    ):
+        assert email_template_errors("Info", bad, url)
+    settings.FIREDASH_PUBLIC_ORIGIN = "https://next.test"
+    notifications.domain_recipients(
+        replace(
+            migration_event(),
+            previous_origin=event.new_origin,
+            new_origin=settings.FIREDASH_PUBLIC_ORIGIN,
+        )
+    )
+    latest = access.canonical_portal_url(tenant[1].pk)
+    assert current_links(old + " " + url, latest) == latest + " " + latest
+    assert delivery._template(version)[1] == f"({latest})."
+    assert email_template_errors("Info", quote(quote(old, safe=""), safe=""), latest)
+    version.refresh_from_db()
+    assert version.content_digest == digest and old in str(version.content_snapshot)
+
+
+def test_domain_notification_database_and_tenant_guards(tenant, client):
+    actor, dept, _ = tenant
+    notifications.domain_recipients(migration_event())
+    item = Notice.objects.get()
+    other_actor, other = builder._tenant("TWO")
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Notice.objects.update(department=other)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Notice.objects.update(reason="INFORMATION")
+    with pytest.raises(IntegrityError), transaction.atomic():
+        item.pk = None
+        item.save()
+    client.force_login(other_actor)
+    assert client.get(reverse("privacy-domain-mail", args=(dept.pk,))).status_code == 404
+    client.force_login(actor)
+    assert client.get(reverse("privacy-domain-mail", args=(dept.pk,))).status_code == 200
+
+
+def test_domain_link_reentry_does_not_forward_token(tenant, provider, settings):
+    from django.test import Client
+
+    actor, dept, person = tenant
+    pending = fixtures._request(dept, person.email)
+    delivery.deliver_magic(pending.pk, dept.pk)
+    link = fixtures._link(provider)
+    settings.ALLOWED_HOSTS = ["firedash.test", "new.test"]
+    settings.FIREDASH_PUBLIC_ORIGIN = "https://new.test"
+    browser = Client(enforce_csrf_checks=True)
+    assert browser.get(link, secure=True, HTTP_HOST="firedash.test").status_code == 200
+    response = browser.post(
+        link,
+        {"csrfmiddlewaretoken": browser.cookies["csrftoken"].value},
+        secure=True,
+        HTTP_HOST="firedash.test",
+        HTTP_ORIGIN="https://firedash.test",
+    )
+    assert response.status_code == 302 and response.headers["Location"].startswith("/privacy/")
+    page = browser.get(link, secure=True, HTTP_HOST="firedash.test")
+    assert access.canonical_portal_url(dept.pk).encode() in page.content
+    assert link.encode() not in page.content and page.headers["Referrer-Policy"] == "no-referrer"
+
+
+def test_domain_estimate_query_budget(tenant):
+    counts = []
+    for size in (1, 9):
+        with CaptureQueriesContext(connection) as captured:
+            assert notifications.domain_recipients() == size
+        counts.append(len(captured))
+        if size == 1:
+            for n in range(8):
+                invited(tenant[:2], f"person{n}@example.test")
+    assert counts[0] == counts[1]
+    assert not Notice.objects.exists()
+
+
+@pytest.mark.parametrize("uncertain", [True, False])
+def test_superseding_revision_never_replays_handoff(tenant, provider, uncertain):
+    definition = _version(tenant)
+    _submit(tenant, _publish(tenant, definition), {definition.definition_id: DECLINED})
+    revised = _version(tenant, previous=definition, title="Änderung")
+    _publish(tenant, revised)
+    if uncertain:
+        provider.failure = RuntimeError()
+    delivery.run_delivery_batch()
+    assert Notice.objects.get().delivery == ("UNKNOWN" if uncertain else "SENT")
+    _publish(tenant, _version(tenant, previous=revised, title="Folgeänderung"))
+    assert Notice.objects.count() == 1

@@ -401,6 +401,10 @@ for helper in tls.py dns_auth.py tls_backup.py domain_migration.py configuration
     install_file_atomic "$SELF_DIR/lib/$helper" "/usr/local/lib/fire-backend/$helper" 0644 root:root
 done
 install_file_atomic "$SELF_DIR/firedash-migrate-domain" /usr/local/bin/firedash-migrate-domain 0755 root:root
+domain_helper=/usr/local/bin/firedash-migrate-domain
+[[ ! -L $domain_helper && $(stat -c '%u:%g:%a:%h' "$domain_helper") == 0:0:755:1 ]] \
+    && cmp -s "$SELF_DIR/firedash-migrate-domain" "$domain_helper" \
+    || die "installed domain helper differs from the release"
 run_step python3 "$SELF_DIR/lib/tls.py" prepare
 previous_sha=$(env_value "$CONFIG_SOURCE" FIREDASH_LAST_SUCCESSFUL_SHA 2>/dev/null || true)
 if [[ $previous_sha == "$FIREDASH_RESOLVED_SHA" ]]; then

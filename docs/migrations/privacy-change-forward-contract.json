@@ -1,6 +1,46 @@
 {
   "columns": [
     [
+      "privacy_portalmigration",
+      "id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_portalmigration",
+      "new_origin",
+      "character varying(263)",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_portalmigration",
+      "previous_origin",
+      "character varying(263)",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_portalmigration",
+      "recipients",
+      "integer",
+      true,
+      "",
+      null
+    ],
+    [
+      "privacy_portalmigration",
+      "scheduled_at",
+      "timestamp with time zone",
+      true,
+      "",
+      null
+    ],
+    [
       "privacy_privacychangenotification",
       "access_epoch",
       "timestamp with time zone",
@@ -66,9 +106,17 @@
     ],
     [
       "privacy_privacychangenotification",
+      "migration_id",
+      "uuid",
+      false,
+      "",
+      null
+    ],
+    [
+      "privacy_privacychangenotification",
       "publication_id",
       "uuid",
-      true,
+      false,
       "",
       null
     ],
@@ -85,6 +133,14 @@
       "reason",
       "character varying(17)",
       true,
+      "",
+      null
+    ],
+    [
+      "privacy_privacychangenotification",
+      "renewal_ids",
+      "uuid[]",
+      false,
       "",
       null
     ],
@@ -107,10 +163,28 @@
   ],
   "constraints": [
     [
+      "privacy_portalmigration",
+      "privacy_portalmigration_pkey",
+      "p",
+      "PRIMARY KEY (id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_portalmigration",
+      "privacy_portalmigration_recipients_check",
+      "c",
+      "CHECK ((recipients >= 0))",
+      false,
+      false,
+      true
+    ],
+    [
       "privacy_privacychangenotification",
       "privacy_change_binding",
       "c",
-      "CHECK ((((address_digest)::text ~ '^[0-9a-f]{64}$'::text) AND (attempt > 0) AND ((reason)::text = ANY ((ARRAY['INFORMATION'::character varying, 'DECISION_REQUIRED'::character varying, 'COMBINED'::character varying])::text[]))))",
+      "CHECK ((((address_digest)::text ~ '^[0-9a-f]{64}$'::text) AND (attempt > 0) AND ((reason)::text = ANY ((ARRAY['DOMAIN'::character varying, 'INFORMATION'::character varying, 'DECISION_REQUIRED'::character varying, 'COMBINED'::character varying])::text[]))))",
       false,
       false,
       true
@@ -153,9 +227,36 @@
     ],
     [
       "privacy_privacychangenotification",
+      "privacy_domain_once",
+      "u",
+      "UNIQUE (migration_id, subject_id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacychangenotification",
+      "privacy_mail_source",
+      "c",
+      "CHECK ((((migration_id IS NOT NULL) AND (publication_id IS NULL) AND ((reason)::text = 'DOMAIN'::text) AND (renewal_ids IS NULL)) OR ((migration_id IS NULL) AND (publication_id IS NOT NULL) AND (NOT ((reason)::text = 'DOMAIN'::text)))))",
+      false,
+      false,
+      true
+    ],
+    [
+      "privacy_privacychangenotification",
       "privacy_privacychang_department_id_890a5702_fk_organizat",
       "f",
       "FOREIGN KEY (department_id) REFERENCES organizations_department(id) DEFERRABLE INITIALLY DEFERRED",
+      true,
+      true,
+      true
+    ],
+    [
+      "privacy_privacychangenotification",
+      "privacy_privacychang_migration_id_f71a4f04_fk_privacy_p",
+      "f",
+      "FOREIGN KEY (migration_id) REFERENCES privacy_portalmigration(id) DEFERRABLE INITIALLY DEFERRED",
       true,
       true,
       true
@@ -181,6 +282,11 @@
   ],
   "indexes": [
     [
+      "privacy_portalmigration",
+      "privacy_portalmigration_pkey",
+      "CREATE UNIQUE INDEX privacy_portalmigration_pkey ON public.privacy_portalmigration USING btree (id)"
+    ],
+    [
       "privacy_privacychangenotification",
       "privacy_change_once",
       "CREATE UNIQUE INDEX privacy_change_once ON public.privacy_privacychangenotification USING btree (publication_id, subject_id)"
@@ -197,8 +303,23 @@
     ],
     [
       "privacy_privacychangenotification",
+      "privacy_department_work",
+      "CREATE INDEX privacy_department_work ON public.privacy_privacychangenotification USING btree (department_id, id) WHERE ((delivery)::text = 'PENDING'::text)"
+    ],
+    [
+      "privacy_privacychangenotification",
+      "privacy_domain_once",
+      "CREATE UNIQUE INDEX privacy_domain_once ON public.privacy_privacychangenotification USING btree (migration_id, subject_id)"
+    ],
+    [
+      "privacy_privacychangenotification",
       "privacy_privacychangenotification_department_id_890a5702",
       "CREATE INDEX privacy_privacychangenotification_department_id_890a5702 ON public.privacy_privacychangenotification USING btree (department_id)"
+    ],
+    [
+      "privacy_privacychangenotification",
+      "privacy_privacychangenotification_migration_id_f71a4f04",
+      "CREATE INDEX privacy_privacychangenotification_migration_id_f71a4f04 ON public.privacy_privacychangenotification USING btree (migration_id)"
     ],
     [
       "privacy_privacychangenotification",
@@ -246,6 +367,12 @@
     ]
   ],
   "ownership": [
+    [
+      "privacy_portalmigration",
+      "r",
+      "$OWNER",
+      null
+    ],
     [
       "privacy_privacychangenotification",
       "r",

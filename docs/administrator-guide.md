@@ -897,3 +897,14 @@ starts a 30-day default period. Choose 1–365 days in Department System Setting
 period requires confirmation after reviewing the immediate deletion count.
 The current period applies to all closed tickets from their last closure.
 See [recovery limitations](operations.md#feedback-operations).
+
+## Portal address changes
+
+The operator reviews estimated recipients before activation. After a successful
+switch, previously invited members with current eligible access receive one
+automatic address notice, independent of consent. Decisions stay unchanged.
+Check **Versandprobleme beim Adresswechsel prüfen** in the publication history.
+Only definite failures permit a confirmed retry after reauthentication.
+Unknown outcomes may already have reached the provider. Sent means provider
+handoff. Terminal details expire after seven days. Review explicit addresses
+in public texts and drafts and publish any necessary corrections yourself.

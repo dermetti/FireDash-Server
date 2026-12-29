@@ -3,6 +3,7 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 [Unit]
+ConditionPathExists=!/etc/fire-backend/tls/domain-migration-recovery
 Description=Deliver queued FireDash privacy email
 After=network-online.target
 Wants=network-online.target

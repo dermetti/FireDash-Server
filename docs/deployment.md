@@ -853,3 +853,11 @@ Nginx submission limit and the five-minute fire-feedback.timer after
 upgrade. Include that timer in quiescing and controlled activation.
 Restore matching release, database and credential inventory on rollback.
 See [feedback operations](operations.md#feedback-operations).
+
+## Hostname transition
+
+Install the release and schema migration before starting the
+[controlled domain change](tls-management.md#migrate-a-managed-http-01-hostname).
+Normal convergence leaves the hostname unchanged. Verify the installed helper
+and privacy worker unit. Updates remain blocked during active transitions
+and interrupted recovery. Finalize explicitly before the next release.

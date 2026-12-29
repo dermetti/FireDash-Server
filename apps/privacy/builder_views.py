@@ -602,14 +602,21 @@ def _publication_text(snapshot: dict[str, Any], digest: str) -> str:
 @login_required
 @never_cache
 @require_http_methods(["GET", "POST"])
-def delivery_problems(request: HttpRequest, department_id: UUID, version_id: UUID) -> HttpResponse:
+def delivery_problems(
+    request: HttpRequest, department_id: UUID, version_id: UUID | None = None
+) -> HttpResponse:
     department = _department_or_403(request, department_id)
     actor = cast(User, request.user)
-    version = get_portal_publication(actor=actor, department=department, version_id=version_id)
-    if not version:
+    version = (
+        get_portal_publication(actor=actor, department=department, version_id=version_id)
+        if version_id
+        else None
+    )
+    if version_id and not version:
         raise Http404
+    target = version_id or department_id
     signer = signing.TimestampSigner(
-        salt=f"privacy.change.{actor.pk}.{request.session.session_key}.{version.id}"
+        salt=f"privacy.change.{actor.pk}.{request.session.session_key}.{target}"
     )
     if request.method == "POST":
         require_recent_reauthentication(request, return_url=request.path)

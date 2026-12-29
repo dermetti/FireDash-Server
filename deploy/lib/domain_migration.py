@@ -8,19 +8,22 @@ import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess  # nosec B404
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
 if TYPE_CHECKING or __package__:
     from . import configuration as config
-    from . import tls
+    from . import tls, tls_backup
 else:
     import configuration as config
     import tls
+    import tls_backup
 
 RELEASE = Path("/srv/firedash/current")
 TEMPLATE = RELEASE / "deploy/nginx/fire-backend.conf"
@@ -97,6 +100,158 @@ def check_announcement(values):
         tls.require(not path.is_symlink(), "invalid domain announcement file")
         record = json.loads(announcement_access("/usr/bin/cat", "--", str(path)))
     tls.require(record == announcement(values), "domain announcement and installation differ")
+
+
+def privacy(values, operation):
+    identity = values.get("FIREDASH_MIGRATION_ID")
+    args = [identity] if identity and operation != "impact" else []
+    output = tls.run(
+        [
+            "systemd-run",
+            "--quiet",
+            "--wait",
+            "--pipe",
+            "--collect",
+            "--property=User=fire_backend",
+            "--property=Group=fire_backend",
+            "--property=NoNewPrivileges=yes",
+            "--property=ProtectSystem=strict",
+            f"--property=EnvironmentFile={tls.ETC / RUNTIME}",
+            "--setenv=DJANGO_SETTINGS_MODULE=config.settings.production",
+            f"--working-directory={RELEASE}",
+            str(RELEASE / "venv/bin/python"),
+            str(RELEASE / "manage.py"),
+            "domain_privacy",
+            operation,
+            *args,
+        ]
+    )
+    result = json.loads(output)
+    tls.require(
+        isinstance(result, dict)
+        and all(
+            re.fullmatch(r"[a-zA-Z_]+", key) and type(n) is int and n >= 0
+            for key, n in result.items()
+        ),
+        "invalid impact counts",
+    )
+    print("Privacy", operation, " ".join(f"{key}={n}" for key, n in result.items()))
+    return result
+
+
+def handoff(values):
+    tls.require(
+        privacy(values, "schedule").get("scheduled") == 1,
+        "notification scheduling incomplete; run firedash domain recover",
+    )
+
+
+@contextmanager
+def backup_lock():
+    # Order matches recovery. The backup reader runs under this lock and must
+    # never acquire the staging lock a second time.
+    import fcntl
+
+    staging = Path("/var/lib/fire-backend/backup-staging")
+    config.validate_credential_metadata(staging, directory=True)
+    with os.fdopen(os.open(staging / ".lock", os.O_RDONLY | os.O_NOFOLLOW), "rb") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def application_backup():
+    tls.protected_acme_file(RELEASE / "deploy/lib/backup.py")
+    result = subprocess.run(  # nosec B603
+        ["/usr/bin/python3", "-ESB", "-m", "deploy.lib.backup", "domain-readiness"],
+        cwd=RELEASE,
+        env={"PATH": "/usr/bin:/bin", "HOME": "/root"},
+        timeout=300,
+        check=False,
+    )
+    tls.require(result.returncode == 0, "run firedash backup status and firedash backup run")
+
+
+def assessment(values, candidate):
+    print(
+        "Installation:",
+        values["FIREDASH_BASE_URL"],
+        "->",
+        candidate["FIREDASH_BASE_URL"],
+        "managed HTTP-01; transition",
+        bool(announcement(values)),
+    )
+    blocked = []
+
+    def check(label, operation):
+        try:
+            operation()
+            print("PASS", label)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            print("BLOCKED", label)
+            blocked.append(label)
+
+    def storage():
+        for path in (tls.ETC, RELEASE, Path("/var/lib")):
+            free = shutil.disk_usage(path).free
+            print(path, free, "bytes free")
+            tls.require(free > 0, "storage full")
+
+    check("storage availability", storage)
+    check("configuration, certificate, Nginx and renewal units", lambda: verify_managed(values))
+    check("worker journal guard", verify_worker)
+    check("current HTTPS readiness", lambda: verify_live(values))
+    print("Network: all A and AAAA records must point directly to local public interfaces")
+    for host in sorted(set(tls.hostnames(values)) | set(tls.hostnames(candidate))):
+        check(
+            "DNS A/AAAA direct hosting " + host,
+            lambda host=host: print(host, *sorted(map(str, tls.dns_addresses(host)))),
+        )
+    print(
+        "NOT YET VERIFIABLE: future certificate and HTTP-01 challenge. "
+        "Check inbound TCP 80/443, IPv6 and CAA letsencrypt.org."
+    )
+    print("Backups: application 0–2 hours, verified TLS recovery up to 48 hours")
+    check("fresh matching application backup (firedash backup run)", application_backup)
+    check(
+        "TLS inventory and isolated restore proof (firedash domain backup)",
+        lambda: tls_backup.verify(values, migration=True),
+    )
+
+    def impact():
+        counts = privacy(values, "impact")
+        tls.require("eligible" in counts and "enabled" in counts, "incomplete recipient assessment")
+        print("Estimated automatic migration notices:", counts["eligible"])
+        if counts.get("review_templates") or counts.get("review_public_texts"):
+            print("WARNING review authored links in templates, drafts and legal text")
+        print(
+            "WARNING review bookmarks, external integrations, report links and stale tablets. "
+            "Keep both DNS records. Updates blocked until finalization."
+        )
+
+    check("application impact and estimated automatic mail", impact)
+    tls.require(not blocked, "resolve BLOCKED checks before migration")
+
+
+def verify_worker():
+    unit = "fire-privacy-delivery.service"
+    tls.verify_owned_file(tls.UNITS / unit, (RELEASE / "deploy/systemd" / unit).read_bytes())
+    tls.require(
+        ".d/" not in tls.run(["systemctl", "cat", unit]).decode(), "review mail unit overrides"
+    )
+    tls.require(
+        tls.run(["systemctl", "show", "--property=NeedDaemonReload", "--value", unit]).strip()
+        == b"no",
+        "reload managed systemd units before migration",
+    )
+
+
+def drain_mail():
+    # systemd evaluates the journal condition before starting a new oneshot.
+    unit = "fire-privacy-delivery.service"
+    state = tls.run(["systemctl", "show", "--property=ActiveState", "--value", unit]).strip()
+    tls.require(
+        state in {b"inactive", b"failed"}, "privacy mail still running; retry after completion"
+    )
 
 
 def counts(values):
@@ -291,6 +446,7 @@ def recover():
         start_backend()
         verify_live(values)
         publish(values)
+        handoff(values)
     else:
         tls.require(phase in {"preparation", "activation"}, "invalid migration journal phase")
         values = config.parse(record["install"])
@@ -396,6 +552,7 @@ def migrate(values, candidate, *, finalizing, lock_fd):
     tls.protected_acme_file(TEMPLATE)
     record = save_snapshot(values)
     try:
+        drain_mail()
         if not finalizing:
             # Add the second name on port 80 while leaving HTTPS on its original certificate.
             tls.nginx_apply(
@@ -424,6 +581,8 @@ def migrate(values, candidate, *, finalizing, lock_fd):
             record["announcement"] = announcement(candidate)
             tls.atomic(journal_path(), json.dumps(record).encode(), 0o600)
         publish(candidate)
+        if not finalizing:
+            handoff(candidate)
         journal_path().unlink()
         tls.sync_directory(journal_path().parent)
     except BaseException:
@@ -466,19 +625,37 @@ def status(values):
     print(f"Active installations awaiting acknowledgement: {pending}")
     print(f"Active installations acknowledged: {acknowledged}")
     permitted = active is not None and pending == 0 and certificate_valid
-    print(f"Finalization permitted: {'yes' if permitted else 'no'}")
+    print(
+        "Finalization permitted: subject to backup and handoff checks"
+        if permitted
+        else "Finalization permitted: no"
+    )
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="firedash-migrate-domain")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("begin").add_argument("--base-url", required=True)
+    begin = commands.add_parser("begin", allow_abbrev=False)
+    begin.add_argument("--base-url", required=True)
+    begin.add_argument("--confirm-origin")
+    commands.add_parser("check", allow_abbrev=False).add_argument("--base-url", required=True)
+    commands.add_parser("backup")
     commands.add_parser("status")
-    commands.add_parser("finalize").add_argument("--confirm", action="store_true")
+    commands.add_parser("finalize", allow_abbrev=False).add_argument(
+        "--confirm", action="store_true"
+    )
     commands.add_parser("recover")
     args = parser.parse_args(argv)
     tls.require(os.geteuid() == 0, "domain migration requires root")
-    with tls.renewal_lock() as lock:
+    if args.command == "status" and os.path.lexists(journal_path()):
+        print(
+            "BLOCKED recovery or notification handoff pending; "
+            "retain both DNS records and run firedash domain recover"
+        )
+        return
+    with (
+        tls.renewal_lock(read_only=True) if args.command == "check" else tls.renewal_lock() as lock
+    ):
         if args.command == "recover":
             recover()
             return
@@ -490,16 +667,20 @@ def main(argv=None):
         active = announcement(values)
         if args.command == "status":
             status(values)
+            privacy(values, "status")
+            privacy(values, "impact")
+            return
+        if args.command == "backup":
+            os.umask(0o077)
+            verify_managed(values)
+            tls_backup.prepare_migration(values)
             return
         finalizing = args.command == "finalize"
         if finalizing:
             tls.require(active is not None, "no active domain transition")
-            tls.require(
-                args.confirm
-                or (sys.stdin.isatty() and input("Type finalize to proceed: ") == "finalize"),
-                "explicit confirmation required",
-            )
-            require_acknowledged(values)
+            status(values)
+            if args.confirm:
+                require_acknowledged(values)
             candidate = {
                 key: value for key, value in values.items() if key not in config.MIGRATION_KEYS
             }
@@ -516,9 +697,31 @@ def main(argv=None):
                 FIREDASH_MIGRATION_ID=str(uuid4()),
             )
         config.validate_install(candidate)
-        verify_managed(values)
-        verify_live(values)
-        migrate(values, candidate, finalizing=finalizing, lock_fd=lock.fileno())
+        assessment(values, candidate)
+        if args.command == "check":
+            return
+        if finalizing:
+            tls.require(
+                privacy(values, "status").get("scheduled") == 1,
+                "notification handoff incomplete; retain both domains",
+            )
+            tls.require(
+                args.confirm
+                or (sys.stdin.isatty() and input("Type finalize to proceed: ") == "finalize"),
+                "explicit confirmation required",
+            )
+            require_acknowledged(values)
+        else:
+            confirm = args.confirm_origin or (
+                input("Type the new HTTPS origin to begin: ") if sys.stdin.isatty() else ""
+            )
+            tls.require(confirm == origin, "explicit confirmation of the target origin required")
+        tls.require(tls.settings() == values, "installation changed; reassess")
+        check_configuration(values)
+        check_announcement(values)
+        with backup_lock():
+            assessment(values, candidate)
+            migrate(values, candidate, finalizing=finalizing, lock_fd=lock.fileno())
         print(f"Canonical origin: {candidate['FIREDASH_BASE_URL']}")
         print(f"Transition active: {'no' if finalizing else 'yes'}")
 
@@ -532,10 +735,19 @@ if __name__ == "__main__":
     try:
         main()
     except (tls.TLSError, config.ConfigurationError) as error:
-        sys.exit(f"firedash error: {error}")
+        sys.exit(f"BLOCKED firedash error: {error}")
     except BlockingIOError:
-        sys.exit("firedash error: the shared FireDash installer lock is held")
-    except (OSError, EOFError, ValueError, KeyError, subprocess.SubprocessError, KeyboardInterrupt):
+        sys.exit("BLOCKED installer or backup lock held; retry after completion")
+    except (
+        OSError,
+        EOFError,
+        ValueError,
+        KeyError,
+        TypeError,
+        Warning,
+        subprocess.SubprocessError,
+        KeyboardInterrupt,
+    ):
         sys.exit(
             "firedash error: migration operation failed; check status and protected service logs"
         )

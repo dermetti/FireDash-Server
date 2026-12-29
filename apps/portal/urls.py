@@ -242,6 +242,11 @@ urlpatterns = [
         name="privacy-portal-version",
     ),
     path(
+        "departments/<uuid:department_id>/privacy/builder/domain-mail/",
+        builder_views.delivery_problems,
+        name="privacy-domain-mail",
+    ),
+    path(
         "departments/<uuid:department_id>/privacy/builder/versions/<uuid:version_id>/mail/",
         builder_views.delivery_problems,
         name="privacy-change-mail",

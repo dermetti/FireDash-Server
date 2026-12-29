@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from deploy.lib import tls
+from deploy.lib import configuration, tls
 from deploy.lib.backup import (
     COMPLETE,
     CONFIGS,
@@ -676,6 +676,37 @@ def restore_selected(backup, snapshot, meta, restored):
     for name in CREDENTIALS:
         validate_credential_metadata(credentials / name)
     source = read(config / "fire-backend.env")
+    source_install = read(config / "install.conf")
+    target_install = read(backup.etc / "install.conf")
+    if any("FIREDASH_MIGRATION_ID" in v for v in (source_install, target_install)):
+        configuration.validate_install(source_install)
+        expected = {
+            "previous_origin": source_install.get("FIREDASH_PREVIOUS_ORIGIN"),
+            "new_origin": source_install.get("FIREDASH_BASE_URL"),
+            "migration_id": source_install.get("FIREDASH_MIGRATION_ID"),
+        }
+        announcement = backup.etc / configuration.MIGRATION_ANNOUNCEMENT
+        runtime = read(backup.etc / "fire-backend.env")
+        if (
+            not all(expected.values())
+            or announcement.is_symlink()
+            or json.loads(announcement.read_bytes()) != expected
+            or any(
+                source_install.get(k) != target_install.get(k)
+                for k in (*configuration.MIGRATION_KEYS, "FIREDASH_BASE_URL")
+            )
+            or any(
+                source.get(k) != runtime.get(k)
+                for k in (
+                    "FIREDASH_PUBLIC_ORIGIN",
+                    "DJANGO_ALLOWED_HOSTS",
+                    "DJANGO_CSRF_TRUSTED_ORIGINS",
+                )
+            )
+        ):
+            raise BackupError(
+                "Reconcile both origins, announcement and migration ID before recovery."
+            )
     if storage_roots(source)[0] != source_roots:
         raise BackupError("Restored configuration does not match the snapshot storage inventory.")
     paths = {name: rooted(restored, path) for name, path in source_roots.items()}

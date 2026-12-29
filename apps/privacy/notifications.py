@@ -40,8 +40,11 @@ from apps.privacy.models import (
     DeliveryState,
     EffectiveConsent,
     NotificationReason,
+    PortalMigration,
     PrivacyChangeNotification,
     PrivacyInvitation,
+    PrivacyPolicy,
+    PrivacyRateBucket,
     PrivacySubject,
 )
 from apps.privacy.portal_versions import (
@@ -140,12 +143,53 @@ def _recipients(department, policy, information, changed):
     recipients = get_department_recipient_policy(department=department)
     people = _invited(department)
     if changed:
-        people = people.annotate(renew=_renewal(department, changed))
-        if not information:
-            people = people.filter(renew=True)
+        # A pending attempt is evidence only for its own purposes and window.
+        # Before 0018, a pending row carried only the aggregate reason. For those
+        # windows reconstruct the specific trigger from their direct predecessor.
+        windows = {b["applicable_since"] for b in changed if b}
+        legacy_windows = (
+            PrivacyChangeNotification.objects.filter(
+                department=department,
+                delivery="PENDING",
+                renewal_ids=None,
+                publication__version_number__in=windows,
+                reason__in=["DECISION_REQUIRED", "COMBINED"],
+            )
+            .values_list("publication__version_number", flat=True)
+            .distinct()
+        )
+        predecessors = {
+            v.version_number + 1: {b["definition_id"]: b for b in _verified_blocks(v)}
+            for v in _latest_portal_versions(department.pk).filter(
+                version_number__in=[w - 1 for w in legacy_windows]
+            )
+        }
+        annotations = {}
+        for index, block in enumerate(changed):
+            needs = Q(_renewal(department, [block]))
+            if block:
+                pending = PrivacyChangeNotification.objects.filter(
+                    department=department,
+                    subject_id=OuterRef("pk"),
+                    delivery="PENDING",
+                    publication__version_number=block["applicable_since"],
+                    reason__in=["DECISION_REQUIRED", "COMBINED"],
+                )
+                needs |= Q(
+                    Exists(pending.filter(renewal_ids__contains=[UUID(block["definition_id"])]))
+                )
+                if block["applicable_since"] in predecessors:
+                    prior = predecessors[block["applicable_since"]].get(block["definition_id"])
+                    needs |= Q(Exists(pending.filter(renewal_ids=None))) & Q(
+                        _renewal(department, [prior])
+                    )
+            annotations[f"renew_{index}"] = needs
+        people = people.annotate(**annotations)
     for person in people.iterator(chunk_size=250):
         if _eligible(person, department, policy, recipients):
-            yield person, _reason(information, bool(changed) and person.renew)
+            renewals = [i for i in range(len(changed)) if getattr(person, f"renew_{i}")]
+            if reason := _reason(information, bool(renewals)):
+                yield person, reason, renewals
 
 
 def estimate(department, draft, plan):
@@ -156,7 +200,7 @@ def estimate(department, draft, plan):
         changed = [item.prior for item in plan if item.change == "SEMANTIC"]
         counts.update(
             reason
-            for _, reason in _recipients(
+            for _, reason, _ in _recipients(
                 department, policy, draft.information_change == "SEMANTIC", changed
             )
         )
@@ -170,13 +214,14 @@ def estimate(department, draft, plan):
 def save_and_schedule(portal, previous_blocks):
     snapshot = verified_portal_snapshot(portal)
     information = snapshot["information_revision"]["change"] == "SEMANTIC"
-    changed = [
-        previous_blocks.get(b["definition_id"])
+    keys = [
+        b["definition_id"]
         for b in snapshot["blocks"]
         if b["applicable_since"] == portal.version_number
     ]
+    changed = [previous_blocks.get(key) for key in keys]
     portal.notification_plan = "NONE"
-    candidates: Iterator[tuple[PrivacySubject, str]] = iter(())
+    candidates: Iterator[tuple[PrivacySubject, str, list[int]]] = iter(())
     if portal.version_number > 1 and (information or changed):
         policy = _read_policy(portal.department, lock=True)
         portal.notification_plan = "DISABLED"
@@ -190,7 +235,7 @@ def save_and_schedule(portal, previous_blocks):
     total = 0
     while batch:
         items = []
-        for person, reason in batch:
+        for person, reason, renewals in batch:
             if person.access_changed_at is None or person.access_email_digest is None:
                 raise ValidationError("Die Zugangsbindung fehlt.")
             items.append(
@@ -198,6 +243,7 @@ def save_and_schedule(portal, previous_blocks):
                     department=portal.department,
                     subject=person,
                     publication=portal,
+                    renewal_ids=[keys[i] for i in renewals],
                     reason=reason,
                     queued_at=portal.published_at,
                     access_epoch=person.access_changed_at,
@@ -245,6 +291,14 @@ def history(page):
 
 
 def _current_reason(item, person):
+    if item.migration_id:
+        latest_migration = PortalMigration.objects.order_by("-scheduled_at").first()
+        if (
+            latest_migration == item.migration
+            and item.migration.new_origin == settings.FIREDASH_PUBLIC_ORIGIN
+        ):
+            return NotificationReason.DOMAIN
+        return None
     source = item.publication
     snapshot = verified_portal_snapshot(source)
     latest = _latest_portal_versions(item.department_id).first()
@@ -278,7 +332,9 @@ def _current_reason(item, person):
             changed = [
                 b for b in snapshot["blocks"] if b["applicable_since"] == source.version_number
             ]
-            if decision and len(remaining) < len(changed):
+            if item.renewal_ids is not None:
+                decision = bool(remaining.intersection(map(str, item.renewal_ids)))
+            elif decision and len(remaining) < len(changed):
                 previous = _latest_portal_versions(item.department_id).get(
                     version_number=source.version_number - 1
                 )
@@ -290,6 +346,19 @@ def _current_reason(item, person):
 
 
 def _message(department, publication, reason):
+    if reason == NotificationReason.DOMAIN:
+        return (
+            privacy_mail_subject("Neue Portaladresse"),
+            f"Das Datenschutzportal von {department.name} ist ab sofort "
+            "unter einer neuen Adresse erreichbar.\n\n"
+            f"Bisherige Adresse: {publication.previous_origin[8:]}\n"
+            f"Neue Adresse: {publication.new_origin[8:]}\n\n"
+            "Bitte aktualisieren Sie gegebenenfalls Ihre gespeicherten Lesezeichen. "
+            "Ihre bisherigen Entscheidungen und Einwilligungen bleiben durch "
+            "den Wechsel der Portaladresse unverändert.\n\n"
+            "Diese Nachricht wurde automatisch von FireDash versendet.",
+            canonical_portal_url(department.pk),
+        )
     titles = {
         NotificationReason.INFORMATION: "Aktualisierte Datenschutzinformationen",
         NotificationReason.DECISION_REQUIRED: "Erneute Entscheidung erforderlich",
@@ -330,8 +399,8 @@ def _audit(item, actor=None):
         action="privacy.change_retry" if actor else "privacy.change_delivery",
         actor_user=actor,
         department=item.department,
-        target_type="privacy_portal_version",
-        target_uuid=item.publication_id,
+        target_type="portal_migration" if item.migration_id else "privacy_portal_version",
+        target_uuid=item.publication_id or item.migration_id,
         metadata={
             "notification": item.pk,
             "attempt": item.attempt,
@@ -368,7 +437,11 @@ def prepare(pk, department_id, *, actor=None, publication_id=None, expected_atte
     if not candidate:
         return None
     person = _invited(department).select_for_update().filter(pk=candidate.subject_id).first()
-    item = candidates.select_for_update(of=("self",)).select_related("publication").first()
+    item = (
+        candidates.select_for_update(of=("self",))
+        .select_related("publication", "migration")
+        .first()
+    )
     if not item:
         return None
     item.department = department
@@ -408,7 +481,11 @@ def prepare(pk, department_id, *, actor=None, publication_id=None, expected_atte
     item.claimed_at = timezone.now()
     item.delivery = DeliveryState.SENDING
     item.save(update_fields=["reason", "claimed_at", "delivery"])
-    return item.attempt, (department, person.email, *_message(department, item.publication, reason))
+    return item.attempt, (
+        department,
+        person.email,
+        *_message(department, item.publication or item.migration, reason),
+    )
 
 
 @transaction.atomic
@@ -420,3 +497,96 @@ def finish(pk, department_id, attempt, state):
     )
     if item:
         _complete(item, state)
+
+
+@transaction.atomic
+def domain_recipients(transition=None):
+    """Only the committed transition command supplies an identity. None estimates."""
+    if transition:
+        event, created = PortalMigration.objects.get_or_create(
+            pk=transition.migration_id,
+            previous_origin=transition.previous_origin,
+            new_origin=transition.new_origin,
+        )
+        if not created:
+            return event.recipients
+    total = 0
+    for policy in (
+        PrivacyPolicy.objects.filter(portal_enabled=True)
+        .select_related("department")
+        .order_by("department_id")
+        .iterator()
+    ):
+        department = policy.department
+        if transition:
+            locked = lock_access_department(department.pk)
+            if not locked:
+                continue
+            department = locked
+            policy = _read_policy(department, lock=True)
+        if not portal_available(department, policy):
+            continue
+        candidates = _recipients(department, policy, True, [])
+        while batch := list(islice(candidates, 250)):
+            total += len(batch)
+            if transition:
+                PrivacyChangeNotification.objects.bulk_create(
+                    [
+                        PrivacyChangeNotification(
+                            department=department,
+                            subject=p,
+                            migration=event,
+                            access_epoch=p.access_changed_at,
+                            address_digest=p.access_email_digest,
+                            queued_at=timezone.now(),
+                            reason=NotificationReason.DOMAIN,
+                        )
+                        for p, _, _ in batch
+                    ]
+                )
+    if transition:
+        event.recipients = total
+        event.save(update_fields=["recipients"])
+        record_event(
+            action="privacy.domain_scheduled",
+            target_type="portal_migration",
+            target_uuid=event.pk,
+            metadata={"count": total},
+        )
+    return total
+
+
+def fair_work(limit, deadline):
+    from itertools import zip_longest
+    from time import monotonic
+
+    from django.contrib.postgres.expressions import ArraySubquery
+
+    pending = PrivacyChangeNotification.objects.filter(
+        department_id=OuterRef("department_id"), delivery="PENDING"
+    ).order_by("pk")
+    # Limit the index probe itself. A semi-join could hash the entire backlog.
+    heads = (
+        PrivacyPolicy.objects.annotate(work=ArraySubquery(pending.values("pk")[:limit]))
+        .exclude(work=[])
+        .values_list("department_id", "work")
+        .order_by("work")
+    )
+    cutoff = timezone.now() - timedelta(hours=1)
+    queues: list[list[tuple[int, UUID]]] = []
+    rows = heads.iterator(chunk_size=50)
+    while len(queues) < limit and monotonic() < deadline and (batch := list(islice(rows, 50))):
+        work_by_key = {
+            fingerprint("change-hour", str(tenant)): (tenant, work) for tenant, work in batch
+        }
+        buckets = PrivacyRateBucket.objects.in_bulk(work_by_key)
+        for key, (tenant, work) in work_by_key.items():
+            stamps = buckets[key].timestamps if key in buckets else []
+            available = settings.PRIVACY_INVITATION_DEPARTMENT_HOUR - sum(
+                t > cutoff for t in stamps
+            )
+            if available > 0:
+                queues.append([(pk, tenant) for pk in work[:available]])
+            if len(queues) >= limit:
+                break
+    return list(islice((item for row in zip_longest(*queues) for item in row if item), limit))

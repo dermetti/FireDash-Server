@@ -19,7 +19,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-from deploy.lib.configuration import ConfigurationError, read, validate_credential_metadata
+from deploy.lib.configuration import (
+    ConfigurationError,
+    read,
+    tls_repository_config,
+    validate_credential_metadata,
+)
 
 ETC = Path("/etc/fire-backend")
 STAGING = Path("/var/lib/fire-backend/backup-staging")
@@ -175,6 +180,8 @@ def private_open(name, flags):
 
 
 class Backup:
+    assessment = False
+
     def __init__(self, *, etc=ETC, staging=STAGING, release=RELEASE, candidate=None):
         self.etc = etc
         self.staging = staging
@@ -207,10 +214,18 @@ class Backup:
             self.repository = self.env.get("RESTIC_REPOSITORY", "")
         if not self.repository:
             raise BackupError("Configure the Restic repository in the protected backup.env file.")
-        tls_config = etc / "tls-backup.conf"
+        tls_config = tls_repository_config(etc)
         tls_settings = read(tls_config) if tls_config.exists() else {}
         if self.repository == tls_settings.get("RESTIC_REPOSITORY"):
             raise BackupError("The application and independent TLS repository must be separate.")
+        local = self.local_repository_path()
+        tls_location = tls_settings.get("RESTIC_REPOSITORY", "").removeprefix("local:")
+        if local and tls_location.startswith("/"):
+            protected = Path(tls_location).resolve()
+            if local.resolve().is_relative_to(protected) or protected.is_relative_to(
+                local.resolve()
+            ):
+                raise BackupError("Application and TLS repositories overlap.")
         self.tls_settings = tls_settings
         rest_password = self.env.pop("RESTIC_REST_PASSWORD_FILE", None)
         if rest_password:
@@ -236,7 +251,7 @@ class Backup:
             if value := self.tls_settings.get(key):
                 yield Path(value)
         if self.tls_settings:
-            yield self.etc / "tls-backup.conf"
+            yield tls_repository_config(self.etc)
         install = read(self.etc / "install.conf")
         for key in (
             "FIREDASH_TLS_CERT_PATH",
@@ -279,7 +294,8 @@ class Backup:
             yield
 
     def restic(self, label, *args):
-        return run(label, "restic", "--no-cache", *args, env=self.env)
+        flags = ("--no-lock",) if self.assessment else ()
+        return run(label, "restic", "--no-cache", *flags, *args, env=self.env)
 
     def snapshots(self, *args):
         rows = json.loads(self.restic("Repository inventory", "snapshots", "--json", *args))
@@ -532,6 +548,38 @@ class Backup:
         if snapshot_time(points[-1]) <= cutoff:
             raise BackupError("Logical retention overrun. Investigate the backup service.")
 
+    def domain_readiness(self):
+        points = self._fresh_points()
+        point = points[0]
+        metadata = self.metadata(point)
+        required = {str(self.etc / name) for name in CONFIGS}
+        required.update(str(self.etc / "credentials" / name) for name in CREDENTIALS)
+        required.update(str(self.staging / name) for name in ("database.dump", "recovery.json"))
+        required.update(
+            str(path) for path in storage_roots(read(self.etc / "fire-backend.env"))[0].values()
+        )
+        if (
+            metadata["release"] != self.release.resolve(strict=True).name
+            or not required.issubset(point.get("paths", []))
+            or f"{RELEASE_TAG}{metadata['release']}" not in point["tags"]
+            or f"{POSTGRES_TAG}{metadata['postgres_major']}" not in point["tags"]
+        ):
+            raise BackupError(
+                "Incomplete or incompatible application backup. Run firedash backup run."
+            )
+        for name in CONFIGS:
+            path = self.etc / name
+            regular_file(path)
+            if (
+                self.restic("Configuration coverage", "dump", point["id"], str(path))
+                != path.read_text()
+            ):
+                raise BackupError("Configuration changed since backup. Run firedash backup run.")
+        try:
+            self._verify_retention(points, retention_cutoff(datetime.now(UTC)))
+        except BackupError:
+            print("WARNING: check application retention with firedash backup status")
+
     def status(self):
         self._verify_retention(self._fresh_points(), retention_cutoff(datetime.now(UTC)))
 
@@ -562,7 +610,10 @@ def stop_operation(signum, frame):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "command", choices=("backup", "prune", "status"), nargs="?", default="backup"
+        "command",
+        choices=("backup", "prune", "status", "domain-readiness"),
+        nargs="?",
+        default="backup",
     )
     options = parser.parse_args()
     try:
@@ -572,6 +623,10 @@ def main():
         signal.signal(signal.SIGTERM, stop_operation)
         signal.signal(signal.SIGHUP, stop_operation)
         backup = Backup()
+        if options.command == "domain-readiness":
+            backup.assessment = True
+            backup.domain_readiness()
+            return
         with backup.lock():
             if options.command == "backup":
                 backup.create()

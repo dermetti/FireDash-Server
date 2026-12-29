@@ -281,6 +281,7 @@ RECOVERY_RETENTION_MIGRATIONS = {
 PERSONNEL_REMOVED_COLUMNS = {"anonymized_at", "anonymized_by_id", "departed_at", "retention_until"}
 PERSONNEL_RETENTION_TABLE = "personnel_personnelretentionpolicy"
 
+DOMAIN_MAIL = ("privacy", "0018_domain_mail")
 CHANGE_MAIL = ("privacy", "0017_change_notifications")
 SEPARATION = ("privacy", "0016_operational_separation")
 SEPARATION_TABLE = "privacy_operationalseparation"
@@ -310,6 +311,7 @@ APPROVED_FORWARD_MIGRATIONS = {
     PORTAL_ACTIVATION,
     SEPARATION,
     CHANGE_MAIL,
+    DOMAIN_MAIL,
     ("authorization", "0008_normalize_department_scope"),
     ("accounts", "0004_revoked_administrators"),
     ("accounts", "0005_release_revoked_administrator_emails"),
@@ -875,6 +877,7 @@ def assert_unassigned_upgrade_fingerprints(db, before):
         *PRIVACY_ACCESS_TABLES,
         "privacy_privacyconfirmation",
         "privacy_privacychangenotification",
+        "privacy_portalmigration",
         PRIVACY_OPERATIONAL_NEED_TABLE,
     ):
         assert table not in before
@@ -1311,6 +1314,7 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
                 PORTAL_ACTIVATION,
                 SEPARATION,
                 CHANGE_MAIL,
+                DOMAIN_MAIL,
                 *RECOVERY_RETENTION_MIGRATIONS,
                 PRIVACY_RETENTION_MIGRATION,
                 OFFICIAL_EMAIL_MIGRATION,
@@ -1906,7 +1910,13 @@ def test_privacy_retention_forward_upgrade_keeps_policy_and_existing_closed_fami
             key
             for key in leaves
             if key
-            not in {*RECOVERY_RETENTION_MIGRATIONS, PORTAL_ACTIVATION, SEPARATION, CHANGE_MAIL}
+            not in {
+                *RECOVERY_RETENTION_MIGRATIONS,
+                PORTAL_ACTIVATION,
+                SEPARATION,
+                CHANGE_MAIL,
+                DOMAIN_MAIL,
+            }
         ]
         baseline += [("privacy", "0012_operational_cleanup"), REPORT_RETENTION_MIGRATION]
         executor.migrate(baseline)
@@ -1929,7 +1939,13 @@ def test_privacy_retention_forward_upgrade_keeps_policy_and_existing_closed_fami
             key
             for key in leaves
             if key
-            not in {*RECOVERY_RETENTION_MIGRATIONS, PORTAL_ACTIVATION, SEPARATION, CHANGE_MAIL}
+            not in {
+                *RECOVERY_RETENTION_MIGRATIONS,
+                PORTAL_ACTIVATION,
+                SEPARATION,
+                CHANGE_MAIL,
+                DOMAIN_MAIL,
+            }
         ]
         targets += [PRIVACY_RETENTION_MIGRATION, REPORT_RETENTION_MIGRATION]
         executor = MigrationExecutor(db)
@@ -1966,7 +1982,13 @@ def test_recovery_retention_forward_upgrade():
             key
             for key in executor.loader.graph.leaf_nodes()
             if key
-            not in {*RECOVERY_RETENTION_MIGRATIONS, PORTAL_ACTIVATION, SEPARATION, CHANGE_MAIL}
+            not in {
+                *RECOVERY_RETENTION_MIGRATIONS,
+                PORTAL_ACTIVATION,
+                SEPARATION,
+                CHANGE_MAIL,
+                DOMAIN_MAIL,
+            }
         ]
         executor.migrate([*targets, PRIVACY_RETENTION_MIGRATION, REPORT_RETENTION_MIGRATION])
         before = catalog(db)
@@ -2440,7 +2462,7 @@ def test_portal_activation_preserves_existing_policy_and_triggers():
         targets = [
             key
             for key in executor.loader.graph.leaf_nodes()
-            if key not in (SEPARATION, CHANGE_MAIL)
+            if key not in (SEPARATION, CHANGE_MAIL, DOMAIN_MAIL)
         ]
         targets.append(("privacy", "0014_audit_technical_metadata"))
         old = executor.migrate(targets).apps

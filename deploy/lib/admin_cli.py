@@ -72,6 +72,16 @@ def parse(argv):
     mode = update.add_mutually_exclusive_group()
     for flag in ("verbose", "quiet"):
         mode.add_argument("--" + flag, action="store_true")
+    domain = commands.add_parser("domain", help="Assess or migrate managed HTTP-01 origins")
+    operations = domain.add_subparsers(dest="action", required=True)
+    for name in ("status", "backup", "recover", "check", "begin", "finalize"):
+        action = operations.add_parser(name)
+        if name in ("begin", "check"):
+            action.add_argument("--base-url", required=True)
+        if name == "begin":
+            action.add_argument("--confirm-origin")
+        if name == "finalize":
+            action.add_argument("--confirm", action="store_true")
     backup = commands.add_parser("backup", help="Manage application backups")
     actions = backup.add_subparsers(dest="action")
     for name, description in (
@@ -294,6 +304,20 @@ def delegate(args):
     release = active()
     deploy = ROOT / "current/deploy"
     trusted(release / "deploy", stat.S_ISDIR)
+    if args.command == "domain":
+        helper = Path("/usr/local/bin/firedash-migrate-domain")
+        trusted(helper)
+        trusted(Path("/usr/local/lib/fire-backend/domain_migration.py"))
+        command = [str(helper), args.action]
+        if args.action in ("begin", "check"):
+            command.extend(["--base-url", args.base_url])
+        if getattr(args, "confirm_origin", None):
+            command.extend(["--confirm-origin", args.confirm_origin])
+        if getattr(args, "confirm", False):
+            command.append("--confirm")
+        os.chdir("/")
+        os.closerange(3, resource.getrlimit(resource.RLIMIT_NOFILE)[1])
+        os.execve(command[0], command, ENV.copy())  # nosec B606
     setup = args.command == "backup" and args.action == "setup"
     if setup:
         trusted(release / "deploy/lib", stat.S_ISDIR)

@@ -352,14 +352,14 @@ remain unchanged. TLS uses a **separate encrypted Restic repository and restrict
 identity** so the application's existing pruning domain cannot delete TLS history.
 The helper rejects equal repository settings; operators must also ensure different
 URLs are not aliases for the same underlying repository.
-Only HTTPS REST transport is supported. No SSH/shell transport, password commands,
+Scheduled backups use HTTPS REST. The migration command also supports a dedicated local repository. No SSH/shell transport, password commands,
 ambient cloud credentials or arbitrary Restic environment options are accepted.
 The REST password enters only the root Restic child's private environment; no raw
 secret enters command arguments or diagnostic output. Restrict that identity
 server-side to the TLS repository, using append-only backup access where supported.
 
 Install Restic from reviewed Debian 13 distribution packages. An authorized
-operator initializes the new repository separately. FireDash never initializes,
+operator initializes the new repository separately. The scheduled backup service never initializes,
 forgets, deletes or prunes it. Keep encryption and repository access secrets in an independent protected operator
 store: they are excluded from their own encrypted snapshot.
 
@@ -480,26 +480,59 @@ after the actual Debian 13/systemd restore drill.
 
 ## Migrate a managed HTTP-01 hostname
 
-Use `firedash-migrate-domain` on the same Debian server and database,
-with the FireDash-managed Let's Encrypt HTTP-01 `firedash` lineage. Manual TLS
-and DNS-01 installations use their existing certificate management procedures.
-Plan a short application restart during activation and finalization.
+Use the same server and database with the FireDash-managed Let's Encrypt
+HTTP-01 `firedash` lineage. Manual TLS, DNS-01 and reverse proxies are outside
+this workflow. The legacy `firedash-migrate-domain` executable runs the same
+checks. Plan a short application restart at activation and finalization.
 
-1. Verify and retain a current application/database backup and a private
-   backup of the selected ACME lineage, renewal/account state, and managed TLS
-   configuration. If configured, use the encrypted [TLS backup procedure](#backup-ownership-and-repository).
-   Protect recovery material as carefully as private keys and application credentials.
+1. **Prepare without changing the domain.** Update and verify the release first.
+   Run `sudo firedash backup setup` only for a new application repository.
+   Keep the installation ID stable. Then run
+
+   ```bash
+   sudo firedash backup run
+   sudo firedash backup status
+   sudo firedash domain backup
+   sudo firedash domain check --base-url https://firedash.department.example.de
+   ```
+
+   Domain backup uses the existing dedicated HTTPS REST configuration when
+   present. Otherwise, supply the independently reviewed release SHA, artifact
+   source, approval reference, package versions including certbot and acme,
+   and absolute path of the approved root-only `dependency-lock.txt` (0600).
+   Review the provenance requirements above before proceeding. Type
+   `initialize` only for a new dedicated repository. Enter a separate password
+   twice at the hidden prompt and preserve it independently. The root-only
+   configuration `/etc/fire-backend/domain-tls-backup.conf` selects
+   `/var/backups/firedash-domain-tls` (0700). No timer or application pruning
+   applies. After interrupted initialization preserve all files, verify repository
+   identity and credentials privately before resuming. Never initialize over an
+   existing directory. Local encryption protects against migration mistakes.
+   Total VPS loss requires independent off-host copies.
+
+   The command verifies isolated restoration. The assessment checks the encrypted
+   snapshot manifest and current inventory. Repeat preparation after changes
+   or after 48 hours. Application backup age must be 0–2 hours inclusive,
+   with matching release and configuration. Check retention warnings separately.
+   Read-only assessment can run before DNS exists. PASS identifies verified
+   prerequisites, WARNING requires review, BLOCKED prevents activation and
+   NOT YET VERIFIABLE covers actual HTTP-01 and future certificate issuance.
+   Review the counts for eligible mail recipients, outstanding mail, links,
+   sessions, tablets and authored URLs. Resolve invalid templates and review
+   legal texts through ordinary publication.
 2. Keep the old DNS and HTTPS origin in service. Create the new public A and,
    if applicable, AAAA records pointing directly to this server. Remove stale
    IPv6 records. Allow public inbound TCP 80 for HTTP-01 and TCP 443 for HTTPS
    on all advertised addresses. Wait for DNS propagation and check that CAA
    permits Let's Encrypt. The CLI probes each address from the server. ACME
    issuance also validates public reachability.
-3. Begin and inspect the transition.
+3. **Change the domain.** Repeat the check. Type the normalized target origin
+   once at begin, or bind noninteractive confirmation with
+   `--confirm-origin https://firedash.department.example.de`.
 
    ```bash
-   sudo firedash-migrate-domain begin --base-url https://firedash.department.example.de
-   sudo firedash-migrate-domain status
+   sudo firedash domain begin --base-url https://firedash.department.example.de
+   sudo firedash domain status
    ```
 
    The new origin becomes canonical for new QR codes and absolute links. The
@@ -515,11 +548,15 @@ Plan a short application restart during activation and finalization.
    required STALE tablets online so they can recover through check-in and
    acknowledge on the new origin. Use existing tablet lifecycle controls for
    installations that are no longer operationally required.
-5. After status reports that finalization is permitted, run
-   `sudo firedash-migrate-domain finalize` and type `finalize` when prompted.
+5. **Finalize explicitly.** Refresh both backups in dual-origin operation with
+   `sudo firedash backup run` and `sudo firedash domain backup`. Review
+   `sudo firedash domain status` and the final preflight. Allow old links and
+   host-bound sessions to expire normally. Potential counts cover both hosts.
+   When all active tablets have acknowledged and scheduling is sealed, run
+   `sudo firedash domain finalize` and type `finalize` when prompted.
    For an explicitly confirmed noninteractive invocation, use
-   `sudo firedash-migrate-domain finalize --confirm`. Verify with `status`.
-   Keep a fresh private TLS backup after finalization. Retain control of the
+   `sudo firedash domain finalize --confirm`. Verify with `status`.
+   Repeat both backups and verify application health after finalization. Retain control of the
    previous domain for as long as any installation might still trust it.
    Existing report portal links issued at the old origin may need regeneration.
 
@@ -531,7 +568,7 @@ A failed begin before publication restores the old configuration and
 certificate. A failed finalization restores both origins and the dual-name
 lineage. If interrupted or if recovery reports a failure, retain both DNS
 records and the private journal under `/etc/fire-backend/tls/`. Run
-`sudo firedash-migrate-domain recover` under the same installer lock, then
+`sudo firedash domain recover` under the same installer lock, then
 check `status`. Once publication is committed, recovery keeps the dual-domain
 configuration because tablets may already have switched. If publication fails
 because `/etc/fire-backend` still has the old `root:root` ownership,
@@ -540,12 +577,15 @@ Retry the command, or run `recover` if a journal remains. If recovery still
 fails, inspect protected service and ACME logs. Leave automatic renewal
 suspended by the journal until recovery succeeds.
 
-A TLS snapshot taken during a healthy transition includes the dual-name TLS
-material and installation settings. It omits `domain-transition.json` and the
-application runtime configuration. Restoring that snapshot alone cannot resume
-the announcement. If you need a restorable copy of an active transition, retain
-the matching runtime configuration and announcement in a separate protected
-backup. Reconcile both origins and the same migration ID before serving tablets.
+A committed transition with incomplete mail scheduling retains its journal.
+Run `sudo firedash domain recover` to reconcile HTTPS and finish the same
+migration ID. Do not start a second migration. Delivery problems do not block
+finalization. The privacy worker waits for the journal to clear.
+For isolated recovery, match the dual-name TLS snapshot (including
+`domain-transition.json` and `install.conf`) to the application backup
+containing `fire-backend.env` and `install.conf`. Reconcile both hosts,
+canonical origin, TLS lineage and migration ID on the target before takeover.
+Do not activate restored programs or substitute a new migration ID.
 
 The migration trusts HTTPS authentication of the previously trusted origin.
 An attacker who controls that origin and can serve valid HTTPS can issue

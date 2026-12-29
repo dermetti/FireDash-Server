@@ -129,6 +129,16 @@ def parse(text):
     return result
 
 
+def tls_repository_config(directory):
+    remote = directory / "tls-backup.conf"
+    local = directory / "domain-tls-backup.conf"
+    if os.path.lexists(local):
+        if os.path.lexists(remote):
+            fail("TLS backup", "conflicting local and remote repositories")
+        return local
+    return remote
+
+
 def read(path):
     return parse(path.read_text(encoding="ascii")) if path.exists() else {}
 

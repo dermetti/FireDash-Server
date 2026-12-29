@@ -1398,9 +1398,31 @@ def test_invitation_template_refuses_bearer_link(client, enabled, provider):
     assert not provider.messages
 
 
-def test_native_privacy_form_keeps_csrf_with_no_referrer(enabled, settings):
+@pytest.mark.parametrize("old_origin", [False, True])
+def test_native_privacy_form_keeps_csrf_with_no_referrer(
+    enabled, settings, old_origin, monkeypatch, tmp_path
+):
+    import json
+    from uuid import uuid4
+
+    from apps.tablets import domain_transition
+
     _, department = enabled
     settings.ALLOWED_HOSTS = ["firedash.test"]
+    if old_origin:
+        settings.ALLOWED_HOSTS = ["new.test", "firedash.test"]
+        settings.FIREDASH_PUBLIC_ORIGIN = "https://new.test"
+        path = tmp_path / "announcement"
+        path.write_text(
+            json.dumps(
+                {
+                    "migration_id": str(uuid4()),
+                    "previous_origin": "https://firedash.test",
+                    "new_origin": "https://new.test",
+                }
+            )
+        )
+        monkeypatch.setattr(domain_transition, "ANNOUNCEMENT", path)
     browser = Client(enforce_csrf_checks=True)
     url = _url(department, "public")
     response = browser.get(url, secure=True, HTTP_HOST="firedash.test")

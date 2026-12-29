@@ -61,7 +61,7 @@ from apps.privacy.models import (
 )
 from apps.privacy.portal_versions import _latest_portal_versions, verified_portal_snapshot
 from apps.privacy.services import _lock_department_admin, _read_policy
-from apps.privacy.validators import email_template_errors, privacy_mail_subject
+from apps.privacy.validators import current_links, email_template_errors, privacy_mail_subject
 from apps.report_transfer.transfers import digest
 
 MAX_SELECTION = 100
@@ -75,6 +75,7 @@ def _template(version: PrivacyPortalVersion, *, confirmation: bool = False) -> t
         key = "confirmation_email" if confirmation else "invitation_email"
         template = verified_portal_snapshot(version)["content"][key]
         subject, body = template["subject"], template["markdown_body"]
+        subject, body = current_links(subject, url), current_links(body, url)
         if email_template_errors(subject, body, url):
             raise ValueError
     except (ValidationError, TypeError, KeyError, RuntimeError, ValueError):
@@ -660,11 +661,7 @@ def run_delivery_batch(limit: int = 50) -> None:
         if monotonic() >= deadline:
             return
         notifications.finish(pk, tenant, attempt, DeliveryState.UNKNOWN)
-    changes = list(
-        PrivacyChangeNotification.objects.filter(delivery=DeliveryState.PENDING)
-        .order_by("pk")
-        .values_list("pk", "department_id")[: min(limit, 10)]
-    )
+    changes = notifications.fair_work(min(limit, 10), deadline)
     for request, invitation, confirmation, change in zip_longest(
         magic, invitations, confirmations, changes
     ):

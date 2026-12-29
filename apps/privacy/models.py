@@ -952,7 +952,16 @@ class OperationalSeparation(models.Model):
         ]
 
 
+class PortalMigration(models.Model):
+    id = models.UUIDField(primary_key=True)
+    previous_origin = models.CharField(max_length=263)
+    new_origin = models.CharField(max_length=263)
+    scheduled_at = models.DateTimeField(auto_now_add=True)
+    recipients = models.PositiveIntegerField(default=0)
+
+
 class NotificationReason(models.TextChoices):
+    DOMAIN = "DOMAIN", "Neue Portaladresse"
     INFORMATION = "INFORMATION", "Datenschutzinformationen"
     DECISION_REQUIRED = "DECISION_REQUIRED", "Erneute Entscheidung"
     COMBINED = "COMBINED", "Datenschutzinformationen und erneute Entscheidung"
@@ -962,8 +971,10 @@ class PrivacyChangeNotification(models.Model):
     department = models.ForeignKey(Department, on_delete=models.PROTECT)
     subject = models.ForeignKey(PrivacySubject, on_delete=models.CASCADE, db_constraint=False)
     publication = models.ForeignKey(
-        PrivacyPortalVersion, on_delete=models.PROTECT, db_constraint=False
+        PrivacyPortalVersion, on_delete=models.PROTECT, db_constraint=False, null=True
     )
+    migration = models.ForeignKey(PortalMigration, null=True, on_delete=models.PROTECT)
+    renewal_ids = ArrayField(models.UUIDField(), null=True)
     reason = models.CharField(max_length=17, choices=NotificationReason)
     access_epoch = models.DateTimeField()
     address_digest = models.CharField(max_length=64)
@@ -981,6 +992,11 @@ class PrivacyChangeNotification(models.Model):
         indexes = [
             models.Index(fields=["delivery", "id"], name="privacy_change_work"),
             models.Index(
+                fields=["department", "id"],
+                condition=models.Q(delivery="PENDING"),
+                name="privacy_department_work",
+            ),
+            models.Index(
                 fields=["claimed_at"],
                 condition=models.Q(delivery="SENDING"),
                 name="privacy_change_timeout",
@@ -988,6 +1004,22 @@ class PrivacyChangeNotification(models.Model):
         ]
         constraints = [
             models.UniqueConstraint(fields=["publication", "subject"], name="privacy_change_once"),
+            models.UniqueConstraint(fields=["migration", "subject"], name="privacy_domain_once"),
+            models.CheckConstraint(
+                name="privacy_mail_source",
+                condition=(
+                    models.Q(
+                        publication__isnull=True,
+                        migration__isnull=False,
+                        reason="DOMAIN",
+                        renewal_ids__isnull=True,
+                    )
+                    | (
+                        models.Q(publication__isnull=False, migration__isnull=True)
+                        & ~models.Q(reason="DOMAIN")
+                    )
+                ),
+            ),
             models.CheckConstraint(
                 condition=models.Q(
                     reason__in=NotificationReason.values,

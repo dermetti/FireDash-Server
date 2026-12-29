@@ -44,7 +44,7 @@
     <p>Dieser Zugangslink ist nicht mehr gültig. Bitte fordern Sie einen neuen Link an.</p>
   {% endif %}
   {% if department_id and state != "entry" and state != "activate" and state != "disabled" %}
-    <a href="{% url 'privacy-public' department_id %}">Zum Datenschutzportal</a>
+    <a href="{% if reentry %}{{ reentry }}{% else %}{% url 'privacy-public' department_id %}{% endif %}">Zum Datenschutzportal</a>
   {% endif %}
 {% endblock %}{% endblock %}
 {% block auth_footer %}{% include "accounts/_impressum_link.html" %}{% endblock %}

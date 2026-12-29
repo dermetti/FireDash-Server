@@ -5,7 +5,8 @@
 """Root-only, selected-lineage encrypted backup and isolated restore validation.
 
 No application/database credentials, pruning, live restoration or service starts.
-Restic transport is deliberately HTTPS REST only: no user-selected commands,
+Restic transport is restricted to HTTPS REST or a dedicated local directory.
+No user-selected commands,
 SSH configuration, cloud credential discovery or arbitrary environment injection.
 """
 
@@ -31,6 +32,7 @@ else:  # Installed standalone alongside these helpers.
     import tls
 
 RESTIC = "/usr/bin/restic"
+LOCAL = Path("/var/backups/firedash-domain-tls")
 RESTORE_ROOT = Path("/var/lib/fire-backend-tls-restore")
 TAG = "firedash-tls"
 
@@ -114,9 +116,24 @@ def preflight(values):
 
 
 def repository():
-    path = tls.ETC / "tls-backup.conf"
+    path = config.tls_repository_config(tls.ETC)
     private(path)
     values = config.read(path)
+    if path.name == "domain-tls-backup.conf":
+        password = state() / "repository-password"
+        tls.require(
+            values == {"RESTIC_REPOSITORY": str(LOCAL), "RESTIC_PASSWORD_FILE": str(password)},
+            "unexpected local TLS configuration",
+        )
+        private(LOCAL, directory=True)
+        private(state(), directory=True)
+        private(password)
+        tls.require(
+            password.lstat().st_nlink == 1 and password.stat().st_size > 0,
+            "invalid TLS password file",
+        )
+        check_local_separation()
+        return values
     tls.require(
         set(values)
         == {
@@ -161,11 +178,18 @@ def restic(args):
         "LANG": "C.UTF-8",
         "RESTIC_REPOSITORY": values["RESTIC_REPOSITORY"],
         "RESTIC_PASSWORD_FILE": values["RESTIC_PASSWORD_FILE"],
-        "RESTIC_REST_USERNAME": values["RESTIC_REST_USERNAME"],
-        # restic has no REST-password-file setting. Read only here;
-        # the root child environment is private to this service.
-        "RESTIC_REST_PASSWORD": Path(values["RESTIC_REST_PASSWORD_FILE"]).read_text().strip(),
     }
+    if "RESTIC_REST_USERNAME" in values:
+        environment.update(
+            {
+                "RESTIC_REST_USERNAME": values["RESTIC_REST_USERNAME"],
+                # restic has no REST-password-file setting. Read only here;
+                # the root child environment is private to this service.
+                "RESTIC_REST_PASSWORD": Path(values["RESTIC_REST_PASSWORD_FILE"])
+                .read_text()
+                .strip(),
+            }
+        )
     result = subprocess.run(  # nosec B603
         [RESTIC, "--no-cache", *args],
         env=environment,
@@ -274,6 +298,8 @@ def inventory(values, installation=None):
         state() / "dependency-lock.txt",
     ]
     private(state() / "dependency-lock.txt")
+    if values.get("FIREDASH_MIGRATION_ID"):
+        selected.append(tls.ETC / config.MIGRATION_ANNOUNCEMENT)
     if (tls.ETC / "tls").exists():
         selected.append(tls.ETC / "tls")
     if tls.mode(values) == "letsencrypt-dns01":
@@ -378,7 +404,7 @@ def backup(values, installation=None):
     print("firedash: selected TLS state encrypted successfully")
 
 
-def verify(values):
+def verify(values, *, migration=False):
     repository_config = repository()
     path = state() / "last-success.json"
     private(path)
@@ -405,6 +431,20 @@ def verify(values):
     tls.require(
         saved == current, "TLS state changed since encrypted backup; run fire-tls-backup.service"
     )
+    if migration:
+        print("TLS snapshot UTC", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(record["time"])))
+        proof = state() / "restore-verified.json"
+        private(proof)
+        tls.require(
+            json.loads(proof.read_bytes()) == record,
+            "run firedash domain backup to verify restoration",
+        )
+        data = restic(["--no-lock", "dump", record["snapshot"], str(state() / "manifest.json")])
+        tls.require(
+            hashlib.sha256(data).hexdigest() == record["manifest"],
+            "TLS snapshot unavailable or changed",
+        )
+        return
     for unit in ("fire-tls-backup.service", "fire-tls-backup.timer"):
         tls.verify_owned_file(
             tls.UNITS / unit, (Path(__file__).parent.parent / "systemd" / unit).read_bytes()
@@ -535,6 +575,18 @@ def restore_check(values, destination):
         str(tls.acme_root(values) / "renewal" / (tls.cert_name(values) + ".conf")) in files,
         "restored renewal metadata missing",
     )
+    if values.get("FIREDASH_MIGRATION_ID"):
+        name = str(tls.ETC / config.MIGRATION_ANNOUNCEMENT)
+        tls.require(
+            name in files
+            and json.loads(restored_path(destination, name).read_bytes())
+            == {
+                "migration_id": values["FIREDASH_MIGRATION_ID"],
+                "previous_origin": values["FIREDASH_PREVIOUS_ORIGIN"],
+                "new_origin": values["FIREDASH_BASE_URL"],
+            },
+            "restored announcement does not match the dual-origin configuration",
+        )
     section = ""
     params = {}
     for line in renewal.read_text().splitlines():
@@ -636,6 +688,129 @@ def restore(values, snapshot, destination):
     )
     restic(["restore", snapshot, "--target", str(destination), "--verify"])
     restore_check(values, destination)
+
+
+def check_local_separation():
+    application = config.read(tls.ETC / "backup.env")
+    repository_name = application.get("RESTIC_REPOSITORY", "")
+    if source := application.get("RESTIC_REPOSITORY_FILE"):
+        private(Path(source))
+        repository_name = Path(source).read_text().strip()
+    tls.require(bool(repository_name), "configure application backup first")
+    if repository_name.startswith("local:") or ":" not in repository_name:
+        app = Path(repository_name.removeprefix("local:"))
+        tls.require(
+            app.is_absolute()
+            and not app.resolve().is_relative_to(LOCAL)
+            and not LOCAL.is_relative_to(app.resolve()),
+            "application and TLS repositories overlap",
+        )
+
+
+def setup_local(values):
+    import getpass
+    import warnings
+
+    tls.require(sys.stdin.isatty(), "use a foreground terminal for TLS repository preparation")
+    check_local_separation()
+    tls.secure_directory(state(), 0o700)
+    private(state(), directory=True)
+    for parent in LOCAL.parents:
+        info = metadata(parent)
+        tls.require(
+            stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+            "unsafe local repository parent",
+        )
+    tls.require(
+        not os.path.lexists(LOCAL), "existing TLS directory requires private operator review"
+    )
+    lock = state() / "dependency-lock.txt"
+    proof = state() / "plugin-provenance.json"
+    if not proof.exists():
+        source = input("Reviewed release SHA, artifact source and approval reference: ").strip()
+        versions = input("Reviewed dependency versions (certbot=... acme=... ...): ")
+        packages = dict(pair.split("=", 1) for pair in versions.split())
+        tls.require(
+            0 < len(source) <= 2000 and {"certbot", "acme"} <= packages.keys(),
+            "reviewed dependencies required",
+        )
+        check_versions(values, packages)
+        tls.atomic(
+            proof,
+            json.dumps(dict(source=source, packages=packages, plugin_package="")).encode(),
+            0o600,
+            exclusive=True,
+        )
+    check_versions(values, provenance(values)["packages"])
+    if not lock.exists():
+        reviewed = Path(input("Absolute path to reviewed root-only dependency lock: "))
+        tls.require(
+            reviewed.is_absolute()
+            and reviewed.name == "dependency-lock.txt"
+            and reviewed.resolve() == reviewed,
+            "select the approved dependency-lock.txt",
+        )
+        private(reviewed)
+        tls.require(
+            reviewed.lstat().st_nlink == 1 and 0 < reviewed.stat().st_size <= 1048576,
+            "invalid dependency lock",
+        )
+        tls.atomic(lock, reviewed.read_bytes(), 0o600, exclusive=True)
+    private(lock)
+    tls.require(
+        input(f"Type initialize to create encrypted TLS repository {LOCAL}: ") == "initialize",
+        "initialization cancelled",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        secret = getpass.getpass("Independent TLS password (save separately): ")
+        tls.require(
+            len(secret) >= 16
+            and secret.isprintable()
+            and secret.strip() == secret
+            and secret == getpass.getpass("Repeat TLS password: "),
+            "invalid or mismatched password",
+        )
+    app_password = tls.ETC / "credentials/restic-password"
+    private(app_password)
+    tls.require(secret != app_password.read_text().strip(), "use an independent TLS password")
+    password = state() / "repository-password"
+    tls.protected_acme_file(Path(RESTIC))
+    tls.atomic(password, secret.encode(), 0o600, exclusive=True)
+    LOCAL.mkdir(mode=0o700)
+    private(LOCAL, directory=True)
+    tls.require(not any(LOCAL.iterdir()), "TLS repository must be empty")
+    tls.run(
+        [RESTIC, "--no-cache", "--repo", str(LOCAL), "--password-file", str(password), "init"],
+        timeout=120,
+    )
+    tls.atomic(
+        tls.ETC / "domain-tls-backup.conf",
+        f"RESTIC_REPOSITORY={LOCAL}\nRESTIC_PASSWORD_FILE={password}\n".encode(),
+        0o600,
+        exclusive=True,
+    )
+
+
+def prepare_migration(values):
+    import tempfile
+
+    if not os.path.lexists(config.tls_repository_config(tls.ETC)):
+        setup_local(values)
+    preflight(values)
+    backup(values)
+    record = json.loads((state() / "last-success.json").read_bytes())
+    tls.secure_directory(RESTORE_ROOT, 0o700)
+    private(RESTORE_ROOT, directory=True)
+    with tempfile.TemporaryDirectory(dir=RESTORE_ROOT) as directory:
+        restore(values, record["snapshot"], Path(directory))
+        restored = restored_path(Path(directory), str(state() / "manifest.json"))
+        tls.require(
+            hashlib.sha256(restored.read_bytes()).hexdigest() == record["manifest"],
+            "restored manifest differs",
+        )
+    tls.atomic(state() / "restore-verified.json", json.dumps(record).encode(), 0o600)
+    verify(values, migration=True)
 
 
 def main():

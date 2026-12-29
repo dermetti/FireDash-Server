@@ -509,6 +509,19 @@ address digest. Revocation, closure, consolidation or portal deactivation
 invalidate outstanding attempts. Final family deletion cascades to remaining
 records. Attempt numbers and audit events distinguish explicit retries.
 
+Migration `privacy.0018_domain_mail` binds each transient delivery to exactly
+one publication or one committed domain migration. Pending renewals follow
+only their recorded definition IDs into consecutive applicability windows.
+Completed, removed, successful and uncertain work cannot trigger reminders.
+Workers interleave departments under the shared change-mail quota.
+
+The published tablet transition identifies the scheduling transaction.
+Its non-personal marker and previous origin survive seven-day delivery cleanup.
+Scheduling uses the same invited canonical identities regardless of consent.
+Only an exact historical HTTPS portal link for that department is substituted
+in transient mail copies. Historical origins grant no HTTP or CSRF trust.
+Existing links expire normally and cookies stay on their original host.
+
 ## Administrative Portal Builder
 
 Department Administrators reach the builder through System Settings

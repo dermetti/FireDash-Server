@@ -23,6 +23,7 @@ from apps.privacy.access import (
     COOKIE,
     CREDENTIAL,
     canonical_origin,
+    canonical_portal_url,
     eligible,
     enqueue_magic_request,
     member_context,
@@ -53,6 +54,11 @@ def set_browser_form_origin(request: HttpRequest) -> None:
         origin = canonical_origin()
     except (RuntimeError, ValueError, ValidationError):
         return
+    from apps.tablets.domain_transition import published_transition
+
+    transition = published_transition(request)
+    if transition and "https://" + request.get_host() == transition.previous_origin:
+        origin = transition.previous_origin
     host_origin = "https://" + request.get_host().lower()
     if host_origin == origin or (urlsplit(origin).port is None and host_origin == origin + ":443"):
         request.META["HTTP_ORIGIN"] = host_origin
@@ -66,6 +72,9 @@ def page(
         "privacy/public.html",
         {
             "state": state,
+            "reentry": canonical_portal_url(department_id)
+            if state == "invalid" and department_id
+            else None,
             "department_id": department_id,
             "impressum_url": published_impressum_url(),
         },

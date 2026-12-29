@@ -3,7 +3,7 @@
 {% load department_presentation %}
 {% block title %}Versandprobleme{% endblock %}
 {% block content %}
-<h1 class="h4">Versandprobleme · Formularversion {{ version.version_number }}</h1>
+<h1 class="h4">Versandprobleme · {% if version %}Formularversion {{ version.version_number }}{% else %}Neue Portaladresse{% endif %}</h1>
 <p>Bei unklarem Versandstatus wurde die Nachricht möglicherweise bereits übergeben. Ein erneuter Versand ist ausgeschlossen.</p>
 <ul class="list-group mb-3">
   {% for item, token in rows %}

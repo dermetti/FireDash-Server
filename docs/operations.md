@@ -1200,3 +1200,14 @@ tracking is disabled. See the [Alpha sender procedure](administrator-guide.md#al
 FireDash supplies both representations through the existing [transactional API](https://developers.brevo.com/reference/send-transac-email). It does not rely on an
 undocumented per-message opt-out. The provider processes recipient and content
 and may retain delivery metadata. FireDash cannot guarantee provider deletion.
+
+## Managed hostname change
+
+Follow the [ordered HTTP-01 procedure](tls-management.md#migrate-a-managed-http-01-hostname).
+Preparation, backup and assessment leave the canonical origin intact.
+Keep both DNS records through recovery. Inspect scheduling and delivery totals
+with `firedash domain status`. A pending journal requires `firedash domain recover`.
+After database recovery pending and failed deliveries are obsolete, interrupted
+attempts are unknown and completed migration markers remain. Never replay
+historical notifications. Reissue report links through the normal workflow
+if their original host is retired. Retain control of that domain.

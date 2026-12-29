@@ -324,3 +324,27 @@ def test_setup_does_not_repeat_invalid_argument(capsys):
         cli.main(["backup", "setup", "--password", "private-synthetic-value"])
     assert exc.value.code == 2
     assert "private-synthetic-value" not in "".join(capsys.readouterr())
+
+
+@pytest.mark.parametrize("operation", ["status", "backup", "check", "begin", "finalize", "recover"])
+def test_domain_delegate(installation, monkeypatch, operation):
+    args = ["domain", operation]
+    if operation in ("check", "begin"):
+        args += ["--base-url", "https://new.example.org"]
+    if operation == "begin":
+        args += ["--confirm-origin", "https://new.example.org"]
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "chdir", lambda path: None)
+    monkeypatch.setattr(os, "closerange", lambda *a: None)
+    monkeypatch.setattr(cli, "trusted", lambda *a: Mock(st_size=0))
+
+    def execute(path, argv, env):
+        assert path == "/usr/local/bin/firedash-migrate-domain"
+        assert argv == [path, *args[1:]]
+        assert env == cli.ENV
+        raise SystemExit(0)
+
+    monkeypatch.setattr(os, "execve", execute)
+    with pytest.raises(SystemExit) as result:
+        cli.main(args)
+    assert result.value.code == 0

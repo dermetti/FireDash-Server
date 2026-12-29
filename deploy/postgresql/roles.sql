@@ -93,6 +93,11 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE django_migrations
     FROM application_runtime;
 GRANT SELECT ON TABLE django_migrations TO application_runtime;
 
+-- Seal migration identity and origin history independently of delivery cleanup.
+REVOKE ALL ON TABLE privacy_portalmigration FROM PUBLIC;
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE privacy_portalmigration FROM application_runtime;
+GRANT SELECT, INSERT, UPDATE (recipients) ON TABLE privacy_portalmigration TO application_runtime;
+
 -- Consent history is append-only. A column-level privilege allows the explicit
 -- parent row lock used by the consent definition version append trigger.
 REVOKE ALL ON TABLE privacy_privacyportalversion, privacy_privacydeclaration,

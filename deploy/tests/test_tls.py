@@ -92,7 +92,7 @@ def test_domain_migration_root_and_unsupported_modes(tree, monkeypatch):
     for mode in ("manual", "letsencrypt-dns01"):
         tree["FIREDASH_TLS_MODE"] = mode
         with pytest.raises(tls.TLSError, match="managed HTTP-01"):
-            migration.main(["begin", "--base-url", NEW])
+            migration.main(["begin", "--base-url", NEW, "--confirm-origin", NEW])
 
 
 @LINUX
@@ -169,6 +169,8 @@ def test_domain_migration_recovery_commit_boundary(
     # Use real protected journal, announcement, runtime and installation file promotion.
     dual = transition_values(tree)
     values, candidate = (dual, dict(tree, FIREDASH_BASE_URL=NEW)) if finalizing else (tree, dual)
+    monkeypatch.setattr(migration, "drain_mail", lambda: None)
+    monkeypatch.setattr(migration, "handoff", lambda values: None)
     runtime = tls.ETC / migration.RUNTIME
     install = tls.ETC / "install.conf"
     runtime_values = configuration.prepare({}, values, {}, password="fixture-db", secret="fixture")
@@ -316,6 +318,17 @@ def migration_install(tree, certificate, openssl, monkeypatch):
 
     issue(tls.hostnames(values))
     run_openssl = tls.run
+    monkeypatch.setattr(migration, "drain_mail", lambda: None)
+    monkeypatch.setattr(migration, "backup_lock", nullcontext)
+    monkeypatch.setattr(migration, "verify_worker", lambda: None)
+    monkeypatch.setattr(migration, "application_backup", lambda: None)
+    monkeypatch.setattr(migration.tls_backup, "verify", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        migration, "privacy", lambda values, op: {"scheduled": 1, "eligible": 0, "enabled": 0}
+    )
+    monkeypatch.setattr(
+        migration.shutil, "disk_usage", lambda path: SimpleNamespace(free=100000000)
+    )
     state = SimpleNamespace(versions=versions, calls=calls, pending=0, failed_health=None)
 
     def run(args, **kwargs):
@@ -360,7 +373,7 @@ def migration_install(tree, certificate, openssl, monkeypatch):
 @LINUX
 def test_domain_migration_lifecycle_and_renewal(migration_install, monkeypatch, capsys):
     state = migration_install
-    migration.main(["begin", "--base-url", NEW])
+    migration.main(["begin", "--base-url", NEW, "--confirm-origin", NEW])
     values = tls.settings()
     assert configuration.origins(values) == (NEW, OLD)
     announce = json.loads(migration.announcement_path().read_bytes())
@@ -422,12 +435,12 @@ def test_domain_migration_activation_and_finalization_rollback(migration_install
     old_renewal = state.renewal.read_bytes()
     state.failed_health = "department.example.org"
     with pytest.raises(tls.TLSError, match="HTTPS health"):
-        migration.main(["begin", "--base-url", NEW])
+        migration.main(["begin", "--base-url", NEW, "--confirm-origin", NEW])
     assert configuration.origins(tls.settings()) == (OLD,)
     assert tls.SITE.read_bytes() == old_site and state.renewal.read_bytes() == old_renewal
     assert not list(state.archive.glob("*2.pem"))
     assert not migration.announcement_path().exists()
-    migration.main(["begin", "--base-url", NEW])
+    migration.main(["begin", "--base-url", NEW, "--confirm-origin", NEW])
     saved_announcement = migration.announcement_path().read_bytes()
     recovery = migration.recover
     monkeypatch.setattr(migration, "recover", lambda: (_ for _ in ()).throw(InterruptedError()))
@@ -464,7 +477,7 @@ def test_domain_migration_preserves_both_names_after_publication(migration_insta
 
     monkeypatch.setattr(migration, "publish", interrupted_publish)
     with pytest.raises(InterruptedError):
-        migration.main(["begin", "--base-url", NEW])
+        migration.main(["begin", "--base-url", NEW, "--confirm-origin", NEW])
     values = tls.settings()
     assert configuration.origins(values) == (NEW, OLD)
     assert json.loads(migration.announcement_path().read_bytes()) == migration.announcement(values)
@@ -2676,3 +2689,119 @@ def test_nonconflicting_virtual_host_preflight_preserves_configuration(tree, lis
     custom.write_text(text)
     assert tls.nginx_ownership_preflight() is None
     assert custom.read_text() == text
+
+
+@LINUX
+def test_domain_assessment_no_activation(migration_install, monkeypatch, capsys):
+    state = migration_install
+    tls.LOCK.touch()
+    before = [p.read_bytes() for p in (state.install, tls.ETC / migration.RUNTIME, tls.SITE)]
+    monkeypatch.setattr(migration, "migrate", pytest.fail)
+    monkeypatch.setattr(
+        migration,
+        "privacy",
+        lambda values, op: {"eligible": 0, "enabled": 0} if op == "impact" else pytest.fail(op),
+    )
+    migration.main(["check", "--base-url", NEW])
+    assert "NOT YET VERIFIABLE" in capsys.readouterr().out
+    assert not migration.journal_path().exists()
+    assert before == [
+        p.read_bytes() for p in (state.install, tls.ETC / migration.RUNTIME, tls.SITE)
+    ]
+    with pytest.raises(tls.TLSError, match="confirmation"):
+        migration.main(["begin", "--base-url", NEW, "--confirm-origin", OLD])
+    monkeypatch.setattr(tls, "dns_addresses", lambda host: (_ for _ in ()).throw(OSError()))
+    with pytest.raises(tls.TLSError, match="BLOCKED"):
+        migration.main(["check", "--base-url", NEW])
+
+
+@LINUX
+def test_domain_published_queue_interruption(migration_install, monkeypatch):
+    def offline(values, op):
+        if op == "schedule":
+            raise tls.TLSError("queue unavailable")
+        return {"eligible": 0, "enabled": 0}
+
+    monkeypatch.setattr(migration, "privacy", offline)
+    with pytest.raises(tls.TLSError, match="recovery incomplete"):
+        migration.main(["begin", "--base-url", NEW, "--confirm-origin", NEW])
+    assert migration.journal_path().exists()
+    assert configuration.origins(tls.settings()) == (NEW, OLD)
+    called = []
+
+    def online(values, op):
+        called.append((values["FIREDASH_MIGRATION_ID"], op))
+        return {"scheduled": 1}
+
+    monkeypatch.setattr(migration, "privacy", online)
+    migration.main(["recover"])
+    migration.main(["recover"])
+    assert called == [(tls.settings()["FIREDASH_MIGRATION_ID"], "schedule")]
+    assert not migration.journal_path().exists()
+
+
+def test_domain_tls_requires_verified_and_available_snapshot(backup_tree, monkeypatch):
+    b, values, _ = backup_tree
+    monkeypatch.setattr(
+        b,
+        "restic",
+        lambda args: json.dumps({"message_type": "summary", "snapshot_id": "d" * 64}).encode(),
+    )
+    b.backup(values)
+    shutil.copyfile(b.state() / "last-success.json", b.state() / "restore-verified.json")
+    with pytest.raises(tls.TLSError, match="snapshot"):
+        b.verify(values, migration=True)
+    monkeypatch.setattr(b, "restic", lambda args: (b.state() / "manifest.json").read_bytes())
+    b.verify(values, migration=True)
+    (tls.ETC / "tls/changed").write_text("new state")
+    with pytest.raises(tls.TLSError, match="changed"):
+        b.verify(values, migration=True)
+
+
+def test_local_domain_repository_isolated(backup_tree, monkeypatch, tmp_path):
+    b, _, _ = backup_tree
+    local = tmp_path / "tls-repo"
+    local.mkdir()
+    monkeypatch.setattr(b, "LOCAL", local)
+    password = b.state() / "repository-password"
+    password.write_text("synthetic")
+    (tls.ETC / "tls-backup.conf").unlink()
+    (tls.ETC / "domain-tls-backup.conf").write_text(
+        f"RESTIC_REPOSITORY={local}\nRESTIC_PASSWORD_FILE={password}\n"
+    )
+    for other in (local, local.parent, local / "nested"):
+        (tls.ETC / "backup.env").write_text(f"RESTIC_REPOSITORY={other}\n")
+        with pytest.raises(tls.TLSError, match="overlap"):
+            b.repository()
+    (tls.ETC / "backup.env").write_text(f"RESTIC_REPOSITORY={tmp_path}/other\n")
+    assert b.repository()["RESTIC_REPOSITORY"] == str(local)
+
+
+def test_explicit_domain_repository_initialization(backup_tree, monkeypatch, tmp_path):
+    import getpass
+
+    b, values, _ = backup_tree
+    local = tmp_path / "domain"
+    (tls.ETC / "tls-backup.conf").unlink()
+    (tls.ETC / "backup.env").write_text(f"RESTIC_REPOSITORY={tmp_path}/application\n")
+    (tls.ETC / "credentials").mkdir()
+    (tls.ETC / "credentials/restic-password").write_text("application-only")
+    monkeypatch.setattr(b, "LOCAL", local)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("builtins.input", lambda prompt: "initialize")
+    monkeypatch.setattr(getpass, "getpass", lambda prompt: "synthetic-independent-password")
+    calls = []
+    monkeypatch.setattr(tls, "run", lambda args, **kw: calls.append(args))
+    b.setup_local(values)
+    assert len(calls) == 1 and calls[0][-1] == "init" and "--password-file" in calls[0]
+    assert "synthetic-independent-password" not in repr(calls)
+    assert b.repository()["RESTIC_REPOSITORY"] == str(local)
+    with pytest.raises(tls.TLSError, match="existing TLS directory"):
+        b.setup_local(values)
+    assert len(calls) == 1
+
+
+def test_running_worker_blocks_origin_promotion(monkeypatch):
+    monkeypatch.setattr(tls, "run", lambda args: b"activating")
+    with pytest.raises(tls.TLSError, match="still running"):
+        migration.drain_mail()

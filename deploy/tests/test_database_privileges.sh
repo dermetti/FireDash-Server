@@ -42,7 +42,7 @@ expect_sqlstate database_owner "$OWNER_PW" P0001 'UPDATE public.organizations_de
 expect_sqlstate database_owner "$OWNER_PW" P0001 'DELETE FROM public.audit_event WHERE false'
 expect_sqlstate database_owner "$OWNER_PW" P0001 'UPDATE public.audit_event SET id = id WHERE false'
 expect_sqlstate database_owner "$OWNER_PW" P0001 'TRUNCATE public.audit_event'
-for table in privacy_privacyportalversion privacy_privacydeclaration privacy_consentevent privacy_consentdefinitionversion; do
+for table in privacy_portalmigration privacy_privacyportalversion privacy_privacydeclaration privacy_consentevent privacy_consentdefinitionversion; do
     expect_sqlstate application_runtime "$RUNTIME_PW" 42501 "UPDATE public.$table SET id = id"
     expect_sqlstate application_runtime "$RUNTIME_PW" 42501 "DELETE FROM public.$table"
     expect_sqlstate application_runtime "$RUNTIME_PW" 42501 "TRUNCATE public.$table"
@@ -141,6 +141,7 @@ broken 'ALTER TABLE public.privacy_consentevent DISABLE TRIGGER privacy_event_im
 broken 'ALTER TABLE public.privacy_privacysubject DISABLE TRIGGER privacy_subject_identity_immutable'
 broken 'ALTER TABLE public.privacy_privacysubject DISABLE TRIGGER privacy_change_access'
 broken 'ALTER TABLE public.privacy_privacychangenotification DROP CONSTRAINT privacy_change_once'
+broken 'ALTER TABLE public.privacy_privacychangenotification DROP CONSTRAINT privacy_mail_source'
 broken 'GRANT USAGE ON SEQUENCE public.fd_security_sequence TO backup_role'
 broken 'GRANT UPDATE ON public.fd_security_probe TO backup_role'
 broken 'GRANT CREATE ON SCHEMA public TO application_runtime'

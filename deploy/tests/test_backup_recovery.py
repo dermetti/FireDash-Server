@@ -1863,3 +1863,44 @@ def test_hidden_setup_input_restores_terminal():
         with pytest.raises(KeyboardInterrupt):
             setup.ask(tty, "Password: ", hidden=True)
         assert setup.termios.tcgetattr(slave) == saved
+
+
+@pytest.mark.parametrize("age", [0, 7200, 7201, -1])
+def test_domain_readiness_matches_runtime_and_freshness(retention, age):
+    job, repo, _ = retention
+    for name in backup.CONFIGS:
+        path = job.etc / name
+        path.write_text("SETTING=current\n")
+        path.chmod(0o600)
+    when = ASSESSMENT - timedelta(seconds=age)
+    point = retention_point("a", when)
+    point["tags"] += [backup.RELEASE_TAG + job.release.name, backup.POSTGRES_TAG + "16"]
+    point["paths"] = (
+        [str(job.etc / name) for name in backup.CONFIGS]
+        + [str(job.etc / "credentials" / name) for name in backup.CREDENTIALS]
+        + [str(job.staging / name) for name in ("database.dump", "recovery.json")]
+        + list(backup.ROOTS.values())
+    )
+    metadata = dict(
+        format=backup.COMPLETE,
+        installation=job.host,
+        release=job.release.name,
+        postgres_major=16,
+        database_bytes=1,
+        started_at=when.isoformat(),
+    )
+
+    def inventory():
+        return [json.dumps([point]), json.dumps(metadata), "SETTING=current\n", "SETTING=current\n"]
+
+    repo.side_effect = inventory()
+    if not 0 <= age <= 7200:
+        with pytest.raises(backup.BackupError):
+            job.domain_readiness()
+        return
+    job.domain_readiness()
+    assert operations(repo) == ["snapshots", "dump", "dump", "dump"]
+    repo.side_effect = inventory()
+    (job.etc / "install.conf").write_text("SETTING=changed\n")
+    with pytest.raises(backup.BackupError, match="Configuration changed"):
+        job.domain_readiness()

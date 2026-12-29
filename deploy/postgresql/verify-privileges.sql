@@ -83,9 +83,22 @@ BEGIN
         SELECT count(*) FROM pg_constraint
         WHERE conrelid = 'public.privacy_privacychangenotification'::regclass AND convalidated
           AND conname IN ('privacy_change_subject_fk', 'privacy_change_publication_fk',
-                          'privacy_change_once', 'privacy_change_binding', 'privacy_change_lifecycle')
-    ) <> 5 THEN
+                          'privacy_change_once', 'privacy_change_binding', 'privacy_change_lifecycle',
+                          'privacy_mail_source', 'privacy_domain_once')
+    ) <> 7 THEN
         RAISE EXCEPTION 'Privacy change mail protections missing or unsafe';
+    END IF;
+    IF NOT has_table_privilege('application_runtime', 'public.privacy_portalmigration', 'SELECT')
+        OR NOT has_table_privilege('application_runtime', 'public.privacy_portalmigration', 'INSERT')
+        OR NOT has_column_privilege('application_runtime', 'public.privacy_portalmigration', 'recipients', 'UPDATE')
+        OR has_table_privilege('application_runtime', 'public.privacy_portalmigration', 'UPDATE,DELETE,TRUNCATE')
+        OR EXISTS (
+            SELECT FROM pg_attribute WHERE attrelid = 'public.privacy_portalmigration'::regclass
+                AND attnum > 0 AND NOT attisdropped AND attname <> 'recipients'
+                AND has_column_privilege('application_runtime', attrelid, attnum, 'UPDATE')
+        )
+    THEN
+        RAISE EXCEPTION 'Unsafe domain migration marker privileges';
     END IF;
     IF NOT has_table_privilege('application_runtime', 'public.privacy_declarationidentity', 'SELECT')
         OR NOT has_table_privilege('application_runtime', 'public.privacy_declarationidentity', 'INSERT')

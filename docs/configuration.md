@@ -480,3 +480,12 @@ identities in that Department, including ones closed before a policy change
 or upgrade. Active identities and refusals stay under the ongoing enforcement
 rules. Changes require recent reauthentication. A shorter period also
 requires explicit confirmation. See the [retention matrix](privacy-consent-domain.md#pm-121-retention-and-permanent-deletion).
+
+## Managed origin transition
+
+Use the [domain commands](tls-management.md#migrate-a-managed-http-01-hostname)
+for an established HTTP-01 installation. The helper manages both allowed hosts,
+CSRF origins and the canonical public origin together. Historical mail origins
+never extend these lists. Local migration recovery uses root-only
+`domain-tls-backup.conf` separately from application backup settings.
+Do not configure it alongside `tls-backup.conf`.

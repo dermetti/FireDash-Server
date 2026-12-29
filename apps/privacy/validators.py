@@ -106,7 +106,42 @@ def privacy_mail_subject(authored: str, *, confirmation: bool = False) -> str:
     return "FireDash – Datenschutzportal – " + wording
 
 
-def email_template_errors(subject: str, body: str, portal_url: str) -> dict[str, str]:
+def current_links(text: str, portal_url: str, origins: set[str] | None = None) -> str:
+    """Replace only complete ASCII portal links. Keep surrounding authored bytes."""
+    from apps.privacy.models import PortalMigration
+
+    path = urlsplit(portal_url).path
+    if not re.fullmatch(r"/privacy/[0-9a-f-]{36}/", path) or path not in unquote(text):
+        return text
+    # Map decoded ASCII positions back to the original percent-encoded spans.
+    tokens = re.findall(r"%[a-fA-F0-9]{2}|.", text, re.S)
+    decoded = "".join(unquote(t) if len(t) == 3 else t for t in tokens)
+    known = None
+    for match in reversed(list(_EMAIL_LINK.finditer(decoded))):
+        link = match.group(1)
+        if not link:
+            continue
+        link = link.rstrip(".,;!)]}")
+        if link == portal_url or not link.endswith(path) or not link.startswith("https://"):
+            continue
+        if known is None:
+            known = {
+                origin + path
+                for origin in (
+                    origins
+                    if origins is not None
+                    else PortalMigration.objects.values_list("previous_origin", flat=True)
+                )
+            }
+        if link in known:
+            start = match.start(1)
+            tokens[start : start + len(link)] = [portal_url]
+    return "".join(tokens)
+
+
+def email_template_errors(
+    subject: str, body: str, portal_url: str, *, origins: set[str] | None = None
+) -> dict[str, str]:
     """Check authored plain text against the department's resolved canonical URL."""
     errors = {}
     for key, text, limit in (("subject", subject, 255), ("markdown_body", body, MAX_TEXT)):
@@ -121,9 +156,12 @@ def email_template_errors(subject: str, body: str, portal_url: str) -> dict[str,
                 except ValidationError as error:
                     errors[key] = error.messages[0]
                     continue
-            decoded = unquote(text)
+            decoded = unquote(current_links(text, portal_url, origins))
+            if unquote(decoded) != decoded and _EMAIL_LINK.search(unquote(decoded)):
+                errors[key] = "Mehrdeutig kodierte Portaladresse."
+                continue
             if any(
-                link.rstrip(".,;!?)]}") != portal_url for link in _EMAIL_LINK.findall(decoded)
+                link.rstrip(".,;!)]}") != portal_url for link in _EMAIL_LINK.findall(decoded)
             ) or re.search(r"(?i)/(?:privacy/[^/\s]+/access|reports/access)/", decoded):
                 errors[key] = (
                     "Nicht zulässiger Link. Verwenden Sie ausschließlich die Portaladresse "

@@ -1288,10 +1288,14 @@ def verify_renewal_units(unit_source):
 
 
 @contextlib.contextmanager
-def renewal_lock():
+def renewal_lock(*, read_only=False):
     import fcntl
 
-    with LOCK.open("a") as file:
+    if read_only and not LOCK.exists():
+        # /run can be empty after reboot. Assessment is advisory and creates no files.
+        yield None
+        return
+    with LOCK.open("r" if read_only else "a") as file:
         fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield file
 

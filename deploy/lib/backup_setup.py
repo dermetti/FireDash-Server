@@ -187,7 +187,7 @@ def repository(value, install, runtime):
     for key in ("FIREDASH_TLS_CERT_PATH", "FIREDASH_TLS_KEY_PATH", "FIREDASH_TLS_DNS_CREDENTIALS"):
         if install.get(key):
             protected.append(Path(install[key]))
-    tls_config = backup.ETC / "tls-backup.conf"
+    tls_config = configuration.tls_repository_config(backup.ETC)
     if present(tls_config):
         private(tls_config)
         settings = configuration.read(tls_config)
