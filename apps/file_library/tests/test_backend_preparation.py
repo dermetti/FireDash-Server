@@ -97,7 +97,7 @@ def test_quota_enforcement_uses_shared_bytes_without_source_changes(scope, pdf_p
     size = len(pdf().read())
     before = (library.source_revision, library.usage_bytes, PublicationJob.objects.count())
     services.set_department_quotas(actor=admin, department=department, station_files_bytes=size - 1)
-    with pytest.raises(services.LibraryError, match="quota"):
+    with pytest.raises(services.LibraryError, match=f"Speicherplatz.*{size - 1} Byte"):
         services.upload_pdf(actor=station_admin, library_id=library.id, upload=pdf())
     library.refresh_from_db()
     assert (library.source_revision, library.usage_bytes, PublicationJob.objects.count()) == before

@@ -8,8 +8,16 @@ import re
 import socket
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 from django.conf import settings
+
+
+class SanitizedPdf(NamedTuple):
+    size: int
+    pages: int
+    digest: str
+    links_removed: bool = False
 
 
 class PdfSanitizerError(RuntimeError):
@@ -31,7 +39,7 @@ class PdfSanitizerContentError(PdfSanitizerError):
 
     def __init__(self, message: str, *, code: str = "sanitizer_content_rejected") -> None:
         super().__init__(message)
-        self.code = code
+        self.code, _, self.category = code.partition(" ")
 
 
 _CONTENT_CODES = frozenset(
@@ -44,9 +52,14 @@ _CONTENT_CODES = frozenset(
         "malformed_pdf",
         "page_limit_exceeded",
         "prohibited_pdf_content",
+        "prohibited_pdf_content attachments",
+        "prohibited_pdf_content scripts",
+        "prohibited_pdf_content actions",
+        "prohibited_pdf_content forms",
+        "prohibited_pdf_content media",
     }
 )
-_SUCCESS = re.compile(r"OK ([1-9][0-9]{0,8}) (0|[1-9][0-9]{0,9}) ([0-9a-f]{64})")
+_SUCCESS = re.compile(r"OK ([1-9][0-9]{0,8}) (0|[1-9][0-9]{0,9}) ([0-9a-f]{64})( cleaned)?")
 
 
 _JOB_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -83,7 +96,7 @@ def _request_sanitization(socket_path: str, job_id: str, timeout: float) -> str:
 
 def sanitize(
     *, quarantined_input: Path, sanitized_output: Path, strict: bool = False
-) -> tuple[int, int, str]:
+) -> SanitizedPdf:
     """Delegate to the root-owned socket-activated broker with no privilege elevation."""
     if sys.platform != "linux":
         raise PdfSanitizerError("PDF sanitizer requires the deployed Linux systemd sandbox.")
@@ -131,7 +144,7 @@ def sanitize(
             or actual_digest != digest
         ):
             raise PdfSanitizerError("PDF sanitizer output failed integrity verification.")
-        return size, pages, digest
+        return SanitizedPdf(size, pages, digest, bool(match[4]))
     if status.startswith("ERR content ") and status[12:] in _CONTENT_CODES:
         raise PdfSanitizerContentError(
             "PDF safety validation rejected the document.", code=status[12:]

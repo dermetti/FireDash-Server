@@ -10,6 +10,7 @@ Only the two fixed job mounts are available. No command-line paths are accepted.
 
 import json
 import os
+import re
 
 # Only the fixed qpdf executable is invoked with job-local paths, without a shell.
 import subprocess  # nosec B404
@@ -27,7 +28,7 @@ if __package__:
     from .pdf_validation import (
         PROHIBITED_NAMES,
         PdfValidationError,
-        _contains_prohibited_content,
+        _first_prohibited_name,
         _validate_content,
         _validate_pdf_file,
         _validated_document,
@@ -38,7 +39,7 @@ else:
     from pdf_validation import (  # type: ignore[import-not-found,no-redef]
         PROHIBITED_NAMES,
         PdfValidationError,
-        _contains_prohibited_content,
+        _first_prohibited_name,
         _validate_content,
         _validate_pdf_file,
         _validated_document,
@@ -75,14 +76,41 @@ def _is_ordinary_uri_link(annotation: pikepdf.Object) -> bool:
     try:
         target = bytes(uri).decode("ascii")
         # urlsplit is purely syntactic. Never resolve a host or fetch a target.
-        if not target.isprintable() or " " in target or "\\" in target:
+        if re.search(
+            r"[^a-zA-Z0-9._~:/?#\[\]@!$&'()*+,;=%-]|%(?![0-9a-fA-F]{2})|%(?:[01][0-9a-fA-F]|7[fF])",
+            target,
+        ):
             return False
         parsed = urlsplit(target)
+        if parsed.scheme in {"mailto", "tel", "sms", "fax", "geo"}:
+            # Opaque contact addresses have no authority. Classify their shape
+            # only, without interpreting parameters or resolving destinations.
+            if parsed.netloc or not parsed.path or "/" in parsed.path or parsed.fragment:
+                return False
+            if parsed.scheme == "mailto":
+                return bool(
+                    re.fullmatch(
+                        r"[^@,:]+@[^@,:]+(?:,[^@,:]+@[^@,:]+)*", parsed.path.replace("%40", "@")
+                    )
+                )
+            address = parsed.path.partition(";")[0]
+            if parsed.scheme == "geo":
+                return bool(re.fullmatch(r"-?\d+(?:\.\d+)?(?:,-?\d+(?:\.\d+)?){1,2}", address))
+            return bool(re.fullmatch(r"(?:\+|%2[Bb])?[0-9().*-]+", address)) and any(
+                digit.isdigit() for digit in address
+            )
+        if parsed.scheme == "file" and not parsed.netloc:
+            return (
+                parsed.path.startswith("/")
+                and not parsed.path.startswith("//")
+                and len(parsed.path) > 1
+            )
         port = parsed.port
         return (
             # File URI actions are eligible only for removal. Never access their targets.
-            parsed.scheme in {"http", "https", "file"}
+            parsed.scheme in {"http", "https", "ftp", "ftps", "file"}
             and bool(parsed.hostname)
+            and not parsed.netloc.endswith(":")
             and "@" not in parsed.netloc
             and (port is None or port > 0)
         )
@@ -90,7 +118,8 @@ def _is_ordinary_uri_link(annotation: pikepdf.Object) -> bool:
         return False
 
 
-def _strip_uri_links(document: pikepdf.Pdf) -> None:
+def _strip_uri_links(document: pikepdf.Pdf) -> bool:
+    removed = False
     for page in document.pages:
         annotations = page.obj.get("/Annots")
         if not isinstance(annotations, pikepdf.Array):
@@ -109,6 +138,8 @@ def _strip_uri_links(document: pikepdf.Pdf) -> None:
             changed = True
         if changed:
             page.obj["/Annots"] = pikepdf.Array(retained)
+            removed = True
+    return removed
 
 
 def _prepare_input(
@@ -127,12 +158,12 @@ def _prepare_input(
         max_output_bytes=max_output_bytes,
     )
     with _validated_document(source, strict=strict, max_pages=max_pages) as (document, _):
-        if not _contains_prohibited_content(document.Root):
+        if not _first_prohibited_name(document.Root):
             return False
         # Inspect the complete original graph, including nested and chained actions,
         # before editing it. Only URI names are eligible for removal.
         _validate_content(document.Root, prohibited_names=PROHIBITED_NAMES - {"/URI"})
-        _strip_uri_links(document)
+        removed = _strip_uri_links(document)
         _validate_content(document.Root)
         try:
             document.save(rewritten, fix_metadata_version=False)
@@ -143,7 +174,7 @@ def _prepare_input(
         raise PdfValidationError(
             "Sanitized PDF exceeds the configured size limit.", code="output_too_large"
         )
-    return True
+    return removed
 
 
 def process(source: Path, output: Path) -> str:
@@ -187,8 +218,8 @@ def process(source: Path, output: Path) -> str:
             )
         size, pages, digest = validate_pdf(output, **(policy | {"strict": True}))
     except PdfValidationError as error:
-        return f"ERR content {error.code}"
-    return f"OK {size} {pages} {digest}"
+        return f"ERR content {error.code}" + (f" {error.category}" if error.category else "")
+    return f"OK {size} {pages} {digest}" + (" cleaned" if needs_rewrite else "")
 
 
 def main() -> None:

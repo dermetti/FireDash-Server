@@ -21,6 +21,7 @@ from apps.file_library import services
 from apps.file_library.models import Content, Entry, Library
 from apps.file_library.publication import publication_state, publish_now
 from apps.organizations.models import Station
+from apps.reference_data.pdf_feedback import pdf_error_message, upload_message
 from apps.reference_data.pdf_sandbox import PdfSanitizerError
 from apps.reference_data.pdf_validation import PdfValidationError
 from apps.reference_data.storage import StorageError
@@ -112,15 +113,18 @@ def library_view(request, library_id):
                     raise services.LibraryError("Select at least one PDF.")
                 for upload in uploads:
                     try:
-                        services.upload_pdf(
+                        _, links_removed = services.upload_pdf_with_feedback(
                             **common, upload=upload, parent_id=current.id if current else None
                         )
-                        messages.success(request, f"Uploaded {upload.name}.")
-                    except (services.LibraryError, PdfValidationError) as error:
+                        messages.success(
+                            request,
+                            upload_message(upload.name, links_removed, replaced=False),
+                        )
+                    except services.LibraryError as error:
                         messages.error(request, f"{upload.name}: {error}")
-                    except (PdfSanitizerError, StorageError, OSError):
+                    except (PdfValidationError, PdfSanitizerError, StorageError, OSError) as error:
                         messages.error(
-                            request, f"{upload.name}: PDF processing unavailable; retry later."
+                            request, f"{upload.name}: {pdf_error_message(error, library=True)}"
                         )
             elif action == "folder":
                 services.create_folder(
@@ -153,21 +157,26 @@ def library_view(request, library_id):
                     upload = request.FILES.get("pdf")
                     if upload is None:
                         raise services.LibraryError("Select a replacement PDF.")
-                    services.upload_pdf(**common, upload=upload, replace_id=entry_id)
+                    _, links_removed = services.upload_pdf_with_feedback(
+                        **common, upload=upload, replace_id=entry_id
+                    )
+                    messages.success(
+                        request, upload_message(upload.name, links_removed, replaced=True)
+                    )
             else:
                 raise services.LibraryError("Unknown file operation.")
-            if action not in {"upload", "publish"}:
+            if action not in {"upload", "replace", "publish"}:
                 messages.success(
                     request, "Library renamed." if action == "library_name" else "Library updated."
                 )
-        except (services.LibraryError, PdfValidationError, ValidationError) as error:
+        except (services.LibraryError, ValidationError) as error:
             if action == "library_name":
                 library_name_error = str(error)
                 library_name_value = request.POST.get("name", "")
             else:
                 messages.error(request, str(error))
-        except (PdfSanitizerError, StorageError, OSError):
-            messages.error(request, "PDF processing unavailable; retry later.")
+        except (PdfValidationError, PdfSanitizerError, StorageError, OSError) as error:
+            messages.error(request, pdf_error_message(error, library=True))
         if library_name_error is None:
             return redirect(request.path if action == "library_name" else request.get_full_path())
     department_admin = bool(library.department_id and access == services.ACCESS_NORMAL)

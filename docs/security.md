@@ -113,6 +113,15 @@ output without parsing PDFs. Keep the broker socket, resource limits,
 private directories and systemd hardening intact. The policy checks typed
 PDF names in both keys and values on input and output.
 
+Only ordinary page link annotations with a recognized external URI qualify
+for action removal. The worker never resolves or opens targets. It copies the
+annotation without its action, retaining its appearance and page content.
+The original graph is checked for other prohibited names before rewriting.
+Remaining URI names, including references elsewhere, fail validation.
+Chained actions, scripts, launches, remote navigation, embedded or associated
+files, collections, XFA and multimedia remain prohibited. The normalized output
+must pass strict validation. Cleanup metadata contains no targets.
+
 File Library requires strict structure. Plan ingestion allows supported
 structural recovery. Only a successful worker with an explicit validated
 content rejection can skip a package member. Operational errors and missing

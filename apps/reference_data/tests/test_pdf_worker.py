@@ -81,7 +81,7 @@ def test_positive_content_rejection_at_both_boundaries(job, monkeypatch, stage):
         action_pdf(source)
     run = Mock(side_effect=lambda *a, **kw: action_pdf(output))
     monkeypatch.setattr(pdf_worker.subprocess, "run", run)
-    assert pdf_worker.process(source, output) == "ERR content prohibited_pdf_content"
+    assert pdf_worker.process(source, output) == "ERR content prohibited_pdf_content scripts"
     assert run.call_count == (0 if stage == "input" else 1)
 
 
@@ -253,8 +253,8 @@ def test_native_qpdf_removes_multiple_uri_links_and_preserves_page_content(job, 
         validate_pdf(source, strict=True)
     assert rejected.value.code == "prohibited_pdf_content"
 
-    status, size, pages, digest = pdf_worker.process(source, output).split()
-    assert status == "OK"
+    status, size, pages, digest, cleanup = pdf_worker.process(source, output).split()
+    assert status == "OK" and cleanup == "cleaned"
     assert int(size) == output.stat().st_size
     assert (int(size), int(pages), digest) == validate_pdf(output, strict=True)
     assert pages == "2"
@@ -298,7 +298,7 @@ def test_native_qpdf_removes_multiple_uri_links_and_preserves_page_content(job, 
         "cyclic-chain",
         "non-string-target",
         "relative-target",
-        "hostless-file-target",
+        "relative-file-target",
         "unsupported-scheme",
         "invalid-port",
         "space-in-target",
@@ -347,10 +347,10 @@ def test_unsupported_uri_and_other_prohibited_content_are_rejected(
                 action["/URI"] = pikepdf.Array([action.URI])
             case "relative-target":
                 action["/URI"] = "relative.pdf"
-            case "hostless-file-target":
-                action["/URI"] = "file:///synthetic.pdf"
+            case "relative-file-target":
+                action["/URI"] = "file:synthetic.pdf"
             case "unsupported-scheme":
-                action["/URI"] = "ftp://example.test/plan"
+                action["/URI"] = "custom://example.test/plan"
             case "invalid-port":
                 action["/URI"] = str(action.URI).replace("://", "://example.invalid:bad/", 1)
             case "space-in-target":
@@ -390,7 +390,13 @@ def test_unsupported_uri_and_other_prohibited_content_are_rejected(
         document.save(source)
     run = Mock()
     monkeypatch.setattr(pdf_worker.subprocess, "run", run)
-    assert pdf_worker.process(source, output) == "ERR content prohibited_pdf_content"
+    category = {
+        "mixed-javascript": "scripts",
+        "nested-embedded-files": "attachments",
+        "chained-javascript": "scripts",
+        "chained-launch": "scripts",
+    }.get(case, "actions")
+    assert pdf_worker.process(source, output) == f"ERR content prohibited_pdf_content {category}"
     run.assert_not_called()
     assert not output.exists()
 
@@ -472,3 +478,119 @@ def test_missing_mime_dependency_is_infrastructure_failure(job, monkeypatch):
         policy.validate_pdf(
             job[0], max_input_bytes=1000000, max_output_bytes=1000000, max_pages=500
         )
+
+
+@pytest.mark.parametrize(
+    "targets",
+    [
+        ["https://example.invalid"] * 36
+        + ["http://example.invalid"] * 9
+        + ["mailto:test@example.invalid"] * 2,
+        [
+            "MaIlTo:test@example.invalid?subject=Test%20A&body=Hallo%2C%20Welt",
+            "TEL:+491234;ext=2",
+            "sms:+491234?body=Test%20A",
+            "fax:+491234",
+            "geo:52.1,10.2;u=3",
+            "FtP://example.invalid/a",
+            "ftps://example.invalid:990/a",
+            "file:///synthetic.pdf",
+            "FiLe:/folder/a%20b.pdf",
+            "file://localhost/C:/a.pdf",
+        ],
+        [],
+    ],
+    ids=["reported-67-pages", "mixed", "visible-text-only"],
+)
+def test_native_contact_links(job, targets, monkeypatch):
+    qpdf = shutil.which("qpdf")
+    if not qpdf:
+        pytest.skip("native qpdf unavailable")
+    monkeypatch.setattr(pdf_worker, "QPDF", qpdf)
+    source, output = job
+    pages = 67 if len(targets) == 47 else 1
+    streams = []
+    with pikepdf.new() as document:
+        for i in range(pages):
+            page = document.add_blank_page()
+            text = f"BT /F1 14 Tf 40 95 Td (Plan {i} test@example.invalid) Tj ET\n".encode()
+            streams.append(text)
+            page.obj["/Contents"] = document.make_stream(text)
+            page.obj["/Resources"] = pikepdf.Dictionary(
+                Font=pikepdf.Dictionary(
+                    F1=pikepdf.Dictionary(
+                        Type=pikepdf.Name.Font,
+                        Subtype=pikepdf.Name.Type1,
+                        BaseFont=pikepdf.Name.Helvetica,
+                    )
+                )
+            )
+            page.obj["/Annots"] = pikepdf.Array(
+                [
+                    _link(A=pikepdf.Dictionary(S=pikepdf.Name.URI, URI=target))
+                    for target in targets[i::pages]
+                ]
+            )
+        document.save(source, min_version="1.7")
+    result = pdf_worker.process(source, output)
+    size, count, digest = validate_pdf(output, strict=True)
+    assert count == pages
+    assert result == f"OK {size} {count} {digest}" + (" cleaned" if targets else "")
+    with pikepdf.open(output) as sanitized:
+        assert [p.obj.Contents.read_bytes() for p in sanitized.pages] == streams
+        annotations = [
+            p.obj.Annots[index] for p in sanitized.pages for index in range(len(p.obj.Annots))
+        ]
+        assert len(annotations) == len(targets)
+        assert all("/A" not in a for a in annotations)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "mailto:invalid",
+        "tel:invalid",
+        "sms:////123",
+        "geo:not-coordinates",
+        "mailto:",
+        "mailto://host",
+        "tel:",
+        "sms:?body=x",
+        "file:relative",
+        "file:////ambiguous",
+        "ftp://user@host",
+        "ftps://host:",
+        "mailto:test%0A@example.invalid",
+        "geo:1,%zz",
+        "fax:123%",
+    ],
+)
+def test_ambiguous_contact_targets(target):
+    assert not pdf_worker._is_ordinary_uri_link(
+        _link(A=pikepdf.Dictionary(S=pikepdf.Name.URI, URI=target))
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "category"),
+    [
+        ("/AF", " attachments"),
+        ("/EF", " attachments"),
+        ("/EmbeddedFile", " attachments"),
+        ("/EmbeddedFiles", " attachments"),
+        ("/XFA", " forms"),
+        ("/RichMedia", " media"),
+        ("/Sound", " media"),
+        ("/Movie", " media"),
+        ("/Collection", ""),
+    ],
+)
+def test_bounded_content_reason_with_removable_link(job, name, category):
+    source, output = job
+    with pikepdf.new() as document:
+        page = document.add_blank_page()
+        page.obj["/Annots"] = pikepdf.Array([_link(A=_web_action())])
+        document.Root[name] = pikepdf.Dictionary()
+        document.save(source)
+    assert pdf_worker.process(source, output) == f"ERR content prohibited_pdf_content{category}"
+    assert not output.exists()

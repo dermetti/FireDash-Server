@@ -25,6 +25,7 @@ from apps.file_library.forms import ExplorerActionForm, StationSelectionForm
 from apps.file_library.models import Entry, Library
 from apps.file_library.views import identifier, readable_library, station_department_context
 from apps.organizations.models import Station
+from apps.reference_data.pdf_feedback import pdf_error_message, upload_message
 from apps.reference_data.pdf_sandbox import PdfSanitizerError
 from apps.reference_data.pdf_validation import PdfValidationError
 from apps.reference_data.storage import StorageError
@@ -147,18 +148,23 @@ def action(request, library_id, action):
                 )
                 for upload in uploads:
                     try:
-                        services.upload_pdf(
+                        _, links_removed = services.upload_pdf_with_feedback(
                             **common,
                             upload=upload,
                             parent_id=current.id if current else None,
                             replace_id=entry.id if action == "replace" and entry else None,
                         )
-                        messages.success(request, f"Accepted {upload.name}.")
-                    except (services.LibraryError, PdfValidationError, ValidationError) as error:
+                        messages.success(
+                            request,
+                            upload_message(
+                                upload.name, links_removed, replaced=action == "replace"
+                            ),
+                        )
+                    except (services.LibraryError, ValidationError) as error:
                         form.add_error(None, f"{upload.name}: {error}")
-                    except (PdfSanitizerError, StorageError, OSError):
+                    except (PdfValidationError, PdfSanitizerError, StorageError, OSError) as error:
                         form.add_error(
-                            None, f"{upload.name}: PDF processing unavailable; retry later."
+                            None, f"{upload.name}: {pdf_error_message(error, library=True)}"
                         )
             elif action == "new-folder":
                 services.create_folder(
@@ -225,7 +231,7 @@ def action(request, library_id, action):
         "submit_label": ACTION_LABELS[action][1],
         "action_url": request.get_full_path(),
         "multipart": action in {"upload", "replace"},
-        "max_file_bytes": settings.FILE_LIBRARY_MAX_FILE_BYTES,
+        "max_file_bytes": min(settings.MAX_PDF_INPUT_BYTES, settings.FILE_LIBRARY_MAX_FILE_BYTES),
         "back_url": reverse("file-library-explorer", args=(library.id,))
         + ("?" + urlencode({"folder": str(current.id)}) if current else ""),
     }

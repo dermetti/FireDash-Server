@@ -62,6 +62,7 @@ from apps.privacy.validators import normalize_identity_name
 from apps.publications.models import DatasetScopeState, DatasetSourceRevision
 from apps.publications.services import mark_dirty
 from apps.reference_data.models import FirePlan, Hydrant, KlgvPlan, PhonebookEntry
+from apps.reference_data.pdf_feedback import pdf_error_message, pdf_message
 from apps.reference_data.pdf_sandbox import PdfSanitizerContentError, PdfSanitizerError
 from apps.reference_data.pdf_validation import PdfValidationError
 from apps.reference_data.phonebook import (
@@ -1190,6 +1191,8 @@ def create_preview(
         else settings.MAX_STRUCTURED_IMPORT_BYTES
     )
     if len(payload) > maximum_bytes:
+        if domain in {ImportBatch.Domain.FIRE_PLANS, ImportBatch.Domain.KLGV_PLANS}:
+            raise ImportError(pdf_message("package_too_large"))
         raise ImportError("Import exceeds the configured source size limit.")
     if station is not None:
         station = Station.objects.filter(pk=station.pk, department=department, active=True).first()
@@ -1251,17 +1254,21 @@ def create_preview(
         elif domain in {ImportBatch.Domain.FIRE_PLANS, ImportBatch.Domain.KLGV_PLANS}:
             if import_format != ImportBatch.Format.ZIP or import_mode != ImportBatch.Mode.UPSERT:
                 raise ImportError("PDF package imports require ZIP upsert mode.")
-            intent, document_failures, total_documents = _sanitize_pdf_preview(
+            intent, document_failures, total_documents, cleaned_count = _sanitize_pdf_preview(
                 batch=batch, payload=payload, department=department, domain=domain
             )
             document_summary = {
                 "document_failures": document_failures,
+                "cleaned_document_count": cleaned_count,
                 "total_document_count": total_documents,
                 "ready_document_count": len(intent),
                 "rejected_document_count": len(document_failures),
             }
             if document_failures and not intent:
-                raise ImportError("No documents in this package were accepted.")
+                raise ImportError(
+                    "Kein Dokument wurde angenommen. "
+                    "Bitte korrigieren Sie die unten aufgeführten Dateien."
+                )
             baseline = _document_baseline(department=department, domain=domain)
             counts, updates, updates_truncated, review_items = _preview_documents(
                 intent=intent, department=department, domain=domain
@@ -2789,7 +2796,7 @@ def _coordinate_conflicts(*, department, intent) -> list[dict[str, object]]:
 
 def _sanitize_pdf_preview(
     *, batch: ImportBatch, payload: bytes, department, domain: str
-) -> tuple[list[dict[str, object]], list[dict[str, str]], int]:
+) -> tuple[list[dict[str, object]], list[dict[str, str]], int, int]:
     """Prepare each document through the quarantine/broker path, keeping outputs staged.
 
     A structurally valid package supports partial acceptance: a pre-validation
@@ -2797,8 +2804,9 @@ def _sanitize_pdf_preview(
     while package/sanitizer-infrastructure failures still abort the whole preview.
     Sanitizer-stage content rejections are only skipped when positively typed
     (``PdfSanitizerContentError``); ambiguous qpdf failures remain fatal.
-    Returns ``(rows, failures, total)``.
+    Returns ``(rows, failures, total, cleaned_count)``.
     """
+    cleaned_count = 0
     entries = parse_pdf_package(payload=payload, domain=domain)
     model = FirePlan if domain == ImportBatch.Domain.FIRE_PLANS else KlgvPlan
     existing = {
@@ -2853,7 +2861,7 @@ def _sanitize_pdf_preview(
                 stage = "input_validation"
                 sanitized = output_path(job_id=quarantine.parent.name)
                 stage = "sandbox_validation"
-                file_size, page_count, sanitized_sha256 = process_pdf(
+                file_size, page_count, sanitized_sha256, links_removed = process_pdf(
                     quarantine, sanitized, original_filename=entry.filename
                 )
                 stage = "staging_copy"
@@ -2862,6 +2870,7 @@ def _sanitize_pdf_preview(
                 target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 shutil.copyfile(sanitized, target)
                 os.chmod(target, 0o600)
+                cleaned_count += int(links_removed)
             except PdfSanitizerContentError as error:
                 _log_sanitizer_failure(
                     batch=batch,
@@ -2896,7 +2905,7 @@ def _sanitize_pdf_preview(
                     error=error,
                     input_bytes=len(entry.pdf_bytes or b""),
                 )
-                raise ImportError("PDF package was rejected by the PDF safety pipeline.") from error
+                raise ImportError(pdf_error_message(error)) from error
             finally:
                 cleanup(quarantine)
                 cleanup(sanitized)
@@ -2915,7 +2924,7 @@ def _sanitize_pdf_preview(
             if key := row.get("sanitized_staging_key"):
                 remove_staged(key=str(key))
         raise
-    return result, failures, len(entries)
+    return result, failures, len(entries), cleaned_count
 
 
 def _document_failure(filename: str, error: BaseException) -> dict[str, str]:
@@ -2923,7 +2932,7 @@ def _document_failure(filename: str, error: BaseException) -> dict[str, str]:
     return {
         "filename": filename,
         "code": str(getattr(error, "code", None) or "invalid_pdf"),
-        "message": str(error),
+        "message": pdf_error_message(error),
     }
 
 

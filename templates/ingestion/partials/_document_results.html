@@ -20,6 +20,9 @@
         <li class="list-inline-item"><strong>Skipped updates</strong> {{ summary.skipped_update_count }}</li>
       {% endif %}
     </ul>
+    {% if summary.cleaned_document_count %}
+      <p>Bei der Prüfung wurden externe Verknüpfungen in {{ summary.cleaned_document_count }} PDF-Datei{{ summary.cleaned_document_count|pluralize:"en" }} deaktiviert. Sichtbare Kontaktdaten bleiben erhalten.</p>
+    {% endif %}
     {% if summary.document_failures %}
       <h3 class="h6">Rejected PDF documents</h3>
       <ul class="mb-0">

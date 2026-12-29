@@ -34,9 +34,14 @@ _CONTENT_CODES = frozenset(
         "malformed_pdf",
         "page_limit_exceeded",
         "prohibited_pdf_content",
+        "prohibited_pdf_content attachments",
+        "prohibited_pdf_content scripts",
+        "prohibited_pdf_content actions",
+        "prohibited_pdf_content forms",
+        "prohibited_pdf_content media",
     }
 )
-_SUCCESS = re.compile(r"OK ([1-9][0-9]{0,8}) (0|[1-9][0-9]{0,9}) ([0-9a-f]{64})")
+_SUCCESS = re.compile(r"OK ([1-9][0-9]{0,8}) (0|[1-9][0-9]{0,9}) ([0-9a-f]{64})( cleaned)?")
 OUTPUT_OWNER = "fire_backend"
 OUTPUT_GROUP = "fire_backend"
 OUTPUT_MODE = 0o600

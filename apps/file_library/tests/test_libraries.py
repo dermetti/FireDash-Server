@@ -63,7 +63,7 @@ def pdf_pipeline(settings, tmp_path, monkeypatch):
     def worker(*, quarantined_input, sanitized_output, strict=False):
         validate_pdf(quarantined_input, original_filename="input.pdf", strict=strict)
         shutil.copyfile(quarantined_input, sanitized_output)
-        return validate_pdf(sanitized_output, strict=strict)
+        return (*validate_pdf(sanitized_output, strict=strict), False)
 
     monkeypatch.setattr(services.storage.pdf_sandbox, "sanitize", worker)
     return tmp_path
@@ -450,7 +450,9 @@ def test_replacement_quota_and_audit_failure_preserve_old_content(scope, pdf_pip
     services.set_library_quota(
         actor=scope[0], library_id=library.id, quota_bytes=document.content.size_bytes
     )
-    with pytest.raises(services.LibraryError, match="quota"):
+    with pytest.raises(
+        services.LibraryError, match=f"Speicherplatz.*{document.content.size_bytes} Byte"
+    ):
         services.upload_pdf(**common, upload=pdf(pages=3), replace_id=document.id)
     services.set_library_quota(actor=scope[0], library_id=library.id, quota_bytes=10_000)
 
@@ -664,3 +666,74 @@ def test_concurrent_capacity_changes(scope, pdf_pipeline, monkeypatch, race):
     )
     assert library.usage_bytes == actual <= library.quota_bytes
     assert library.source_revision == (3 if race == "replacements" else 4)
+
+
+@pytest.mark.parametrize("explorer", [False, True])
+def test_per_document_cleanup_feedback(
+    scope, pdf_pipeline, client, monkeypatch, settings, explorer
+):
+    from apps.reference_data import pdf_worker
+
+    if not shutil.which("qpdf"):
+        pytest.skip("native qpdf unavailable")
+    library = library_for(scope)
+    client.force_login(scope[0])
+
+    def url(action):
+        if explorer:
+            return reverse("file-library-explorer-action", args=[library.id, action])
+        return reverse("file-library", args=[library.id])
+
+    def linked():
+        stream = io.BytesIO()
+        with pikepdf.new() as document:
+            page = document.add_blank_page()
+            page.obj["/Annots"] = pikepdf.Array(
+                [
+                    pikepdf.Dictionary(
+                        Subtype=pikepdf.Name.Link,
+                        Rect=pikepdf.Array([0, 0, 20, 20]),
+                        A=pikepdf.Dictionary(
+                            S=pikepdf.Name.URI, URI="mailto:private@example.invalid"
+                        ),
+                    )
+                ]
+            )
+            document.save(stream)
+        return SimpleUploadedFile("linked.pdf", stream.getvalue())
+
+    def worker(socket_path, job, timeout):
+        return pdf_worker.process(
+            settings.REFERENCE_DATA_QUARANTINE_ROOT / job / "input.pdf",
+            settings.REFERENCE_DATA_SANITIZER_OUTPUT_ROOT / job / "sanitized.pdf",
+        )
+
+    settings.PDF_SANITIZER_BROKER_SOCKET = str(pdf_pipeline)
+    monkeypatch.setattr(services.storage.pdf_sandbox, "sanitize", broker_sanitize)
+    monkeypatch.setattr(services.storage.pdf_sandbox, "_request_sanitization", worker)
+    result = client.post(
+        url("upload"), {"action": "upload", "pdfs": [pdf(), linked()]}, follow=True
+    )
+    body = result.content.decode()
+    assert body.count("Externe Verknüpfungen") == 1
+    assert "linked.pdf: Dokument erfolgreich hochgeladen. Externe" in body
+    assert "guide.pdf: Dokument erfolgreich hochgeladen." in body
+    assert "private@example.invalid" not in body
+    entry = library.entries.get(name="guide.pdf")
+
+    def replace():
+        return client.post(
+            url("replace"), {"action": "replace", "entry": entry.pk, "pdf": linked()}, follow=True
+        ).content.decode()
+
+    body = replace()
+    assert body.count("Dokument erfolgreich ersetzt. Externe") == 1
+    assert "Library updated." not in body
+
+    def fail(*args):
+        raise OSError("private storage detail")
+
+    monkeypatch.setattr(services.storage, "promote_to_accepted", fail)
+    body = replace()
+    assert "derzeit nicht verfügbar" in body
+    assert "private storage detail" not in body and "Dokument erfolgreich" not in body

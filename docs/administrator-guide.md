@@ -607,6 +607,22 @@ Retired Station details link to retained historical documents for authorized
 Department Administrators. Viewing or downloading them requires recent
 reauthentication. [File Libraries](file-libraries.md#shared-explorer-routes-and-permissions)
 
+### PDF uploads and plan imports
+
+FireDash disables ordinary external page links automatically (HTTP, HTTPS,
+FTP, FTPS, file including absolute local paths, mailto, tel, sms, fax and geo).
+The confirmation identifies cleaned uploads. Plan previews count cleaned PDFs.
+Visible addresses, phone numbers and page graphics remain on the page. Verify
+the normalized copy before publication. Rewriting can invalidate digital signatures.
+
+For a rejected document, remove password protection and attachments, or export
+a static PDF without scripts, dynamic forms, multimedia or unsupported actions.
+Re-export unreadable files from the original application. Renaming a file does
+not convert it. Split or reduce files that exceed the displayed page or size
+limit, including after processing. For a full library, free space or request
+a quota increase. A timeout or unavailable processor calls for a retry and,
+if it persists, a check by the system administrator.
+
 ## Overview and attention
 
 The top-bar **Attention** count sums general administrative items for your

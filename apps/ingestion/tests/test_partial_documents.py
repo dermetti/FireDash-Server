@@ -88,7 +88,7 @@ def partial_fixture(db, settings, tmp_path, monkeypatch):
     def process(source, output, **kwargs):
         validate(source)
         sanitize(quarantined_input=source, sanitized_output=output)
-        return validate(output)
+        return (*validate(output), b"CLEANED" in source.read_bytes())
 
     monkeypatch.setattr("apps.ingestion.services.write_quarantine", write)
     monkeypatch.setattr("apps.ingestion.services.output_path", output_path)
@@ -116,7 +116,7 @@ def test_mixed_package_partial_acceptance(client, partial_fixture):
         "Encrypted PDFs are not accepted.", code="encrypted_pdf"
     )
     validation_rules[b"MALFORMED"] = PdfValidationError(
-        "PDF is malformed or cannot be parsed.", code="malformed_pdf"
+        "private parser detail", code="malformed_pdf"
     )
     manifest = fire_manifest(
         "A,a.pdf,Plan A,Main 1,,,,,upsert\n"
@@ -124,7 +124,7 @@ def test_mixed_package_partial_acceptance(client, partial_fixture):
         "C,c.pdf,Plan C,Main 3,,,,,upsert\n"
     )
     files = {
-        "a.pdf": b"%PDF-1.4\nVALID",
+        "a.pdf": b"%PDF-1.4\nVALID CLEANED",
         "b.pdf": b"%PDF-1.4\nENCRYPTED",
         "c.pdf": b"%PDF-1.4\nMALFORMED",
     }
@@ -145,9 +145,11 @@ def test_mixed_package_partial_acceptance(client, partial_fixture):
     preview = client.get(preview_url)
     assertContains(preview, "Accepted new documents")
     assertContains(preview, "Rejected PDF documents")
-    for text in ("b.pdf", "Encrypted PDFs are not accepted.", "c.pdf", "PDF is malformed"):
+    for text in ("b.pdf", "Die PDF ist passwortgeschützt.", "c.pdf", "nicht vollständig gelesen"):
         assertContains(preview, text)
     assertNotContains(preview, "encrypted_pdf")
+    assertNotContains(preview, "private parser detail")
+    assertContains(preview, "externe Verknüpfungen in 1 PDF-Datei deaktiviert")
     assertNotContains(preview, "sanitized_staging_key")
 
     assertRedirects(client.post(preview_url), imports_url)
@@ -157,7 +159,7 @@ def test_mixed_package_partial_acceptance(client, partial_fixture):
     applied = client.get(preview_url)
     assertContains(applied, "Applied")
     assertContains(applied, "Accepted")
-    for text in ("b.pdf", "Encrypted PDFs are not accepted.", "c.pdf", "PDF is malformed"):
+    for text in ("b.pdf", "Die PDF ist passwortgeschützt.", "c.pdf", "nicht vollständig gelesen"):
         assertContains(applied, text)
     assertNotContains(applied, "Cancel review")
     assert FirePlan.objects.filter(department=department).count() == 1
@@ -168,9 +170,9 @@ def test_mixed_package_partial_acceptance(client, partial_fixture):
     other = Department.objects.create(name="Other", short_code="OTH", created_by=outsider)
     DepartmentMembership.objects.create(user=outsider, department=other, created_by=outsider)
     client.force_login(outsider)
-    assertNotContains(client.get(preview_url), "Encrypted PDFs", status_code=403)
+    assertNotContains(client.get(preview_url), "passwortgeschützt", status_code=403)
     other_preview_url = reverse("ingestion-preview", args=(other.id, batch.id))
-    assertNotContains(client.get(other_preview_url), "Encrypted PDFs", status_code=404)
+    assertNotContains(client.get(other_preview_url), "passwortgeschützt", status_code=404)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -245,7 +247,7 @@ def test_sanitizer_infrastructure_failure_is_fatal(client, partial_fixture):
     assert not FirePlan.objects.filter(department=department).exists()
     client.force_login(actor)
     response = client.get(reverse("ingestion-preview", args=(department.id, batch.id)))
-    assertContains(response, "PDF package was rejected by the PDF safety pipeline.")
+    assertContains(response, "Die PDF-Verarbeitung ist derzeit nicht verfügbar.")
     assertNotContains(response, "broker socket")
     assertNotContains(response, "Rejected PDF documents")
 
@@ -338,9 +340,14 @@ def test_unicode_rejected_filename_is_recorded(client, partial_fixture):
     assert batch.validation_errors
     client.force_login(actor)
     response = client.get(reverse("ingestion-preview", args=(department.id, batch.id)))
-    assertContains(response, "<li>No documents in this package were accepted.</li>", html=True)
+    assertContains(
+        response,
+        "<li>Kein Dokument wurde angenommen. "
+        "Bitte korrigieren Sie die unten aufgeführten Dateien.</li>",
+        html=True,
+    )
     assertContains(response, "FEUPL R\u00fcbenkamp 220.pdf")
-    assertContains(response, "Encrypted PDFs are not accepted.")
+    assertContains(response, "Die PDF ist passwortgeschützt.")
     assert not FirePlan.objects.filter(department=department).exists()
 
 

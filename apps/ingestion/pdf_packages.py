@@ -18,6 +18,7 @@ from pathlib import PurePosixPath
 from django.conf import settings
 
 from apps.ingestion.parsers import ImportValidationError
+from apps.reference_data.pdf_feedback import pdf_message
 
 
 @dataclass(frozen=True)
@@ -81,7 +82,7 @@ def manifest_member_name(domain: str) -> str:
 
 def parse_pdf_package(*, payload: bytes, domain: str) -> list[PdfPackageEntry]:
     if len(payload) > settings.MAX_INGEST_UPLOAD_BYTES:
-        raise ImportValidationError("PDF package exceeds the configured size limit.")
+        raise ImportValidationError(pdf_message("package_too_large"))
     manifest_name = manifest_member_name(domain)
     try:
         archive = zipfile.ZipFile(io.BytesIO(payload))
@@ -95,7 +96,7 @@ def parse_pdf_package(*, payload: bytes, domain: str) -> list[PdfPackageEntry]:
         if len(names) != len(set(names)):
             raise ImportValidationError("PDF package contains duplicate members.")
         if sum(info.file_size for info in infos) > settings.MAX_PDF_PACKAGE_EXPANDED_BYTES:
-            raise ImportValidationError("PDF package expanded size limit exceeded.")
+            raise ImportValidationError(pdf_message("expanded_package_too_large"))
         for info in infos:
             _safe_member(info)
         if names.count(manifest_name) != 1:
@@ -130,12 +131,12 @@ def parse_pdf_package(*, payload: bytes, domain: str) -> list[PdfPackageEntry]:
                     raise ImportValidationError("Deactivate rows must not reference a PDF.")
                 pdf = None
             else:
-                if (
-                    not filename
-                    or filename != PurePosixPath(filename).name
-                    or not filename.endswith(".pdf")
-                ):
+                if not filename or filename != PurePosixPath(filename).name:
                     raise ImportValidationError(f"Row {index}: filename is invalid.")
+                if not filename.endswith(".pdf"):
+                    raise ImportValidationError(
+                        f"Zeile {index}: {pdf_message('unsupported_extension')}"
+                    )
                 if filename in declared:
                     raise ImportValidationError(
                         "PDF package manifest declares one PDF more than once."
@@ -146,9 +147,7 @@ def parse_pdf_package(*, payload: bytes, domain: str) -> list[PdfPackageEntry]:
                 except KeyError as error:
                     raise ImportValidationError(f"Row {index}: declared PDF is missing.") from error
                 if len(pdf) > settings.MAX_PDF_INPUT_BYTES:
-                    raise ImportValidationError(
-                        f"Row {index}: PDF exceeds the configured size limit."
-                    )
+                    raise ImportValidationError(f"Zeile {index}: {pdf_message('input_too_large')}")
             if domain == "fire_plans":
                 longitude = _optional_coordinate(row["longitude"], -180, 180, index)
                 latitude = _optional_coordinate(row["latitude"], -90, 90, index)

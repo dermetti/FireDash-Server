@@ -65,7 +65,9 @@ def process_pdf(source: Path, output: Path, *, original_filename: str, strict: b
             quarantined_input=source, sanitized_output=output, strict=strict
         )
     except pdf_sandbox.PdfSanitizerContentError as error:
-        raise PdfValidationError(str(error), code=error.code) from error
+        rejection = PdfValidationError(str(error), code=error.code)
+        rejection.category = error.category
+        raise rejection from error
 
 
 def promote_preview(source: Path, key: str, *, sha256: str) -> Path:
@@ -155,6 +157,10 @@ def cleanup_unreferenced_accepted(path: Path | None) -> None:
 
 class StorageError(RuntimeError):
     pass
+
+
+class PdfInputTooLarge(StorageError):
+    code = "input_too_large"
 
 
 def write_quarantine(upload: UploadedFile, *, limit: int | None = None) -> Path:
@@ -254,7 +260,7 @@ def _write_limited(upload: UploadedFile, path: Path, limit: int) -> None:
             if size > limit:
                 destination.close()
                 path.unlink(missing_ok=True)
-                raise StorageError("PDF input exceeds the configured size limit.")
+                raise PdfInputTooLarge("PDF input exceeds the configured size limit.")
             destination.write(chunk)
 
 

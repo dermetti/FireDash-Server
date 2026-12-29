@@ -30,6 +30,19 @@ class Command(BaseCommand):
             pdf.save(protected, encryption=pikepdf.Encryption(owner="smoke", user="smoke", R=6))
             pdf.Root["/OpenAction"] = pikepdf.Dictionary(S=pikepdf.Name("/Launch"))
             pdf.save(active)
+        linked = io.BytesIO()
+        with pikepdf.new() as pdf:
+            page = pdf.add_blank_page()
+            page.obj["/Annots"] = pikepdf.Array(
+                [
+                    pikepdf.Dictionary(
+                        Subtype=pikepdf.Name.Link,
+                        Rect=pikepdf.Array([0, 0, 20, 20]),
+                        A=pikepdf.Dictionary(S=pikepdf.Name.URI, URI="mailto:test@example.invalid"),
+                    )
+                ]
+            )
+            pdf.save(linked)
         content = benign.getvalue()
         start = content.index(b"startxref\n") + len(b"startxref\n")
         end = content.index(b"\n", start)
@@ -38,6 +51,7 @@ class Command(BaseCommand):
             mode = "strict" if strict else "recovery"
             for label, data, accepted in (
                 ("benign", benign.getvalue(), True),
+                ("contact", linked.getvalue(), True),
                 ("non-PDF", b"not a PDF", False),
                 ("malformed", b"%PDF-1.7\ninvalid structure\n%%EOF\n", False),
                 ("password-protected", protected.getvalue(), False),
@@ -52,7 +66,7 @@ class Command(BaseCommand):
                     )
                     try:
                         output = storage.output_path(job_id=source.parent.name)
-                        storage.process_pdf(
+                        result = storage.process_pdf(
                             source, output, original_filename="smoke.pdf", strict=strict
                         )
                     except (PdfValidationError, PdfSanitizerContentError):
@@ -61,6 +75,8 @@ class Command(BaseCommand):
                                 "Native inspection rejected the benign PDF."
                             ) from None
                     else:
+                        if result.links_removed != (label == "contact"):
+                            raise CommandError("Unexpected link cleanup status.")
                         if not accepted:
                             raise CommandError(f"Native inspection accepted {label} input.")
                     self.stdout.write(f"PASS: {mode}: {label}")

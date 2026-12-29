@@ -28,6 +28,7 @@ from apps.file_library.models import (
 )
 from apps.organizations.models import Department, Station
 from apps.reference_data import storage
+from apps.reference_data.pdf_feedback import pdf_message
 
 
 class LibraryError(ValueError):
@@ -251,7 +252,7 @@ def name_value(value, *, pdf=False):
     ):
         raise LibraryError("Enter a name of 1–255 characters without path separators.")
     if pdf and not value.lower().endswith(".pdf"):
-        raise LibraryError("Document names must end in .pdf.")
+        raise LibraryError(pdf_message("unsupported_extension"))
     return value
 
 
@@ -415,12 +416,19 @@ def delete_entry(*, actor, library_id, entry_id):
     # Immutable content remains until explicit reference-aware collection.
 
 
-def upload_pdf(*, actor, library_id, upload, parent_id=None, replace_id=None, approval_id=None):
+def upload_pdf(**kwargs):
+    entry, _ = upload_pdf_with_feedback(**kwargs)
+    return entry
+
+
+def upload_pdf_with_feedback(
+    *, actor, library_id, upload, parent_id=None, replace_id=None, approval_id=None
+) -> tuple[Entry, bool]:
     library = Library.objects.get(pk=library_id)
     require_library(actor, library)
     name = name_value(upload.name, pdf=True)
-    if upload.size > settings.FILE_LIBRARY_MAX_FILE_BYTES:
-        raise LibraryError("PDF exceeds the file size limit.")
+    if upload.size > min(settings.MAX_PDF_INPUT_BYTES, settings.FILE_LIBRARY_MAX_FILE_BYTES):
+        raise LibraryError(pdf_message("input_too_large", library=True))
     source = output = accepted = None
     content_id = uuid.uuid4()
     document_id = replace_id or uuid.uuid4()
@@ -432,13 +440,13 @@ def upload_pdf(*, actor, library_id, upload, parent_id=None, replace_id=None, ap
     try:
         source = storage.write_quarantine(upload, limit=settings.FILE_LIBRARY_MAX_FILE_BYTES)
         if source.stat().st_size > settings.FILE_LIBRARY_MAX_FILE_BYTES:
-            raise LibraryError("PDF exceeds the file size limit.")
+            raise LibraryError(pdf_message("input_too_large", library=True))
         output = storage.output_path(job_id=source.parent.name)
-        size, _pages, digest = storage.process_pdf(
+        size, _pages, digest, links_removed = storage.process_pdf(
             source, output, original_filename=name, strict=True
         )
         if size > settings.FILE_LIBRARY_MAX_FILE_BYTES:
-            raise LibraryError("Sanitized PDF exceeds the file size limit.")
+            raise LibraryError(pdf_message("output_too_large", library=True))
         with transaction.atomic():
             from apps.file_library.locking import lock_library_department
             from apps.file_library.reconciliation import lock_storage
@@ -454,7 +462,7 @@ def upload_pdf(*, actor, library_id, upload, parent_id=None, replace_id=None, ap
             old_size = entry.content.size_bytes if entry else 0
             usage = library.usage_bytes - old_size + size
             if usage > library.quota_bytes and usage > library.usage_bytes:
-                raise LibraryError("Library storage quota exceeded.")
+                raise LibraryError(pdf_message("quota_exceeded", quota=library.quota_bytes))
             # Set the intended path before promotion so partial promotion failures are cleaned.
             destination = settings.REFERENCE_DATA_ACCEPTED_ROOT / key
             if destination.exists():
@@ -485,7 +493,7 @@ def upload_pdf(*, actor, library_id, upload, parent_id=None, replace_id=None, ap
                 content_id=str(content.id),
             )
         accepted = None
-        return entry
+        return entry, links_removed
     finally:
         storage.cleanup(source)
         storage.cleanup(output)

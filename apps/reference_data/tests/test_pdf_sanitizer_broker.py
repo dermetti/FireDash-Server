@@ -409,3 +409,21 @@ def test_sanitizer_unit_uses_isolated_worker_and_preserves_qpdf_warning_policy()
     assert "/srv/firedash" in unit and "/etc/fire-backend" in unit
     assert "/var/spool/firedash-reports" in unit
     assert "EnvironmentFile=" not in unit and "LoadCredential=" not in unit
+
+
+@pytest.mark.parametrize("suffix", [" cleaned", " cleaned extra", " cleaned cleaned"])
+def test_broker_cleanup_flag(broker, native_output, suffix):
+    _, job, output = native_output
+    result = f"OK {output.stat().st_size} 1 " + "a" * 64 + suffix
+    (job / "result.txt").write_text(result + "\n")
+    assert broker.run_job(JOB) == (result if suffix == " cleaned" else "ERR output")
+
+
+@pytest.mark.parametrize(
+    "reason", ["attachments", "scripts", "actions", "forms", "media", "unknown"]
+)
+def test_broker_content_category(broker, native_output, reason):
+    _, job, _ = native_output
+    result = f"ERR content prohibited_pdf_content {reason}"
+    (job / "result.txt").write_text(result + "\n")
+    assert broker.run_job(JOB) == ("ERR output" if reason == "unknown" else result)

@@ -317,6 +317,14 @@ or incompatible worker results fail closed. Strict syntax validation supports
 Debian's legacy pikepdf API when the modern API is absent. A failing modern
 checker is an infrastructure error and cannot trigger legacy fallback.
 
+Bootstrap refreshes the broker and both standalone Python helpers on every
+installation, including same-SHA convergence. The bounded result line accepts
+legacy success metadata or an optional trailing `cleaned` marker. Only fixed
+categories may follow `prohibited_pdf_content`. Version mismatches can temporarily
+interrupt processing. Check component versions and retry after convergence.
+The deployment smoke check verifies cleanup of a synthetic contact link and
+absence of the marker on an ordinary upload in both modes.
+
 ## Installation and rollback
 
 Use the repository deployment entrypoint and its documented required secrets;

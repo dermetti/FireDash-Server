@@ -39,6 +39,7 @@ def main() -> None:
             Next=pikepdf.Array([pikepdf.Dictionary(S=pikepdf.Name("/Launch"))])
         )
         document.save(active)
+    contact = io.BytesIO()
     linked, chained = io.BytesIO(), io.BytesIO()
     file_linked, file_chained = io.BytesIO(), io.BytesIO()
     drawing = b"0.15 0.3 0.6 rg 30 55 110 75 re f\n"
@@ -70,6 +71,9 @@ def main() -> None:
         del uri["/Next"]
         uri["/URI"] = "file://files.example.invalid/templates/www.example.test"
         document.save(file_linked)
+        uri["/URI"] = "mailto:test@example.invalid"
+        document.save(contact)
+        uri["/URI"] = "file://files.example.invalid/templates/www.example.test"
         uri["/Next"] = pikepdf.Dictionary(
             S=pikepdf.Name.GoTo, D=pikepdf.Array([page.obj, pikepdf.Name.Fit])
         )
@@ -88,11 +92,12 @@ def main() -> None:
             ("non-PDF", b"not a PDF", "invalid_pdf_signature"),
             ("malformed", b"%PDF-1.7\ninvalid structure\n%%EOF\n", "malformed_pdf"),
             ("encrypted", encrypted.getvalue(), "encrypted_pdf"),
-            ("prohibited-action", active.getvalue(), "prohibited_pdf_content"),
+            ("prohibited-action", active.getvalue(), "prohibited_pdf_content scripts"),
             ("ordinary-uri-link", linked.getvalue(), None),
-            ("chained-uri-link", chained.getvalue(), "prohibited_pdf_content"),
+            ("ordinary-contact-link", contact.getvalue(), None),
+            ("chained-uri-link", chained.getvalue(), "prohibited_pdf_content scripts"),
             ("ordinary-file-uri-link", file_linked.getvalue(), None),
-            ("chained-file-uri-link", file_chained.getvalue(), "prohibited_pdf_content"),
+            ("chained-file-uri-link", file_chained.getvalue(), "prohibited_pdf_content actions"),
             ("recoverable-xref", recoverable, "malformed_pdf" if strict else None),
         ):
             output.unlink(missing_ok=True)
@@ -117,14 +122,15 @@ def main() -> None:
                 assert result == f"ERR content {rejection}\n".encode("ascii"), (label, result)
                 assert not output.exists(), label
             else:
-                assert re.fullmatch(rb"OK [1-9][0-9]* 1 [0-9a-f]{64}\n", result), result
+                assert re.fullmatch(rb"OK [1-9][0-9]* 1 [0-9a-f]{64}( cleaned)?\n", result), result
                 # Reopen normalized output through the shared strict policy,
                 # and compare every reported field to actual output contents.
                 size, pages, digest = validate(output, strict=True, **limits)
-                assert result == f"OK {size} {pages} {digest}\n".encode("ascii")
+                cleanup = " cleaned" if label.startswith("ordinary-") else ""
+                assert result == f"OK {size} {pages} {digest}{cleanup}\n".encode("ascii")
                 assert digest == hashlib.sha256(output.read_bytes()).hexdigest()
                 assert output.read_bytes() != data, "qpdf must actually normalize the input"
-                if label in {"ordinary-uri-link", "ordinary-file-uri-link"}:
+                if cleanup:
                     assert source.read_bytes() == data
                     with pikepdf.open(output) as sanitized:
                         page_object = sanitized.pages[0].obj

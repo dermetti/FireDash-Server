@@ -191,6 +191,8 @@ def test_sanitizer_errors_when_output_missing(tmp_path: Path) -> None:
         b"OK\n",
         b"ERR failed\n",
         b"ERR content unknown\n",
+        b"ERR content prohibited_pdf_content private\n",
+        SUCCESS[:-1] + b" cleaned extra\n",
         b"ERR content malformed_pdf\nextra\n",
         b"OK -1 1 " + b"a" * 64 + b"\n",
         b"OK 10 true " + b"a" * 64 + b"\n",
@@ -247,3 +249,51 @@ def test_partial_socket_reads_and_positive_rejection_code(tmp_path):
             sanitized_output=tmp_path / _job_id() / "sanitized.pdf",
         )
     assert rejected.value.code == "encrypted_pdf"
+
+
+@pytest.mark.parametrize("suffix", ["", " cleaned"])
+def test_cleanup_result_and_legacy_success(tmp_path, monkeypatch, suffix):
+    job = tmp_path / _job_id()
+    monkeypatch.setattr(Path, "exists", lambda self: True)
+    monkeypatch.setattr(
+        "apps.reference_data.pdf_sandbox._request_sanitization",
+        lambda *args: SUCCESS.decode().strip() + suffix,
+    )
+    result = sanitize(quarantined_input=job / "input.pdf", sanitized_output=job / "sanitized.pdf")
+    assert result.links_removed is bool(suffix)
+
+
+def test_pdf_messages_use_effective_limits_and_bound_reasons(settings):
+    from apps.reference_data.pdf_feedback import pdf_message
+
+    settings.MAX_PDF_INPUT_BYTES = 400
+    settings.MAX_PDF_OUTPUT_BYTES = 700
+    settings.FILE_LIBRARY_MAX_FILE_BYTES = 500
+    settings.MAX_PDF_PAGES = 37
+    assert "400 Byte" in pdf_message("input_too_large", library=True)
+    assert "500 Byte" in pdf_message("output_too_large", library=True)
+    assert "700 Byte" in pdf_message("output_too_large")
+    assert "37 Seiten" in pdf_message("page_limit_exceeded")
+    assert "Dateianhänge" in pdf_message("prohibited_pdf_content", "attachments")
+    assert "aktive Inhalte" in pdf_message("prohibited_pdf_content", "private")
+    assert pdf_message("private") == pdf_message("sanitizer_failure")
+    assert "Zeitlimit" in pdf_message("sanitizer_timeout")
+
+
+def test_category_passes_through_storage_without_changing_code(tmp_path, monkeypatch):
+    from apps.reference_data.pdf_feedback import pdf_error_message
+    from apps.reference_data.pdf_validation import PdfValidationError
+    from apps.reference_data.storage import process_pdf
+
+    job = tmp_path / _job_id()
+    source = job / "input.pdf"
+    source.write_bytes(PDF)
+    monkeypatch.setattr(Path, "exists", lambda self: True)
+    monkeypatch.setattr(
+        "apps.reference_data.pdf_sandbox._request_sanitization",
+        lambda *args: "ERR content prohibited_pdf_content attachments",
+    )
+    with pytest.raises(PdfValidationError) as rejected:
+        process_pdf(source, job / "sanitized.pdf", original_filename="input.pdf")
+    assert rejected.value.code == "prohibited_pdf_content"
+    assert "Dateianhänge" in pdf_error_message(rejected.value)

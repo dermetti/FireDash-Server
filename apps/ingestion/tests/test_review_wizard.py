@@ -83,7 +83,7 @@ def wizard_fixture(db, settings, tmp_path, monkeypatch):
     def process(source, output, **kwargs):
         validate(source)
         sanitize(quarantined_input=source, sanitized_output=output)
-        return validate(output)
+        return (*validate(output), False)
 
     monkeypatch.setattr("apps.ingestion.services.write_quarantine", write)
     monkeypatch.setattr("apps.ingestion.services.output_path", output_path)

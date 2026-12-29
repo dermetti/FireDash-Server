@@ -72,7 +72,7 @@ def test_below_usage_quota_blocks_growth_but_allows_metadata_reducing_and_delete
     services.edit_entry(
         actor=admin, library_id=library.id, entry_id=document.id, name="Renamed.pdf"
     )
-    with pytest.raises(services.LibraryError, match="quota"):
+    with pytest.raises(services.LibraryError, match=f"Speicherplatz.*{usage - 1} Byte"):
         services.upload_pdf(actor=admin, library_id=library.id, upload=pdf("extra.pdf"))
     services.upload_pdf(
         actor=admin, library_id=library.id, upload=pdf(pages=2), replace_id=document.id

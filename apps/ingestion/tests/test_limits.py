@@ -68,7 +68,9 @@ def _fire_files(count: int) -> dict[str, bytes]:
 @override_settings(MAX_INGEST_UPLOAD_BYTES=64)
 def test_pdf_package_aggregate_size_limit_uses_ingest_upload_bytes():
     payload = _package(_fire_manifest(1), {"p0.pdf": b"x" * 512})
-    with pytest.raises(ImportValidationError, match="size limit"):
+    with pytest.raises(
+        ImportValidationError, match="PDF-Paket überschreitet das Limit von 64 Byte"
+    ):
         parse_pdf_package(payload=payload, domain="fire_plans")
 
 
@@ -85,14 +87,18 @@ def test_pdf_package_aggregate_zip_may_exceed_individual_pdf_limit():
 @override_settings(MAX_PDF_PACKAGE_EXPANDED_BYTES=100)
 def test_pdf_package_rejects_excessive_uncompressed_size():
     payload = _package(_fire_manifest(1), {"p0.pdf": b"x" * 1000})
-    with pytest.raises(ImportValidationError, match="expanded size"):
+    with pytest.raises(
+        ImportValidationError, match="entpackte PDF-Paket überschreitet das Limit von 100 Byte"
+    ):
         parse_pdf_package(payload=payload, domain="fire_plans")
 
 
 @override_settings(MAX_PDF_INPUT_BYTES=8)
 def test_pdf_package_rejects_oversized_individual_pdf():
     payload = _package(_fire_manifest(1), {"p0.pdf": b"x" * 64})
-    with pytest.raises(ImportValidationError, match="PDF exceeds"):
+    with pytest.raises(
+        ImportValidationError, match="Originaldatei überschreitet das Limit von 8 Byte"
+    ):
         parse_pdf_package(payload=payload, domain="fire_plans")
 
 

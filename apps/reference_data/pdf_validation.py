@@ -22,6 +22,7 @@ class PdfValidationError(ValueError):
     def __init__(self, message: str, *, code: str = "invalid_pdf") -> None:
         super().__init__(message)
         self.code = code
+        self.category = ""
 
 
 PROHIBITED_NAMES = {
@@ -31,6 +32,8 @@ PROHIBITED_NAMES = {
     "/SubmitForm",
     "/ImportData",
     "/EmbeddedFiles",
+    "/EmbeddedFile",
+    "/EF",
     "/AF",
     "/Collection",
     "/RichMedia",
@@ -164,39 +167,62 @@ def _inspect_pdf(path: Path, *, strict: bool = False, max_pages: int) -> tuple[i
 
 
 def _validate_content(value: object, *, prohibited_names: Set[str] = PROHIBITED_NAMES) -> None:
-    if _contains_prohibited_content(value, prohibited_names=prohibited_names):
-        raise PdfValidationError(
+    name = _first_prohibited_name(value, prohibited_names=prohibited_names)
+    if name:
+        error = PdfValidationError(
             "PDF contains prohibited active or external content.", code="prohibited_pdf_content"
         )
+        error.category = _CATEGORIES.get(name, "")
+        raise error
 
 
-def _contains_prohibited_content(
+_CATEGORIES = {
+    "/EmbeddedFiles": "attachments",
+    "/EmbeddedFile": "attachments",
+    "/EF": "attachments",
+    "/AF": "attachments",
+    "/JS": "scripts",
+    "/JavaScript": "scripts",
+    "/Launch": "scripts",
+    "/SubmitForm": "actions",
+    "/ImportData": "actions",
+    "/GoToR": "actions",
+    "/URI": "actions",
+    "/XFA": "forms",
+    "/RichMedia": "media",
+    "/Movie": "media",
+    "/Sound": "media",
+}
+
+
+def _first_prohibited_name(
     value: object,
     seen: set[tuple[int, int]] | None = None,
     *,
     prohibited_names: Set[str] = PROHIBITED_NAMES,
-) -> bool:
+) -> str | None:
     if seen is None:
         seen = set()
     objgen = getattr(value, "objgen", None)
     if objgen and objgen != (0, 0):
         if objgen in seen:
-            return False
+            return None
         seen.add(objgen)
     import pikepdf
 
     if isinstance(value, pikepdf.Name):
-        return str(value) in prohibited_names
+        return str(value) if str(value) in prohibited_names else None
     if isinstance(value, pikepdf.Dictionary | pikepdf.Stream):
-        return any(
-            str(key) in prohibited_names
-            or _contains_prohibited_content(item, seen, prohibited_names=prohibited_names)
-            for key, item in value.items()
-        )
-    if isinstance(value, pikepdf.Array):
-        return any(
-            _contains_prohibited_content(value[index], seen, prohibited_names=prohibited_names)
-            for index in range(len(value))
-        )
+        for key, item in value.items():
+            if str(key) in prohibited_names:
+                return str(key)
+            if name := _first_prohibited_name(item, seen, prohibited_names=prohibited_names):
+                return name
+    elif isinstance(value, pikepdf.Array):
+        for index in range(len(value)):
+            if name := _first_prohibited_name(
+                value[index], seen, prohibited_names=prohibited_names
+            ):
+                return name
     # PDF strings are ordinary document text, never PDF names.
-    return False
+    return None
