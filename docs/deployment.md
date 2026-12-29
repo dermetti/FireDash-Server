@@ -6,6 +6,13 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # Deployment
 
+**Downgrade compatibility for privacy publications.** Since PRIVACY-18.1, new
+publications use `firedash-privacy-portal-v2`. Before downgrading, verify that
+the target release supports every stored snapshot format. Older releases with
+only v1 support may fail to read or verify v2 publications and their evidence.
+Keep a v2-capable release when v2 snapshots exist. Preserve original snapshots
+and digests unchanged.
+
 This is the installation authority for FireDash Server. Runtime procedures are
 in [operations.md](operations.md); setting names are in
 [configuration.md](configuration.md).

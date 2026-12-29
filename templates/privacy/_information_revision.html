@@ -3,7 +3,7 @@
   {% if stale %}
     <p>Veralteter Entwurf – prüfen Sie zuerst die aktuelle Veröffentlichung.</p>
   {% elif revision %}
-    <p class="mb-1">Datenschutzinformationen · Version bei Veröffentlichung <strong>{{ revision.display }}</strong> · {{ revision.label }}</p>
+    <p class="mb-1">Version der Datenschutzinformationen bei Veröffentlichung <strong>{{ revision.display }}</strong> · {{ revision.label }}</p>
     {% if revision.legacy %}<p>Die bisherige manuelle Versionsangabe bleibt erhalten.</p>
     {% elif revision.from_legacy %}<p>Wechsel von der manuellen Version „{{ revision.previous }}“ zur automatischen Nummerierung.</p>{% endif %}
   {% else %}

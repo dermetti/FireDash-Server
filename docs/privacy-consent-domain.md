@@ -511,8 +511,8 @@ The JSON document uses `firedash-privacy-portal-draft-v1` with these payload key
   `PortalEmailTemplate` objects. Drafts may have blank strings. The server
   recalculates the display version when reading a saved draft.
 - `information_change` holds the pending `EDITORIAL` or `SEMANTIC` selection.
-  It defaults to an empty string for older documents and clears on further
-  text edits, reversion or successful publication.
+  It defaults to an empty string for older documents. An explicit choice survives
+  further edits in that section until reversion or successful publication.
 - `blocks` is an ordered array. Every item has a server-issued UUID string
   `block_id`, a nullable published definition UUID `definition_id`, the
   `title`, `markdown_body`, `accept_label` and `decline_label` strings, a sorted
@@ -530,6 +530,14 @@ single-line field and 50,000 per multiline field, subject to existing server
 request limits. Empty scope sets are allowed, and a complete form may have zero
 consent blocks. Missing expected-scope mappings produce an administrative
 configuration warning.
+
+Section POSTs compare only the edited information or one existing block with
+the verified draft base. They return classification guidance or, after reset
+confirmation, the original inputs. Neither operation saves or audits the draft.
+A signed information text digest binds continued editing to the current draft.
+Saving binds the selection to the submitted text. A scope difference forces
+a semantic block change without storing an automatic selection. Returning to
+the published scopes requires classifying any remaining wording changes.
 
 A SHA-256 digest uses the established compact, sorted-key, UTF-8 JSON encoding
 and covers the current draft document, department, base ID, latest publication

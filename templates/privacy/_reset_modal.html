@@ -1,0 +1,18 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<div id="reset-{{ section_id }}" class="modal fade" tabindex="-1" aria-labelledby="reset-title-{{ section_id }}" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header"><h2 class="modal-title h5" id="reset-title-{{ section_id }}">Änderungen zurücksetzen?</h2></div>
+      <div class="modal-body">Die Änderungen in diesem Abschnitt werden verworfen und durch die zuletzt veröffentlichte Fassung ersetzt. Andere Bereiche bleiben unverändert.</div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Abbrechen</button>
+        <button type="button" class="btn btn-danger" data-bs-dismiss="modal"
+                hx-post="{% url 'privacy-portal-section' department.id section_id %}"
+                hx-include="#portal-builder-form [name=csrfmiddlewaretoken], #id_expected_digest{% if section_id != "information" %}, #{{ block.block_id.auto_id }}{% endif %}"
+                hx-vals='{"reset":"1"}' hx-sync="this:drop"
+                hx-disabled-elt="#edit-{{ section_id }} .form-control, #edit-{{ section_id }} .form-check-input, #portal-builder-form button[type=submit]:enabled"
+                hx-target="#edit-{{ section_id }}" hx-swap="outerHTML">Zurücksetzen</button>
+      </div>
+    </div>
+  </div>
+</div>

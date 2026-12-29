@@ -5,26 +5,27 @@
   <div class="table-responsive" tabindex="0" role="region" aria-labelledby="published-versions-heading">
     <table class="table table-hover align-middle">
       <thead>
-        <tr><th scope="col">Version</th><th scope="col">Veröffentlicht</th><th scope="col">Publisher</th><th scope="col">Status</th><th scope="col">Aktionen</th></tr>
+        <tr><th scope="col">Formularversion</th><th scope="col">Version der Datenschutzinformationen</th><th scope="col">Veröffentlicht</th><th scope="col">Veröffentlicht von</th><th scope="col">Status</th><th scope="col">Aktionen</th></tr>
       </thead>
       <tbody>
         {% for version in page %}
           <tr>
             <th scope="row">{{ version.version_number }}</th>
+            <td class="text-break">{{ version.information_version }}</td>
             <td><time datetime="{{ version.published_at|date:'c' }}">{{ version.published_at|department_datetime:department }}</time></td>
             <td>{{ version.published_by.display_name|default:"—" }}</td>
             <td>{% if version.id == draft.latest.id %}<span class="badge text-bg-success">Aktuell</span>{% else %}<span class="badge text-bg-secondary">Historisch</span>{% endif %}</td>
             <td>
               {% url 'privacy-portal-version' department.id version.id as version_url %}
               <div class="d-flex gap-2 flex-wrap">
-                <a href="{{ version_url }}" aria-label="Veröffentlichte Version {{ version.version_number }} anzeigen">Anzeigen</a>
-                <a href="{{ version_url }}?download=txt" aria-label="Veröffentlichte Version {{ version.version_number }} als Text herunterladen">Text herunterladen</a>
-                <a href="{{ version_url }}?download=json" aria-label="Veröffentlichte Version {{ version.version_number }} als JSON herunterladen">JSON herunterladen</a>
+                <a href="{{ version_url }}" aria-label="Veröffentlichte Formularversion {{ version.version_number }} anzeigen">Anzeigen</a>
+                <a href="{{ version_url }}?download=txt" aria-label="Veröffentlichte Formularversion {{ version.version_number }} als Text herunterladen">Text herunterladen</a>
+                <a href="{{ version_url }}?download=json" aria-label="Veröffentlichte Formularversion {{ version.version_number }} als JSON herunterladen">JSON herunterladen</a>
               </div>
             </td>
           </tr>
         {% empty %}
-          <tr><td colspan="5">Es wurden noch keine Formularversionen veröffentlicht.</td></tr>
+          <tr><td colspan="6">Es wurden noch keine Formularversionen veröffentlicht.</td></tr>
         {% endfor %}
       </tbody>
     </table>

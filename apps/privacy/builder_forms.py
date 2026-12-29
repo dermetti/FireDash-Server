@@ -12,8 +12,7 @@ from django.http import QueryDict
 
 from apps.privacy.builder import MAX_BLOCKS, BuilderDraft, DraftBlock
 from apps.privacy.portal_versions import PortalContent, PortalEmailTemplate
-from apps.privacy.templatetags.privacy_display import privacy_label
-from apps.privacy.types import ConsentVersionChange, DataScope
+from apps.privacy.types import DataScope
 from apps.privacy.validators import MAX_TEXT, normalize_consent_scopes
 
 DIGEST_PATTERN = r"\A[0-9a-f]{64}\Z"
@@ -46,19 +45,23 @@ def text_field(label: str, help_text: str, *, rows: int = 0) -> forms.CharField:
     )
 
 
-class DraftForm(forms.Form):
-    expected_digest = forms.RegexField(DIGEST_PATTERN, widget=forms.HiddenInput, max_length=64)
-    title = text_field("Formulartitel", "Erscheint am Anfang des Formulars.")
-    preamble = text_field(
-        "Einleitung", "Erläutern Sie, warum das Department um Einwilligung bittet.", rows=3
-    )
-    information_change = forms.ChoiceField(
+def classification_field() -> forms.ChoiceField:
+    return forms.ChoiceField(
         label="Art der Änderung",
         required=False,
         widget=forms.RadioSelect(attrs={"class": "form-check-input"}),
         choices=[("EDITORIAL", "Redaktionelle Änderung"), ("SEMANTIC", "Inhaltliche Änderung")],
         error_messages={"invalid_choice": "Wählen Sie eine gültige Änderungsart."},
     )
+
+
+class DraftForm(forms.Form):
+    expected_digest = forms.RegexField(DIGEST_PATTERN, widget=forms.HiddenInput, max_length=64)
+    title = text_field("Formulartitel", "Erscheint am Anfang des Formulars.")
+    preamble = text_field(
+        "Einleitung", "Erläutern Sie, warum das Department um Einwilligung bittet.", rows=3
+    )
+    information_change = classification_field()
     privacy_information_content = text_field(
         "Datenschutzinformationen",
         "Nennen Sie im vollständigen Text die verantwortliche Organisation, "
@@ -117,19 +120,7 @@ class BlockForm(forms.Form):
         required=False,
         widget=forms.CheckboxSelectMultiple(attrs={"class": "form-check-input"}),
     )
-    change = forms.ChoiceField(
-        label="Art der Änderung",
-        choices=[
-            ("", "Art der Änderung auswählen"),
-            *((change, privacy_label(change)) for change in ConsentVersionChange),
-        ],
-        required=False,
-        widget=forms.Select(attrs={"class": "form-select"}),
-        help_text=(
-            "Wählen Sie Redaktionell, wenn Zweck und Umfang gleich bleiben. "
-            "Änderungen an technischen Datenbereichen sind inhaltlich."
-        ),
-    )
+    change = classification_field()
 
     def clean_scopes(self) -> tuple[DataScope, ...]:
         return tuple(normalize_consent_scopes(self.cleaned_data["scopes"]))

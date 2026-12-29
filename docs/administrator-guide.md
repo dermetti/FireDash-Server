@@ -376,11 +376,22 @@ confirm the transfer once in the builder. Paragraphs and Unicode are preserved.
 HTML and Markdown stay literal.
 
 FireDash assigns the department’s privacy information version on publication.
-The first version is **1.0**. After editing the text, save the draft and choose
+The first version is **1.0**. When the text differs from the published version, choose
 **Redaktionelle Änderung** for corrections that preserve the meaning (1.0 → 1.1)
 or **Inhaltliche Änderung** for substantive changes such as recipients,
 responsibilities or retention periods (1.1 → 2.0). Review the projected version
-in the preview. Further text edits require a fresh selection. Saving, previewing
+while editing. **Formularversion** counts complete publications. **Version der
+Datenschutzinformationen** identifies the information text in each publication.
+
+For both information and published consent blocks, the selection stays active
+during further edits and clears on returning to the published content. Changed
+data scopes always require a substantive change. Restoring those scopes removes
+this requirement. Classify any remaining text change separately. If live updates
+are unavailable, save and reopen the changed section to classify it.
+
+**Auf veröffentlichte Fassung zurücksetzen** restores just the information text
+or one block including answers and scopes after confirmation. Other edits stay
+in the form. Save explicitly to update the draft. Saving, previewing
 and failed publication attempts consume no numbers.
 
 Other form fields, consent blocks and mail templates leave the information

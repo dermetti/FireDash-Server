@@ -74,7 +74,7 @@
   <h2 class="h5">Datenschutz</h2>
   <ul class="list-unstyled">
     <li>Portal: {{ privacy_policy.portal_enabled|yesno:"Aktiviert,Deaktiviert" }}</li>
-    <li>Veröffentlichtes Formular: {% if privacy_publication %}Version {{ privacy_publication.version_number }}{% else %}Keine Veröffentlichung{% endif %}</li>
+    <li>Veröffentlichte Formularversion: {% if privacy_publication %}{{ privacy_publication.version_number }}{% else %}Keine Veröffentlichung{% endif %}</li>
     <li>Digitale Einwilligung erwartet: {% for scope in privacy_policy.expected_consent_scopes %}{{ scope|privacy_label }}{% if not forloop.last %}, {% endif %}{% empty %}Keine{% endfor %}</li>
   </ul>
   <a class="btn btn-outline-primary" href="{% url 'portal-department-privacy' department.id %}">Datenschutzeinstellungen öffnen</a>

@@ -721,13 +721,20 @@ def test_per_document_cleanup_feedback(
     assert "private@example.invalid" not in body
     entry = library.entries.get(name="guide.pdf")
 
-    def replace():
+    def replace(upload=None):
         return client.post(
-            url("replace"), {"action": "replace", "entry": entry.pk, "pdf": linked()}, follow=True
+            url("replace"),
+            {"action": "replace", "entry": entry.pk, "pdf": upload or linked()},
+            follow=True,
         ).content.decode()
 
     body = replace()
-    assert body.count("Dokument erfolgreich ersetzt. Externe") == 1
+    assert body.count("guide.pdf: Dokument erfolgreich ersetzt. Externe") == 1
+    assert "linked.pdf: Dokument erfolgreich ersetzt" not in body
+    body = replace(pdf("other.pdf"))
+    assert "guide.pdf: Dokument erfolgreich ersetzt." in body
+    assert "other.pdf: Dokument erfolgreich ersetzt" not in body
+    assert "Externe Verknüpfungen" not in body
     assert "Library updated." not in body
 
     def fail(*args):

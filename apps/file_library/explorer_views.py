@@ -148,7 +148,7 @@ def action(request, library_id, action):
                 )
                 for upload in uploads:
                     try:
-                        _, links_removed = services.upload_pdf_with_feedback(
+                        stored, links_removed = services.upload_pdf_with_feedback(
                             **common,
                             upload=upload,
                             parent_id=current.id if current else None,
@@ -157,7 +157,9 @@ def action(request, library_id, action):
                         messages.success(
                             request,
                             upload_message(
-                                upload.name, links_removed, replaced=action == "replace"
+                                stored.name if action == "replace" else upload.name,
+                                links_removed,
+                                replaced=action == "replace",
                             ),
                         )
                     except (services.LibraryError, ValidationError) as error:

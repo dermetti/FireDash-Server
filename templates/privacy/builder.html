@@ -9,7 +9,7 @@
 
 <ul class="list-unstyled d-flex gap-2 flex-wrap mb-3" aria-label="Status des Datenschutzformulars">
   <li><span class="badge text-bg-secondary">Portal {{ portal_active|yesno:"aktiviert,deaktiviert" }}</span></li>
-  <li>{% if draft.latest %}<span class="badge text-bg-success">Veröffentlichte Version {{ draft.latest.version_number }}</span>{% else %}<span class="badge text-bg-secondary">Keine Veröffentlichung</span>{% endif %}</li>
+  <li>{% if draft.latest %}<span class="badge text-bg-success">Veröffentlichte Formularversion {{ draft.latest.version_number }}</span>{% else %}<span class="badge text-bg-secondary">Keine Veröffentlichung</span>{% endif %}</li>
   <li>
     {% if draft.stale_base %}<span class="badge text-bg-warning">Entwurf prüfen</span>
     {% elif draft_matches_publication %}<span class="badge text-bg-secondary">Entwurf entspricht der Veröffentlichung</span>
@@ -19,7 +19,7 @@
 </ul>
 {% include "privacy/_missing_scopes.html" with scope_context="in der aktuellen Veröffentlichung" %}
 
-<form method="post" action="{{ builder_url }}" id="portal-builder-form" novalidate>
+<form method="post" action="{{ builder_url }}" id="portal-builder-form" hx-history="false" novalidate>
 {% if draft.content.controller %}
 <div class="alert alert-warning">Übernehmen Sie die bisherigen Angaben zur verantwortlichen Stelle vor dem Speichern in die Datenschutzinformationen. Beim Speichern wird die separate Angabe entfernt.
   <div class="mt-2">{{ draft.content.controller|linebreaksbr }}</div>
@@ -48,7 +48,7 @@
       {% if draft.saved %}
         <a href="{% url 'privacy-portal-preview' department.id %}" class="btn btn-outline-primary">Vorschau des gespeicherten Entwurfs</a>
       {% endif %}
-      <button type="submit" name="action" value="prepare-publish" class="btn btn-outline-primary">Version veröffentlichen</button>
+      <button type="submit" name="action" value="prepare-publish" class="btn btn-outline-primary">Formularversion veröffentlichen</button>
     {% endif %}
   </div>
 
@@ -61,35 +61,24 @@
         {% else %}
           {% if section.id == "email" %}<p class="text-body-secondary">Verwenden Sie einen einzeiligen Betreff. Als Link ist nur die Portaladresse dieses Departments zulässig. Sie wird beim Versand automatisch ergänzt.</p>{% endif %}
           {% if section.id == "information" %}
-            <p class="text-break">Aktuelle Version <strong>{{ draft.latest.content_snapshot.content.privacy_information_version|default:"Noch nicht veröffentlicht" }}</strong></p>
-            <p>FireDash vergibt die Version automatisch bei Veröffentlichung. Speichern Sie Textänderungen, um sie einzuordnen.</p>
-          {% endif %}
-          {% for field in section.fields %}
-            {% include "components/_form_field.html" with field=field %}
-          {% endfor %}
-          {% if section.id == "information" %}
-            {% if classify or draft_form.information_change.errors %}
-              <input type="hidden" name="information_text_digest" value="{{ information_text_digest }}">
-              <fieldset class="mb-3">
-                <legend class="h6">Art der Änderung</legend>
-                {% for option in draft_form.information_change %}
-                  <div class="form-check">
-                    {{ option.tag }}
-                    <label class="form-check-label" for="{{ option.id_for_label }}">{{ option.choice_label }}
-                      <span class="d-block small text-body-secondary">{% if forloop.first %}Korrekturen ohne Änderung der Bedeutung.{% else %}Änderungen an den Angaben zur Datenverarbeitung.{% endif %}</span>
-                    </label>
-                  </div>
-                {% endfor %}
-                {% for error in draft_form.information_change.errors %}<div class="invalid-feedback d-block" role="alert">{{ error }}</div>{% endfor %}
-              </fieldset>
-            {% endif %}
-            {% include "privacy/_information_revision.html" with stale=draft.stale_base %}
+            <p>FireDash vergibt die Version automatisch bei Veröffentlichung.</p>
+            {% include "privacy/_builder_section.html" %}
+          {% else %}
+            {% for field in section.fields %}
+              {% include "components/_form_field.html" with field=field %}
+            {% endfor %}
           {% endif %}
         {% endif %}
       </div>
     </details>
   {% endfor %}
 </form>
+{% if draft.base and not draft.stale_base %}
+  {% include "privacy/_reset_modal.html" %}
+  {% for row in block_rows %}
+    {% if row.prior %}{% include "privacy/_reset_modal.html" with section_id=row.section_id block=row.block %}{% endif %}
+  {% endfor %}
+{% endif %}
 
 {% include "privacy/_published_versions.html" %}
 {% endblock %}

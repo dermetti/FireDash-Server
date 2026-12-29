@@ -10,19 +10,22 @@ from uuid import UUID
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import redirect, render
+from django.template.loader import render_to_string
 from django.urls import reverse
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_http_methods, require_safe
+from django.views.decorators.http import require_http_methods, require_POST, require_safe
 
 from apps.accounts.models import User
 from apps.accounts.reauth import require_recent_reauthentication
 from apps.portal.views import _department_or_403
 from apps.privacy.builder import (
     MAX_BLOCKS,
+    DraftBlock,
     StructureAction,
     get_builder_draft,
     get_portal_publication,
@@ -106,6 +109,114 @@ def _confirm_url(department_id: UUID, digest: str) -> str:
     return reverse(CONFIRM, args=(department_id,)) + "?" + urlencode({"draft": digest})
 
 
+def _information_context(draft, form):
+    text = form["privacy_information_content"].value() or ""
+    change = form["information_change"].value() or ""
+    revision = information_revision(
+        draft.base, text, change if change in ConsentVersionChange.values else ""
+    )
+    return {
+        "section_id": "information",
+        "draft_form": form,
+        "choice": form["information_change"],
+        "revision": revision,
+        "information_text_digest": signing.Signer(salt="privacy.information." + draft.digest).sign(
+            _digest(_normalize_lines(text))
+        ),
+        "classify": revision is None or revision.change in ConsentVersionChange.values,
+        "prior": draft.base,
+    }
+
+
+def _block_context(form, prior):
+    changed = forced = False
+    if prior:
+        # Bound values remain available even after publication validation
+        # removes invalid fields from cleaned_data.
+        block = DraftBlock(
+            block_id=str(form["block_id"].value()),
+            **{
+                name: form[name].value() or ""
+                for name in ("title", "markdown_body", "accept_label", "decline_label")
+            },
+            scopes=tuple(sorted(form["scopes"].value() or ())),
+        )
+        block = block.against(prior)
+        changed = not block.matches(prior)
+        forced = block.forced(prior)
+    return {
+        "section_id": form.prefix,
+        "block": form,
+        "prior": prior,
+        "choice": form["change"],
+        "classify": changed,
+        "forced": forced,
+    }
+
+
+@login_required
+@never_cache
+@require_POST
+def builder_section(request: HttpRequest, department_id: UUID, section: str) -> HttpResponse:
+    department = _department_or_403(request, department_id)
+    draft = get_builder_draft(actor=request.user, department=department)
+    data = request.POST
+    if not draft.base or draft.stale_base or data.getlist("expected_digest") != [draft.digest]:
+        return HttpResponse("Entwurf veraltet. Laden Sie die Seite neu.", status=409)
+    reset = data.getlist("reset") == ["1"]
+    allowed = {"csrfmiddlewaretoken", "expected_digest", "reset"}
+    multiple = ""
+    if section == "information":
+        name = "privacy_information_content"
+        allowed.update((name, "information_change"))
+        if reset:
+            form = DraftForm(initial={name: draft.base.content_snapshot["content"][name]})
+        else:
+            form = DraftForm(data)
+            # Validate just the fields transmitted by this section.
+            form.fields = {key: form.fields[key] for key in (name, "information_change")}
+            if name not in data or not form.is_valid():
+                return HttpResponseBadRequest()
+        context = _information_context(draft, form)
+    else:
+        original = next((b for i, b in enumerate(draft.blocks) if section == f"blocks-{i}"), None)
+        if not original or data.getlist(section + "-block_id") != [original.block_id]:
+            return HttpResponseBadRequest()
+        prior = next(
+            (
+                b
+                for b in draft.base.content_snapshot["blocks"]
+                if b["definition_id"] == original.definition_id
+            ),
+            None,
+        )
+        if not prior:
+            return HttpResponseBadRequest()
+        block = BlockForm(
+            None if reset else data,
+            prefix=section,
+            initial={**prior, "block_id": original.block_id, "change": ""},
+        )
+        allowed.update(field.html_name for field in block)
+        multiple = block["scopes"].html_name
+        if not reset and (
+            not block.is_valid()
+            or any(
+                block[name].html_name not in data
+                for name in ("title", "markdown_body", "accept_label", "decline_label")
+            )
+        ):
+            return HttpResponseBadRequest()
+        context = _block_context(block, prior)
+    if set(data) - allowed or any(len(data.getlist(k)) != 1 for k in data if k != multiple):
+        return HttpResponseBadRequest()
+    # Fragments need no navigation or other page context processors.
+    template = "privacy/_builder_section.html" if reset else "privacy/_classification.html"
+    return HttpResponse(
+        render_to_string(template, {**context, "department": department, "draft": draft})
+    )
+
+
 @login_required
 @never_cache
 @require_http_methods(["GET", "POST"])
@@ -114,7 +225,24 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
     actor = cast(User, request.user)
     draft = get_builder_draft(actor=actor, department=department)
     builder_url = reverse(BUILDER, args=(department.id,))
-    data = request.POST if request.method == "POST" else None
+    data = request.POST.copy() if request.method == "POST" else None
+    # A signed projection permits continued editing within this draft only.
+    # Rebind the explicit radio choice to the final submitted text even if
+    # the last debounced response has not yet arrived. Keep raw digest posts exact.
+    if (
+        data is not None
+        and data.get("expected_digest") == draft.digest
+        and len(data.getlist("information_text_digest")) == 1
+    ):
+        token = data.getlist("information_text_digest")[0]
+        if ":" in token:
+            try:
+                signing.Signer(salt="privacy.information." + draft.digest).unsign(token)
+            except signing.BadSignature:
+                return HttpResponseBadRequest("Ungültige Änderungsvorschau.")
+            data["information_text_digest"] = _digest(
+                _normalize_lines(data.get("privacy_information_content", ""))
+            )
     draft_form, formset = builder_forms(draft, data)
     block_forms = formset.forms
     if data is not None:
@@ -156,8 +284,10 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
                 *(field.html_name for form in block_forms for field in form),
             }
             scope_fields = {form["scopes"].html_name for form in block_forms}
+            choices = {form["change"].html_name for form in block_forms}
             if (
-                data.getlist("controller_transferred") not in ([], ["on"])
+                any(len(data.getlist(name)) > 1 for name in choices)
+                or data.getlist("controller_transferred") not in ([], ["on"])
                 or any(
                     len(data.getlist(name)) > 1
                     for name in ("information_change", "information_text_digest")
@@ -167,6 +297,7 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
                     len(data.getlist(name)) != 1
                     for name in allowed_fields
                     - scope_fields
+                    - choices
                     - {
                         "csrfmiddlewaretoken",
                         "controller_transferred",
@@ -213,7 +344,7 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
         else {}
     )
     block_rows = [
-        (
+        _block_context(
             form,
             prior.get(draft.blocks[index].definition_id or "")
             if index < len(draft.blocks)
@@ -228,10 +359,10 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
         data.get("information_text_digest") != text_digest
         or change not in ConsentVersionChange.values
     ):
-        change = ""
         draft_form.data = data.copy()
         draft_form.data["information_change"] = ""
-    revision = information_revision(draft.latest, text, change)
+    info = _information_context(draft, draft_form)
+    revision = info["revision"]
     sections = [
         {
             "id": key,
@@ -267,11 +398,8 @@ def builder(request: HttpRequest, department_id: UUID) -> HttpResponse:
         {
             "department": department,
             "draft": draft,
-            "revision": revision,
-            "information_text_digest": text_digest,
-            "classify": revision is None or revision.change in ConsentVersionChange.values,
+            **info,
             "portal_active": policy.portal_enabled,
-            "draft_form": draft_form,
             "block_formset": formset,
             "block_rows": block_rows,
             "sections": sections,
@@ -312,7 +440,7 @@ def confirm_publication(request: HttpRequest, department_id: UUID) -> HttpRespon
             )
             messages.success(
                 request,
-                f"Version {portal.version_number} des Datenschutzformulars wurde veröffentlicht.",
+                f"Formularversion {portal.version_number} wurde veröffentlicht.",
             )
             return redirect(builder_url)
     except ValidationError as error:
@@ -364,6 +492,8 @@ def preview(request: HttpRequest, department_id: UUID) -> HttpResponse:
                 draft.base, draft.content.privacy_information_content, draft.information_change
             ),
             "stale": draft.stale_base,
+            "matching_version": draft.latest if draft.matches_publication else None,
+            "next_version": (draft.latest.version_number if draft.latest else 0) + 1,
             "content": draft.content,
             "blocks": [{"block": block} for block in draft.blocks],
             "personnel_position": next(

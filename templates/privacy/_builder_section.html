@@ -1,0 +1,35 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+<div id="edit-{{ section_id }}"{% if prior and not draft.stale_base %}
+     hx-post="{% url 'privacy-portal-section' department.id section_id %}"
+     hx-trigger="input target:.form-control delay:400ms, change target:.form-check-input"
+     hx-params="csrfmiddlewaretoken,expected_digest,{% if section_id != "information" %}{% for field in block %}{{ field.html_name }}{% if not forloop.last %},{% endif %}{% endfor %}{% else %}privacy_information_content,information_change{% endif %}"
+     hx-sync="this:replace" hx-target="#projection-{{ section_id }}"{% endif %}>
+  {% if section_id != "information" %}
+      {{ block.block_id }}
+      {% for error in block.block_id.errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
+      {% include "components/_form_field.html" with field=block.title %}
+      {% include "components/_form_field.html" with field=block.markdown_body %}
+      {% include "components/_form_field.html" with field=block.accept_label %}
+      {% include "components/_form_field.html" with field=block.decline_label %}
+      <fieldset class="mb-3" aria-describedby="{{ block.scopes.auto_id }}_helptext{% if block.scopes.errors %} {{ block.scopes.auto_id }}_error{% endif %}">
+        <legend class="h6">Datenbereiche</legend>
+        {% for choice in block.scopes %}
+          <div class="form-check">
+            {{ choice.tag }}
+            <label class="form-check-label" for="{{ choice.id_for_label }}">{{ choice.choice_label }}</label>
+          </div>
+        {% endfor %}
+        <div class="form-text" id="{{ block.scopes.auto_id }}_helptext">Ordnen Sie jeden Datenbereich höchstens einem Block zu. Fassen Sie Datenbereiche nur zusammen, wenn derselbe Verarbeitungszweck für alle gilt. Ohne Datenbereich dient der Block der Dokumentation der Einwilligung.</div>
+        {% if block.scopes.errors %}
+          <div class="invalid-feedback d-block" id="{{ block.scopes.auto_id }}_error">
+            {% for error in block.scopes.errors %}<div>{{ error }}</div>{% endfor %}
+          </div>
+        {% endif %}
+      <p class="form-text">Die Berichtsfunktion ist ein Zusatz zur Personaldatenverarbeitung.</p></fieldset>
+  {% else %}
+    {% include "components/_form_field.html" with field=draft_form.privacy_information_content %}
+  {% endif %}
+  <div id="projection-{{ section_id }}" aria-live="polite">
+    {% include "privacy/_classification.html" %}
+  </div>
+</div>

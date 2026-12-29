@@ -295,11 +295,11 @@ def test_publication_classifies_real_changes_and_reuses_unchanged_versions(clien
     assert not PrivacySubject.objects.exists()
     assert PrivacyPortalDraft.objects.get().base_version_id == first.id
     assert (
-        "Veröffentlichtes Formular: Version 1".encode()
+        "Veröffentlichte Formularversion: 1".encode()
         in client.get(reverse("portal-department-privacy", args=(department.id,))).content
     )
     assert (
-        "Veröffentlichtes Formular: Version 1".encode()
+        "Veröffentlichte Formularversion: 1".encode()
         in client.get(reverse("portal-department-settings", args=(department.id,))).content
     )
 
@@ -319,7 +319,7 @@ def test_publication_classifies_real_changes_and_reuses_unchanged_versions(clien
     markup = Markup(response)
     assert "open" in markup.find("details", id="builder-blocks")[0]
     assert "open" in markup.find("details")[3]
-    assert markup.find("select", id="id_blocks-0-change")[0]["aria-invalid"] == "true"
+    assert markup.find("fieldset", id="id_blocks-0-change")[0]["aria-invalid"] == "true"
 
     # An independently appended editorial version is not the published baseline.
     first_def = ConsentDefinitionVersion.objects.get(pk=first_blocks[0]["definition_version_id"])
@@ -670,6 +670,7 @@ def test_non_department_roles_and_persisted_inactive_accounts_are_denied(client,
         assert client.get(_url(department)).status_code == 403
         assert client.get(_url(department, "preview")).status_code == 403
         assert client.post(_url(department, "publish"), {}).status_code == 403
+        assert client.post(_url(department, "section", "information"), {}).status_code == 403
         assert b"Portal-Konfiguration" not in client.get(reverse("dashboard")).content
     client.logout()
     assert client.get(_url(department)).status_code == 302
@@ -913,7 +914,7 @@ def test_automatic_information_builder(client, scope):
     ],
 )
 def test_legacy_information_transition(
-    scope, label, editorial, semantic, django_assert_num_queries
+    client, scope, label, editorial, semantic, django_assert_num_queries
 ):
     from dataclasses import asdict
 
@@ -952,6 +953,23 @@ def test_legacy_information_transition(
     verify_publication(transitioned)
     assert transitioned.content_snapshot["information_revision"]["from_legacy"] is True
     assert transitioned.content_snapshot["content"]["privacy_information_version"] == editorial
+    versions = list_portal_publications(actor=actor, department=department)
+    with django_assert_num_queries(1):
+        assert [getattr(row, "information_version", None) for row in versions] == [
+            editorial,
+            label,
+            label,
+        ]
+    history = client.get(_url(department))
+    assert (
+        b"Formularversion" in history.content
+        and b"Version der Datenschutzinformationen" in history.content
+    )
+    assert [(row.version_number, row.information_version) for row in history.context["page"]] == [
+        (3, editorial),
+        (2, label),
+        (1, label),
+    ]
     old.refresh_from_db()
     assert old.content_digest == digest == _digest(old.content_snapshot)
 
@@ -1068,3 +1086,159 @@ def test_concurrent_information_publication_consumes_one_revision(client, scope)
     assert PrivacyPortalVersion.objects.count() == 2
     latest = PrivacyPortalVersion.objects.get(version_number=2)
     assert latest.content_snapshot["content"]["privacy_information_version"] == "2.0"
+
+
+def test_information_section_projection_and_continued_edit(client, scope):
+    actor, department = scope
+    _reauth(client)
+    url = _url(department, "section", "information")
+    name = "privacy_information_content"
+    assert (
+        client.post(
+            url, {"expected_digest": _payload(scope)["expected_digest"], name: "first"}
+        ).status_code
+        == 409
+    )
+    assert _confirm(client, scope, _prepare(client, scope, VALUES)).status_code == 302
+    page = Markup(client.get(_url(department)))
+    preview = client.get(_url(department, "preview"))
+    assert b"Aktuelle Formularversion <strong>1</strong>" in preview.content
+    section = page.find("div", id="edit-information")[0]
+    assert section["hx-post"] == url and "delay:400ms" in section["hx-trigger"]
+    assert section["hx-sync"] == "this:replace"
+    assert set(section["hx-params"].split(",")) == {
+        "expected_digest",
+        "csrfmiddlewaretoken",
+        name,
+        "information_change",
+    }
+    assert not page.find("input", name="information_change")
+    original = _payload(scope)
+    digest = {"expected_digest": original["expected_digest"]}
+    events = AuditEvent.objects.count()
+
+    def compare(text, choice=""):
+        response = client.post(url, {**digest, name: text, "information_change": choice})
+        assert response.status_code == 200 and "no-store" in response.headers["Cache-Control"]
+        assert not Markup(response).find("textarea")
+        return response
+
+    for choice, version in (("EDITORIAL", "1.1"), ("SEMANTIC", "2.0")):
+        result = compare("New", choice)
+        assert result.context["revision"].display == version
+        assert "checked" in Markup(result).find("input", value=choice)[0]
+        reverted = compare(VALUES[name].replace("\r\n", "\n"), choice)
+        assert not Markup(reverted).find("input")
+        assert (
+            b"Aktuelle Version der Datenschutzinformationen <strong>1.0</strong>"
+            in reverted.content
+        )
+        pending = compare("Changed again")
+        assert pending.context["revision"] is None
+        radios = Markup(pending).find("input", name="information_change")
+        assert len(radios) == 2 and all("checked" not in tag for tag in radios)
+    reset = client.post(url, {**digest, "reset": "1"})
+    assert VALUES[name].encode() in reset.content
+    assert not Markup(reset).find("input", name="information_change")
+    assert not Markup(reset).find("input", name="title")
+    assert _payload(scope) == original and AuditEvent.objects.count() == events
+    token = Markup(result).find("input", name="information_text_digest")[0]["value"]
+    fields = {
+        name: "Further edit",
+        "information_change": "SEMANTIC",
+        "information_text_digest": token,
+        "title": "Other edit",
+    }
+    assert (
+        _post(
+            client, scope, {**fields, "information_text_digest": token + "x"}, action="save"
+        ).status_code
+        == 400
+    )
+    assert _post(client, scope, fields, action="save").status_code == 302
+    draft = get_builder_draft(actor=actor, department=department)
+    assert (
+        draft.content.title == "Other edit" and draft.content.privacy_information_version == "2.0"
+    )
+    assert "checked" in Markup(client.get(_url(department))).find("input", value="SEMANTIC")[0]
+    assert client.post(url, {**digest, "reset": "1"}).status_code == 409
+    reopened = Markup(client.get(_url(department)))
+    renewed = reopened.find("input", name="information_text_digest")[0]["value"]
+    assert _prepare(client, scope, {"information_text_digest": renewed})
+    assert PrivacyPortalVersion.objects.count() == 1
+    assert client.get(url).status_code == 405
+    browser = Client(enforce_csrf_checks=True)
+    browser.force_login(actor)
+    assert browser.post(url, digest).status_code == 403
+    other, tenant = _tenant("OTHER")
+    assert client.post(_url(tenant, "section", "information"), digest).status_code == 404
+    client.force_login(other)
+    assert client.post(url, digest).status_code == 404
+
+
+def test_block_section_comparison_and_reset(client, scope):
+    _, department = scope
+    _reauth(client)
+    _add(client, scope)
+    assert not Markup(client.get(_url(department))).find("input", name="blocks-0-change")
+    fields = _block(0, title="Original", body="A\r\nB", scopes=(DataScope.PERSONNEL,))
+    assert _confirm(client, scope, _prepare(client, scope, {**VALUES, **fields})).status_code == 302
+    url = _url(department, "section", "blocks-0")
+    original = _payload(scope)
+    events = AuditEvent.objects.count()
+    data = {
+        k: v for k, v in original.items() if k.startswith("blocks-0-") or k == "expected_digest"
+    }
+    page = Markup(client.get(_url(department)))
+    assert not page.find("input", name="blocks-0-change")
+    assert page.find("div", id="edit-blocks-0")[0]["hx-target"] == "#projection-blocks-0"
+    assert page.find("button", **{"hx-target": "#edit-blocks-0"})[0]["hx-swap"] == "outerHTML"
+
+    def project(**changes):
+        response = client.post(url, {**data, **{"blocks-0-" + k: v for k, v in changes.items()}})
+        assert response.status_code == 200
+        return response
+
+    assert not Markup(project(markdown_body="A\nB", change="EDITORIAL")).find("input")
+    for field in ("title", "markdown_body", "accept_label", "decline_label"):
+        response = project(**{field: "Changed"})
+        assert len(Markup(response).find("input", name="blocks-0-change")) == 2
+        assert not Markup(response).find("textarea")
+    forced = project(scopes=[], change="EDITORIAL")
+    assert not Markup(forced).find("input") and b"Datenbereiche" in forced.content
+    assert all("checked" not in item for item in Markup(project(title="Changed")).find("input"))
+    assert not Markup(project()).find("input")
+    assert client.post(url, {**data, "blocks-0-block_id": str(uuid4())}).status_code == 400
+    assert client.post(url, {**data, "blocks-0-change": "INVALID"}).status_code == 400
+    reset = client.post(url, {**data, "reset": "1", "blocks-0-title": "Forged"})
+    markup = Markup(reset)
+    assert markup.find("input", name="blocks-0-title")[0]["value"] == "Original"
+    assert (
+        markup.find("input", name="blocks-0-accept_label")[0]["value"]
+        == data["blocks-0-accept_label"]
+    )
+    assert "checked" in markup.find("input", value="PERSONNEL")[0]
+    assert not markup.find("input", name="blocks-0-change")
+    assert not markup.find("textarea", name="privacy_information_content")
+    assert original == _payload(scope) and AuditEvent.objects.count() == events
+    assert (
+        _post(
+            client, scope, {"blocks-0-scopes": [], "blocks-0-change": "SEMANTIC"}, action="save"
+        ).status_code
+        == 302
+    )
+    assert not _payload(scope)["blocks-0-change"]
+    # Native HTML omits hidden classifications and unchecked radios.
+    payload = _payload(scope)
+    del payload["blocks-0-change"], payload["information_change"]
+    payload.update(fields)
+    payload["blocks-0-title"] = "Text only"
+    payload["action"] = "prepare-publish"
+    invalid = client.post(_url(department), payload)
+    assert invalid.status_code == 400
+    assert len(Markup(invalid).find("input", name="blocks-0-change")) == 2
+    assert (
+        _post(client, scope, {**fields, "blocks-0-change": "EDITORIAL"}, action="save").status_code
+        == 302
+    )
+    assert not _payload(scope)["blocks-0-change"]

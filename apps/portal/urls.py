@@ -222,6 +222,11 @@ urlpatterns = [
         name="privacy-portal-builder",
     ),
     path(
+        "departments/<uuid:department_id>/privacy/builder/section/<slug:section>/",
+        builder_views.builder_section,
+        name="privacy-portal-section",
+    ),
+    path(
         "departments/<uuid:department_id>/privacy/builder/preview/",
         builder_views.preview,
         name="privacy-portal-preview",

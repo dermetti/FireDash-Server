@@ -30,7 +30,7 @@
     <div class="alert alert-warning">Die früheren Domainbeschränkungen des Datenschutzportals weichen von den aktuellen E-Mail-Einstellungen ab. Prüfen Sie vor einer künftigen Freigabe die dort zulässigen Domains.</div>
   {% endif %}
   <p>Die zulässigen E-Mail-Domains werden in den <a href="{% url 'portal-department-outbound-email' department.id %}">E-Mail-Einstellungen</a> verwaltet.</p>
-  <p>Veröffentlichtes Formular: {% if privacy_publication %}Version {{ privacy_publication.version_number }} vom <time datetime="{{ privacy_publication.published_at|date:'c' }}">{{ privacy_publication.published_at|department_datetime:department }}</time>{% else %}Keine Veröffentlichung{% endif %}</p>
+  <p>Veröffentlichte Formularversion: {% if privacy_publication %}{{ privacy_publication.version_number }} vom <time datetime="{{ privacy_publication.published_at|date:'c' }}">{{ privacy_publication.published_at|department_datetime:department }}</time>{% else %}Keine Veröffentlichung{% endif %}</p>
   <a class="btn btn-outline-primary mb-3" href="{% url 'privacy-portal-builder' department.id %}">Portal-Konfiguration öffnen</a>
   {% if privacy_has_identities %}
     <a class="btn btn-outline-secondary mb-3" href="{% url 'privacy-overview' department.id %}">Erfasste Personen prüfen</a>

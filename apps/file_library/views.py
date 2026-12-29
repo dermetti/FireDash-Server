@@ -157,11 +157,11 @@ def library_view(request, library_id):
                     upload = request.FILES.get("pdf")
                     if upload is None:
                         raise services.LibraryError("Select a replacement PDF.")
-                    _, links_removed = services.upload_pdf_with_feedback(
+                    stored, links_removed = services.upload_pdf_with_feedback(
                         **common, upload=upload, replace_id=entry_id
                     )
                     messages.success(
-                        request, upload_message(upload.name, links_removed, replaced=True)
+                        request, upload_message(stored.name, links_removed, replaced=True)
                     )
             else:
                 raise services.LibraryError("Unknown file operation.")

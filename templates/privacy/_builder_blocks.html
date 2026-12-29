@@ -2,7 +2,8 @@
 <p class="text-body-secondary">Hinzufügen, Verschieben und Entfernen speichern auch die übrigen Änderungen auf dieser Seite.</p>
 {% for error in block_formset.management_form.errors.values %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
 {% for error in block_formset.non_form_errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
-{% for block, prior in block_rows %}
+{% for row in block_rows %}
+  {% with block=row.block prior=row.prior %}
   <details class="border rounded mb-3"{% if block.errors %} open{% endif %}>
     <summary class="p-3 text-break">
       <h3 class="h6 d-inline">{{ forloop.counter }}. {{ block.title.value|default:"Einwilligungsblock ohne Titel" }}
@@ -10,33 +11,7 @@
       </h3>
     </summary>
     <div class="px-3 pb-3">
-      {{ block.block_id }}
-      {% for error in block.block_id.errors %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endfor %}
-      {% include "components/_form_field.html" with field=block.title %}
-      {% include "components/_form_field.html" with field=block.markdown_body %}
-      {% include "components/_form_field.html" with field=block.accept_label %}
-      {% include "components/_form_field.html" with field=block.decline_label %}
-      <fieldset class="mb-3" aria-describedby="{{ block.scopes.auto_id }}_helptext{% if block.scopes.errors %} {{ block.scopes.auto_id }}_error{% endif %}">
-        <legend class="h6">Datenbereiche</legend>
-        {% for choice in block.scopes %}
-          <div class="form-check">
-            {{ choice.tag }}
-            <label class="form-check-label" for="{{ choice.id_for_label }}">{{ choice.choice_label }}</label>
-          </div>
-        {% endfor %}
-        <div class="form-text" id="{{ block.scopes.auto_id }}_helptext">Ordnen Sie jeden Datenbereich höchstens einem Block zu. Fassen Sie Datenbereiche nur zusammen, wenn derselbe Verarbeitungszweck für alle gilt. Ohne Datenbereich dient der Block der Dokumentation der Einwilligung.</div>
-        {% if block.scopes.errors %}
-          <div class="invalid-feedback d-block" id="{{ block.scopes.auto_id }}_error">
-            {% for error in block.scopes.errors %}<div>{{ error }}</div>{% endfor %}
-          </div>
-        {% endif %}
-      <p class="form-text">Die Berichtsfunktion ist ein Zusatz zur Personaldatenverarbeitung.</p></fieldset>
-      {% if prior %}
-        {% include "components/_form_field.html" with field=block.change %}
-      {% else %}
-        {{ block.change.as_hidden }}
-        {% for error in block.change.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
-      {% endif %}
+      {% include "privacy/_builder_section.html" with section_id=row.section_id prior=row.prior choice=row.choice classify=row.classify forced=row.forced %}
       {% if not draft.stale_base %}
         <div class="d-flex gap-2 flex-wrap">
           <button type="submit" name="move_up" value="{{ block.block_id.value }}" class="btn btn-outline-secondary btn-sm" formnovalidate{% if forloop.first %} disabled{% endif %}>Nach oben</button>
@@ -46,6 +21,7 @@
       {% endif %}
     </div>
   </details>
+  {% endwith %}
 {% empty %}
   <p>Dieser Entwurf enthält keine Einwilligungsblöcke.</p>
 {% endfor %}

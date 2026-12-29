@@ -12,6 +12,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import QuerySet
+from django.db.models.fields.json import KT
 
 from apps.accounts.models import User
 from apps.audit.services import record_event
@@ -62,6 +63,20 @@ class DraftBlock:
             "decline_label": self.decline_label,
             "scopes": list(self.scopes),
         }
+
+    def against(self, prior: Mapping[str, Any] | None) -> "DraftBlock":
+        """Restore exact published line endings and discard obsolete choices."""
+        if prior is None:
+            return replace(self, change="")
+        authored: dict[str, Any] = {
+            name: _original(getattr(self, name), prior[name])
+            for name in ("title", "markdown_body", "accept_label", "decline_label")
+        }
+        block = replace(self, **authored)
+        return replace(block, change="") if block.matches(prior) else block
+
+    def forced(self, prior: Mapping[str, Any] | None) -> bool:
+        return prior is not None and list(self.scopes) != prior["scopes"]
 
     def matches(self, published: Mapping[str, object]) -> bool:
         return all(published[field] == value for field, value in self.authored_content().items())
@@ -225,6 +240,7 @@ def list_portal_publications(
     return (
         _latest_portal_versions(department.id)
         .select_related("published_by")
+        .annotate(information_version=KT("content_snapshot__content__privacy_information_version"))
         .defer("content_snapshot")
     )
 
@@ -343,6 +359,11 @@ def save_builder_draft(
             _check_text(
                 value, 255 if name in {"title", "privacy_information_version"} else MAX_TEXT
             )
+    previous = (
+        {b["definition_id"]: b for b in current.base.content_snapshot["blocks"]}
+        if current.base
+        else {}
+    )
     updated: list[DraftBlock] = []
     for block, original in zip(blocks, current.blocks, strict=True):
         if block.change and block.change not in ConsentVersionChange.values:
@@ -358,7 +379,7 @@ def save_builder_draft(
                 **authored,
                 change=block.change,
                 scopes=tuple(normalize_consent_scopes(block.scopes)),
-            )
+            ).against(previous.get(original.definition_id))
         )
     if structure is not None:
         action, block_id = structure
@@ -394,7 +415,18 @@ def save_builder_draft(
     draft = _with_information(draft, information_change)
     if prepare_publish:
         _publication_plan(draft)
-    return _persist(actor, draft, audit=True)
+    # Scope changes are derived, never persist them as an explicit choice.
+    return _persist(
+        actor,
+        replace(
+            draft,
+            blocks=tuple(
+                replace(b, change="") if b.forced(previous.get(b.definition_id)) else b
+                for b in draft.blocks
+            ),
+        ),
+        audit=True,
+    )
 
 
 @transaction.atomic
@@ -476,7 +508,7 @@ def _publication_plan(draft: BuilderDraft) -> tuple[PlannedBlock, ...]:
         if prior is None:
             change = ConsentVersionChange.SEMANTIC
         elif not block.matches(prior):
-            if prior["scopes"] != authored["scopes"]:
+            if block.forced(prior):
                 change = ConsentVersionChange.SEMANTIC
                 if block.change == ConsentVersionChange.EDITORIAL:
                     errors[key + "change"] = (
