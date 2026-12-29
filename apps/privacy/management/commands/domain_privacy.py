@@ -7,11 +7,13 @@ from urllib.parse import unquote
 from uuid import UUID
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
-from django.db.models import Count
+from django.db.models import Count, OuterRef, Q, Subquery
 from django.utils import timezone
 
-from apps.privacy.access import IDLE, canonical_portal_url
+from apps.organizations.models import Department
+from apps.privacy.access import IDLE, canonical_origin, portal_origin, portal_url_at
 from apps.privacy.models import (
     PortalMigration,
     PrivacyAccessGrant,
@@ -24,13 +26,59 @@ from apps.privacy.models import (
     PrivacyPortalVersion,
 )
 from apps.privacy.notifications import domain_recipients
-from apps.privacy.validators import email_template_errors
+from apps.privacy.portal_versions import verified_portal_snapshot
+from apps.privacy.validators import prepare_email_template
 from apps.report_transfer.models import ReportTransfer
 from apps.tablets.domain_transition import ANNOUNCEMENT, DomainTransition
 from apps.tablets.models import AppInstallation
 
+PENDING = ("PENDING", "SENDING")
+MAIL_KEYS = ("invitation_email", "confirmation_email")
 
-def impact():
+
+def _documents():
+    # Use the department/version index to find the newest publication per tenant.
+    latest = Department.objects.values(
+        latest_id=Subquery(
+            PrivacyPortalVersion.objects.filter(department_id=OuterRef("pk"))
+            .order_by("-version_number")
+            .values("pk")[:1]
+        )
+    ).order_by()
+    invitations = (
+        PrivacyInvitation.objects.filter(delivery__in=PENDING)
+        .values("requested_version_id")
+        .distinct()
+    )
+    confirmations = (
+        PrivacyConfirmation.objects.filter(delivery__in=PENDING)
+        .values("template_version_id")
+        .distinct()
+    )
+    # Select each immutable snapshot once, even when both queues pin the same version.
+    versions = PrivacyPortalVersion.objects.annotate(
+        current=Q(pk__in=latest), invited=Q(pk__in=invitations), confirmed=Q(pk__in=confirmations)
+    ).filter(pk__in=latest.union(invitations, confirmations))
+    for version in versions.iterator(chunk_size=50):
+        yield (
+            version.department_id,
+            verified_portal_snapshot(version),
+            version.current,
+            version.invited,
+            version.confirmed,
+        )
+    for tenant, document in PrivacyPortalDraft.objects.values_list(
+        "department_id", "document"
+    ).iterator(chunk_size=50):
+        yield tenant, document, True, False, False
+
+
+def impact(target_origin=None):
+    current = canonical_origin()
+    try:
+        target = current if target_origin is None else portal_origin(target_origin)
+    except (RuntimeError, ValueError, ValidationError):
+        raise CommandError("Invalid target HTTPS origin") from None
     now = timezone.now()
     result = {
         "enabled": PrivacyPolicy.objects.filter(portal_enabled=True).count(),
@@ -55,31 +103,28 @@ def impact():
         ("confirmations", PrivacyConfirmation),
         ("changes", PrivacyChangeNotification),
     ):
-        result[key] = model.objects.filter(delivery__in=["PENDING", "SENDING"]).count()
+        result[key] = model.objects.filter(delivery__in=PENDING).count()
     origins = set(PortalMigration.objects.values_list("previous_origin", flat=True))
-    origins.add(settings.FIREDASH_PUBLIC_ORIGIN)
-    versions = PrivacyPortalVersion.objects.order_by("department_id", "-version_number").distinct(
-        "department_id"
-    )
-    for rows in (
-        versions.values_list("department_id", "content_snapshot"),
-        PrivacyPortalDraft.objects.values_list("department_id", "document"),
-    ):
-        for tenant, document in rows.iterator(chunk_size=50):
-            url = canonical_portal_url(tenant)
-            content = dict(document.get("content", {}))
-            for key in ("invitation_email", "confirmation_email"):
-                mail = content.pop(key, {})
-                if any(
-                    origin + url[len(settings.FIREDASH_PUBLIC_ORIGIN) :] in unquote(str(mail))
-                    for origin in origins
-                ):
-                    result["explicit_templates"] += 1
-                if email_template_errors(
-                    mail.get("subject", ""), mail.get("markdown_body", ""), url, origins=origins
-                ):
-                    result["review_templates"] += 1
-            if any(origin in unquote(str((content, document.get("blocks")))) for origin in origins):
+    origins.add(current)
+    for tenant, document, active, invited, confirmed in _documents():
+        url = portal_url_at(target, tenant)
+        content = dict(document.get("content", {}))
+        for key, pinned in zip(MAIL_KEYS, (invited, confirmed), strict=True):
+            mail = content.pop(key, None)
+            if not active and not pinned:
+                continue
+            decoded = unquote(str(mail))
+            if any(portal_url_at(origin, tenant) in decoded for origin in origins):
+                result["explicit_templates"] += 1
+            try:
+                prepare_email_template(
+                    mail, url, confirmation=key == "confirmation_email", origins=origins
+                )
+            except (ValueError, ValidationError):
+                result["review_templates"] += 1
+        if active:
+            public = unquote(str((content, document.get("blocks"))))
+            if any(origin in public for origin in origins):
                 result["review_public_texts"] += 1
     return result
 
@@ -91,13 +136,19 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("operation", choices=["impact", "status", "schedule"])
         parser.add_argument("identity", nargs="?", type=UUID)
+        parser.add_argument("--target-origin")
 
     def handle(self, *args, **options):
         op = options["operation"]
-        if op == "impact":
-            self.stdout.write(json.dumps(impact()))
-            return
         identity = options["identity"]
+        target = options["target_origin"]
+        if op == "impact":
+            if identity is not None:
+                raise CommandError("Impact does not accept a migration ID")
+            self.stdout.write(json.dumps(impact(target)))
+            return
+        if target is not None or (op == "schedule" and not identity):
+            raise CommandError("Invalid migration arguments")
         if op == "schedule":
             data = json.loads(ANNOUNCEMENT.read_bytes())
             old, new = data["previous_origin"], data["new_origin"]

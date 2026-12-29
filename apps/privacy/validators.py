@@ -3,7 +3,7 @@
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from unicodedata import normalize
 from urllib.parse import unquote, urlsplit, urlunsplit
 
@@ -106,7 +106,7 @@ def privacy_mail_subject(authored: str, *, confirmation: bool = False) -> str:
     return "FireDash – Datenschutzportal – " + wording
 
 
-def current_links(text: str, portal_url: str, origins: set[str] | None = None) -> str:
+def current_links(text: str, portal_url: str, origins: Iterable[str] | None = None) -> str:
     """Replace only complete ASCII portal links. Keep surrounding authored bytes."""
     from apps.privacy.models import PortalMigration
 
@@ -140,7 +140,7 @@ def current_links(text: str, portal_url: str, origins: set[str] | None = None) -
 
 
 def email_template_errors(
-    subject: str, body: str, portal_url: str, *, origins: set[str] | None = None
+    subject: str, body: str, portal_url: str, *, origins: Iterable[str] | None = None
 ) -> dict[str, str]:
     """Check authored plain text against the department's resolved canonical URL."""
     errors = {}
@@ -168,3 +168,18 @@ def email_template_errors(
                     "dieses Departments."
                 )
     return errors
+
+
+def prepare_email_template(
+    template: object, url: str, *, confirmation: bool, origins: Iterable[str]
+) -> tuple[str, str, str]:
+    """Resolve links in transient copies before enforcing the authored field limits."""
+    if not isinstance(template, dict) or set(template) != {"subject", "markdown_body"}:
+        raise ValueError
+    subject, body = template.get("subject"), template.get("markdown_body")
+    if not isinstance(subject, str) or not isinstance(body, str):
+        raise ValueError
+    subject, body = current_links(subject, url, origins), current_links(body, url, origins)
+    if email_template_errors(subject, body, url, origins=origins):
+        raise ValueError
+    return privacy_mail_subject(subject, confirmation=confirmation), body, url

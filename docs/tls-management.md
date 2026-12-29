@@ -513,13 +513,20 @@ checks. Plan a short application restart at activation and finalization.
    The command verifies isolated restoration. The assessment checks the encrypted
    snapshot manifest and current inventory. Repeat preparation after changes
    or after 48 hours. Application backup age must be 0–2 hours inclusive,
-   with matching release and configuration. Check retention warnings separately.
+   with matching release and configuration. The selected snapshot must also
+   match the presence and contents of `overrides.env`. After adding, removing
+   or editing it, run `sudo firedash backup run` again. Check retention warnings
+   separately.
    Read-only assessment can run before DNS exists. PASS identifies verified
    prerequisites, WARNING requires review, BLOCKED prevents activation and
    NOT YET VERIFIABLE covers actual HTTP-01 and future certificate issuance.
    Review the counts for eligible mail recipients, outstanding mail, links,
-   sessions, tablets and authored URLs. Resolve invalid templates and review
-   legal texts through ordinary publication.
+   sessions, tablets and authored URLs. The assessment checks mail against
+   the proposed hostname, including older templates pinned by pending or
+   sending invitations and confirmations. A longer URL can exceed the subject
+   or body limit. Template findings are advisory. Review outstanding attempts
+   before switching and correct active templates and legal texts through
+   ordinary publication. A new publication cannot edit a pinned template.
 2. Keep the old DNS and HTTPS origin in service. Create the new public A and,
    if applicable, AAAA records pointing directly to this server. Remove stale
    IPv6 records. Allow public inbound TCP 80 for HTTP-01 and TCP 443 for HTTPS
@@ -577,7 +584,10 @@ Retry the command, or run `recover` if a journal remains. If recovery still
 fails, inspect protected service and ACME logs. Leave automatic renewal
 suspended by the journal until recovery succeeds.
 
-A committed transition with incomplete mail scheduling retains its journal.
+If automatic recovery verifies the committed transition and completes mail
+scheduling, `begin` reports success with both origins active. Check
+`sudo firedash domain status` before proceeding. A rollback still reports
+failure. A committed transition with incomplete mail scheduling retains its journal.
 Run `sudo firedash domain recover` to reconcile HTTPS and finish the same
 migration ID. Do not start a second migration. Delivery problems do not block
 finalization. The privacy worker waits for the journal to clear.

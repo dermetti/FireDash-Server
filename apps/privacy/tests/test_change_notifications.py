@@ -549,11 +549,30 @@ def test_domain_handoff_and_retention(tenant, provider, settings, monkeypatch, t
         return json.loads(output.getvalue())
 
     assert command("impact")["eligible"] == 1
+    assert command("impact", "--target-origin", "https://other.example.test")["eligible"] == 1
+    for args in (
+        ("impact", str(uuid4())),
+        ("schedule",),
+        ("status", "--target-origin", event.new_origin),
+        ("schedule", str(event.migration_id), "--target-origin", event.new_origin),
+        ("impact", "--target-origin", "http://bad.example.test"),
+    ):
+        with pytest.raises(CommandError):
+            command(*args)
     with pytest.raises(CommandError):
         command("schedule", str(uuid4()))
     assert not PortalMigration.objects.exists()
-    for _ in range(2):
-        assert command("schedule", str(event.migration_id))["PENDING"] == 1
+
+    class LostResponse(StringIO):
+        def write(self, text):
+            raise BrokenPipeError
+
+    with pytest.raises(BrokenPipeError):
+        call_command("domain_privacy", "schedule", str(event.migration_id), stdout=LostResponse())
+    first_attempt = Notice.objects.get().pk
+    assert command("schedule", str(event.migration_id))["PENDING"] == 1
+    assert Notice.objects.get().pk == first_attempt
+    assert PortalMigration.objects.count() == 1
     assert Notice.objects.get().subject == person
     delivery.run_delivery_batch()
     assert command("status")["SENT"] == 1
@@ -606,7 +625,8 @@ def test_quota_blocked_department_does_not_hide_work(tenant, provider, settings)
 def test_historical_portal_links(tenant, settings):
     from urllib.parse import quote
 
-    from apps.privacy.validators import current_links, email_template_errors
+    from apps.privacy.management.commands.domain_privacy import impact
+    from apps.privacy.validators import current_links, email_template_errors, prepare_email_template
 
     event = migration_event()
     settings.FIREDASH_PUBLIC_ORIGIN = event.previous_origin
@@ -627,11 +647,20 @@ def test_historical_portal_links(tenant, settings):
         old + "?",
         old + "#test",
         old + "extra",
+        old.replace(".test", ".test:8443"),
+        quote(quote(old, safe=""), safe=""),
         old.replace("previous", "x@previous"),
         old.replace(".test", ".test.evil"),
         old.replace(str(tenant[1].pk), str(uuid4())),
     ):
         assert email_template_errors("Info", bad, url)
+        with pytest.raises(ValueError):
+            prepare_email_template(
+                {"subject": "Info", "markdown_body": bad},
+                url,
+                confirmation=False,
+                origins={event.previous_origin},
+            )
     settings.FIREDASH_PUBLIC_ORIGIN = "https://next.test"
     notifications.domain_recipients(
         replace(
@@ -642,6 +671,8 @@ def test_historical_portal_links(tenant, settings):
     )
     latest = access.canonical_portal_url(tenant[1].pk)
     assert current_links(old + " " + url, latest) == latest + " " + latest
+    assessment = impact("https://a-longer-target.example.test")
+    assert assessment["explicit_templates"] == 2 and assessment["review_templates"] == 0
     assert delivery._template(version)[1] == f"({latest})."
     assert email_template_errors("Info", quote(quote(old, safe=""), safe=""), latest)
     version.refresh_from_db()
@@ -715,3 +746,101 @@ def test_superseding_revision_never_replays_handoff(tenant, provider, uncertain)
     assert Notice.objects.get().delivery == ("UNKNOWN" if uncertain else "SENT")
     _publish(tenant, _version(tenant, previous=revised, title="Folgeänderung"))
     assert Notice.objects.count() == 1
+
+
+def test_domain_target_effective_limits(tenant, settings):
+    from dataclasses import asdict
+
+    from apps.privacy.management.commands.domain_privacy import impact
+    from apps.privacy.models import PrivacyPortalDraft
+    from apps.privacy.validators import MAX_TEXT
+
+    actor, dept, _ = tenant
+    origin = settings.FIREDASH_PUBLIC_ORIGIN
+    url = access.canonical_portal_url(dept.pk)
+    target = "https://substantially-longer.example.test"
+    subject = "X" * (254 - len(url)) + " " + url
+    body = "X" * (MAX_TEXT - len(url) - 1) + " " + url
+    mail = replace(CONTENT.invitation_email, subject=subject)
+    content = replace(
+        CONTENT,
+        invitation_email=mail,
+        confirmation_email=replace(CONTENT.confirmation_email, markdown_body=body),
+    )
+    publication = _publish(tenant, content=content)
+    original = publication.content_snapshot, publication.content_digest
+    draft = PrivacyPortalDraft.objects.create(
+        department=dept,
+        updated_by=actor,
+        document={"content": asdict(replace(CONTENT, invitation_email=mail))},
+    )
+    assert impact()["review_templates"] == impact("https://x.test")["review_templates"] == 0
+    result = impact(target)
+    assert result["review_templates"] == result["explicit_templates"] == 3
+    assert settings.FIREDASH_PUBLIC_ORIGIN == origin
+    publication.refresh_from_db()
+    assert original == (publication.content_snapshot, publication.content_digest)
+    assert draft.document == PrivacyPortalDraft.objects.get().document
+    assert not Notice.objects.exists()
+
+
+def test_domain_pinned_templates_query_budget(tenant):
+    from apps.privacy.management.commands.domain_privacy import impact
+    from apps.privacy.models import PrivacyAccessGrant, PrivacyConfirmation
+
+    actor, dept, person = tenant
+    target = "https://longer-hostname.example.test"
+    url = access.canonical_portal_url(dept.pk)
+    mail = replace(CONTENT.invitation_email, subject="X" * (254 - len(url)) + " " + url)
+    definition = _version(tenant)
+    pinned = _publish(
+        tenant, definition, content=replace(CONTENT, invitation_email=mail, confirmation_email=mail)
+    )
+    declaration = _submit(tenant, pinned, {definition.definition_id: DECLINED})
+    _publish(
+        tenant, definition, content=replace(CONTENT, invitation_email=replace(mail, subject=url))
+    )
+    assert impact(target)["review_templates"] == 0
+    now = timezone.now()
+    grant = PrivacyAccessGrant.objects.create(
+        department=dept,
+        subject=person,
+        request_sequence=1,
+        token_digest="a" * 64,
+        email_digest="b" * 64,
+        issued_at=now,
+        expires_at=now + timedelta(hours=1),
+        consumed_at=now,
+        delivery="SENT",
+    )
+    PrivacyConfirmation.objects.create(
+        department=dept,
+        subject=person,
+        declaration=declaration,
+        grant=grant,
+        queued_at=now,
+        template_version=pinned,
+    )
+    assert impact(target)["review_templates"] == 1
+    counts = []
+    for size in (1, 21):
+        for index in range(0 if size == 1 else 1, size):
+            member = person if not index else invited(tenant[:2], f"attempt{index}@example.test")
+            PrivacyInvitation.objects.create(
+                department=dept,
+                subject=member,
+                actor=actor,
+                requested_version=pinned,
+                batch_id=uuid4(),
+                queued_at=now,
+                delivery="PENDING" if not index else "SENDING",
+            )
+        with CaptureQueriesContext(connection) as captured:
+            result = impact(target)
+        assert result["review_templates"] == 2 and result["explicit_templates"] == 3
+        assert result["invitations"] == size
+        counts.append(len(captured))
+    assert counts[0] == counts[1] <= 17
+    PrivacyInvitation.objects.update(delivery="SENT", finished_at=now)
+    PrivacyConfirmation.objects.update(delivery="SENT", claimed_at=now, finished_at=now)
+    assert impact(target)["review_templates"] == 0

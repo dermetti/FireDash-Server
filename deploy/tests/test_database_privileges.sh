@@ -42,7 +42,34 @@ expect_sqlstate database_owner "$OWNER_PW" P0001 'UPDATE public.organizations_de
 expect_sqlstate database_owner "$OWNER_PW" P0001 'DELETE FROM public.audit_event WHERE false'
 expect_sqlstate database_owner "$OWNER_PW" P0001 'UPDATE public.audit_event SET id = id WHERE false'
 expect_sqlstate database_owner "$OWNER_PW" P0001 'TRUNCATE public.audit_event'
-for table in privacy_portalmigration privacy_privacyportalversion privacy_privacydeclaration privacy_consentevent privacy_consentdefinitionversion; do
+# Scheduling seals a marker by updating only its recipient count.
+PGPASSWORD="$RUNTIME_PW" psql -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -U application_runtime -d fire_backend <<'SQL'
+BEGIN;
+DO $$
+DECLARE
+    marker uuid := gen_random_uuid();
+    updated_marker uuid;
+    total integer;
+BEGIN
+    INSERT INTO public.privacy_portalmigration (id, previous_origin, new_origin, scheduled_at, recipients)
+    VALUES (marker, 'https://old.example.test', 'https://new.example.test', now(), 0);
+    SELECT recipients INTO STRICT total FROM public.privacy_portalmigration WHERE id = marker;
+    IF total IS DISTINCT FROM 0 THEN RAISE EXCEPTION 'Invalid initial count'; END IF;
+    UPDATE public.privacy_portalmigration SET recipients = 7 WHERE id = marker
+        RETURNING id INTO STRICT updated_marker;
+    IF updated_marker IS DISTINCT FROM marker THEN RAISE EXCEPTION 'Wrong marker updated'; END IF;
+    SELECT recipients INTO STRICT total FROM public.privacy_portalmigration WHERE id = marker;
+    IF total IS DISTINCT FROM 7 THEN RAISE EXCEPTION 'Marker count not persisted'; END IF;
+END $$;
+ROLLBACK;
+SQL
+for column in id previous_origin new_origin scheduled_at; do
+    expect_sqlstate application_runtime "$RUNTIME_PW" 42501 "UPDATE public.privacy_portalmigration SET $column = $column"
+done
+expect_sqlstate application_runtime "$RUNTIME_PW" 42501 'DELETE FROM public.privacy_portalmigration'
+expect_sqlstate application_runtime "$RUNTIME_PW" 42501 'TRUNCATE public.privacy_portalmigration'
+
+for table in privacy_privacyportalversion privacy_privacydeclaration privacy_consentevent privacy_consentdefinitionversion; do
     expect_sqlstate application_runtime "$RUNTIME_PW" 42501 "UPDATE public.$table SET id = id"
     expect_sqlstate application_runtime "$RUNTIME_PW" 42501 "DELETE FROM public.$table"
     expect_sqlstate application_runtime "$RUNTIME_PW" 42501 "TRUNCATE public.$table"
@@ -134,6 +161,10 @@ broken 'GRANT UPDATE ON public.organizations_departmentacceptance TO application
 broken 'GRANT UPDATE (method) ON public.organizations_departmentacceptance TO application_runtime'
 broken 'GRANT TRUNCATE ON public.organizations_departmentacceptance TO application_runtime'
 broken 'ALTER TABLE public.organizations_departmentacceptance DISABLE TRIGGER department_acceptance_immutable'
+broken 'GRANT UPDATE (previous_origin) ON public.privacy_portalmigration TO application_runtime'
+broken 'REVOKE UPDATE (recipients) ON public.privacy_portalmigration FROM application_runtime'
+broken 'GRANT DELETE ON public.privacy_portalmigration TO application_runtime'
+broken 'GRANT UPDATE ON public.privacy_portalmigration TO application_runtime'
 broken 'GRANT UPDATE (recorded_at) ON public.privacy_privacydeclaration TO application_runtime'
 broken 'GRANT UPDATE (department_id) ON public.privacy_consentdefinition TO application_runtime'
 broken 'REVOKE UPDATE (id) ON public.privacy_consentdefinition FROM application_runtime'

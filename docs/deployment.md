@@ -861,3 +861,9 @@ Install the release and schema migration before starting the
 Normal convergence leaves the hostname unchanged. Verify the installed helper
 and privacy worker unit. Updates remain blocked during active transitions
 and interrupted recovery. Finalize explicitly before the next release.
+
+The `deployment-security` job runs a dedicated Linux root test with synthetic
+HTTP-01 material in a disposable private directory. It initializes a separate
+encrypted local Restic repository, restores and verifies the selected snapshot
+in isolation with OpenSSL, and checks rejection of a mismatched recovery proof.
+It neither issues certificates through ACME nor activates services.

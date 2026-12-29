@@ -1865,8 +1865,24 @@ def test_hidden_setup_input_restores_terminal():
         assert setup.termios.tcgetattr(slave) == saved
 
 
-@pytest.mark.parametrize("age", [0, 7200, 7201, -1])
-def test_domain_readiness_matches_runtime_and_freshness(retention, age):
+@pytest.mark.parametrize(
+    "age,optional",
+    [(age, "absent") for age in (0, 7200, 7201, -1)]
+    + [
+        (0, case)
+        for case in (
+            "same",
+            "empty",
+            "created",
+            "removed",
+            "changed",
+            "symlink",
+            "directory",
+            "failed",
+        )
+    ],
+)
+def test_domain_readiness_matches_runtime_and_freshness(retention, age, optional):
     job, repo, _ = retention
     for name in backup.CONFIGS:
         path = job.etc / name
@@ -1890,16 +1906,43 @@ def test_domain_readiness_matches_runtime_and_freshness(retention, age):
         started_at=when.isoformat(),
     )
 
+    path = job.etc / backup.OPTIONAL_CONFIG
+    extra: list[str | backup.BackupCommandError] = []
+    if optional not in ("absent", "created"):
+        point["paths"].append(str(path))
+        extra.append("" if optional == "empty" else "SETTING=current\n")
+    if optional == "symlink":
+        path.symlink_to("missing")
+    elif optional == "directory":
+        path.mkdir()
+    elif optional not in ("absent", "removed"):
+        path.write_text(
+            ""
+            if optional == "empty"
+            else f"SETTING={'changed' if optional == 'changed' else 'current'}\n"
+        )
+        path.chmod(0o640)
+    if optional == "failed":
+        extra = [backup.BackupCommandError("Configuration coverage", 1)]
+
     def inventory():
-        return [json.dumps([point]), json.dumps(metadata), "SETTING=current\n", "SETTING=current\n"]
+        return [
+            json.dumps([point]),
+            json.dumps(metadata),
+            "SETTING=current\n",
+            "SETTING=current\n",
+            *extra,
+        ]
 
     repo.side_effect = inventory()
-    if not 0 <= age <= 7200:
+    if not 0 <= age <= 7200 or optional not in ("absent", "same", "empty"):
         with pytest.raises(backup.BackupError):
             job.domain_readiness()
         return
     job.domain_readiness()
-    assert operations(repo) == ["snapshots", "dump", "dump", "dump"]
+    assert operations(repo) == ["snapshots", "dump", "dump", "dump"] + ["dump"] * len(extra)
+    if extra:
+        assert repo.call_args.args[-2:] == (point["id"], str(path))
     repo.side_effect = inventory()
     (job.etc / "install.conf").write_text("SETTING=changed\n")
     with pytest.raises(backup.BackupError, match="Configuration changed"):

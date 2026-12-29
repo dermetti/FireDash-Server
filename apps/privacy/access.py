@@ -60,14 +60,21 @@ def address_digest(department_id: UUID, email: str) -> str:
     return fingerprint("access-address", str(department_id), email)
 
 
-def canonical_origin() -> str:
-    origin = settings.FIREDASH_PUBLIC_ORIGIN
+def portal_origin(origin: str) -> str:
     validate_public_origin(origin)
     return normalize_portal_url(origin).rstrip("/")
 
 
+def canonical_origin() -> str:
+    return portal_origin(settings.FIREDASH_PUBLIC_ORIGIN)
+
+
+def portal_url_at(origin: str, department_id: UUID) -> str:
+    return origin + reverse("privacy-public", args=(department_id,))
+
+
 def canonical_portal_url(department_id: UUID) -> str:
-    return canonical_origin() + reverse("privacy-public", args=(department_id,))
+    return portal_url_at(canonical_origin(), department_id)
 
 
 def portal_available(department: Department, policy: PrivacyPolicy) -> bool:

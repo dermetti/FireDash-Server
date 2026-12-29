@@ -567,7 +567,11 @@ class Backup:
             raise BackupError(
                 "Incomplete or incompatible application backup. Run firedash backup run."
             )
-        for name in CONFIGS:
+        optional = self.etc / OPTIONAL_CONFIG
+        present = optional.exists() or optional.is_symlink()
+        if present != (str(optional) in point["paths"]):
+            raise BackupError("Configuration changed since backup. Run firedash backup run.")
+        for name in (*CONFIGS, OPTIONAL_CONFIG) if present else CONFIGS:
             path = self.etc / name
             regular_file(path)
             if (

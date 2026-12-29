@@ -13,6 +13,7 @@ import signal
 import subprocess  # nosec B404
 import sys
 from contextlib import contextmanager
+from enum import Enum, auto
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -102,9 +103,12 @@ def check_announcement(values):
     tls.require(record == announcement(values), "domain announcement and installation differ")
 
 
-def privacy(values, operation):
+def privacy(values, operation, *, target_origin=None):
     identity = values.get("FIREDASH_MIGRATION_ID")
     args = [identity] if identity and operation != "impact" else []
+    if target_origin is not None:
+        tls.require(operation == "impact", "unexpected target origin")
+        args.extend(["--target-origin", target_origin])
     output = tls.run(
         [
             "systemd-run",
@@ -218,11 +222,14 @@ def assessment(values, candidate):
     )
 
     def impact():
-        counts = privacy(values, "impact")
+        counts = privacy(values, "impact", target_origin=candidate["FIREDASH_BASE_URL"])
         tls.require("eligible" in counts and "enabled" in counts, "incomplete recipient assessment")
         print("Estimated automatic migration notices:", counts["eligible"])
         if counts.get("review_templates") or counts.get("review_public_texts"):
-            print("WARNING review authored links in templates, drafts and legal text")
+            print(
+                "WARNING review authored links in templates, drafts and legal text. "
+                "Correct invalid templates for the target host and review pending mail."
+            )
         print(
             "WARNING review bookmarks, external integrations, report links and stale tablets. "
             "Keep both DNS records. Updates blocked until finalization."
@@ -425,10 +432,16 @@ def start_backend():
     tls.run(["systemctl", "restart", "fire-backend.service"])
 
 
-def recover():
+class Recovery(Enum):
+    NO_JOURNAL = auto()
+    ROLLED_BACK = auto()
+    ROLLED_FORWARD = auto()
+
+
+def recover(*, intended=None):
     path = journal_path()
     if not os.path.lexists(path):
-        return
+        return Recovery.NO_JOURNAL
     config.validate_credential_metadata(path)
     record = json.loads(path.read_bytes())
     phase = record["phase"]
@@ -438,7 +451,9 @@ def recover():
         managed(values)
         active = announcement(values)
         tls.require(
-            active is not None and active == record["announcement"],
+            active is not None
+            and active == record["announcement"]
+            and (intended is None or active == announcement(intended)),
             "committed domain transition differs from the installation; preserve both origins",
         )
         check_configuration(values)
@@ -480,6 +495,7 @@ def recover():
         publish(values)
     path.unlink()
     tls.sync_directory(path.parent)
+    return Recovery.ROLLED_FORWARD if phase == "publish" else Recovery.ROLLED_BACK
 
 
 def probe_http(addresses):
@@ -585,14 +601,24 @@ def migrate(values, candidate, *, finalizing, lock_fd):
             handoff(candidate)
         journal_path().unlink()
         tls.sync_directory(journal_path().parent)
-    except BaseException:
+    except BaseException as failure:
         try:
-            recover()
-        except BaseException as error:
+            outcome = recover(intended=candidate)
+        except Exception as error:
             raise tls.TLSError(
                 "migration recovery incomplete; preserve both DNS records and the private "
                 "journal, then run firedash-migrate-domain recover"
             ) from error
+        if (
+            outcome is Recovery.ROLLED_FORWARD
+            and not finalizing
+            and isinstance(
+                failure, tls.TLSError | OSError | subprocess.SubprocessError | json.JSONDecodeError
+            )
+            and not isinstance(failure, InterruptedError)
+        ):
+            print("Automatic recovery completed the committed domain transition.")
+            return
         raise
 
 

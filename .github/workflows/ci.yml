@@ -509,6 +509,9 @@ jobs:
         # Standalone, disposable filesystem test; no Django or database setup.
         run: sudo env PATH="$PATH" python deploy/tests/test_credential_metadata_linux.py
 
+      - name: Verify native local TLS migration backup and isolated restore
+        run: sudo /usr/bin/python3 -B -m deploy.tests.native_tls_backup_linux
+
       - name: Check migrations
         # Django catches connection errors as RuntimeWarning; fail closed on those.
         env:

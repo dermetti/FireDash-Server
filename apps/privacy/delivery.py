@@ -48,6 +48,7 @@ from apps.privacy.evidence import applicable_information, evidence_decisions, ve
 from apps.privacy.models import (
     DeliveryState,
     InvitationState,
+    PortalMigration,
     PrivacyAccessGrant,
     PrivacyAccessRequest,
     PrivacyChangeNotification,
@@ -61,7 +62,7 @@ from apps.privacy.models import (
 )
 from apps.privacy.portal_versions import _latest_portal_versions, verified_portal_snapshot
 from apps.privacy.services import _lock_department_admin, _read_policy
-from apps.privacy.validators import current_links, email_template_errors, privacy_mail_subject
+from apps.privacy.validators import prepare_email_template
 from apps.report_transfer.transfers import digest
 
 MAX_SELECTION = 100
@@ -74,17 +75,15 @@ def _template(version: PrivacyPortalVersion, *, confirmation: bool = False) -> t
         url = canonical_portal_url(version.department_id)
         key = "confirmation_email" if confirmation else "invitation_email"
         template = verified_portal_snapshot(version)["content"][key]
-        subject, body = template["subject"], template["markdown_body"]
-        subject, body = current_links(subject, url), current_links(body, url)
-        if email_template_errors(subject, body, url):
-            raise ValueError
+        # Leave history lazy for templates without explicit historical links.
+        origins = PortalMigration.objects.values_list("previous_origin", flat=True)
+        return prepare_email_template(template, url, confirmation=confirmation, origins=origins)
     except (ValidationError, TypeError, KeyError, RuntimeError, ValueError):
         raise ValidationError(
             "Die veröffentlichte Bestätigungsvorlage ist ungültig oder fehlt."
             if confirmation
             else "Die veröffentlichte Einladungsvorlage ist ungültig oder fehlt."
         ) from None
-    return privacy_mail_subject(subject, confirmation=confirmation), body, url
 
 
 def invitation_message(version: PrivacyPortalVersion) -> tuple[str, str]:

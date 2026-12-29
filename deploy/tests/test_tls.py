@@ -324,9 +324,6 @@ def migration_install(tree, certificate, openssl, monkeypatch):
     monkeypatch.setattr(migration, "application_backup", lambda: None)
     monkeypatch.setattr(migration.tls_backup, "verify", lambda *a, **kw: None)
     monkeypatch.setattr(
-        migration, "privacy", lambda values, op: {"scheduled": 1, "eligible": 0, "enabled": 0}
-    )
-    monkeypatch.setattr(
         migration.shutil, "disk_usage", lambda path: SimpleNamespace(free=100000000)
     )
     state = SimpleNamespace(versions=versions, calls=calls, pending=0, failed_health=None)
@@ -351,6 +348,10 @@ def migration_install(tree, certificate, openssl, monkeypatch):
                 raise tls.TLSError("simulated HTTPS health failure")
             return b'{"status":"ok"}'
         if args[0] == "systemd-run":
+            if "domain_privacy" in args:
+                return json.dumps(
+                    {"scheduled": 1, "eligible": 0, "enabled": 0, "review_templates": 1}
+                ).encode()
             return json.dumps([state.pending, 1]).encode()
         if args[0] == "runuser":
             if args[6:8] == ["/usr/bin/cat", "--"]:
@@ -2697,13 +2698,12 @@ def test_domain_assessment_no_activation(migration_install, monkeypatch, capsys)
     tls.LOCK.touch()
     before = [p.read_bytes() for p in (state.install, tls.ETC / migration.RUNTIME, tls.SITE)]
     monkeypatch.setattr(migration, "migrate", pytest.fail)
-    monkeypatch.setattr(
-        migration,
-        "privacy",
-        lambda values, op: {"eligible": 0, "enabled": 0} if op == "impact" else pytest.fail(op),
-    )
     migration.main(["check", "--base-url", NEW])
-    assert "NOT YET VERIFIABLE" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "NOT YET VERIFIABLE" in output and "Correct invalid templates" in output
+    assert [args[-4:] for args in state.calls if "domain_privacy" in args] == [
+        ["domain_privacy", "impact", "--target-origin", NEW]
+    ]
     assert not migration.journal_path().exists()
     assert before == [
         p.read_bytes() for p in (state.install, tls.ETC / migration.RUNTIME, tls.SITE)
@@ -2717,7 +2717,7 @@ def test_domain_assessment_no_activation(migration_install, monkeypatch, capsys)
 
 @LINUX
 def test_domain_published_queue_interruption(migration_install, monkeypatch):
-    def offline(values, op):
+    def offline(values, op, **kwargs):
         if op == "schedule":
             raise tls.TLSError("queue unavailable")
         return {"eligible": 0, "enabled": 0}
@@ -2805,3 +2805,56 @@ def test_running_worker_blocks_origin_promotion(monkeypatch):
     monkeypatch.setattr(tls, "run", lambda args: b"activating")
     with pytest.raises(tls.TLSError, match="still running"):
         migration.drain_mail()
+
+
+@LINUX
+def test_domain_automatic_handoff_recovery(migration_install, monkeypatch, capsys):
+    run = tls.run
+    schedules = []
+
+    def interrupted(args, **kwargs):
+        if "domain_privacy" in args and "schedule" in args:
+            schedules.append(args[-1])
+            if len(schedules) == 1:
+                raise tls.TLSError("temporary handoff failure")
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(tls, "run", interrupted)
+    migration.main(["begin", "--base-url", NEW, "--confirm-origin", NEW])
+    output = capsys.readouterr().out
+    assert "Automatic recovery completed" in output and "Transition active: yes" in output
+    assert [args[-3:] for args in migration_install.calls if "impact" in args] == [
+        ["impact", "--target-origin", NEW]
+    ] * 2
+    assert configuration.origins(tls.settings()) == (NEW, OLD)
+    assert not migration.journal_path().exists()
+    assert migration.recover() is migration.Recovery.NO_JOURNAL
+    assert schedules == [tls.settings()["FIREDASH_MIGRATION_ID"]] * 2
+
+
+@LINUX
+@pytest.mark.parametrize("damage", ["missing", "invalid", "mismatch", "bug", "interrupt"])
+def test_domain_handoff_never_masks_failure(migration_install, monkeypatch, damage):
+    def fail_once(values):
+        monkeypatch.setattr(migration, "handoff", lambda values: None)
+        path = migration.journal_path()
+        if damage == "missing":
+            path.unlink()
+        elif damage == "invalid":
+            path.write_text("{}")
+        elif damage == "mismatch":
+            data = json.loads(path.read_bytes())
+            data["announcement"]["migration_id"] = str(uuid4())
+            path.write_text(json.dumps(data))
+        elif damage == "bug":
+            raise AssertionError
+        elif damage == "interrupt":
+            raise KeyboardInterrupt
+        raise tls.TLSError("lost response")
+
+    monkeypatch.setattr(migration, "handoff", fail_once)
+    expected = {"bug": AssertionError, "interrupt": KeyboardInterrupt}.get(damage, tls.TLSError)
+    with pytest.raises(expected):
+        migration.main(["begin", "--base-url", NEW, "--confirm-origin", NEW])
+    assert configuration.origins(tls.settings()) == (NEW, OLD)
+    assert migration.journal_path().exists() == (damage in ("invalid", "mismatch"))
