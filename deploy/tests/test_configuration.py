@@ -682,6 +682,18 @@ if sys.argv[1] == "-I":
             Path(request.preview_directory).mkdir()
         installer.run_legal_mode = preview
     sys.exit(installer.main(args))
+if sys.argv[1].endswith("tls.py"):
+    if sys.argv[-1] == "prepare" and os.environ.get("FIREDASH_TLS_MODE") != "manual":
+        (Path(os.environ["FIREDASH_ETC"]) / "tls-prepared").touch()
+    sys.exit(0)  # TLS lifecycle exercised separately with real synthetic certificates.
+if sys.argv[1].endswith("tls_backup.py"):
+    command = sys.argv[-1]
+    with (Path(os.environ["FIREDASH_ETC"]) / "backup-calls").open("a") as log:
+        log.write(command + "\\n")
+    calls = (Path(os.environ["FIREDASH_ETC"]) / "backup-calls").read_text().splitlines()
+    count = calls.count(command)
+    fail = os.environ.get("TEST_BACKUP_FAILURE")
+    sys.exit(8 if fail in {command, command + ":" + str(count)} else 0)
 spec = importlib.util.spec_from_file_location(
     "configuration", os.environ["TEST_CONFIGURATION_MODULE"]
 )
@@ -690,20 +702,6 @@ if spec is None or spec.loader is None:
 c = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(c)
 c.validate_files = lambda directory: None  # OS metadata separately tested.
-if sys.argv[1].endswith("tls.py"):
-    if sys.argv[-1] == "prepare" and os.environ.get("FIREDASH_TLS_MODE") != "manual":
-        from pathlib import Path
-        (Path(os.environ["FIREDASH_ETC"]) / "tls-prepared").touch()
-    sys.exit(0)  # TLS lifecycle exercised separately with real synthetic certificates.
-if sys.argv[1].endswith("tls_backup.py"):
-    from pathlib import Path
-    command = sys.argv[-1]
-    with (Path(os.environ["FIREDASH_ETC"]) / "backup-calls").open("a") as log:
-        log.write(command + "\\n")
-    calls = (Path(os.environ["FIREDASH_ETC"]) / "backup-calls").read_text().splitlines()
-    count = calls.count(command)
-    fail = os.environ.get("TEST_BACKUP_FAILURE")
-    sys.exit(8 if fail in {command, command + ":" + str(count)} else 0)
 sys.argv = sys.argv[1:]
 if sys.argv[-1] == "render":
     os.environ.setdefault("FIREDASH_RUNTIME_PASSWORD", "synthetic-fixture-password")
@@ -1357,7 +1355,7 @@ def test_native_nested_installer_verifier_lock_flow(installer_harness):
     driver = etc.parent / "driver.py"
     body = driver.read_text()
     start = body.index('if sys.argv[1].endswith("tls_backup.py"):')
-    end = body.index("sys.argv = sys.argv[1:]", start)
+    end = body.index("spec = importlib.util.spec_from_file_location(", start)
     replacement = """if sys.argv[1].endswith("tls_backup.py"):
     from pathlib import Path
     sys.path.insert(0, str(Path(sys.argv[1]).parent))

@@ -13,10 +13,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-from django.conf import settings
-
 PRIVATE_NAME = "report-transfer-keyring"
 PUBLIC_NAME = "report-transfer-public-key"
 CREDENTIAL_ROOT = "/etc/fire-backend/credentials"
@@ -198,6 +194,8 @@ def main():
         require(bool(re.fullmatch(r"[a-f0-9]{64}", digest)))
         print(digest)
         return
+    from django.conf import settings
+
     if operation == "runtime":
         from apps.report_transfer.contract import (
             canonical,
@@ -246,6 +244,9 @@ def main():
 
     path, version = Path(sys.argv[2]), sys.argv[3]
     if operation == "generate":
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
         private_key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
         pem = private_key.private_bytes(
             serialization.Encoding.PEM,

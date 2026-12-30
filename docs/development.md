@@ -222,6 +222,20 @@ root-only signing-key rotation test, native EULA evidence ownership and Linux
 credential metadata checks. Signing-key rotation exit 77 is a failed CI
 verification and means the check is unverified in an unsupported environment.
 
+After the short serial shell checks, only the Report Transfer shell test and
+the unprivileged deployment helper pytest run overlap. Report Transfer uses a
+private temporary release and synthetic credentials, with modeled service and
+database interactions. Only pytest owns the repository scratch tree. Both
+process groups must succeed. On cancellation the wrapper stops and reaps its
+children and removes the private Report Transfer log and temporary tree.
+Privileged checks and backup/recovery stay separate and mandatory.
+
+The job log reports elapsed shell seconds. The verifier matrix is included in
+the Report Transfer total. The deployment pytest timing tables sum completed
+setup, call and teardown phases by module or recovery workload, excluding
+collection. Check results and skips separately. Use the Actions step duration
+for wall time because overlapping durations cannot be added.
+
 Each of the four shards has its own runner, workspace, scratch directory,
 test log, disposable test database and PostgreSQL 17/PostGIS service.
 The deployment-security job provisions its own service.

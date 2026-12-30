@@ -354,6 +354,7 @@ cp "$ROOT/deploy/nginx/fire-backend.conf" "$FIREDASH_NGINX_SITE"
 FAIL=0
 fail() { FAIL=$((FAIL + 1)); }
 ok() { :; }
+matrix_start=$SECONDS
 for REPRESENTATION in plain opaque empty prefixed; do
     FAIL=0
     verify_report_transfer
@@ -400,6 +401,7 @@ sed -i 's|^FIREDASH_PUBLIC_ORIGIN=.*|FIREDASH_PUBLIC_ORIGIN=http://wrong.test|' 
 FAIL=0
 verify_report_transfer
 [[ $FAIL -gt 0 ]]
+printf 'Report Transfer verifier matrix: %ds\n' "$((SECONDS - matrix_start))"
 echo 'ok: missing/misconfigured mandatory Report Transfer components fail deployment verification'
 
 # The model above checks failure propagation; these check the actual shipped
@@ -428,3 +430,4 @@ grep -qx 'd /var/spool/firedash-reports 0700 fire_backend fire_backend -' "$ROOT
 # Combined backup contents are verified by the native Restic recovery tests in
 # the same deployment-security gate.
 echo 'ok: canonical units retain credential separation, spool boundary and five-minute expiry'
+printf 'Report Transfer shell total (includes matrix): %ds\n' "$SECONDS"

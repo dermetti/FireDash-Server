@@ -261,7 +261,7 @@ def test_domain_migration_recovery_commit_boundary(
 
 
 @pytest.fixture
-def migration_install(tree, certificate, openssl, monkeypatch):
+def migration_install(tree, certificate, initial_tls_key, openssl, monkeypatch):
     values = tree
     runtime = configuration.prepare({}, values, {}, password="fixture-db", secret="fixture-django")
     runtime["PUBLICATION_SIGNING_KEY_VERSION"] = "9"
@@ -296,10 +296,10 @@ def migration_install(tree, certificate, openssl, monkeypatch):
     versions = []
     calls: list[list[str]] = []
 
-    def issue(hosts):
+    def issue(hosts, key=None):
         versions.append(hosts)
         version = len(versions)
-        cert, key = certificate(f"issuance-{version}", host=hosts[0], hosts=hosts)
+        cert, key = certificate(f"issuance-{version}", host=hosts[0], hosts=hosts, key=key)
         lines = [f"archive_dir = {archive}"]
         for kind in ("cert", "chain", "fullchain", "privkey"):
             target = archive / f"{kind}{version}.pem"
@@ -316,7 +316,7 @@ def migration_install(tree, certificate, openssl, monkeypatch):
             f"webroot_path = {tls.WEBROOT},\n"
         )
 
-    issue(tls.hostnames(values))
+    issue(tls.hostnames(values), initial_tls_key)
     run_openssl = tls.run
     monkeypatch.setattr(migration, "drain_mail", lambda: None)
     monkeypatch.setattr(migration, "backup_lock", nullcontext)
@@ -537,12 +537,20 @@ def openssl(monkeypatch):
     monkeypatch.setattr(tls, "run", run)
 
 
+@pytest.fixture(scope="module")
+def initial_tls_key():
+    # Only the synthetic starting key is shared. Each tree gets fresh certificates
+    # and files, and renewals and mismatched pairs still generate distinct keys.
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
 @pytest.fixture
 def certificate(tmp_path):
     def make(
-        name="valid", *, days=90, host="firedash.example.org", hosts=None
+        name="valid", *, days=90, host="firedash.example.org", hosts=None, key=None
     ) -> tuple[Path, Path]:
-        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        if key is None:
+            key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         now = datetime.now(UTC)
         cert = (
             x509.CertificateBuilder()
@@ -2042,9 +2050,9 @@ def test_dns_crash_recovery_is_durable_and_repeatable(
 
 
 @pytest.fixture
-def backup_tree(tree, certificate, backup_module, monkeypatch):
+def backup_tree(tree, certificate, initial_tls_key, backup_module, monkeypatch):
     b = backup_module
-    pair = certificate("backup")
+    pair = certificate("backup", key=initial_tls_key)
     put_lineage(pair)
     archive = tls.acme_root(tree) / "archive/firedash"
     archive.mkdir(parents=True)

@@ -455,9 +455,9 @@ jobs:
 
       - name: Run deployment helper tests
         run: |
+          SECONDS=0
           bash deploy/tests/test_ssh_security.sh
           bash deploy/tests/test_application_secret_keyring.sh
-          bash deploy/tests/test_report_transfer_deployment.sh
           bash deploy/tests/test_report_transfer_installer.sh
           bash deploy/tests/test_outbound_mail_proxy_env.sh
           bash deploy/tests/test_postgres_utf8.sh
@@ -475,7 +475,10 @@ jobs:
           bash deploy/tests/test_hba_verify.sh
           bash deploy/tests/test_nginx_etag.sh
           bash deploy/tests/test_nginx_body_size.sh
-          python -m pytest --ds=config.settings.test -p no:cacheprovider deploy/tests/test_configuration.py deploy/tests/test_tls.py deploy/tests/test_verify_systemd.py deploy/tests/test_pdf_sanitizer.py deploy/tests/test_eula.py deploy/tests/test_eula_assembly.py deploy/tests/test_eula_acceptance.py deploy/tests/test_eula_modes.py deploy/tests/test_eula_evidence.py deploy/tests/test_eula_installer.py deploy/tests/test_monitoring_deployment.py -q
+          printf 'Serial deployment shell helpers: %ds\n' "$SECONDS"
+          exec bash .github/scripts/deployment-helpers.sh \
+            python -m pytest --ds=config.settings.test -p no:cacheprovider -p tools.deployment_timings \
+            deploy/tests/test_configuration.py deploy/tests/test_tls.py deploy/tests/test_verify_systemd.py deploy/tests/test_pdf_sanitizer.py deploy/tests/test_eula.py deploy/tests/test_eula_assembly.py deploy/tests/test_eula_acceptance.py deploy/tests/test_eula_modes.py deploy/tests/test_eula_evidence.py deploy/tests/test_eula_installer.py deploy/tests/test_monitoring_deployment.py -q
 
       - name: Run root-only signing-key rotation integration test
         # Preserve setup-python's dependency environment; exit 77 is a failure.
@@ -503,7 +506,7 @@ jobs:
           test -x "$(pg_config --bindir)/initdb"
           test -r "$(pg_config --sharedir)/extension/postgis.control"
           test "$(id -u)" -ne 0
-          python -m pytest --ds=config.settings.test -p no:cacheprovider deploy/tests/test_backup_recovery.py -q
+          python -m pytest --ds=config.settings.test -p no:cacheprovider -p tools.deployment_timings deploy/tests/test_backup_recovery.py -q
 
       - name: Validate native Linux credential metadata as root
         # Standalone, disposable filesystem test; no Django or database setup.
