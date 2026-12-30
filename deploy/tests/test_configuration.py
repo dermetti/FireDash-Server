@@ -16,6 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from deploy.tests.installer_session import run_installer
+
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location(
     "installer_configuration", ROOT / "deploy/lib/configuration.py"
@@ -463,7 +465,6 @@ def installer_harness(tmp_path, legacy, install):
     lib.mkdir(parents=True)
     etc = tmp_path / "etc"
     etc.mkdir()
-    write(etc / "install.conf", install)
     write(etc / "fire-backend.env", legacy)
     (tmp_path / "cert").touch()
     (tmp_path / "key").touch()
@@ -732,12 +733,10 @@ c.main()
             "TEST_STATUS_PUBLICATION_FAILURE", ""
         )
         args = [] if mode == "default" else [f"--{mode}"]
-        return subprocess.run(
+        return run_installer(
             [BASH, (deploy / "install-local.sh").as_posix(), *args, *extra_args],
             env=env,
-            capture_output=True,
             text=True,
-            start_new_session=True,
         )
 
     return run, etc, deploy

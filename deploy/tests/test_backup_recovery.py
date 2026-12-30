@@ -196,9 +196,9 @@ def test_combined_backup_restores_files_and_database(
     assert snapshot is not None and previous is not None
     assert snapshot["id"] != previous["id"]
     assert snapshot["parent"] == previous["id"]
-    inventory = json.loads(
-        instance.restic("Read combined inventory", "ls", "--json", snapshot["id"]).splitlines()[0]
-    )
+    listing = instance.restic("Read combined inventory", "ls", "--json", snapshot["id"])
+    lines = listing.splitlines()
+    inventory = json.loads(lines[0])
     assert set(inventory["paths"]) == {
         str(instance.staging / "database.dump"),
         str(instance.staging / "recovery.json"),
@@ -209,11 +209,7 @@ def test_combined_backup_restores_files_and_database(
         *(str(instance.etc / "credentials" / name) for name in backup.CREDENTIALS),
     }
     nodes = {
-        row["path"]
-        for line in instance.restic(
-            "Read combined files", "ls", "--json", snapshot["id"]
-        ).splitlines()
-        if (row := json.loads(line)).get("struct_type") == "node"
+        row["path"] for line in lines if (row := json.loads(line)).get("struct_type") == "node"
     }
     assert nodes == {
         str(instance.staging / "database.dump"),
@@ -1001,10 +997,11 @@ assert not transfer.submissions.exists()
         with instance.lock(), monkeypatch.context() as context:
             context.setattr(recovery, "manage", exercise_running_app)
             recovery.validate_rollback(instance, source_release, runtime, port, isolation)
-        rollback = instance.completed(own=True)[0]
+        completed = instance.completed(own=True)
+        rollback = completed[0]
         assert rollback["id"] != snapshot["id"]
         assert f"Validated rollback snapshot {rollback['id']}." in capsys.readouterr().out
-        assert snapshot["id"] in {point["id"] for point in instance.completed(own=True)}
+        assert snapshot["id"] in {point["id"] for point in completed}
         (source_paths["REFERENCE_DATA_ACCEPTED_ROOT"] / "fixture.pdf").unlink()
         with (
             instance.lock(),

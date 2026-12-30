@@ -228,13 +228,18 @@ private temporary release and synthetic credentials, with modeled service and
 database interactions. Only pytest owns the repository scratch tree. Both
 process groups must succeed. On cancellation the wrapper stops and reaps its
 children and removes the private Report Transfer log and temporary tree.
+Installer tests start separate sessions for terminal isolation. Their test
+helper owns those process groups and must terminate nested commands and reap
+the leader within the wrapper’s interrupt grace period.
 Privileged checks and backup/recovery stay separate and mandatory.
 
 The job log reports elapsed shell seconds. The verifier matrix is included in
 the Report Transfer total. The deployment pytest timing tables sum completed
 setup, call and teardown phases by module or recovery workload, excluding
 collection. Check results and skips separately. Use the Actions step duration
-for wall time because overlapping durations cannot be added.
+for wall time because overlapping durations cannot be added. Summing job
+durations estimates accumulated runner time. Workflow wall time runs from
+start to completion, including waits for dependencies and the final gate.
 
 Each of the four shards has its own runner, workspace, scratch directory,
 test log, disposable test database and PostgreSQL 17/PostGIS service.
@@ -251,8 +256,9 @@ Runner APT and Python dependency installation steps have five-minute limits,
 the shard pytest step has 15 minutes, and its reporting step has one minute.
 Job budgets also cover setup and reporting, so a job budget can expire first.
 A timeout cannot satisfy a mandatory gate. Four minutes is the routine CI
-performance objective and is outside the release criteria. The initial estimate
-of six to seven minutes for the server stage awaits hosted measurements.
+performance objective and is outside the release criteria. Hosted runs have
+confirmed full four-shard coverage within the initial six-to-seven-minute
+server stage estimate. Runner performance varies.
 
 Runner and disposable Debian container APT installs use existing
 authenticated repositories, fresh indexes, 15-second HTTP/HTTPS connection

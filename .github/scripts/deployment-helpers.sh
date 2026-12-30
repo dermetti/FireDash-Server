@@ -22,8 +22,8 @@ trap 'cancel 129' HUP
 scratch=$(mktemp -d)
 cleanup() {
     trap '' INT TERM HUP
-    # Give pytest a chance to unwind fixtures and subprocess.run() calls,
-    # including installer commands that start in a session of their own.
+    # Allow pytest to stop detached installer groups (0.1s grace, 0.5s reap)
+    # and unwind fixtures before escalating.
     if [[ -n $helpers ]] && kill -INT -- "-$helpers" 2>/dev/null; then
         sleep 1
     fi

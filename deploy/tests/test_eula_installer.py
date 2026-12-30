@@ -24,6 +24,7 @@ from deploy.lib import eula_installer as installer
 from deploy.lib.eula_modes import parse_legal_mode
 from deploy.lib.safety_notice import read_licensing_information, read_safety_notices
 from deploy.tests import test_eula_evidence
+from deploy.tests.installer_session import run_installer
 from deploy.tests.test_eula_acceptance import affirmative
 
 ORGANIZATION = test_eula_evidence.ORGANIZATION
@@ -271,7 +272,7 @@ installer.preflight(
             master,
             b"en\nACKNOWLEDGE\nACKNOWLEDGE\n" if fresh else b"en\nACKNOWLEDGE\nACKNOWLEDGE\n2\n1\n",
         )
-        result = subprocess.run(
+        result = run_installer(
             [
                 sys.executable,
                 "-I",
@@ -286,9 +287,7 @@ installer.preflight(
                 "PRISTINE" if fresh else "ESTABLISHED",
             ],
             pass_fds=(slave,),
-            start_new_session=True,
             input=b"de\n3\n",
-            capture_output=True,
             timeout=10,
         )
         assert result.returncode == 0, result.stderr
