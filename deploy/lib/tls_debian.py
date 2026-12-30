@@ -504,6 +504,54 @@ def discover(values):
         raise tls.TLSError(INCOMPLETE) from error
 
 
+def verify_files(packages):
+    """Any output blocks approval. Parse only to diagnose known dpkg RPM records."""
+    try:
+        rows = query("/usr/bin/dpkg", "--verify", "--verify-format=rpm", *sorted(packages))
+    except (tls.TLSError, OSError, ValueError, subprocess.SubprocessError) as error:
+        raise tls.TLSError(
+            "Debian file verification failed. Check dpkg and package integrity before backup."
+        ) from error
+    if not rows:
+        return
+
+    # Only report simple system paths independently attributed to a selected package.
+    findings = {}
+    for row in rows[:3]:
+        match = re.fullmatch(
+            r"(missing  |[?.][?M.][?5.][?.]{6}) ([c ]) (/(?:usr|etc)/[a-zA-Z0-9_+./@~-]{1,150})",
+            row,
+        )
+        if match and ".." not in match[3].split("/") and "//" not in match[3]:
+            reason = (
+                "missing or inaccessible"
+                if match[1].startswith("missing")
+                else "verification mismatch"
+            )
+            if match[1][2] == "5":
+                reason = "checksum mismatch"
+            kind = ", configuration file" if match[2] == "c" else ""
+            findings[match[3]] = f"{reason}{kind}, {match[1].rstrip()}"
+    details = []
+    if findings:
+        try:
+            owners_found = query("/usr/bin/dpkg-query", "-S", *findings)
+        except (tls.TLSError, OSError, ValueError, subprocess.SubprocessError):
+            owners_found = []
+        for record in owners_found:
+            owner, _, path = record.partition(": ")
+            package = owner.partition(":")[0]
+            if path in findings and package in packages:
+                details.append(f"{package} ({findings[path]}) {path}")
+                if len(details) == 3:
+                    break
+    summary = "; ".join(details) or "Unrecognized result or unconfirmed file owner"
+    raise tls.TLSError(
+        f"Debian package files changed (reported paths: {len(rows)}). {summary}. "
+        "Review dpkg --verify results and package integrity before backup."
+    )
+
+
 def inventory(values):
     stamp = database_stamp()
     profile(values)
@@ -570,10 +618,7 @@ def inventory(values):
         "restic",
     }
     packages = installed(names)
-    tls.require(
-        not query("/usr/bin/dpkg", "--verify", *sorted(packages)),
-        "Debian package files changed. Review package integrity before backup.",
-    )
+    verify_files(packages)
     tls.require(database_stamp() == stamp, UNAVAILABLE)
     return {
         "format": FORMAT,

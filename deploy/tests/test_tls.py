@@ -2997,7 +2997,7 @@ def debian_tree(backup_tree, openssl, monkeypatch, tmp_path):
                 for name, v in state.packages.items()
             ).encode()
         elif args[1] == "--verify":
-            assert list(args[2:]) == sorted(state.packages)
+            assert list(args[2:]) == ["--verify-format=rpm", *sorted(state.packages)]
             if state.fail == "changed":
                 yield b"changed"
         elif tool == "sqv":
@@ -3493,3 +3493,61 @@ def test_debian_comparison_is_bounded_and_reused(monkeypatch):
         for n in range(64):
             tls_debian.satisfies(str(n), "=", "0", cache)
     assert len(calls) == 64
+
+
+@pytest.mark.parametrize(
+    ("record", "path", "reason"),
+    [
+        ("??5??????   ", "/usr/bin/certbot", "checksum mismatch"),
+        (
+            "missing     ",
+            "/usr/lib/python3/dist-packages/acme/client.py",
+            "missing or inaccessible",
+        ),
+        ("??5?????? c ", "/etc/letsencrypt/cli.ini", "configuration file"),
+        ("missing     ", "/usr/share/doc/certbot/changelog.gz", "missing or inaccessible"),
+    ],
+)
+def test_debian_file_diagnostics(monkeypatch, record, path, reason):
+    package = "python3-acme" if path.endswith(".py") else "certbot"
+
+    def query(*args):
+        if args[0] == "/usr/bin/dpkg":
+            assert args[1:] == ("--verify", "--verify-format=rpm", "certbot", "python3-acme")
+            return [record + path]
+        assert args == ("/usr/bin/dpkg-query", "-S", path)
+        return [f"{package}:amd64: {path}"]
+
+    monkeypatch.setattr(tls_debian, "query", query)
+    with pytest.raises(tls.TLSError, match=reason) as caught:
+        tls_debian.verify_files({"python3-acme", "certbot"})
+    assert package + " (" in str(caught.value) and path in str(caught.value)
+
+
+@pytest.mark.parametrize("failure", ["unknown", "unsafe", "many", "owner", "command", "encoding"])
+def test_debian_file_diagnostics_fail_closed(monkeypatch, failure):
+    def chunks(args):
+        if args[1] == "-S":
+            assert len(args) <= 5
+            if failure == "owner":
+                raise tls.TLSCommandError("private diagnostic", 1)
+            for path in args[2:]:
+                yield f"certbot: {path}\n".encode()
+        elif failure == "command":
+            raise tls.TLSCommandError("private diagnostic", 2)
+        elif failure == "encoding":
+            yield b"private\xff"
+        elif failure == "unknown":
+            yield b"unexpected private diagnostic\n"
+        elif failure == "unsafe":
+            yield b"missing     /usr/../private\n??5??????   /usr/bin/\x1bprivate\n"
+        else:
+            for number in range(100):
+                yield f"missing     /usr/bin/file{number}\n".encode()
+
+    monkeypatch.setattr(tls_debian, "chunks", chunks)
+    with pytest.raises(tls.TLSError) as caught:
+        tls_debian.verify_files({"certbot"})
+    message = str(caught.value)
+    assert "private" not in message and message.isprintable() and len(message) < 900
+    assert message.count("/usr/bin/file") == (3 if failure == "many" else 0)

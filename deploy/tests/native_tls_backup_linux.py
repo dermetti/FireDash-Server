@@ -246,6 +246,23 @@ def exercise(root, debian, calls):
             assert all(value.encode() not in encrypted for value in sensitive)
 
 
+def report_image_filters():
+    """Report only known slim-image rules, never raw dpkg configuration."""
+    rules = set()
+    for path in Path("/etc/dpkg/dpkg.cfg.d").glob("*"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        with path.open("rb") as stream:
+            for line in stream.read(65536).splitlines():
+                if re.fullmatch(
+                    rb"path-(?:exclude|include)[ =]+/usr/share/"
+                    rb"(?:doc|man|info|locale|lintian)/\*(?:/copyright)?",
+                    line,
+                ):
+                    rules.add(line.decode("ascii"))
+    print("Recognized dpkg image filters:", sorted(rules), file=sys.stderr)
+
+
 def main():
     if not __debug__ or sys.platform != "linux" or os.geteuid() != 0:
         raise RuntimeError("Requires Linux root and enabled assertions")
@@ -273,7 +290,15 @@ def main():
     sys.addaudithook(observe)
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir="/var/lib", prefix="firedash-tls-ci-") as directory:
-        exercise(Path(directory), debian, calls)
+        try:
+            exercise(Path(directory), debian, calls)
+        except tls.TLSError:
+            if debian:
+                try:
+                    report_image_filters()
+                except OSError:
+                    print("Image filter diagnostics unavailable.", file=sys.stderr)
+            raise
     if debian:
         assert len(commands) == 11 and sum("restore" in argv for argv in commands) == 2
     assert sum("init" in argv for argv in commands) == 1
