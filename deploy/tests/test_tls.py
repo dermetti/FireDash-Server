@@ -2953,6 +2953,7 @@ def debian_tree(backup_tree, openssl, monkeypatch, tmp_path):
         owners=owners,
         commands=[],
         restic=[],
+        restic_args=[],
         version="4.0.0-2+deb13u1",
         fail="",
         password="independent synthetic passphrase",
@@ -3067,6 +3068,7 @@ def debian_tree(backup_tree, openssl, monkeypatch, tmp_path):
     monkeypatch.setattr(tls, "run", execute)
 
     def restic(args):
+        state.restic_args.append(args.copy())
         command = args[1] if args[0] == "--no-lock" else args[0]
         state.restic.append(command)
         if state.fail == command:
@@ -3617,6 +3619,101 @@ def test_repeated_domain_target(action, second):
         with pytest.raises(SystemExit) as exc:
             run(command)
         assert exc.value.code == 2
+
+
+def test_debian_validate_before_dump(debian_tree):
+    t = debian_tree
+    b = tls_backup
+    b.prepare_migration(t.values)
+    b.prepare_migration(t.values)
+    b.summary(t.values)
+    evidence = b.state() / "dependency-lock.txt"
+    original = evidence.read_bytes()
+    evidence.write_bytes(original + b" ")
+    with pytest.raises(tls.TLSError, match="Incomplete Debian"):
+        b.verify(t.values, migration=True)
+    assert len(t.restic) == 11 and t.restic.count("restore") == 2
+    assert t.restic_args[0] == t.restic_args[5] == ["cat", "config"]
+    assert [args[0] for args in t.restic_args] == [
+        "cat",
+        "backup",
+        "snapshots",
+        "restore",
+        "--no-lock",
+    ] * 2
+    evidence.write_bytes(original)
+    t.fail = "dump"
+    with pytest.raises(tls.TLSError, match="Interrupted"):
+        b.verify(t.values, migration=True)
+    assert t.restic[11:] == ["dump"]
+
+
+@pytest.mark.parametrize("condition", ["initial", "stale", "changed", "valid"])
+def test_domain_preview_restic_arguments(debian_tree, monkeypatch, condition):
+    t = debian_tree
+    b = tls_backup
+    monkeypatch.setattr(migration, "application_backup", lambda: False)
+    if condition == "initial":
+        b.setup_local(t.values)
+        (b.LOCAL / "config").touch(mode=0o400)
+    else:
+        b.prepare_migration(t.values)
+        if condition == "stale":
+            now = time.time()
+            monkeypatch.setattr(time, "time", lambda: now + 49 * 3600)
+        elif condition == "changed":
+            t.version = "4.0.0-2+deb13u2"
+    monkeypatch.setattr("builtins.input", pytest.fail)
+    monkeypatch.setattr(b.secrets, "token_urlsafe", pytest.fail)
+    monkeypatch.setattr(tls, "atomic", pytest.fail)
+
+    def files():
+        return {
+            p: (p.stat().st_mode, p.read_bytes())
+            for root in (tls.ETC, b.LOCAL)
+            for p in root.rglob("*")
+            if p.is_file()
+        }
+
+    before = files()
+    t.restic_args.clear()
+    dump = ["--no-lock", "dump", "1" * 64, str(b.state() / "manifest.json")]
+    expected = [] if condition == "initial" else [dump]
+    if condition == "valid":
+        migration.backups(t.values, preview=True)
+    else:
+        with pytest.raises(migration.PreparationPending):
+            migration.backups(t.values, preview=True)
+        expected.append(["--no-lock", "cat", "config"])
+    assert t.restic_args == expected
+    assert files() == before
+
+
+@LINUX
+@pytest.mark.parametrize("result", ["pending", "verified", "error"])
+def test_domain_dns_blocker_priority(migration_install, monkeypatch, capsys, result):
+    tls.LOCK.touch()
+
+    def dns(host):
+        if host == "department.example.org":
+            raise OSError
+        return {"192.0.2.1"}
+
+    def verify(values, *, migration, planning):
+        assert migration and planning
+        if result == "error":
+            raise tls.TLSError("Repository unavailable")
+
+    monkeypatch.setattr(tls, "dns_addresses", dns)
+    monkeypatch.setattr(tls_backup, "verify", verify)
+    monkeypatch.setattr(migration, "application_backup", lambda: result == "pending")
+    message = "Repository unavailable" if result == "error" else "resolve BLOCKED"
+    with pytest.raises(tls.TLSError, match=message):
+        migration.main(["check", "--to", NEW])
+    output = capsys.readouterr().out
+    assert "BLOCKED DNS A/AAAA direct hosting department.example.org" in output
+    assert ("automatic refresh required" in output) == (result == "pending")
+    assert not migration.journal_path().exists()
 
 
 def test_domain_read_only_setup_and_resume(debian_tree, monkeypatch):

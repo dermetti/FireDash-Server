@@ -285,7 +285,12 @@ def technical_checks(values, candidate):
 def assessment(values, candidate, *, preview=False, locked=False):
     impact, blocked = technical_checks(values, candidate)
     if preview or not blocked:
-        prepared = backups(values, preview=preview, locked=locked)
+        try:
+            prepared = backups(values, preview=preview, locked=locked)
+        except PreparationPending:
+            if not (preview and blocked):
+                raise
+            prepared = False
         if prepared:
             # Operator review and backup creation can take time. Reassess
             # before requesting consent without starting another preparation.

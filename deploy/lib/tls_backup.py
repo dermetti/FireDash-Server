@@ -102,17 +102,17 @@ def operation_lock(inherited=False):
         yield
 
 
-def preflight(values, *, checked=None):
+def preflight(values, *, checked=None, preview=False):
     """Read-only repository/dependency gate before certificate or app changes."""
     repository()
     proof = provenance(values)
     dependencies(values, proof, checked)
     private(state() / "dependency-lock.txt")
-    check_repository()
+    check_repository(preview=preview)
 
 
-def check_repository():
-    record = json.loads(restic(["cat", "config"]))
+def check_repository(*, preview=False):
+    record = json.loads(restic(["--no-lock", "cat", "config"] if preview else ["cat", "config"]))
     tls.require(
         isinstance(record, dict)
         and record.get("version") in {1, 2}
@@ -500,6 +500,7 @@ def verify(values, *, migration=False, checked=None, pending=None, planning=Fals
         "TLS backup confirmation does not match manifest",
     )
     saved = json.loads(raw)
+    previous_restore = None
     if migration:
         print("TLS snapshot UTC", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(record["time"])))
         if pending is None and (not planning or os.path.lexists(proof)):
@@ -517,16 +518,20 @@ def verify(values, *, migration=False, checked=None, pending=None, planning=Fals
                 and pending["snapshot"] != record["snapshot"],
                 "Inconsistent scheduled TLS restore proof. Review before retrying.",
             )
-            verify_snapshot(pending)
+            previous_restore = pending
             pending = None
         tls.require(
             pending == record or (planning and pending is None),
             "run firedash domain backup to verify restoration",
         )
-        verify_snapshot(record)
         if changed:
+            verify_snapshot(record)
             return "package approval required", checked
     current = manifest(values, checked=checked)
+    if migration:
+        if previous_restore is not None:
+            verify_snapshot(previous_restore)
+        verify_snapshot(record)
     fresh = 0 <= time.time() - record["time"] <= 48 * 3600
     if planning and (not fresh or saved != current or pending is None):
         return "new snapshot and isolated restoration required", checked
@@ -1084,7 +1089,7 @@ def prepare_migration(values, *, checked=None, preview=False):
                     previous = tuple(protected_bytes(state() / name) for name in EVIDENCE)
                     candidate, expires = review(values, old, checked[0], preview=preview)
                     if preview:
-                        check_repository()
+                        check_repository(preview=True)
                         return
                     recheck(values, checked, expires)
                     tls.require(
@@ -1094,7 +1099,7 @@ def prepare_migration(values, *, checked=None, preview=False):
                     phase = "evidence publication"
                     publish(candidate, previous)
         phase = "repository preflight"
-        preflight(values, checked=checked)
+        preflight(values, checked=checked, preview=preview)
         if preview:
             inventory(values)
             return
