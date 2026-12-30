@@ -326,12 +326,16 @@ def test_setup_does_not_repeat_invalid_argument(capsys):
     assert "private-synthetic-value" not in "".join(capsys.readouterr())
 
 
-@pytest.mark.parametrize("operation", ["status", "backup", "check", "begin", "finalize", "recover"])
+@pytest.mark.parametrize(
+    "operation", ["status", "backup", "check", "begin", "migrate", "finalize", "recover"]
+)
 def test_domain_delegate(installation, monkeypatch, operation):
     args = ["domain", operation]
     if operation in ("check", "begin"):
         args += ["--base-url", "https://new.example.org"]
-    if operation == "begin":
+    if operation == "migrate":
+        args += ["--to", "https://new.example.org"]
+    if operation in ("begin", "migrate"):
         args += ["--confirm-origin", "https://new.example.org"]
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     monkeypatch.setattr(os, "chdir", lambda path: None)
@@ -340,7 +344,7 @@ def test_domain_delegate(installation, monkeypatch, operation):
 
     def execute(path, argv, env):
         assert path == "/usr/local/bin/firedash-migrate-domain"
-        assert argv == [path, *args[1:]]
+        assert argv == [path, *["--base-url" if arg == "--to" else arg for arg in args[1:]]]
         assert env == cli.ENV
         raise SystemExit(0)
 
@@ -348,3 +352,16 @@ def test_domain_delegate(installation, monkeypatch, operation):
     with pytest.raises(SystemExit) as result:
         cli.main(args)
     assert result.value.code == 0
+
+
+@pytest.mark.parametrize("action", ["check", "migrate", "begin"])
+def test_domain_origin_options(action, capsys):
+    for flag in ("--to", "--base-url"):
+        assert cli.parse(["domain", action, flag, "https://new.example.org"]).to == [
+            "https://new.example.org"
+        ]
+    with pytest.raises(SystemExit) as result:
+        cli.parse(["domain", action, "--help"])
+    assert result.value.code == 0
+    output = capsys.readouterr().out
+    assert "--to" in output and "--base-url" in output

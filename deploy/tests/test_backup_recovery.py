@@ -1936,14 +1936,39 @@ def test_domain_readiness_matches_runtime_and_freshness(retention, age, optional
 
     repo.side_effect = inventory()
     if not 0 <= age <= 7200 or optional not in ("absent", "same", "empty"):
-        with pytest.raises(backup.BackupError):
+        with pytest.raises(backup.BackupError) as error:
             job.domain_readiness()
+        assert isinstance(error.value, backup.RefreshRequired) == (
+            age >= 0 and optional not in ("symlink", "directory", "failed")
+        )
         return
     job.domain_readiness()
     assert operations(repo) == ["snapshots", "dump", "dump", "dump"] + ["dump"] * len(extra)
     if extra:
         assert repo.call_args.args[-2:] == (point["id"], str(path))
     repo.side_effect = inventory()
+    previous = job.release
+    job.release = previous.parent / ("b" * 40)
+    job.release.mkdir()
+    with pytest.raises(backup.RefreshRequired, match="Release changed"):
+        job.domain_readiness()
+    job.release = previous
+    repo.side_effect = inventory()
     (job.etc / "install.conf").write_text("SETTING=changed\n")
-    with pytest.raises(backup.BackupError, match="Configuration changed"):
+    with pytest.raises(backup.RefreshRequired, match="Configuration changed"):
+        job.domain_readiness()
+    point["tags"].remove(backup.POSTGRES_TAG + "16")
+    repo.side_effect = inventory()
+    with pytest.raises(backup.BackupError) as invalid:
+        job.domain_readiness()
+    assert not isinstance(invalid.value, backup.RefreshRequired)
+
+
+def test_domain_empty_repository_and_missing_credential(retention):
+    job, repo, _ = retention
+    repo.return_value = "[]"
+    with pytest.raises(backup.RefreshRequired):
+        job.domain_readiness()
+    Path(job.env["PGPASSFILE"]).unlink()
+    with pytest.raises(FileNotFoundError):
         job.domain_readiness()

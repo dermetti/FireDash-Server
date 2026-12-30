@@ -80,6 +80,10 @@ class BackupError(Exception):
     pass
 
 
+class RefreshRequired(BackupError):
+    """Only domain readiness may request one combined backup (exit 3)."""
+
+
 class BackupCommandError(BackupError):
     def __init__(self, label, returncode):
         super().__init__(f"{label} failed (exit {returncode}).")
@@ -529,17 +533,19 @@ class Backup:
             dump.unlink(missing_ok=True)
             metadata.unlink(missing_ok=True)
 
-    def _fresh_points(self):
+    def _fresh_points(self, *, domain=False):
         points = self._retention_points(COMPLETE)
         if not points:
-            raise BackupError("No complete application backup exists for this installation.")
+            raise (RefreshRequired if domain else BackupError)(
+                "No complete application backup exists for this installation."
+            )
         age = datetime.now(UTC) - snapshot_time(points[0])
         print(f"Last complete backup {snapshot_time(points[0]).isoformat()}, age {age}.")
         if age < timedelta(0):
             raise BackupError(
                 "Newest complete backup timestamp is in the future. Check the system clock."
             )
-        if age > timedelta(hours=2):
+        if not domain and age > timedelta(hours=2):
             raise BackupError("Backup is stale. Investigate the hourly backup timer and service.")
         return points
 
@@ -549,7 +555,8 @@ class Backup:
             raise BackupError("Logical retention overrun. Investigate the backup service.")
 
     def domain_readiness(self):
-        points = self._fresh_points()
+        regular_file(Path(self.env["PGPASSFILE"]), allowed=0o600)
+        points = self._fresh_points(domain=True)
         point = points[0]
         metadata = self.metadata(point)
         required = {str(self.etc / name) for name in CONFIGS}
@@ -559,8 +566,7 @@ class Backup:
             str(path) for path in storage_roots(read(self.etc / "fire-backend.env"))[0].values()
         )
         if (
-            metadata["release"] != self.release.resolve(strict=True).name
-            or not required.issubset(point.get("paths", []))
+            not required.issubset(point.get("paths", []))
             or f"{RELEASE_TAG}{metadata['release']}" not in point["tags"]
             or f"{POSTGRES_TAG}{metadata['postgres_major']}" not in point["tags"]
         ):
@@ -569,16 +575,24 @@ class Backup:
             )
         optional = self.etc / OPTIONAL_CONFIG
         present = optional.exists() or optional.is_symlink()
-        if present != (str(optional) in point["paths"]):
-            raise BackupError("Configuration changed since backup. Run firedash backup run.")
-        for name in (*CONFIGS, OPTIONAL_CONFIG) if present else CONFIGS:
+        included = str(optional) in point["paths"]
+        changed = present != included
+        if present:
+            regular_file(optional)
+        for name in (*CONFIGS, OPTIONAL_CONFIG) if included else CONFIGS:
             path = self.etc / name
-            regular_file(path)
-            if (
-                self.restic("Configuration coverage", "dump", point["id"], str(path))
-                != path.read_text()
-            ):
-                raise BackupError("Configuration changed since backup. Run firedash backup run.")
+            saved = self.restic("Configuration coverage", "dump", point["id"], str(path))
+            if path != optional:
+                regular_file(path)
+            if path != optional or present:
+                changed |= saved != path.read_text()
+        # Validate even stale snapshots before classifying a routine refresh.
+        if changed:
+            raise RefreshRequired("Configuration changed since backup. Run firedash backup run.")
+        if metadata["release"] != self.release.resolve(strict=True).name:
+            raise RefreshRequired("Release changed since backup.")
+        if datetime.now(UTC) - snapshot_time(point) > timedelta(hours=2):
+            raise RefreshRequired("Backup is stale.")
         try:
             self._verify_retention(points, retention_cutoff(datetime.now(UTC)))
         except BackupError:
@@ -628,6 +642,7 @@ def main():
         signal.signal(signal.SIGHUP, stop_operation)
         backup = Backup()
         if options.command == "domain-readiness":
+            backup.database_connection()
             backup.assessment = True
             backup.domain_readiness()
             return
@@ -638,6 +653,8 @@ def main():
                 backup.prune()
             else:
                 backup.status()
+    except RefreshRequired:
+        parser.exit(3, "Application backup requires a refresh.\n")
     except BackupError as error:
         parser.exit(1, f"FireDash backup: {error}\n")
     except KeyboardInterrupt:

@@ -9,8 +9,10 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 This guide is for departmental application administrators. Server credentials,
 systemd units, and cryptographic key files are operator responsibilities; see
 [deployment.md](deployment.md) and [operations.md](operations.md).
-Before a hostname change, coordinate the [separate TLS backup and restore
-check](tls-management.md#local-tls-preparation) with the server operator.
+Coordinate a [managed hostname change](tls-management.md#migrate-a-managed-http-01-hostname)
+with the server operator. FireDash prepares backups during migration. Keep
+the previous domain available until active tablets have acknowledged the new
+address and the operator explicitly finalizes the change.
 
 Entering the Report Portal replaces the current authentication session in the
 same browser, including across tabs. Previously opened administrator forms may

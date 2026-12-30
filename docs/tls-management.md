@@ -481,14 +481,17 @@ after the actual Debian 13/systemd restore drill.
 ## Local TLS preparation
 
 On an established Debian 13 server with FireDash-managed HTTP-01, system
-Certbot, Restic and application backup already configured, run
-`sudo firedash domain backup`. Review the hostname, certificate expiry,
+Certbot, Restic and application backup already configured, migration and
+finalization prepare TLS recovery automatically. For a separate maintenance
+run, use `sudo firedash domain backup`. Review the hostname, certificate expiry,
 release SHA, Debian packages and Python versions. Confirm with `yes` only
-after review. Enter a separate password twice at the hidden prompts
-(at least 16 printable characters without surrounding whitespace). Save it
-separately. Type `initialize` to create the encrypted repository and start
-the backup and isolated restore test. Cancellation before this step writes
-no setup files.
+after review. First approval also authorizes local setup, backup and isolated
+restore. Cancellation before approval writes no setup files.
+
+FireDash generates a separate password once from 32 random bytes and stores
+it in `/etc/fire-backend/tls-backup/repository-password` (root:root 0600).
+Preserve this file securely off-host. It is excluded from the TLS snapshot.
+Existing passwords remain unchanged.
 
 The local repository is `/var/backups/firedash-domain-tls` (root:root 0700).
 It has no timer or automatic pruning. Preserve independent off-host copies.
@@ -569,28 +572,34 @@ HTTP-01 `firedash` lineage. Manual TLS, DNS-01 and reverse proxies are outside
 this workflow. The legacy `firedash-migrate-domain` executable runs the same
 checks. Plan a short application restart at activation and finalization.
 
-1. **Prepare without changing the domain.** Update and verify the release first.
+Use these commands in order, waiting for tablet acknowledgements before
+finalizing. The older `begin` command and `--base-url` option remain supported.
+
+```bash
+sudo firedash domain check --to https://new.example.org
+sudo firedash domain migrate --to https://new.example.org
+sudo firedash domain status
+sudo firedash domain finalize
+```
+
+1. **Check without changing the domain.** Update and verify the release first.
    Run `sudo firedash backup setup` only for a new application repository.
-   Keep the installation ID stable. Then run
+   Keep the installation ID stable. The read-only check exits nonzero for
+   pending preparation as well as blockers. Resolve blockers first. When
+   only preparation is pending, continue with `migrate`. No backup, package
+   approval, certificate request or domain change occurs during `check`.
 
-   ```bash
-   sudo firedash backup run
-   sudo firedash backup status
-   sudo firedash domain backup
-   sudo firedash domain check --base-url https://firedash.department.example.de
-   ```
+   Migration and finalization reuse verified backups. They refresh a missing
+   or stale application backup or one with an older release or configuration
+   (including changes to `overrides.env`). Maximum age is two hours.
+   TLS coverage requires a matching encrypted snapshot and isolated restore
+   within 48 hours. Changed TLS files require fresh coverage. Follow
+   [local TLS preparation](#local-tls-preparation) for first approval or
+   package changes. A dedicated HTTPS REST configuration remains supported.
+   Resolve conflicting configurations or inconsistent proofs privately.
+   Optional manual preparation uses `sudo firedash backup run` and
+   `sudo firedash domain backup`. Check retention warnings separately.
 
-   Follow [local TLS preparation](#local-tls-preparation) on first use.
-   A configured dedicated HTTPS REST repository takes precedence when it
-   is the only configuration. Resolve conflicting configurations privately.
-
-   The command verifies isolated restoration. The assessment checks the encrypted
-   snapshot manifest and current inventory. Repeat preparation after changes
-   or after 48 hours. Application backup age must be 0–2 hours inclusive,
-   with matching release and configuration. The selected snapshot must also
-   match the presence and contents of `overrides.env`. After adding, removing
-   or editing it, run `sudo firedash backup run` again. Check retention warnings
-   separately.
    Read-only assessment can run before DNS exists. PASS identifies verified
    prerequisites, WARNING requires review, BLOCKED prevents activation and
    NOT YET VERIFIABLE covers actual HTTP-01 and future certificate issuance.
@@ -608,11 +617,12 @@ checks. Plan a short application restart at activation and finalization.
    permits Let's Encrypt. The CLI probes each address from the server. ACME
    issuance also validates public reachability.
 3. **Change the domain.** Repeat the check. Type the normalized target origin
-   once at begin, or bind noninteractive confirmation with
-   `--confirm-origin https://firedash.department.example.de`.
+   to confirm migration after backup verification. Cancelling leaves approved
+   backups in place. Bind noninteractive confirmation with
+   `--confirm-origin https://new.example.org`.
 
    ```bash
-   sudo firedash domain begin --base-url https://firedash.department.example.de
+   sudo firedash domain migrate --to https://new.example.org
    sudo firedash domain status
    ```
 
@@ -629,8 +639,7 @@ checks. Plan a short application restart at activation and finalization.
    required STALE tablets online so they can recover through check-in and
    acknowledge on the new origin. Use existing tablet lifecycle controls for
    installations that are no longer operationally required.
-5. **Finalize explicitly.** Refresh both backups in dual-origin operation with
-   `sudo firedash backup run` and `sudo firedash domain backup`. Review
+5. **Finalize explicitly.** Review
    `sudo firedash domain status` and the final preflight. Allow old links and
    host-bound sessions to expire normally. Potential counts cover both hosts.
    When all active tablets have acknowledged and scheduling is sealed, run

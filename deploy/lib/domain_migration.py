@@ -163,19 +163,66 @@ def backup_lock():
         yield
 
 
-def application_backup():
+def application_backup(*, create=False):
+    tls.require(
+        os.path.lexists(tls.ETC / "backup.env"),
+        "Configure application backups with firedash backup setup.",
+    )
     tls.protected_acme_file(RELEASE / "deploy/lib/backup.py")
     result = subprocess.run(  # nosec B603
-        ["/usr/bin/python3", "-ESB", "-m", "deploy.lib.backup", "domain-readiness"],
+        [
+            "/usr/bin/python3",
+            "-ESB",
+            "-m",
+            "deploy.lib.backup",
+            "backup" if create else "domain-readiness",
+        ],
         cwd=RELEASE,
         env={"PATH": "/usr/bin:/bin", "HOME": "/root"},
-        timeout=300,
+        timeout=None if create else 300,
         check=False,
     )
-    tls.require(result.returncode == 0, "run firedash backup status and firedash backup run")
+    if not create and result.returncode == 3:
+        return True
+    tls.require(result.returncode == 0, "Check application credentials and firedash backup status.")
+    return False
 
 
-def assessment(values, candidate):
+class PreparationPending(tls.TLSError):
+    """The read-only check left backup work for the guided migration."""
+
+
+def backups(values, *, preview=False, locked=False):
+    # The combined backup takes its own staging lock. Never create under backup_lock.
+    refresh = application_backup()
+    if locked:
+        tls.require(not refresh, "Application backup changed. Reassess before migration.")
+        tls_backup.verify(values, migration=True)
+        return
+    print("Application backup:", "automatic refresh required" if refresh else "Verified")
+    needed = tls_backup.verify(values, migration=True, planning=True)
+    if needed:
+        reason, checked = needed
+        print("TLS backup: automatic preparation required;", reason)
+        tls_backup.prepare_migration(values, checked=checked, preview=preview)
+    else:
+        print("TLS backup: Verified, isolated restoration passed")
+    if preview:
+        if refresh or needed:
+            raise PreparationPending(
+                "Backup preparation pending. Resolve any blockers before firedash domain migrate."
+            )
+        return
+    if refresh:
+        print("Creating combined application backup...")
+        application_backup(create=True)
+    if refresh or needed:
+        tls.require(not application_backup(), "Application backup requires reassessment.")
+        return True
+    return False
+
+
+def technical_checks(values, candidate):
     print(
         "Installation:",
         values["FIREDASH_BASE_URL"],
@@ -215,14 +262,10 @@ def assessment(values, candidate):
         "Check inbound TCP 80/443, IPv6 and CAA letsencrypt.org."
     )
     print("Backups: application 0–2 hours, verified TLS recovery up to 48 hours")
-    check("fresh matching application backup (firedash backup run)", application_backup)
-    check(
-        "TLS inventory and isolated restore proof (firedash domain backup)",
-        lambda: tls_backup.verify(values, migration=True),
-    )
+    counts = {}
 
     def impact():
-        counts = privacy(values, "impact", target_origin=candidate["FIREDASH_BASE_URL"])
+        counts.update(privacy(values, "impact", target_origin=candidate["FIREDASH_BASE_URL"]))
         tls.require("eligible" in counts and "enabled" in counts, "incomplete recipient assessment")
         print("Estimated automatic migration notices:", counts["eligible"])
         if counts.get("review_templates") or counts.get("review_public_texts"):
@@ -236,7 +279,22 @@ def assessment(values, candidate):
         )
 
     check("application impact and estimated automatic mail", impact)
+    return counts, blocked
+
+
+def assessment(values, candidate, *, preview=False, locked=False):
+    impact, blocked = technical_checks(values, candidate)
+    if preview or not blocked:
+        prepared = backups(values, preview=preview, locked=locked)
+        if prepared:
+            # Operator review and backup creation can take time. Reassess
+            # before requesting consent without starting another preparation.
+            tls.require(tls.settings() == values, "installation changed; reassess")
+            check_configuration(values)
+            check_announcement(values)
+            impact, blocked = technical_checks(values, candidate)
     tls.require(not blocked, "resolve BLOCKED checks before migration")
+    return impact
 
 
 def verify_worker():
@@ -662,10 +720,13 @@ def status(values):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="firedash-migrate-domain")
     commands = parser.add_subparsers(dest="command", required=True)
-    begin = commands.add_parser("begin", allow_abbrev=False)
-    begin.add_argument("--base-url", required=True)
-    begin.add_argument("--confirm-origin")
-    commands.add_parser("check", allow_abbrev=False).add_argument("--base-url", required=True)
+    for name in ("check", "migrate", "begin"):
+        action = commands.add_parser(name, allow_abbrev=False)
+        action.add_argument(
+            "--to", "--base-url", action="append", required=True, metavar="HTTPS_ORIGIN"
+        )
+        if name != "check":
+            action.add_argument("--confirm-origin")
     commands.add_parser("backup")
     commands.add_parser("status")
     commands.add_parser("finalize", allow_abbrev=False).add_argument(
@@ -673,6 +734,8 @@ def main(argv=None):
     )
     commands.add_parser("recover")
     args = parser.parse_args(argv)
+    if hasattr(args, "to") and (len(args.to) != 1 or not args.to[0]):
+        parser.error("specify one HTTPS origin")
     tls.require(os.geteuid() == 0, "domain migration requires root")
     if args.command == "status" and os.path.lexists(journal_path()):
         print(
@@ -708,14 +771,17 @@ def main(argv=None):
         if finalizing:
             tls.require(active is not None, "no active domain transition")
             status(values)
-            if args.confirm:
-                require_acknowledged(values)
+            require_acknowledged(values)
+            tls.require(
+                privacy(values, "status").get("scheduled") == 1,
+                "notification handoff incomplete; retain both domains",
+            )
             candidate = {
                 key: value for key, value in values.items() if key not in config.MIGRATION_KEYS
             }
         else:
             tls.require(not active, "a domain transition is already active")
-            origin = config.normalize_origin(args.base_url)
+            origin = config.normalize_origin(args.to[0])
             tls.require(
                 origin != values["FIREDASH_BASE_URL"], "proposed origin is already canonical"
             )
@@ -726,30 +792,51 @@ def main(argv=None):
                 FIREDASH_MIGRATION_ID=str(uuid4()),
             )
         config.validate_install(candidate)
-        assessment(values, candidate)
         if args.command == "check":
+            assessment(values, candidate, preview=True)
             return
+        previous_mask = os.umask(0o077)
+        try:
+            impact = assessment(values, candidate)
+        finally:
+            os.umask(previous_mask)
+        print("FireDash - Domain Migration")
+        print("Current domain:", values["FIREDASH_BASE_URL"])
+        print(
+            "Application backup: Verified\nTLS backup: Verified\n"
+            "Isolated restoration: Passed\nDNS configuration: Passed"
+        )
+        print("Active tablets:", impact.get("active_tablets", "unavailable"))
         if finalizing:
-            tls.require(
-                privacy(values, "status").get("scheduled") == 1,
-                "notification handoff incomplete; retain both domains",
+            print(
+                "Finalization removes the previous domain from FireDash:",
+                values["FIREDASH_PREVIOUS_ORIGIN"],
             )
             tls.require(
                 args.confirm
                 or (sys.stdin.isatty() and input("Type finalize to proceed: ") == "finalize"),
                 "explicit confirmation required",
             )
-            require_acknowledged(values)
         else:
+            print("New domain:", origin)
+            print("Estimated email notifications:", impact["eligible"])
+            print("The new domain becomes primary. The old domain stays until finalization.")
             confirm = args.confirm_origin or (
                 input("Type the new HTTPS origin to begin: ") if sys.stdin.isatty() else ""
             )
             tls.require(confirm == origin, "explicit confirmation of the target origin required")
-        tls.require(tls.settings() == values, "installation changed; reassess")
-        check_configuration(values)
-        check_announcement(values)
         with backup_lock():
-            assessment(values, candidate)
+            tls.require_migration_reconciled()
+            tls.require(tls.settings() == values, "installation changed; reassess")
+            check_configuration(values)
+            check_announcement(values)
+            if finalizing:
+                require_acknowledged(values)
+                tls.require(
+                    privacy(values, "status").get("scheduled") == 1,
+                    "notification handoff incomplete",
+                )
+            assessment(values, candidate, locked=True)
             migrate(values, candidate, finalizing=finalizing, lock_fd=lock.fileno())
         print(f"Canonical origin: {candidate['FIREDASH_BASE_URL']}")
         print(f"Transition active: {'no' if finalizing else 'yes'}")
@@ -763,6 +850,8 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupted)
     try:
         main()
+    except PreparationPending as error:
+        sys.exit(str(error))
     except (tls.TLSError, config.ConfigurationError) as error:
         sys.exit(f"BLOCKED firedash error: {error}")
     except BlockingIOError:

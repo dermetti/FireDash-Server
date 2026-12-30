@@ -74,11 +74,21 @@ def parse(argv):
         mode.add_argument("--" + flag, action="store_true")
     domain = commands.add_parser("domain", help="Assess or migrate managed HTTP-01 origins")
     operations = domain.add_subparsers(dest="action", required=True)
-    for name in ("status", "backup", "recover", "check", "begin", "finalize"):
-        action = operations.add_parser(name)
-        if name in ("begin", "check"):
-            action.add_argument("--base-url", required=True)
-        if name == "begin":
+    for name, description in (
+        ("status", "Show the current domain and tablet confirmations"),
+        ("check", "Check the planned change without making changes"),
+        ("migrate", "Make the new domain primary and keep the old domain available"),
+        ("begin", "Start the same change as migrate"),
+        ("finalize", "Remove the old domain and end parallel operation"),
+        ("recover", "Recover an interrupted migration"),
+        ("backup", "Create a TLS backup and verify isolated restoration"),
+    ):
+        action = operations.add_parser(name, help=description, description=description)
+        if name in ("begin", "migrate", "check"):
+            action.add_argument(
+                "--to", "--base-url", action="append", required=True, metavar="HTTPS_ORIGIN"
+            )
+        if name in ("begin", "migrate"):
             action.add_argument("--confirm-origin")
         if name == "finalize":
             action.add_argument("--confirm", action="store_true")
@@ -112,6 +122,8 @@ def parse(argv):
     if argv[:2] == ["backup", "setup"] and argv[2:] not in ([], ["-h"], ["--help"]):
         backup.error("setup accepts no arguments. Enter the password only at the terminal prompt.")
     args = top.parse_args(argv)
+    if hasattr(args, "to") and (len(args.to) != 1 or not args.to[0]):
+        domain.error("specify one HTTPS origin")
     if args.command in (None, "help"):
         top.print_help()
     elif args.command in ("backup", "release") and not args.action:
@@ -309,8 +321,8 @@ def delegate(args):
         trusted(helper)
         trusted(Path("/usr/local/lib/fire-backend/domain_migration.py"))
         command = [str(helper), args.action]
-        if args.action in ("begin", "check"):
-            command.extend(["--base-url", args.base_url])
+        if args.action in ("begin", "migrate", "check"):
+            command.extend(["--base-url", args.to[0]])
         if getattr(args, "confirm_origin", None):
             command.extend(["--confirm-origin", args.confirm_origin])
         if getattr(args, "confirm", False):

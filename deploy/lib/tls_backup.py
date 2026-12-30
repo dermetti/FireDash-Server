@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import stat
 import subprocess  # nosec B404
 import sys
@@ -107,6 +108,10 @@ def preflight(values, *, checked=None):
     proof = provenance(values)
     dependencies(values, proof, checked)
     private(state() / "dependency-lock.txt")
+    check_repository()
+
+
+def check_repository():
     record = json.loads(restic(["cat", "config"]))
     tls.require(
         isinstance(record, dict)
@@ -258,19 +263,56 @@ def check_versions(values, expected):
     )
 
 
-def account_directory(values, params):
+ACCOUNT_MODES = {
+    "private_key.json": (0o400, 0o600),
+    "meta.json": (0o600, 0o644),
+    "regr.json": (0o600, 0o644),
+}
+
+
+def account_directory(values, params, *, destination=None, files=None):
     account = params.get("account", "")
     tls.require(
-        bool(re.fullmatch(r"[a-f0-9]{32}", account)),
-        "selected ACME account identifier missing or invalid",
+        bool(re.fullmatch(r"[a-f0-9]{32}", account)) and params.get("server") == tls.SERVER,
+        "Selected ACME account or server is invalid.",
     )
-    server = urlsplit(params["server"])
-    tls.require(server.path == "/directory", "unexpected ACME account directory")
-    path = tls.acme_root(values) / "accounts" / str(server.hostname) / "directory" / account
-    for name in ("meta.json", "regr.json", "private_key.json"):
-        private(path / name)
+    path = (
+        tls.acme_root(values)
+        / "accounts"
+        / str(urlsplit(tls.SERVER).hostname)
+        / "directory"
+        / account
+    )
+    directory = restored_path(destination, path) if destination else path
+    if files is not None:
         tls.require(
-            isinstance(json.loads((path / name).read_text()), dict), "invalid ACME account metadata"
+            files.get(str(path), {}).get("kind") == "directory",
+            "Restored account directory missing.",
+        )
+    private(directory, directory=True)
+    for name, modes in ACCOUNT_MODES.items():
+        if files is not None:
+            tls.require(
+                files.get(str(path / name), {}).get("kind") == "file",
+                "Restored account metadata missing.",
+            )
+        candidate = directory / name
+        message = (
+            f"Certbot {name} must be a regular root:root file "
+            f"with mode {modes[0]:04o} or {modes[1]:04o}."
+        )
+        try:
+            info = metadata(candidate)
+        except OSError as error:
+            raise tls.TLSError(message) from error
+        tls.require(
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == info.st_gid == 0
+            and stat.S_IMODE(info.st_mode) in modes,
+            message,
+        )
+        tls.require(
+            isinstance(json.loads(candidate.read_text()), dict), "Invalid ACME account metadata."
         )
     return path
 
@@ -282,12 +324,13 @@ def inventory(values, installation=None):
     )
     params = tls.check_lineage(values)
     root = tls.acme_root(values)
+    account = account_directory(values, params)
     selected = [
         installation or tls.ETC / "install.conf",
         root / "renewal" / (tls.cert_name(values) + ".conf"),
         root / "live" / tls.cert_name(values),
         root / "archive" / tls.cert_name(values),
-        account_directory(values, params),
+        account,
         state() / "plugin-provenance.json",
         state() / "dependency-lock.txt",
     ]
@@ -319,10 +362,11 @@ def inventory(values, installation=None):
             record.update(kind="link", target=os.readlink(path))
         elif path.is_file():
             record.update(kind="file", sha256=hashlib.sha256(path.read_bytes()).hexdigest())
-            if "privkey" in path.name or path.name in {
-                "private_key.json",
-                "dns-recovery.json",
-            }:
+            if (
+                "privkey" in path.name
+                or path.name == "dns-recovery.json"
+                or (path.name == "private_key.json" and path.parent != account)
+            ):
                 private(path)
             if path.name in {"install.conf", "install.conf.pending"}:
                 installation_file(path)
@@ -398,51 +442,101 @@ def backup(values, installation=None, *, checked=None):
     print("firedash: selected TLS state encrypted successfully")
 
 
-def verify(values, *, migration=False, checked=None, pending=None):
-    repository_config = repository()
-    migration = migration or "RESTIC_REST_USERNAME" not in repository_config
-    path = state() / "last-success.json"
-    private(path)
-    record = json.loads(path.read_text())
+def verify_snapshot(record):
+    data = restic(["--no-lock", "dump", record["snapshot"], str(state() / "manifest.json")])
     tls.require(
-        record["repository"]
+        hashlib.sha256(data).hexdigest() == record["manifest"],
+        "TLS snapshot unavailable or changed",
+    )
+
+
+def verify(values, *, migration=False, checked=None, pending=None, planning=False):
+    """Only migration planning can return a refresh request. All other callers fail closed."""
+    if planning and not os.path.lexists(config.tls_repository_config(tls.ETC)):
+        return "local setup and operator approval required", None
+    repository_config = repository()
+    local = "RESTIC_REST_USERNAME" not in repository_config
+    migration = migration or local
+    path = state() / "last-success.json"
+    proof = state() / "restore-verified.json"
+    manifest_path = state() / "manifest.json"
+    changed = False
+    if planning:
+        old = approved(provenance(values)) if local else None
+        if old:
+            checked = tls_debian.discover(values)
+            changed = old != checked[0]
+        if not os.path.lexists(path):
+            tls.require(
+                not os.path.lexists(proof), "Orphan TLS restore proof. Review repository records."
+            )
+            if os.path.lexists(manifest_path):
+                private(manifest_path)
+                tls.require(
+                    json.loads(manifest_path.read_bytes()) == manifest(values, checked=checked),
+                    "Unconfirmed TLS manifest. Review before retrying firedash domain backup.",
+                )
+            return (
+                "package approval required" if changed else "initial verified snapshot required"
+            ), checked
+    record = json.loads(protected_bytes(path))
+    tls.require(
+        isinstance(record, dict)
+        and set(record) == {"repository", "snapshot", "manifest", "time"}
+        and record["repository"]
         == hashlib.sha256(json.dumps(repository_config, sort_keys=True).encode()).hexdigest()
         and bool(re.fullmatch(r"[a-f0-9]{64}", record["snapshot"])),
         "TLS backup confirmation belongs to another repository or is invalid",
     )
+    now = time.time()
     tls.require(
-        0 <= time.time() - record["time"] <= 48 * 3600,
-        "TLS encrypted backup missing or older than 48 hours",
+        type(record["time"]) in (int, float) and 0 < record["time"] <= now,
+        "Invalid TLS backup timestamp.",
     )
-    private(state() / "manifest.json")
+    private(manifest_path)
+    raw = manifest_path.read_bytes()
     tls.require(
-        record["manifest"] == hashlib.sha256((state() / "manifest.json").read_bytes()).hexdigest(),
+        record["manifest"] == hashlib.sha256(raw).hexdigest(),
         "TLS backup confirmation does not match manifest",
     )
-    saved = json.loads((state() / "manifest.json").read_text())
+    saved = json.loads(raw)
+    if migration:
+        print("TLS snapshot UTC", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(record["time"])))
+        if pending is None and (not planning or os.path.lexists(proof)):
+            pending = json.loads(protected_bytes(proof))
+            tls.require(isinstance(pending, dict), "Invalid TLS restoration proof.")
+        # A scheduled HTTPS REST snapshot advances last-success independently
+        # of the last isolated restore. Authenticate both before requesting a refresh.
+        if planning and not local and pending is not None and pending != record:
+            tls.require(
+                pending.keys() == record.keys()
+                and pending["repository"] == record["repository"]
+                and type(pending["time"]) in (int, float)
+                and 0 < pending["time"] < record["time"]
+                and re.fullmatch(r"[a-f0-9]{64}", pending["snapshot"])
+                and pending["snapshot"] != record["snapshot"],
+                "Inconsistent scheduled TLS restore proof. Review before retrying.",
+            )
+            verify_snapshot(pending)
+            pending = None
+        tls.require(
+            pending == record or (planning and pending is None),
+            "run firedash domain backup to verify restoration",
+        )
+        verify_snapshot(record)
+        if changed:
+            return "package approval required", checked
     current = manifest(values, checked=checked)
-    # Renewal changes bytes. Coverage must include newly created archives and
-    # generations; fail until the next successful backup includes them.
+    fresh = 0 <= time.time() - record["time"] <= 48 * 3600
+    if planning and (not fresh or saved != current or pending is None):
+        return "new snapshot and isolated restoration required", checked
+    tls.require(fresh, "TLS encrypted backup missing or older than 48 hours")
     tls.require(
         saved == current,
         "TLS state changed since encrypted backup. "
         + ("Run firedash domain backup." if migration else "Run fire-tls-backup.service."),
     )
     if migration:
-        print("TLS snapshot UTC", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(record["time"])))
-        proof = state() / "restore-verified.json"
-        if pending is None:
-            private(proof)
-            pending = json.loads(proof.read_bytes())
-        tls.require(
-            pending == record,
-            "run firedash domain backup to verify restoration",
-        )
-        data = restic(["--no-lock", "dump", record["snapshot"], str(state() / "manifest.json")])
-        tls.require(
-            hashlib.sha256(data).hexdigest() == record["manifest"],
-            "TLS snapshot unavailable or changed",
-        )
         return
     for unit in ("fire-tls-backup.service", "fire-tls-backup.timer"):
         tls.verify_owned_file(
@@ -496,6 +590,7 @@ def restore_check(values, destination, *, checked=None):
     tls.require(
         isinstance(files, dict) and 0 < len(files) <= 10000, "invalid restored TLS inventory"
     )
+    account_keys = []
     for name, expected in files.items():
         candidate = restored_path(destination, name)
         info = metadata(candidate)
@@ -512,10 +607,10 @@ def restore_check(values, destination, *, checked=None):
                 and hashlib.sha256(candidate.read_bytes()).hexdigest() == expected["sha256"],
                 "restored TLS file missing or inconsistent",
             )
-            if "privkey" in candidate.name or candidate.name in {
-                "private_key.json",
-                "dns-recovery.json",
-            }:
+            if candidate.name == "private_key.json":
+                # Only renewal metadata can identify the selected key.
+                account_keys.append(Path(name))
+            elif "privkey" in candidate.name or candidate.name == "dns-recovery.json":
                 private(candidate)
             if candidate.name in {"install.conf", "install.conf.pending"}:
                 installation_file(candidate)
@@ -612,25 +707,10 @@ def restore_check(values, destination, *, checked=None):
         ),
         "unsafe restored renewal configuration",
     )
-    tls.require(
-        bool(re.fullmatch(r"[a-f0-9]{32}", params.get("account", ""))),
-        "restored account identifier missing",
-    )
-    account = (
-        tls.acme_root(values)
-        / "accounts"
-        / str(urlsplit(tls.SERVER).hostname)
-        / "directory"
-        / params["account"]
-    )
-    for name in ("meta.json", "regr.json", "private_key.json"):
-        original = str(account / name)
-        tls.require(original in files, "restored account metadata missing")
-        candidate = restored_path(destination, original)
-        private(candidate)
-        tls.require(
-            isinstance(json.loads(candidate.read_text()), dict), "invalid restored account metadata"
-        )
+    account = account_directory(values, params, destination=destination, files=files)
+    for key_path in account_keys:
+        if key_path.parent != account:
+            private(restored_path(destination, key_path))
     if tls.mode(values) == "letsencrypt-dns01":
         tls.require(
             not any(
@@ -800,7 +880,7 @@ def confirm(prompt):
     )
 
 
-def review(values, old, detected):
+def review(values, old, detected, *, preview=False):
     sha = tls_debian.release_sha(values)
     archives, expires = tls_debian.archives(detected)
     print(
@@ -835,7 +915,13 @@ def review(values, old, detected):
             "Unexpected executable or dependency replacement. Review independently.",
         )
     print("Python distributions: Certbot {certbot}, ACME {acme}".format(**detected["python"]))
-    confirm("Approve this Debian recovery inventory?")
+    if preview:
+        return None, expires
+    confirm(
+        "Approve this Debian recovery inventory?"
+        if old
+        else "Approve this Debian inventory, set up local TLS backup and verify restoration?"
+    )
     return approval(detected, sha, archives), expires
 
 
@@ -884,17 +970,18 @@ def target():
     tls.protected_acme_file(Path(RESTIC))
 
 
-def setup_local(values):
-    import getpass
-    import warnings
-
-    tls.require(sys.stdin.isatty(), "Use a foreground terminal for TLS repository preparation.")
+def setup_local(values, *, preview=False):
+    tls.require(
+        preview or sys.stdin.isatty(), "Use a foreground terminal for TLS repository preparation."
+    )
     target()
+    account_directory(values, tls.check_lineage(values))
     print("FireDash - TLS Backup Setup")
     print(f"{tls.mode(values)}: {tls.hostname(values['FIREDASH_BASE_URL'])}")
     print(
         f"Dedicated local repository {LOCAL}, separate from application backup.\n"
-        "Host or disk loss can destroy local backups. Save the TLS password separately."
+        "FireDash generates and stores the TLS password locally. "
+        "Host or disk loss can destroy local backups."
     )
     paths = [state() / name for name in EVIDENCE]
     candidate = checked = None
@@ -909,33 +996,18 @@ def setup_local(values):
         print("Using independently reviewed dependency records.")
     else:
         print("Checking managed Debian installation...")
-        tls.check_lineage(values)
         tls.validate_pair(values)
         print(
             "Certificate valid until",
             tls.certificate_dates(values["FIREDASH_TLS_CERT_PATH"])[1].isoformat(),
         )
         checked = tls_debian.discover(values)
-        candidate, expires = review(values, None, checked[0])
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", getpass.GetPassWarning)
-        secret = getpass.getpass("New TLS backup password (16+ printable characters): ")
-        tls.require(
-            len(secret) >= 16
-            and secret.isprintable()
-            and secret.strip() == secret
-            and secret == getpass.getpass("Confirm TLS backup password: "),
-            "Invalid or mismatched TLS password.",
-        )
-    app_password = tls.ETC / "credentials/restic-password"
-    tls.require(
-        secret != protected_bytes(app_password).decode().strip(), "Use an independent TLS password."
-    )
-    tls.require(
-        input(f"Type initialize to create {LOCAL}, back up TLS and verify restoration: ")
-        == "initialize",
-        "TLS initialization cancelled.",
-    )
+        candidate, expires = review(values, None, checked[0], preview=preview)
+    if preview:
+        protected_bytes(tls.ETC / "credentials/restic-password")
+        return
+    if existing:
+        confirm("Initialize local TLS backup and verify restoration?")
     target()
     if candidate:
         tls.require(
@@ -948,6 +1020,11 @@ def setup_local(values):
             tuple(map(protected_bytes, paths)) == existing, "Evidence changed during setup."
         )
         dependencies(values, provenance(values), None)
+    secret = secrets.token_urlsafe(32)
+    tls.require(
+        secret.encode() != protected_bytes(tls.ETC / "credentials/restic-password").strip(),
+        "Could not generate an independent TLS password.",
+    )
     print("Preparing encrypted repository...")
     tls.secure_directory(state(), 0o700)
     private(state(), directory=True)
@@ -984,24 +1061,31 @@ def recheck(values, checked, expires=float("inf")):
     )
 
 
-def prepare_migration(values):
+def prepare_migration(values, *, checked=None, preview=False):
     import tempfile
 
-    checked = None
     phase = "configuration"
     try:
         path = config.tls_repository_config(tls.ETC)
         if not os.path.lexists(path):
             phase = "setup or repository initialization"
-            checked = setup_local(values)
+            checked = setup_local(values, preview=preview)
+            if preview:
+                return
         elif path.name == "domain-tls-backup.conf":
             repository()
             old = approved(provenance(values))
             if old:
-                checked = tls_debian.discover(values)
+                if checked is None:
+                    checked = tls_debian.discover(values)
+                else:
+                    tls_debian.revalidate(values, checked)
                 if old != checked[0]:
                     previous = tuple(protected_bytes(state() / name) for name in EVIDENCE)
-                    candidate, expires = review(values, old, checked[0])
+                    candidate, expires = review(values, old, checked[0], preview=preview)
+                    if preview:
+                        check_repository()
+                        return
                     recheck(values, checked, expires)
                     tls.require(
                         previous == tuple(protected_bytes(state() / name) for name in EVIDENCE),
@@ -1011,6 +1095,9 @@ def prepare_migration(values):
                     publish(candidate, previous)
         phase = "repository preflight"
         preflight(values, checked=checked)
+        if preview:
+            inventory(values)
+            return
         phase = "snapshot creation"
         print("Creating TLS backup...")
         backup(values, checked=checked)

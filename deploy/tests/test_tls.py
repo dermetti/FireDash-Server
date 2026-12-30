@@ -404,6 +404,9 @@ def test_domain_migration_lifecycle_and_renewal(migration_install, monkeypatch, 
     with pytest.raises(tls.TLSError, match="await acknowledgement"):
         migration.main(["finalize", "--confirm"])
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    with pytest.raises(tls.TLSError, match="await acknowledgement"):
+        migration.main(["finalize"])
+    state.pending = 0
     with pytest.raises(tls.TLSError, match="confirmation"):
         migration.main(["finalize"])
     assert len(state.versions) == 2
@@ -2155,6 +2158,7 @@ def test_failed_tls_backup_preserves_previous_success(backup_tree, monkeypatch):
         "mismatch",
         "account",
         "success",
+        "certbot",
         "candidate",
         "dns-missing",
         "dns-permissions",
@@ -2187,6 +2191,10 @@ def test_isolated_tls_restore_validates_material_and_never_activates(
         proof["packages"]["certbot-dns-multi"] = "5.6.0"
         (b.state() / "plugin-provenance.json").write_text(json.dumps(proof))
         (tls.ETC / "install.conf").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+    if problem == "certbot":
+        account = b.account_directory(values, tls.check_lineage(values))
+        for name in b.ACCOUNT_MODES:
+            modes[str(account / name)] = 0o400 if name == "private_key.json" else 0o644
     if problem == "candidate":
         pending = tls.ETC / "install.conf.pending"
         (tls.ETC / "install.conf").rename(pending)
@@ -2233,7 +2241,7 @@ def test_isolated_tls_restore_validates_material_and_never_activates(
         ).hexdigest()
         manifest_path.write_text(json.dumps(record))
     before = Path(values["FIREDASH_TLS_CERT_PATH"]).read_bytes()
-    if problem in {"success", "dns-success", "candidate"}:
+    if problem in {"success", "dns-success", "candidate", "certbot"}:
         b.restore_check(values, destination)
     else:
         with pytest.raises((tls.TLSError, OSError, AssertionError)):
@@ -2788,13 +2796,16 @@ def test_explicit_domain_repository_initialization(backup_tree, monkeypatch, tmp
     (tls.ETC / "credentials/restic-password").write_text("application-only")
     monkeypatch.setattr(b, "LOCAL", local)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
-    monkeypatch.setattr("builtins.input", lambda prompt: "initialize")
-    monkeypatch.setattr(getpass, "getpass", lambda prompt: "synthetic-independent-password")
+    monkeypatch.setattr("builtins.input", lambda prompt: "yes")
+    monkeypatch.setattr(getpass, "getpass", pytest.fail)
     calls = []
     monkeypatch.setattr(tls, "run", lambda args, **kw: calls.append(args))
     b.setup_local(values)
     assert len(calls) == 1 and calls[0][-1] == "init" and "--password-file" in calls[0]
-    assert "synthetic-independent-password" not in repr(calls)
+    password = b.state() / "repository-password"
+    secret = password.read_text()
+    assert len(secret) >= 43 and secret != "application-only" and secret not in repr(calls)
+    assert stat.S_IMODE(password.stat().st_mode) == 0o600
     assert b.repository()["RESTIC_REPOSITORY"] == str(local)
     with pytest.raises(tls.TLSError, match="existing TLS directory"):
         b.setup_local(values)
@@ -3032,8 +3043,16 @@ def debian_tree(backup_tree, openssl, monkeypatch, tmp_path):
     (tls.ETC / "credentials").mkdir()
     (tls.ETC / "credentials/restic-password").write_text("synthetic application password")
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
-    monkeypatch.setattr("getpass.getpass", lambda prompt: state.password)
-    answers = iter(["yes", "initialize"])
+    monkeypatch.setattr("getpass.getpass", pytest.fail)
+
+    def generate(size):
+        assert size == 32
+        if state.fail == "random":
+            raise OSError
+        return state.password
+
+    monkeypatch.setattr(b.secrets, "token_urlsafe", generate)
+    answers = iter(["yes"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
     run = tls.run
 
@@ -3125,7 +3144,7 @@ def test_debian_roundtrip_and_approval(debian_tree, monkeypatch, capsys):
         "index",
         "cancel",
         "reuse",
-        "mismatch",
+        "random",
         "unknown",
         "custom",
         "dns",
@@ -3141,7 +3160,7 @@ def test_debian_preparation_rejected(debian_tree, failure, monkeypatch, capsys):
     if failure == "ambiguous":
         t.owners[Path("duplicate")] = "certbot"
     if failure == "cancel":
-        answers = iter(["yes", ""])
+        answers = iter([""])
         monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
     if failure == "eof":
 
@@ -3151,9 +3170,6 @@ def test_debian_preparation_rejected(debian_tree, failure, monkeypatch, capsys):
         monkeypatch.setattr("builtins.input", eof)
     if failure == "reuse":
         t.password = "synthetic application password"
-    if failure == "mismatch":
-        passwords = iter([t.password, "mismatch"])
-        monkeypatch.setattr("getpass.getpass", lambda prompt: next(passwords))
     if failure == "unknown":
         tls_backup.LOCAL.mkdir()
         (tls_backup.LOCAL / "unknown").touch()
@@ -3551,3 +3567,257 @@ def test_debian_file_diagnostics_fail_closed(monkeypatch, failure):
     message = str(caught.value)
     assert "private" not in message and message.isprintable() and len(message) < 900
     assert message.count("/usr/bin/file") == (3 if failure == "many" else 0)
+
+
+@pytest.mark.parametrize("damage", ["key", "group", "owner", "write", "parent", "link", "other"])
+def test_account_permissions_are_scoped(backup_tree, monkeypatch, damage):
+    b, values, modes = backup_tree
+    account = b.account_directory(values, tls.check_lineage(values))
+    key = account / "private_key.json"
+    modes[str(key)] = 0o400
+    for name in ("meta.json", "regr.json"):
+        modes[str(account / name)] = 0o644
+    if damage == "key":
+        modes[str(key)] = 0o640
+    elif damage in {"group", "owner"}:
+        original = b.metadata
+
+        def metadata(path):
+            info = original(path)
+            if path == key:
+                setattr(info, "st_gid" if damage == "group" else "st_uid", 42)
+            return info
+
+        monkeypatch.setattr(b, "metadata", metadata)
+    elif damage == "write":
+        modes[str(account / "meta.json")] = 0o664
+    elif damage == "parent":
+        modes[str(account)] = 0o755
+    elif damage == "link":
+        key.unlink()
+        key.symlink_to("meta.json")
+    else:
+        other = tls.ETC / "tls/private_key.json"
+        other.write_text("{}")
+        modes[str(other)] = 0o400
+    with pytest.raises(tls.TLSError) as exc:
+        b.inventory(values)
+    assert account.name not in str(exc.value)
+    if damage == "key":
+        assert "0400 or 0600" in str(exc.value)
+
+
+@pytest.mark.parametrize("action", ["check", "migrate", "begin"])
+@pytest.mark.parametrize("second", ["--base-url", "--to"])
+def test_repeated_domain_target(action, second):
+    from deploy.lib import admin_cli
+
+    args = [action, "--to", NEW, second, NEW]
+    for run, command in ((admin_cli.parse, ["domain", *args]), (migration.main, args)):
+        with pytest.raises(SystemExit) as exc:
+            run(command)
+        assert exc.value.code == 2
+
+
+def test_domain_read_only_setup_and_resume(debian_tree, monkeypatch):
+    t = debian_tree
+    b = tls_backup
+    monkeypatch.setattr(migration, "application_backup", lambda: False)
+    with pytest.raises(tls.TLSError, match="pending"):
+        migration.backups(t.values, preview=True)
+    assert not t.restic and not b.state().exists() and not b.LOCAL.exists()
+    t.fail = "backup"
+    with pytest.raises(tls.TLSError, match="snapshot creation"):
+        migration.backups(t.values)
+    assert not (b.state() / "last-success.json").exists()
+    password = b.state() / "repository-password"
+    before = password.stat().st_ino
+    t.fail = ""
+    monkeypatch.setattr("builtins.input", pytest.fail)
+    monkeypatch.setattr(b.secrets, "token_urlsafe", pytest.fail)
+    migration.backups(t.values)
+    assert password.stat().st_ino == before and t.restic.count("init") == 1
+    t.restic.clear()
+    migration.backups(t.values)
+    assert t.restic == ["dump"]
+    t.version = "4.0.0-2+deb13u2"
+    with pytest.raises(tls.TLSError, match="pending"):
+        migration.backups(t.values, preview=True)
+    assert "backup" not in t.restic
+    monkeypatch.setattr("builtins.input", lambda prompt: "yes")
+    migration.backups(t.values)
+    assert t.restic.count("backup") == 1 and t.restic.count("restore") == 1
+
+
+@pytest.mark.parametrize("problem", ["future", "proof", "manifest", "unavailable", "stale"])
+def test_migration_refresh_requires_intact_evidence(debian_tree, monkeypatch, problem):
+    t = debian_tree
+    b = tls_backup
+    monkeypatch.setattr(migration, "application_backup", lambda: False)
+    b.prepare_migration(t.values)
+    t.restic.clear()
+    if problem in {"future", "stale"}:
+        now = time.time()
+        monkeypatch.setattr(time, "time", lambda: now + (49 * 3600 if problem == "stale" else -60))
+    elif problem == "unavailable":
+        t.fail = "dump"
+    else:
+        filename = "manifest.json" if problem == "manifest" else "restore-verified.json"
+        (b.state() / filename).write_text("{}")
+    if problem == "stale":
+        migration.backups(t.values)
+        assert t.restic.count("backup") == 1
+    else:
+        with pytest.raises(tls.TLSError):
+            migration.backups(t.values)
+        assert "backup" not in t.restic
+
+
+@LINUX
+def test_guided_migration_reuses_backups_after_cancellation(migration_install, monkeypatch):
+    from contextlib import contextmanager
+
+    created = []
+    locked = False
+    saved = {}
+
+    @contextmanager
+    def lock():
+        nonlocal locked
+        assert not locked
+        locked = True
+        try:
+            yield
+        finally:
+            locked = False
+
+    def application(*, create=False):
+        if create:
+            assert not locked
+            created.append("application")
+            saved["application"] = configuration.origins(tls.settings())
+        return saved.get("application") != configuration.origins(tls.settings())
+
+    def verify(values, *, migration, planning=False):
+        assert migration and locked != planning
+        if saved.get("tls") != configuration.origins(values):
+            assert planning
+            return "snapshot required", None
+
+    def prepare(values, *, checked, preview):
+        assert not locked
+        if not preview:
+            created.append("tls")
+            saved["tls"] = configuration.origins(values)
+
+    monkeypatch.setattr(migration, "backup_lock", lock)
+    monkeypatch.setattr(migration, "application_backup", application)
+    monkeypatch.setattr(tls_backup, "verify", verify)
+    monkeypatch.setattr(tls_backup, "prepare_migration", prepare)
+    state = migration_install
+    with pytest.raises(tls.TLSError, match="pending"):
+        migration.main(["check", "--to", NEW])
+    assert not created
+    with pytest.raises(tls.TLSError, match="confirmation"):
+        migration.main(["migrate", "--to", NEW, "--confirm-origin", OLD])
+    assert configuration.origins(tls.settings()) == (OLD,)
+    assert not migration.journal_path().exists() and len(state.versions) == 1
+    assert created == ["tls", "application"]
+    migration.main(["migrate", "--to", NEW, "--confirm-origin", NEW])
+    assert configuration.origins(tls.settings()) == (NEW, OLD)
+    state.pending = 1
+    with pytest.raises(tls.TLSError, match="acknowledgement"):
+        migration.main(["finalize", "--confirm"])
+    assert created == ["tls", "application"]
+    state.pending = 0
+    migration.main(["finalize", "--confirm"])
+    assert configuration.origins(tls.settings()) == (NEW,)
+    assert created == ["tls", "application"] * 2
+    assert len([cmd for cmd in state.calls if "schedule" in cmd]) == 1
+
+
+@pytest.mark.parametrize("problem", ["changed", "busy", "failure", "only-app"])
+def test_application_preparation_and_final_gate(migration_install, monkeypatch, problem):
+    calls = []
+
+    def application(*, create=False):
+        calls.append(create)
+        if create and problem == "failure":
+            raise tls.TLSError("failed")
+        if problem == "changed":
+            return len(calls) > 1
+        return not any(calls)
+
+    monkeypatch.setattr(migration, "application_backup", application)
+    if problem == "busy":
+
+        def busy():
+            raise BlockingIOError
+
+        monkeypatch.setattr(migration, "backup_lock", busy)
+    if problem == "only-app":
+        migration.backups(tls.settings())
+        assert calls == [False, True, False]
+        return
+    with pytest.raises((tls.TLSError, BlockingIOError)):
+        migration.main(["begin", "--base-url", NEW, "--confirm-origin", NEW])
+    assert len(migration_install.versions) == 1 and not migration.journal_path().exists()
+    assert calls.count(True) == int(problem != "changed")
+
+
+def test_migration_requires_configured_application_backup(tree):
+    with pytest.raises(tls.TLSError, match="firedash backup setup"):
+        migration.application_backup()
+
+
+def test_scheduled_snapshot_after_isolated_restore(backup_tree, monkeypatch):
+    b, values, _ = backup_tree
+    manifest = b.state() / "manifest.json"
+    snapshots: dict[str, bytes] = {}
+    calls = []
+
+    def restic(args):
+        if args[0] == "backup":
+            identity = ("a" if not snapshots else "b") * 64
+            snapshots[identity] = manifest.read_bytes()
+            return json.dumps(dict(message_type="summary", snapshot_id=identity)).encode()
+        assert args[:2] == ["--no-lock", "dump"]
+        calls.append(args[2])
+        return snapshots[args[2]]
+
+    monkeypatch.setattr(b, "restic", restic)
+    b.backup(values)
+    shutil.copyfile(b.state() / "last-success.json", b.state() / "restore-verified.json")
+    b.backup(values)
+    with pytest.raises(tls.TLSError, match="verify restoration"):
+        b.verify(values, migration=True)
+    assert b.verify(values, migration=True, planning=True)
+    assert calls == list(snapshots)
+    snapshots["a" * 64] = b"changed"
+    with pytest.raises(tls.TLSError, match="snapshot unavailable"):
+        b.verify(values, migration=True, planning=True)
+
+
+@pytest.mark.parametrize("exitcode", [0, 1, 3])
+def test_migration_combined_backup_subprocess(tree, monkeypatch, exitcode):
+    (tls.ETC / "backup.env").touch()
+    commands = []
+
+    def run(args, **kw):
+        assert args[:-1] == ["/usr/bin/python3", "-ESB", "-m", "deploy.lib.backup"]
+        assert kw["cwd"] == migration.RELEASE
+        commands.append(args[-1])
+        return SimpleNamespace(returncode=exitcode)
+
+    monkeypatch.setattr(migration.subprocess, "run", run)
+    if exitcode == 1:
+        with pytest.raises(tls.TLSError):
+            migration.application_backup()
+    else:
+        assert migration.application_backup() == (exitcode == 3)
+    if exitcode:
+        with pytest.raises(tls.TLSError):
+            migration.application_backup(create=True)
+    else:
+        assert not migration.application_backup(create=True)
+    assert commands == ["domain-readiness", "backup"]

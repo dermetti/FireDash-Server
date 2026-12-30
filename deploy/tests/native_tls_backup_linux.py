@@ -84,6 +84,7 @@ def installation(root):
     account.mkdir(parents=True)
     for name in ("meta.json", "regr.json", "private_key.json"):
         (account / name).write_text('{"fixture":"synthetic-account-material"}')
+        (account / name).chmod(0o400 if name == "private_key.json" else 0o644)
     (acme / "renewal").mkdir()
     (acme / "renewal/firedash.conf").write_text(
         f"[renewalparams]\nauthenticator = webroot\nserver = {tls.SERVER}\n"
@@ -138,8 +139,7 @@ def exercise(root, debian, calls):
                 )
             )
         )
-    answers = ["yes", "initialize"] if debian else ["initialize"]
-    secret = secrets.token_hex(24)
+    answers = ["yes"]
     output = io.StringIO()
 
     def installed_versions(values, expected):
@@ -167,7 +167,7 @@ def exercise(root, debian, calls):
     with (
         patch.object(sys.stdin, "isatty", return_value=True),
         patch("builtins.input", side_effect=respond),
-        patch("getpass.getpass", return_value=secret),
+        patch("getpass.getpass", side_effect=AssertionError("unexpected password prompt")),
         nullcontext() if debian else patch.object(backup, "check_versions", installed_versions),
         redirect_stdout(output),
         redirect_stderr(output),
@@ -175,6 +175,14 @@ def exercise(root, debian, calls):
         backup.prepare_migration(values)
         assert not any(backup.RESTORE_ROOT.iterdir())
         state = backup.state()
+        backup.private(state / "repository-password")
+        secret = (state / "repository-password").read_text()
+        assert len(secret) >= 43 and secret != password.read_text()
+        files = json.loads((state / "manifest.json").read_bytes())["files"]
+        assert str(state / "repository-password") not in files
+        for name in ("meta.json", "regr.json", "private_key.json"):
+            (entry,) = [data for path, data in files.items() if Path(path).name == name]
+            assert entry["mode"] == (0o400 if name == "private_key.json" else 0o644)
         proof = state / "restore-verified.json"
         record = json.loads((state / "last-success.json").read_bytes())
         assert re.fullmatch("[a-f0-9]{64}", record["snapshot"])
@@ -187,6 +195,7 @@ def exercise(root, debian, calls):
             assert "/usr/bin/sqv" in calls and "/usr/lib/apt/apt-helper" in calls
             first = len(calls)
             backup.prepare_migration(values)
+            assert (state / "repository-password").read_text() == secret
             second = len(calls)
             assert calls[first:].count("/usr/bin/dpkg-query") == 3
             assert calls[first:].count("/usr/bin/dpkg") == calls[:first].count("/usr/bin/dpkg")
