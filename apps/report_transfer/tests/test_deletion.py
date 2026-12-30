@@ -17,6 +17,7 @@ from django.db import OperationalError, connection, connections, transaction
 from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from lxml.html import fromstring  # type: ignore[import-untyped]
 
 from apps.audit.models import AuditEvent
 from apps.organizations.models import Department
@@ -71,8 +72,18 @@ def test_confirm_exactly_one_and_keep_minimal_replay_record(submitted, mail, rep
     assert confirm.status_code == 200 and b"Abbrechen" in confirm.content
     assert b'href="/reports/">Abbrechen</a>' in confirm.content
     assert b"Incident report" in confirm.content
-    assert f'action="{path}"'.encode() in confirm.content
-    assert b'name="confirm" value="yes"' in confirm.content
+    (form,) = fromstring(confirm.content.decode()).xpath("//form[@action=$path]", path=path)
+    assert form.method == "POST"
+    (button,) = form.xpath(".//button[@type='submit' and @name='confirm' and @value='yes']")
+    assert not button.xpath("ancestor-or-self::*[@hidden or @disabled]")
+    assert "form" not in button.attrib or button.get("form") == form.get("id")
+    assert (
+        button.get("formaction", path) == path
+        and button.get("formmethod", "post").lower() == "post"
+    )
+    assert "Bestätigen" in button.text_content()
+    (token,) = form.xpath(".//input[@name='csrfmiddlewaretoken' and not(@disabled)]/@value")
+    assert token
     assert confirm["Cache-Control"] == "private, no-store"
     assert confirm["Content-Security-Policy"] == (
         "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; "
@@ -81,7 +92,7 @@ def test_confirm_exactly_one_and_keep_minimal_replay_record(submitted, mail, rep
     for csrf in ({}, {"csrfmiddlewaretoken": "invalid"}):
         assert browser.post(path, {"confirm": "yes", **csrf}, secure=True).status_code == 403
     assert Client().post(path, {"confirm": "yes"}).status_code == 403
-    data = {"csrfmiddlewaretoken": browser.cookies["csrftoken"].value}
+    data = {"csrfmiddlewaretoken": token}
     assert browser.post(path, data, secure=True).status_code == 200
     assert browser.get("/reports/", secure=True).status_code == 200  # Standalone cancel.
     assert storage.payload_path(row.payload_key).exists()

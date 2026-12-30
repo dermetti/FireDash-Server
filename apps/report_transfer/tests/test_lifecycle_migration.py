@@ -29,8 +29,7 @@ def test_cutover_clamps_legacy_deadlines_and_reconciles_spool_and_history(tmp_pa
             baseline,
             ("personnel", "0005_person_official_email"),
         ]
-        executor.migrate(previous)
-        old = executor.loader.project_state(previous).apps
+        old = executor.migrate(previous).apps
         now = timezone.now()
         user = old.get_model("accounts", "User").objects.create(email="admin@example.test")
         department = old.get_model("organizations", "Department").objects.create(

@@ -290,8 +290,7 @@ def test_association_migration_leaves_prior_departments_unassigned():
     target = [("organizations", "0008_infrastructure_department_association")]
     with disposable_database() as db:
         executor = MigrationExecutor(db)
-        executor.migrate(previous)
-        state = executor.loader.project_state(previous).apps
+        state = executor.migrate(previous).apps
         creator = state.get_model("accounts", "User").objects.create(email="owner@example.test")
         department = state.get_model("organizations", "Department").objects.create(
             name="Prior Department",

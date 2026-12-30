@@ -317,8 +317,7 @@ def test_station_migration_preserves_existing_state_and_identity():
     previous = [("organizations", "0012_system_impressum")]
     with disposable_database() as db:
         executor = MigrationExecutor(db)
-        executor.migrate(previous)
-        old = executor.loader.project_state(previous).apps
+        old = executor.migrate(previous).apps
         creator = old.get_model("accounts", "User").objects.create(email="admin@example.test")
         department = old.get_model("organizations", "Department").objects.create(
             name="Department",

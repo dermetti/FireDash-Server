@@ -15,6 +15,7 @@ from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
+from lxml.html import fromstring  # type: ignore[import-untyped]
 
 from apps.accounts.models import User
 from apps.assignments.models import PersonnelStationAssignment
@@ -398,10 +399,9 @@ def test_stable_pagination_and_bounded_queries(client, tenant):
     restore = client.get(url, HTTP_HX_REQUEST="true", HTTP_HX_HISTORY_RESTORE_REQUEST="true")
     assert b'id="privacy-filter-form"' in restore.content
     for page in (second, restored, restore):
-        assert (
-            f'href="{reverse("dashboard")}" '
-            'aria-label="1 general item requires attention. Open Overview."'
-        ).encode() in page.content
+        _assert_general_attention(
+            page.content.decode(), 1, "1 general item requires attention. Open Overview."
+        )
         assert page.context["nav_attention_total"]() == 1
 
 
@@ -1264,6 +1264,15 @@ def test_privacy_fragments_skip_general_attention(client, tenant, monkeypatch):
         assert b'aria-label="Top bar"' not in page.content
 
 
+def _assert_general_attention(html, total, label):
+    (link,) = fromstring(html).xpath(
+        "//nav//a[@href=$url and @aria-label=$label]", url=reverse("dashboard"), label=label
+    )
+    text = " ".join(link.xpath(".//text()[not(ancestor::*[@hidden])]"))
+    assert "Attention" in text
+    assert re.findall(r"\d+", text) == ([str(total)] if total else [])
+
+
 def test_badge_routes(client, tenant, monkeypatch):
     from apps.portal import overview
 
@@ -1320,12 +1329,7 @@ def test_badge_routes(client, tenant, monkeypatch):
         assert "Supplementary" in general[1].text
         assert page.context["nav_attention_total"]() == 3
         html = page.content.decode()
-        assert (
-            'href="'
-            + reverse("dashboard")
-            + '" aria-label="3 general items require attention. Open Overview."'
-            in html
-        )
+        _assert_general_attention(html, 3, "3 general items require attention. Open Overview.")
         if route == "dashboard":
             assert page.context["attention"] is general
             inventory = page.wsgi_request._firedash_privacy_overview[department.pk]
@@ -1374,10 +1378,7 @@ def test_zero_general_attention(client, legal_case, kind):
     assert page.context["nav_attention_total"]() == 0
     assert page.context["attention"] == []
     html = page.content.decode()
-    assert (
-        f'href="{reverse("dashboard")}" '
-        'aria-label="No general items require attention. Open Overview."' in html
-    )
+    _assert_general_attention(html, 0, "No general items require attention. Open Overview.")
     items = page.context["privacy_attention"]
     if kind == "none":
         assert not items and "privacy-attention-heading" not in html

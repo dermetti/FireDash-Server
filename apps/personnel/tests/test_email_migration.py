@@ -31,8 +31,7 @@ def test_drop_verification_preserves_contact_identity_assignments_and_audit():
             ("reference_data", "0001_squashed_0015_beta"),
         ]
         previous = [key for key in targets if key != migration] + [baseline]
-        executor.migrate(previous)
-        old = executor.loader.project_state(previous).apps
+        old = executor.migrate(previous).apps
         actor = old.get_model("accounts", "User").objects.create(
             email="admin@example.test", display_name="Admin"
         )
@@ -107,16 +106,14 @@ def test_drop_verification_preserves_contact_identity_assignments_and_audit():
             (step.app_label, step.name, backwards)
             for step, backwards in executor.migration_plan(targets)
         ] == [(*migration, False)]
-        executor.migrate(targets)
+        upgraded = executor.migrate(targets).apps
         with db.cursor() as cursor:
             columns = {
                 column.name
                 for column in db.introspection.get_table_description(cursor, "personnel_person")
             }
         assert {"email_verified_at", "email_verified_by_id"}.isdisjoint(columns)
-        upgraded_people = executor.loader.project_state(targets).apps.get_model(
-            "personnel", "Person"
-        )
+        upgraded_people = upgraded.get_model("personnel", "Person")
         assert list(upgraded_people.objects.order_by("pk").values(*fields)) == before
         assert list(assignments.objects.order_by("pk").values()) == before_assignments
         assert list(audit.objects.order_by("pk").values()) == before_audit

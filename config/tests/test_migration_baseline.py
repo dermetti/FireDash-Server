@@ -942,8 +942,14 @@ def migrate_all(db, *, phase_one=False, historical=False):
     targets = (
         historical_targets(executor.loader) if historical else executor.loader.graph.leaf_nodes()
     )
-    executor.migrate(targets)
-    return executor.loader.project_state(targets).apps
+    return executor.migrate(targets)
+
+
+def _related_models(state):
+    # As in Django's migrate command, resolve delayed relations before assigning
+    # historical instances across models. Both sides must use the same classes.
+    state.clear_delayed_apps_cache()
+    return state.apps
 
 
 def assert_seeds(state):
@@ -1190,18 +1196,22 @@ def test_permanent_graph_and_accepted_source_are_unchanged():
 @pytest.mark.django_db(transaction=True)
 def test_fresh_baseline_matches_accepted_phase_one_schema():
     with disposable_database() as db:
-        state = migrate_all(db, phase_one=True, historical=True)
+        state = migrate_all(db, phase_one=True, historical=True).apps
         assert_seeds(state)
         reference = catalog(db)
     with disposable_database() as db:
-        state = migrate_all(db, historical=True)
+        state = migrate_all(db, historical=True).apps
         assert_seeds(state)
         fresh = catalog(db)
         assert fresh == reference
         evidence = json.loads((HISTORY_DIR / "beta-postgresql16-reference.json").read_text())
         assert {key: len(rows) for key, rows in fresh.items()} == evidence["catalog_counts"]
-        state = migrate_all(db)
-        assert_only_approved_forward_changes(fresh, catalog(db), pg_version=db.pg_version)
+        state = migrate_all(db).apps
+        current = catalog(db)
+        assert_only_approved_forward_changes(fresh, current, pg_version=db.pg_version)
+        columns_by_table: dict[str, set[str]] = {}
+        for table, column, *_ in current["columns"]:
+            columns_by_table.setdefault(table, set()).add(column)
         tables = set(db.introspection.table_names())
         assert "reference_data_hydrantimportpreview" not in tables
         assert not any("fireplan" in t for t in tables if t.startswith("publications_"))
@@ -1213,13 +1223,7 @@ def test_fresh_baseline_matches_accepted_phase_one_schema():
         for model in state.get_models():
             if model._meta.managed and not model._meta.proxy:
                 assert model._meta.db_table in tables
-                with db.cursor() as cursor:
-                    columns = {
-                        column.name
-                        for column in db.introspection.get_table_description(
-                            cursor, model._meta.db_table
-                        )
-                    }
+                columns = columns_by_table[model._meta.db_table]
                 assert {field.column for field in model._meta.local_fields} <= columns
         call_command("makemigrations", check=True, dry_run=True, stdout=io.StringIO())
         call_command("migrate", check_unapplied=True, verbosity=0)
@@ -1355,8 +1359,7 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
             if key
             not in {PRIVACY_CONSENT_MIGRATION, PRIVACY_STATION_MIGRATION, PRIVACY_ENGINE_MIGRATION}
         ] + [PRIVACY_POLICY_MIGRATION, STATION_LIFECYCLE_MIGRATION]
-        executor.migrate(pm01_targets)
-        state = executor.loader.project_state(pm01_targets).apps
+        state = executor.migrate(pm01_targets).apps
         user, department, _ = make_records(state)
         state.get_model("privacy", "PrivacyPolicy").objects.create(
             department_id=department.pk,
@@ -1382,7 +1385,7 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
             (migration.app_label, migration.name, backwards)
             for migration, backwards in executor.migration_plan(pm021_targets)
         } == {(*key, False) for key in (PRIVACY_STATION_MIGRATION, PRIVACY_CONSENT_MIGRATION)}
-        executor.migrate(pm021_targets)
+        state = executor.migrate(pm021_targets).apps
         after = business_fingerprints(db)
         for table in PRIVACY_CONSENT_TABLES:
             assert table not in before
@@ -1390,7 +1393,6 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
         assert after == before
         assert recorder_rows(db)[: len(history)] == history
 
-        state = executor.loader.project_state(pm021_targets).apps
         subject = state.get_model("privacy", "PrivacySubject").objects.create(
             department_id=department.pk, email="existing-privacy@example.test"
         )
@@ -1418,26 +1420,24 @@ def test_consent_upgrades_preserve_privacy_and_operational_records():
         ] == [(*PRIVACY_ENGINE_MIGRATION, False)]
         executor.migrate(pm022_targets)
         after = business_fingerprints(db)
-        for table in PRIVACY_ENGINE_TABLES:
-            assert table not in before
-            assert after.pop(table) == (0, None)
-        assert after == before
-        assert recorder_rows(db)[: len(history)] == history
-        before = business_fingerprints(db)
+        assert before.keys().isdisjoint(PRIVACY_ENGINE_TABLES)
+        assert after == {**before, **dict.fromkeys(PRIVACY_ENGINE_TABLES, (0, None))}
+        before = after
+        previous_history = history
         history = recorder_rows(db)
+        assert history[: len(previous_history)] == previous_history
         executor = MigrationExecutor(db)
         assert {
             (migration.app_label, migration.name, backwards)
             for migration, backwards in executor.migration_plan(pm031_targets)
         } == {(*key, False) for key in OPERATIONAL_IDENTITY_MIGRATIONS}
-        executor.migrate(pm031_targets)
+        state = executor.migrate(pm031_targets).apps
         assert_null_identity_columns(db, IDENTITY_COLUMNS_BY_TABLE)
         after = business_fingerprints(db, omit_columns=IDENTITY_COLUMNS_BY_TABLE)
         assert IDENTITY_RECONCILIATION_TABLE not in before
         assert after.pop(IDENTITY_RECONCILIATION_TABLE) == (0, None)
         assert after == before
         assert recorder_rows(db)[: len(history)] == history
-        state = executor.loader.project_state(pm031_targets).apps
         portal = state.get_model("privacy", "PrivacyPortalVersion").objects.create(
             department_id=department.pk,
             published_by_id=user.pk,
@@ -1621,7 +1621,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
         migrate_all(db)
         fresh_current = catalog(db)
     with disposable_database() as db:
-        state = migrate_all(db, phase_one=True, historical=True)
+        state = migrate_all(db, phase_one=True, historical=True).apps
         make_records(state)
         before = business_fingerprints(
             db, omit_columns={"personnel_person": PERSONNEL_REMOVED_COLUMNS}
@@ -1764,8 +1764,7 @@ def test_legal_decision_upgrade_preserves_acceptance_without_licensing_evidence(
     after_target = LICENSING_ACKNOWLEDGMENT_MIGRATION
     with disposable_database() as db:
         executor = MigrationExecutor(db)
-        executor.migrate([before_target])
-        before = executor.loader.project_state([before_target]).apps
+        before = executor.migrate([before_target]).apps
         user = before.get_model("accounts", "User").objects.create(
             email="operator@example.test", display_name="Synthetic operator"
         )
@@ -1816,8 +1815,7 @@ def test_legal_decision_upgrade_preserves_acceptance_without_licensing_evidence(
         previous_acceptance = acceptances.values().get(pk=acceptance.pk)
 
         executor = MigrationExecutor(db)
-        executor.migrate([after_target])
-        after = executor.loader.project_state([after_target]).apps
+        after = executor.migrate([after_target]).apps
         upgraded = after.get_model("organizations", "DepartmentLegalDecision").objects
         assert upgraded.values().get(pk=department.pk) == {
             **previous_decision,
@@ -1830,155 +1828,111 @@ def test_legal_decision_upgrade_preserves_acceptance_without_licensing_evidence(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_fresh_guards_reject_mutations_and_cross_tenant_scope():
+def test_fresh_document_schema_guards_and_initializer_idempotence():
     with disposable_database() as db:
-        state = migrate_all(db)
+        state = migrate_all(db).apps
+        _assert_document_schema(db, state)
         user, department, publication = make_records(state)
-        for statement in (
-            "UPDATE audit_event SET action='changed'",
-            "DELETE FROM audit_event",
-            "TRUNCATE audit_event",
-        ):
-            with pytest.raises(DatabaseError, match="append-only"), transaction.atomic():
-                with db.cursor() as cursor:
-                    cursor.execute(statement)
-        other = state.get_model("organizations", "Department").objects.create(
-            name="Other", short_code="OTHER", created_by_id=user.pk
+        _assert_fresh_guards(db, state, user, department, publication)
+        _assert_initializers_preserve_operator_values(db, state)
+
+
+def _assert_document_schema(db, state):
+    queue = state.get_model("publications", "DocumentArtifactCleanup")
+    with db.cursor() as cursor:
+        tables = db.introspection.table_names(cursor)
+        assert "publications_documentartifactcleanup" in tables
+        assert not any("fireplan" in table for table in tables if table.startswith("publications_"))
+        cursor.execute(
+            "SELECT proname FROM pg_proc WHERE pronamespace=current_schema()::regnamespace "
+            "AND proname LIKE 'publications_%'"
         )
-        station = state.get_model("organizations", "Station").objects.create(
-            department_id=other.pk, name="Other station", short_code="OTHER"
+        functions = {row[0] for row in cursor.fetchall()}
+        assert not any("fire_plan" in name for name in functions)
+        assert {
+            "publications_document_generation_complete",
+            "publications_guard_document_generation",
+            "publications_guard_document_reference",
+            "publications_guard_document_crypto_delete",
+        } <= functions
+        cursor.execute(
+            "SELECT pg_get_functiondef("
+            "'publications_document_generation_complete(publications_datasetpublication)'::regprocedure)"
         )
-        with pytest.raises(DatabaseError, match="Station must belong"), transaction.atomic():
-            state.get_model("publications", "DatasetScopeState").objects.create(
-                department_id=department.pk,
-                station_id=station.pk,
-                scope_type="STATION",
-                dataset_type_code="station_personnel",
-            )
-        library = state.get_model("file_library", "Library").objects.create(
-            department_id=department.pk
+        definition = cursor.fetchone()[0]
+        assert "jsonb_typeof(d->'generation_wrapped_cek')='string'" in definition
+        assert "THEN 'path'" not in definition
+        cursor.execute("SELECT tgname FROM pg_trigger WHERE NOT tgisinternal")
+        assert not any("fire_plan" in row[0] for row in cursor.fetchall())
+    assert queue._meta.get_field("artifact_id").unique
+    assert queue._meta.get_field("artifact_path").unique
+
+
+def _assert_fresh_guards(db, state, user, department, publication):
+    for statement in (
+        "UPDATE audit_event SET action='changed'",
+        "DELETE FROM audit_event",
+        "TRUNCATE audit_event",
+    ):
+        with pytest.raises(DatabaseError, match="append-only"), transaction.atomic():
+            with db.cursor() as cursor:
+                cursor.execute(statement)
+    other = state.get_model("organizations", "Department").objects.create(
+        name="Other", short_code="OTHER", created_by_id=user.pk
+    )
+    station = state.get_model("organizations", "Station").objects.create(
+        department_id=other.pk, name="Other station", short_code="OTHER"
+    )
+    with pytest.raises(DatabaseError, match="Station must belong"), transaction.atomic():
+        state.get_model("publications", "DatasetScopeState").objects.create(
+            department_id=department.pk,
+            station_id=station.pk,
+            scope_type="STATION",
+            dataset_type_code="station_personnel",
         )
-        content = state.get_model("file_library", "Content").objects.create(
-            library_id=library.pk, storage_key="test/immutable", size_bytes=1, sha256="a" * 64
+    library = state.get_model("file_library", "Library").objects.create(department_id=department.pk)
+    content = state.get_model("file_library", "Content").objects.create(
+        library_id=library.pk, storage_key="test/immutable", size_bytes=1, sha256="a" * 64
+    )
+    with pytest.raises(DatabaseError, match="immutable"), transaction.atomic():
+        state.get_model("file_library", "Content").objects.filter(pk=content.pk).update(
+            size_bytes=2
         )
-        with pytest.raises(DatabaseError, match="immutable"), transaction.atomic():
-            state.get_model("file_library", "Content").objects.filter(pk=content.pk).update(
-                size_bytes=2
-            )
-        activation = state.get_model("publications", "PublicationActivation").objects.create(
-            scope_state_id=publication.scope_state_id,
-            publication_id=publication.pk,
-            activated_by_id=user.pk,
-        )
-        with pytest.raises(DatabaseError, match="immutable"), transaction.atomic():
-            state.get_model("publications", "PublicationActivation").objects.filter(
-                pk=activation.pk
-            ).delete()
-        with pytest.raises(DatabaseError), transaction.atomic():
-            state.get_model("publications", "DatasetPublication").objects.filter(
-                pk=publication.pk
-            ).update(status="PUBLISHED", artifact_status="READY")
+    activation = state.get_model("publications", "PublicationActivation").objects.create(
+        scope_state_id=publication.scope_state_id,
+        publication_id=publication.pk,
+        activated_by_id=user.pk,
+    )
+    with pytest.raises(DatabaseError, match="immutable"), transaction.atomic():
+        state.get_model("publications", "PublicationActivation").objects.filter(
+            pk=activation.pk
+        ).delete()
+    with pytest.raises(DatabaseError), transaction.atomic():
+        state.get_model("publications", "DatasetPublication").objects.filter(
+            pk=publication.pk
+        ).update(status="PUBLISHED", artifact_status="READY")
+
+
+def _assert_initializers_preserve_operator_values(db, state):
+    before = business_fingerprints(db)
+    seeds = (
+        ("authorization", "0001_squashed_0007_beta", "initialize_rescue_guides"),
+        ("outbound_mail", "0001_squashed_0006_beta", "initialize_system_mail"),
+        ("publications", "0001_squashed_0011_beta", "initialize_beta_registry"),
+    )
+    with db.schema_editor() as editor:
+        for app, migration, name in seeds:
+            function = getattr(importlib.import_module(f"apps.{app}.migrations.{migration}"), name)
+            function(state, editor)
+            function(state, editor)
+    assert business_fingerprints(db) == before
 
 
 @pytest.mark.django_db(transaction=True)
-def test_initializers_are_idempotent_and_preserve_operator_values():
-    with disposable_database() as db:
-        state = migrate_all(db)
-        make_records(state)
-        before = business_fingerprints(db)
-        seeds = (
-            ("authorization", "0001_squashed_0007_beta", "initialize_rescue_guides"),
-            ("outbound_mail", "0001_squashed_0006_beta", "initialize_system_mail"),
-            ("publications", "0001_squashed_0011_beta", "initialize_beta_registry"),
-        )
-        with db.schema_editor() as editor:
-            for app, migration, name in seeds:
-                function = getattr(
-                    importlib.import_module(f"apps.{app}.migrations.{migration}"), name
-                )
-                function(state, editor)
-                function(state, editor)
-        assert business_fingerprints(db) == before
-
-
-@pytest.mark.django_db(transaction=True)
-def test_privacy_retention_forward_upgrade_keeps_policy_and_existing_closed_family():
+def test_retention_and_portal_activation_forward_upgrades():
     with disposable_database() as db:
         executor = MigrationExecutor(db)
-        leaves = executor.loader.graph.leaf_nodes()
-        baseline = [
-            key
-            for key in leaves
-            if key
-            not in {
-                *RECOVERY_RETENTION_MIGRATIONS,
-                PORTAL_ACTIVATION,
-                SEPARATION,
-                CHANGE_MAIL,
-                DOMAIN_MAIL,
-            }
-        ]
-        baseline += [("privacy", "0012_operational_cleanup"), REPORT_RETENTION_MIGRATION]
-        executor.migrate(baseline)
-        old = executor.loader.project_state(baseline).apps
-        user = old.get_model("accounts", "User").objects.create(
-            email="retention-migration@example.test", display_name="Migration Administrator"
-        )
-        department = old.get_model("organizations", "Department").objects.create(
-            name="Retention", short_code="RET", created_by=user
-        )
-        policy = old.get_model("privacy", "PrivacyPolicy").objects.create(
-            department=department, updated_by=user, expect_personnel_consent=True
-        )
-        subjects = old.get_model("privacy", "PrivacySubject").objects
-        subject = subjects.create(department=department)
-        subjects.filter(pk=subject.pk).update(closed_at=timezone.now() - timedelta(days=1600))
-
-        before = catalog(db)
-        targets = [
-            key
-            for key in leaves
-            if key
-            not in {
-                *RECOVERY_RETENTION_MIGRATIONS,
-                PORTAL_ACTIVATION,
-                SEPARATION,
-                CHANGE_MAIL,
-                DOMAIN_MAIL,
-            }
-        ]
-        targets += [PRIVACY_RETENTION_MIGRATION, REPORT_RETENTION_MIGRATION]
-        executor = MigrationExecutor(db)
-        executor.migrate(targets)
-        new = executor.loader.project_state(targets).apps
-        after = catalog(db)
-        with db.cursor() as cursor:
-            cursor.execute("SELECT current_user")
-            contract = privacy_retention_forward_contract(cursor.fetchone()[0])
-        for category in before:
-            assert set(after[category]) - set(before[category]) == contract["additions"].get(
-                category, set()
-            ), category
-            assert set(before[category]) - set(after[category]) == contract["removals"].get(
-                category, set()
-            ), category
-        upgraded = new.get_model("privacy", "PrivacyPolicy").objects.get(pk=policy.pk)
-        assert upgraded.expect_personnel_consent and not upgraded.portal_enabled
-        assert upgraded.closed_evidence_retention_years == 3
-        assert new.get_model("privacy", "PrivacySubject").objects.filter(pk=subject.pk).exists()
-        with db.cursor() as cursor:
-            cursor.execute(
-                "SELECT public.privacy_delete_expired_family(%s, %s)", [department.pk, subject.pk]
-            )
-            assert cursor.fetchone() == (True,)
-        assert not new.get_model("privacy", "PrivacySubject").objects.filter(pk=subject.pk).exists()
-
-
-@pytest.mark.django_db(transaction=True)
-def test_recovery_retention_forward_upgrade():
-    with disposable_database() as db:
-        executor = MigrationExecutor(db)
-        targets = [
+        base = [
             key
             for key in executor.loader.graph.leaf_nodes()
             if key
@@ -1990,16 +1944,96 @@ def test_recovery_retention_forward_upgrade():
                 DOMAIN_MAIL,
             }
         ]
-        executor.migrate([*targets, PRIVACY_RETENTION_MIGRATION, REPORT_RETENTION_MIGRATION])
-        before = catalog(db)
-        MigrationExecutor(db).migrate([*targets, *RECOVERY_RETENTION_MIGRATIONS])
-        after = catalog(db)
-        with db.cursor() as cursor:
-            cursor.execute("SELECT current_user")
-            contract = recovery_retention_forward_contract(cursor.fetchone()[0])
-        for kind in before:
-            assert set(after[kind]) - set(before[kind]) == contract["additions"].get(kind, set())
-            assert set(before[kind]) - set(after[kind]) == contract["removals"].get(kind, set())
+        old = executor.migrate(
+            [*base, ("privacy", "0012_operational_cleanup"), REPORT_RETENTION_MIGRATION]
+        )
+        retained = _check_privacy_retention(db, _related_models(old))
+        recovery = _advance_checkpoint(db, RECOVERY_RETENTION_MIGRATIONS)
+        before_activation = catalog(db)
+        _assert_retention_changes(
+            db, retained, before_activation, recovery_retention_forward_contract
+        )
+        _check_portal_activation(db, _related_models(recovery), before_activation)
+
+
+def _advance_checkpoint(db, migrations):
+    executor = MigrationExecutor(db)
+    targets = sorted(migrations)
+    plan = executor.migration_plan(targets)
+    assert {(step.app_label, step.name, backwards) for step, backwards in plan} == {
+        (*key, False) for key in migrations
+    }
+    return executor.migrate(targets, plan=plan)
+
+
+def _assert_retention_changes(db, before, after, load_contract):
+    with db.cursor() as cursor:
+        cursor.execute("SELECT current_user")
+        contract = load_contract(cursor.fetchone()[0])
+    assert after.keys() == before.keys()
+    for category in before:
+        assert set(after[category]) - set(before[category]) == contract["additions"].get(
+            category, set()
+        ), category
+        assert set(before[category]) - set(after[category]) == contract["removals"].get(
+            category, set()
+        ), category
+
+
+def _check_privacy_retention(db, old):
+    user = old.get_model("accounts", "User").objects.create(
+        email="retention-migration@example.test", display_name="Migration Administrator"
+    )
+    department = old.get_model("organizations", "Department").objects.create(
+        name="Retention", short_code="RET", created_by=user
+    )
+    policy = old.get_model("privacy", "PrivacyPolicy").objects.create(
+        department=department, updated_by=user, expect_personnel_consent=True
+    )
+    subjects = old.get_model("privacy", "PrivacySubject").objects
+    subject = subjects.create(department=department)
+    subjects.filter(pk=subject.pk).update(closed_at=timezone.now() - timedelta(days=1600))
+    assert policy.expect_personnel_consent and not policy.portal_enabled
+    before = catalog(db)
+    new = _advance_checkpoint(db, {PRIVACY_RETENTION_MIGRATION}).apps
+    after = catalog(db)
+    _assert_retention_changes(db, before, after, privacy_retention_forward_contract)
+    upgraded = new.get_model("privacy", "PrivacyPolicy").objects.get(pk=policy.pk)
+    assert upgraded.expect_personnel_consent and not upgraded.portal_enabled
+    assert upgraded.closed_evidence_retention_years == 3
+    assert new.get_model("privacy", "PrivacySubject").objects.filter(pk=subject.pk).exists()
+    with db.cursor() as cursor:
+        cursor.execute(
+            "SELECT public.privacy_delete_expired_family(%s, %s)", [department.pk, subject.pk]
+        )
+        assert cursor.fetchone() == (True,)
+    assert not new.get_model("privacy", "PrivacySubject").objects.filter(pk=subject.pk).exists()
+    return after
+
+
+def _check_portal_activation(db, old, before):
+    actor = old.get_model("accounts", "User").objects.create(
+        email="portal@example.test", display_name="Portal"
+    )
+    department = old.get_model("organizations", "Department").objects.create(
+        name="Portal", short_code="POR", created_by=actor
+    )
+    policy = old.get_model("privacy", "PrivacyPolicy").objects.create(
+        department=department, updated_by=actor
+    )
+    assert not policy.portal_enabled
+    activated = _advance_checkpoint(db, {PORTAL_ACTIVATION}).apps
+    after = catalog(db)
+    assert after.keys() == before.keys()
+    for key in before:
+        removed = {DISABLED_CONSTRAINT} if key == "constraints" else set()
+        assert set(before[key]) - set(after[key]) == removed, key
+        assert not set(after[key]) - set(before[key]), key
+    policies = activated.get_model("privacy", "PrivacyPolicy").objects
+    assert not policies.get(pk=policy.pk).portal_enabled
+    policies.filter(pk=policy.pk).update(portal_enabled=True)
+    current = migrate_all(db).apps
+    assert current.get_model("privacy", "PrivacyPolicy").objects.get(pk=policy.pk).portal_enabled
 
 
 @pytest.mark.django_db(transaction=True)
@@ -2007,7 +2041,7 @@ def test_administrator_forward_reconciliation():
     from django.contrib.auth.hashers import make_password
 
     with disposable_database() as db:
-        state = migrate_all(db, historical=True)
+        state = _related_models(migrate_all(db, historical=True))
         users = state.get_model("accounts", "User").objects
         membership = state.get_model("authorization", "DepartmentMembership").objects
         actor = users.create(email="actor@example.test", display_name="Actor")
@@ -2073,7 +2107,7 @@ def test_legacy_suspension_and_revoked_only_upgrade():
     from django.contrib.auth.hashers import make_password
 
     with disposable_database() as db:
-        state = migrate_all(db, historical=True)
+        state = _related_models(migrate_all(db, historical=True))
         users = state.get_model("accounts", "User").objects
         tokens = state.get_model("accounts", "AccountSetupToken").objects
         memberships = state.get_model("authorization", "DepartmentMembership").objects
@@ -2255,7 +2289,7 @@ def test_redundant_station_scope_upgrade(client):
     from apps.organizations.services import assess_station_lifecycle
 
     with disposable_database() as db:
-        state = migrate_all(db, historical=True)
+        state = _related_models(migrate_all(db, historical=True))
         users = state.get_model("accounts", "User").objects
         departments = state.get_model("organizations", "Department").objects
         stations = state.get_model("organizations", "Station").objects
@@ -2351,7 +2385,7 @@ def test_redundant_station_scope_upgrade(client):
         with pytest.raises(RuntimeError, match=error):
             MigrationExecutor(db).migrate(target)
         assignments.filter(pk=last.pk).update(status="ACTIVE", suspended_at=None, suspended_by=None)
-        upgraded = migrate_all(db)
+        upgraded = migrate_all(db).apps
         verify_schema()
         migration = importlib.import_module(
             "apps.authorization.migrations.0008_normalize_department_scope"
@@ -2453,40 +2487,3 @@ def test_redundant_station_scope_upgrade(client):
         )
         second.refresh_from_db()
         assert second.offboarded_at and not second.is_active
-
-
-@pytest.mark.django_db(transaction=True)
-def test_portal_activation_preserves_existing_policy_and_triggers():
-    with disposable_database() as db:
-        executor = MigrationExecutor(db)
-        targets = [
-            key
-            for key in executor.loader.graph.leaf_nodes()
-            if key not in (SEPARATION, CHANGE_MAIL, DOMAIN_MAIL)
-        ]
-        targets.append(("privacy", "0014_audit_technical_metadata"))
-        old = executor.migrate(targets).apps
-        actor = old.get_model("accounts", "User").objects.create(
-            email="portal@example.test", display_name="Portal"
-        )
-        department = old.get_model("organizations", "Department").objects.create(
-            name="Portal", short_code="POR", created_by=actor
-        )
-        policy = old.get_model("privacy", "PrivacyPolicy").objects.create(
-            department=department, updated_by=actor
-        )
-        before = catalog(db)
-        MigrationExecutor(db).migrate([*targets[:-1], PORTAL_ACTIVATION])
-        after = catalog(db)
-        for key in before:
-            removed = {DISABLED_CONSTRAINT} if key == "constraints" else set()
-            assert set(before[key]) - set(after[key]) == removed
-            assert not set(after[key]) - set(before[key])
-        policy.refresh_from_db()
-        assert not policy.portal_enabled
-        old.get_model("privacy", "PrivacyPolicy").objects.filter(pk=policy.pk).update(
-            portal_enabled=True
-        )
-        migrate_all(db)
-        policy.refresh_from_db()
-        assert policy.portal_enabled

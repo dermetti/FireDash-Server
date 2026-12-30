@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import re
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
@@ -20,6 +21,7 @@ from django.utils import timezone
 from django.utils.html import escape
 from django_otp.oath import TOTP
 from django_otp.plugins.otp_totp.models import TOTPDevice
+from lxml.html import fromstring  # type: ignore[import-untyped]
 from PIL import Image
 
 from apps.accounts.models import User
@@ -705,9 +707,13 @@ def test_compact_overview_links_escaping_and_timezone(
             assert downloads_match is not None
             downloads_html = downloads_match.group(1)
             assert "Dateien herunterladen (1 Foto)" in downloads_html
+            destinations = fromstring(downloads_html).xpath(".//a/@href")
+            assert Counter(destinations) == Counter(
+                photo["download_url"] for photo in report["photos"]
+            )
             for photo in report["photos"]:
                 link = f'href="{photo["download_url"]}"'
-                assert card.count(link) == downloads_html.count(link) == 1
+                assert card.count(link) == 1
                 assert escape(photo["title"]) in downloads_html
         if report_id == str(custom.report_id):
             assert "&amp;lt;Foto&amp;gt; &amp; &quot;Original&quot;" in card

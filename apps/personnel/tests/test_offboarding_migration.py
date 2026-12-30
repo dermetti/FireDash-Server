@@ -22,8 +22,7 @@ def _baseline(db):
         ("privacy", "0010_no_operational_need"),
         ("personnel", "0005_person_official_email"),
     ]
-    executor.migrate(targets)
-    return executor.loader.project_state(targets).apps, leaves
+    return executor.migrate(targets).apps, leaves
 
 
 def _tenant(state):
@@ -111,8 +110,7 @@ def test_departed_upgrade_releases_operational_data_preserving_required_referenc
         )
         active = people.objects.create(department_id=department.pk, first_name="Active")
         executor = MigrationExecutor(db)
-        executor.migrate(leaves)
-        state = executor.loader.project_state(leaves).apps
+        state = executor.migrate(leaves).apps
         people = state.get_model("personnel", "Person")
         assert not people.objects.filter(pk=departed[0].pk).exists()
         technical = people.objects.get(pk=departed[1].pk)
