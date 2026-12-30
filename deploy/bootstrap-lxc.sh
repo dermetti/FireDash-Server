@@ -3,7 +3,7 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
-# Host bootstrap for a Debian 13 FireDash LXC node. Idempotent.
+# FireDash bootstrap for a Debian 13 amd64 host. Idempotent.
 # Installs packages, service identities, systemd units, the PDF sanitizer boundary,
 # and converges PostgreSQL configuration. It does NOT bootstrap roles, run migrations,
 # deploy code, or create the administrator.
@@ -37,7 +37,6 @@ is_systemd || die "systemd must be PID 1"
 [[ -d /sys/fs/cgroup ]] || die "cgroup filesystem is unavailable"
 [[ $(df -Pm / | awk 'NR==2 {print $4}') -ge 2048 ]] || log_warn "less than 2 GiB free on root filesystem"
 [[ $(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo) -ge 1024 ]] || log_warn "less than 1 GiB RAM available"
-grep -qE 'container=(lxc|container)' /proc/1/environ 2>/dev/null || log_warn "LXC environment was not detected"
 
 # Package hooks may run the previous release's tmpfiles rules.
 if [[ -f /etc/tmpfiles.d/fire-backend.conf ]]; then

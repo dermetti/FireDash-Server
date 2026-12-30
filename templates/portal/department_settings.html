@@ -1,13 +1,18 @@
 {# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}{% extends "base.html" %}
 {% load privacy_display %}
+{% load static %}
+{% block head %}<script src="{% static 'components/settings_search.js' %}"></script>{% endblock %}
 {% block title %}{{ department.name }} System Settings{% endblock %}
 {% block content %}
 <header class="mb-4">
 {% include "components/_page_header.html" with breadcrumb=department.name title="System Settings" description="Manage this department’s policies, privacy settings and outbound email." %}
 </header>
-<section class="card mb-4"><div class="card-body"><h2 class="h5">Department information</h2><p>{{ department.name }} · {{ department.short_code }}</p><p>Supplementary agreement: {{ legal_status.supplementary_label }}{% if legal_status.revision %} · {{ legal_status.version }} · Revision {{ legal_status.revision }}{% endif %}</p>{% if legal_status.acceptance_source %}<p>{% if legal_status.acceptance_source == 'departmental_web' %}Independent departmental web acceptance{% else %}Infrastructure acceptance{% endif %} · {{ legal_status.accepted_at }}</p>{% endif %}{% if legal_status.explicit_agpl_only %}<p>AGPLv3 with applicable Section 7 terms, without the supplementary EULA, was explicitly selected. Any earlier agreement retains its existing applicability.</p>{% endif %}<a href="{% url 'portal-department-legal' department.pk %}">Legal status, agreements and safety notices</a></div></section>
+<div x-data="settingsSearch">
+{% include "portal/_settings_search.html" %}
 
-<section class="card mb-4"><div class="card-body">
+<section data-settings-keywords="department information abteilung feuerwehr legal rechtliches agreement vereinbarung eula" class="card mb-4"><div class="card-body"><h2 class="h5">Department information</h2><p>{{ department.name }} · {{ department.short_code }}</p><p>Supplementary agreement: {{ legal_status.supplementary_label }}{% if legal_status.revision %} · {{ legal_status.version }} · Revision {{ legal_status.revision }}{% endif %}</p>{% if legal_status.acceptance_source %}<p>{% if legal_status.acceptance_source == 'departmental_web' %}Independent departmental web acceptance{% else %}Infrastructure acceptance{% endif %} · {{ legal_status.accepted_at }}</p>{% endif %}{% if legal_status.explicit_agpl_only %}<p>AGPLv3 with applicable Section 7 terms, without the supplementary EULA, was explicitly selected. Any earlier agreement retains its existing applicability.</p>{% endif %}<a href="{% url 'portal-department-legal' department.pk %}">Legal status, agreements and safety notices</a></div></section>
+
+<section data-settings-keywords="file storage quotas speicherplatz dateien limits kontingent station" class="card mb-4"><div class="card-body">
   <h2 class="h5">File storage quotas</h2>
   <p class="text-body-secondary">Set storage limits for department files and each station's files.</p>
   <form method="post">{% csrf_token %}<input type="hidden" name="action" value="file-library-quota">
@@ -39,9 +44,9 @@
   </form>
 </div></section>
 
-<section class="card mb-4"><div class="card-body"><h2 class="h5">Tablet authorization</h2><p class="text-body-secondary">Controls the maximum offline authorization lease issued to this department’s tablets. Eligible authenticated check-ins renew it using the existing server policy.</p><form method="post">{% csrf_token %}<input type="hidden" name="action" value="tablet-lease"><div class="mb-3"><label class="form-label" for="{{ lease_form.tablet_lease_days.id_for_label }}">{{ lease_form.tablet_lease_days.label }}</label>{{ lease_form.tablet_lease_days }}{% for error in lease_form.tablet_lease_days.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}<div class="form-text">Between 3 and 365 days. Stale-installation sweeps remain a server maintenance operation and are not configured here.</div></div><button type="submit" class="btn btn-primary">Apply tablet authorization</button></form></div></section>
+<section data-settings-keywords="tablet authorization offline lease berechtigung autorisierung" class="card mb-4"><div class="card-body"><h2 class="h5">Tablet authorization</h2><p class="text-body-secondary">Controls the maximum offline authorization lease issued to this department’s tablets. Eligible authenticated check-ins renew it using the existing server policy.</p><form method="post">{% csrf_token %}<input type="hidden" name="action" value="tablet-lease"><div class="mb-3"><label class="form-label" for="{{ lease_form.tablet_lease_days.id_for_label }}">{{ lease_form.tablet_lease_days.label }}</label>{{ lease_form.tablet_lease_days }}{% for error in lease_form.tablet_lease_days.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}<div class="form-text">Between 3 and 365 days. Stale-installation sweeps remain a server maintenance operation and are not configured here.</div></div><button type="submit" class="btn btn-primary">Apply tablet authorization</button></form></div></section>
 
-<section class="card mb-4"><div class="card-body">
+<section data-settings-keywords="tablet asset numbering nummerierung inventarnummer prefix präfix" class="card mb-4"><div class="card-body">
   <h2 class="h5">Tablet asset numbering</h2>
   <p class="text-body-secondary">Automatic generation is optional. When enabled, new Tablet registrations use this Department policy.</p>
   <form method="post">{% csrf_token %}<input type="hidden" name="action" value="asset-numbering">
@@ -55,7 +60,7 @@
 
 {% include "portal/_locale_time_settings.html" with description="Controls date and time formatting in department and station administration." %}
 
-<section class="card mb-4"><div class="card-body">
+<section data-settings-keywords="outbound email e-mail mail versand smtp" class="card mb-4"><div class="card-body">
   <h2 class="h5">Outbound Email</h2>
   <p class="text-body-secondary">Configure email delivery and recipient restrictions for this department.</p>
   {% include "portal/_department_mail_summary.html" %}
@@ -63,14 +68,14 @@
 </div></section>
 
 {% if not is_system_admin and not request.user.is_superuser %}
-<section class="card mb-4"><div class="card-body">
+<section data-settings-keywords="feedback und tickets rückmeldung" class="card mb-4"><div class="card-body">
   <h2 class="h5">Feedback und Tickets</h2>
   <p>Speicherbelegung prüfen und Löschfrist für abgeschlossene Tickets festlegen.</p>
   <a class="btn btn-outline-primary" href="{% url 'feedback-settings' department.id %}">Feedback und Tickets konfigurieren</a>
 </div></section>
 {% endif %}
 
-<section class="card mb-4"><div class="card-body">
+<section data-settings-keywords="privacy settings datenschutz consent einwilligung" class="card mb-4"><div class="card-body">
   <h2 class="h5">Datenschutz</h2>
   <ul class="list-unstyled">
     <li>Portal: {{ privacy_policy.portal_enabled|yesno:"Aktiviert,Deaktiviert" }}</li>
@@ -79,4 +84,5 @@
   </ul>
   <a class="btn btn-outline-primary" href="{% url 'portal-department-privacy' department.id %}">Datenschutzeinstellungen öffnen</a>
 </div></section>
+</div>
 {% endblock %}

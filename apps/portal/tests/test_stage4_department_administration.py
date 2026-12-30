@@ -103,6 +103,9 @@ def test_department_settings_are_validated_scoped_and_audited(client, stage4_sco
     url = reverse("portal-department-settings", args=(department.id,))
     response = client.get(url)
     assert response.status_code == 200
+    assert b'type="search"' in response.content
+    assert b"speicherplatz" in response.content
+    assert "rückmeldung" in response.content.decode()
     _recent_reauth(client)
     invalid = client.post(url, {"action": "tablet-lease", "tablet_lease_days": "2"})
     assert invalid.context["lease_form"].has_error("tablet_lease_days")

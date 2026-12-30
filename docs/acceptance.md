@@ -163,6 +163,14 @@ separately approved operator validation.
 
 ## Administration, publication and imports
 
+- [ ] At narrow widths, landscape height and increased zoom, check long edit
+  dialogs and upload errors in both themes. Reach the final field, Close,
+  Cancel and Save by keyboard. Check focus return, retry and single submission.
+  Verify the static coordinate link opens separately and leaves edits intact.
+- [ ] Search both settings pages in English and German. Check role-specific
+  results, no matches, clearing, retained edits and visible validation errors.
+  Confirm filtering sends no requests and all authorized forms work without JS.
+
 - [ ] Verify Department, Station and System Administrator navigation/scope,
   consistent general Attention totals across pages and the quiet empty state.
   Test suspend/reinstate/revoke for department and station roles,

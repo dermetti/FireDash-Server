@@ -304,6 +304,7 @@ def test_invalid_coordinate_accept_returns_bound_htmx_review_region(
     batch.refresh_from_db()
     plan.refresh_from_db()
     assert response.status_code == 200
+    assert b"https://epsg.io/map#" in response.content
     assert expected_error in str(response.context["coordinate_form"].errors[field])
     assert response.context["coordinate_form"][field].value() == invalid_value
     assert key not in batch.validation_summary["review_decisions"]

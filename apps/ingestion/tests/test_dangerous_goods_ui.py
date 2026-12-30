@@ -178,6 +178,10 @@ def test_single_resource_page_is_scoped_and_hides_audit_and_publication_details(
 def test_replace_preview_apply_noop_and_stale_are_safe(client, goods_ui):
     admin, department, _, _ = goods_ui
     client.force_login(admin)
+    upload = client.get(modal_url(department), HTTP_HX_REQUEST="true")
+    assert b'enctype="multipart/form-data"' in upload.content
+    assert b'name="source"' in upload.content
+    assert b'name="csrfmiddlewaretoken"' in upload.content
     original = payload()
     preview = client.post(
         modal_url(department),
@@ -185,6 +189,9 @@ def test_replace_preview_apply_noop_and_stale_are_safe(client, goods_ui):
         HTTP_HX_REQUEST="true",
     )
     assert preview.status_code == 200
+    assert preview.content.count(b"<form ") == 1
+    assert b'name="source"' not in preview.content
+    assert b'name="csrfmiddlewaretoken"' in preview.content
     assert not DatasetSourceRevision.objects.filter(scope_state__department=department).exists()
 
     invalid = client.post(

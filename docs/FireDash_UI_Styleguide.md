@@ -588,7 +588,13 @@ Do not include a redundant `View details` item in Actions when the primary recor
 
 # 11. Filtering and search
 
-Filtering happens server-side.
+Filter server-backed lists on the server.
+
+The system and department settings overviews use local Alpine filtering.
+Put static English and German terms in `data-settings-keywords` on each
+authorized section inside its permission check. Never index rendered text
+or form values. Hide sections in place, keep validation errors visible and
+cloak only the search controls so all sections remain usable without Alpine.
 
 Use HTMX to refresh server-rendered results. Preserve ordinary GET form submission as a fallback.
 
@@ -747,6 +753,18 @@ Use dedicated pages for:
 - complex recovery;
 - settings;
 - large workflows.
+
+## Simple form dialogs
+
+Extend `components/_simple_form_modal.html` for a single POST to the current
+path. Keep the header, scrolling body and footer directly inside
+`form.modal-content`. Supply the title, HTMX target and any custom fields
+through the existing context or blocks. Reuse the shared HTMX modal controller.
+Keep independent actions such as dangerous-goods preview Apply in a dedicated
+dialog without an enclosing upload form.
+
+Use `components/_coordinate_lookup.html` for the static WGS84 link. Never add
+record data to the URL. Keep staged values and Apply instructions in ingestion.
 
 ## Modal behavior
 

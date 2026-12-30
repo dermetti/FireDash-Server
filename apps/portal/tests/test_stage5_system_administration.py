@@ -101,6 +101,9 @@ def test_system_department_detail_has_no_lease_mutation(client, system_scope):
     DepartmentMembership.objects.create(
         user=system_admin, department=department, created_by=system_admin
     )
+    overview = client.get(department_url)
+    assert overview.status_code == 200
+    assert "rückmeldung" not in overview.content.decode()
     assert (
         client.post(department_url, {"action": "tablet-lease", "tablet_lease_days": 14}).status_code
         == 302
@@ -219,7 +222,10 @@ def test_system_settings_authority_and_legacy_routes(client, system_scope):
     old_url = reverse("portal-system-api-compatibility")
     client.force_login(system_admin)
     _reauthenticate(client)
-    assert client.get(url).status_code == 200
+    settings = client.get(url)
+    assert settings.status_code == 200
+    assert b'type="search"' in settings.content
+    assert "überwachung" in settings.content.decode()
     assert client.get(old_url).url == url
     assert client.post(old_url, _compatibility_payload("1.0.0")).status_code == 405
     assert client.post(f"{old_url}1/edit/", _compatibility_payload("1.0.0")).status_code == 404

@@ -134,6 +134,16 @@ def test_fire_plan_ui_edit_lifecycle_delete_and_publication(client, document_sco
             edit_url, _fire_payload(longitude="999", fsd_location="Entered value")
         )
         assert invalid.status_code == 200
+        for response in (edit_get, invalid):
+            assert response.content.count(b"epsg.io/") == 1
+            assert (
+                b'href="https://epsg.io/map#srs=4326&amp;x=10.000992&amp;y=53.551323'
+                b'&amp;z=11&amp;layer=streets" target="_blank" rel="noopener noreferrer"'
+                in response.content
+            )
+        assert b"Entered value" in invalid.content
+        partial = client.post(edit_url, _fire_payload(latitude=""))
+        assert b"Provide both longitude and latitude, or neither." in partial.content
         plan.refresh_from_db()
         assert plan.fsd_location == "FSD links vom Eingang"
         assert client.post(edit_url, _fire_payload()).status_code == 302
@@ -154,6 +164,10 @@ def test_fire_plan_ui_edit_lifecycle_delete_and_publication(client, document_sco
         assert htmx_success["HX-Redirect"] == reverse(
             "reference-data-fire-plan-detail", args=(plan.id,)
         )
+        assert client.post(edit_url, _fire_payload(longitude="", latitude="")).status_code == 302
+        plan.refresh_from_db()
+        assert plan.location is None
+        assert b"https://epsg.io/map#" in client.get(edit_url).content
         assert (
             client.get(reverse("reference-data-fire-plan-detail", args=(uuid.uuid4(),))).status_code
             == 404

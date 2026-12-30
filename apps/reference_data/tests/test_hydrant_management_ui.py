@@ -98,6 +98,11 @@ def test_hydrant_modal_lifecycle_delete_publication_and_scope(client, hydrant_sc
     assert get_edit.status_code == 200
     invalid = client.post(edit_url, _payload(longitude="999", hydrant_type="Entered"))
     assert invalid.status_code == 200
+    assert b"Entered" in invalid.content
+    for response in (get_edit, invalid):
+        assert response.content.count(b"https://epsg.io/map#") == 1
+        assert response.content.count(b'name="longitude"') == 1
+        assert response.content.count(b'name="latitude"') == 1
     hydrant.refresh_from_db()
     assert hydrant.hydrant_type == "Underground"
 

@@ -1,0 +1,11 @@
+{# Licensed under the GNU Affero General Public License, Version 3 (AGPL-3.0). Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file. See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md. #}
+{% extends "components/_simple_form_modal.html" %}
+{% block modal_id %}dangerousGoodsModal{% endblock %}
+{% block title %}Edit Data{% endblock %}
+{% block size %}modal-lg{% endblock %}
+{% block target %}dangerous-goods-modal-container{% endblock %}
+{% block fields %}
+  <p class="text-body-secondary">Upload the finished curated dangerous_goods_v1.json source. It will be validated before any active data changes.</p>
+  {% include "components/_form_field.html" with field=form.source %}
+{% endblock %}
+{% block submit %}Preview upload{% endblock %}

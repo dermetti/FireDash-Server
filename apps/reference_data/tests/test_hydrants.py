@@ -40,8 +40,13 @@ def test_hydrant_forms_create_and_confirm_import_batches(
     department_admin, _, _, department = reference_data_roles
     client.force_login(department_admin)
 
+    url = reverse("reference-data-hydrant-create", args=(department.id,))
+    assert b"https://epsg.io/map#" in client.get(url).content
+    incomplete = client.post(url, {"longitude": "-73.9857", "status": "ACTIVE"})
+    assert incomplete.context["form"].has_error("latitude", "required")
+    assert b"https://epsg.io/map#" in incomplete.content
     response = client.post(
-        reverse("reference-data-hydrant-create", args=(department.id,)),
+        url,
         {
             "external_identifier": " H-42 ",
             "longitude": "-73.9857",
