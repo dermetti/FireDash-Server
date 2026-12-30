@@ -626,6 +626,16 @@ sudo firedash domain finalize
    sudo firedash domain status
    ```
 
+   FireDash checks local HTTP-01 challenges before contacting the ACME
+   service. After activation and during recovery it checks HTTPS health.
+   Each phase starts immediately and allows up to five seconds across all
+   its targets for Nginx workers or the backend to become ready. Only pending
+   probes retry. Certificate verification remains mandatory. A local
+   challenge error means issuance has not started. An ACME error identifies
+   the separate issuance step. If readiness fails, FireDash stops and
+   attempts rollback before publication or preserves both origins after
+   durable publication. Incomplete recovery retains the journal.
+
    The new origin becomes canonical for new QR codes and absolute links. The
    previous origin continues to serve requests directly. Both origins use the
    same managed certificate and existing installation credentials.

@@ -223,7 +223,7 @@ def test_domain_migration_recovery_commit_boundary(
         raise InterruptedError("publication")
 
     def interrupt_health(values, **kwargs):
-        monkeypatch.setattr(migration, "verify_live", lambda values: None)
+        monkeypatch.setattr(migration, "verify_live", lambda values, **kwargs: None)
         raise InterruptedError("health")
 
     def interrupt_probe(addresses):
@@ -342,11 +342,11 @@ def migration_install(tree, certificate, initial_tls_key, openssl, monkeypatch):
             if args[-1].startswith("http:"):
                 return (
                     tls.WEBROOT / ".well-known/acme-challenge" / args[-1].split("/")[-1]
-                ).read_bytes()
+                ).read_bytes() + b"\n200"
             if state.failed_health and state.failed_health in args[-1]:
                 state.failed_health = None
                 raise tls.TLSError("simulated HTTPS health failure")
-            return b'{"status":"ok"}'
+            return b'{"status":"ok"}' + (b"\n200" if "--write-out" in args else b"")
         if args[0] == "systemd-run":
             if "domain_privacy" in args:
                 return json.dumps(
@@ -371,10 +371,64 @@ def migration_install(tree, certificate, initial_tls_key, openssl, monkeypatch):
     return state
 
 
+@pytest.fixture
+def readiness_clock(monkeypatch):
+    clock = SimpleNamespace(now=0.0)
+
+    def sleep(delay):
+        assert 0 < delay <= 0.25
+        clock.now += delay
+
+    clock.sleep = sleep
+    clock.monotonic = lambda: clock.now
+    for module in (migration, tls):
+        monkeypatch.setattr(module, "time", clock)
+    return clock
+
+
 @LINUX
-def test_domain_migration_lifecycle_and_renewal(migration_install, monkeypatch, capsys):
+def test_domain_migration_lifecycle_and_renewal(
+    migration_install, monkeypatch, capsys, readiness_clock
+):
     state = migration_install
+    run = tls.run
+    probes = []
+    health = []
+    records = {ipaddress.ip_address(ip) for ip in ("192.0.2.1", "2001:db8::1")}
+    monkeypatch.setattr(tls, "dns_addresses", lambda host: records)
+
+    def old_worker(args, **kwargs):
+        if args[0] == "curl" and "--write-out" in args:
+            assert args[1:4] == ["--disable", "--noproxy", "*"]
+            assert not {"--fail", "-k", "--insecure", "--location", "-L"}.intersection(args)
+            if args[-1].startswith("http:"):
+                probes.append(args[-2])
+                if len(probes) == 1:
+                    assert readiness_clock.now == 0
+                    return b"old worker\n421"
+            else:
+                health.append((args[-2], args[-1]))
+                if len(health) == 1:
+                    raise tls.TLSCommandError("private diagnostic", 7)
+                if len(health) == 2:
+                    return b"starting\n503"
+        if "certonly" in args and len(state.versions) == 1:
+            assert len(probes) == 5
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(tls, "run", old_worker)
     migration.main(["begin", "--base-url", NEW, "--confirm-origin", NEW])
+    assert probes == [
+        "department.example.org:80:192.0.2.1",
+        "department.example.org:80:[2001:db8::1]",
+        "firedash.example.org:80:192.0.2.1",
+        "firedash.example.org:80:[2001:db8::1]",
+        "department.example.org:80:192.0.2.1",
+    ]
+    assert len(set(health)) == 8 and len(health) == 10 and health[-2:] == health[:2]
+    assert readiness_clock.now == 0.5
+    assert sum("certonly" in args for args in state.calls) == 1
+    assert not list((tls.WEBROOT / ".well-known/acme-challenge").iterdir())
     values = tls.settings()
     assert configuration.origins(values) == (NEW, OLD)
     announce = json.loads(migration.announcement_path().read_bytes())
@@ -412,6 +466,7 @@ def test_domain_migration_lifecycle_and_renewal(migration_install, monkeypatch, 
     assert len(state.versions) == 2
     state.pending = 0
     migration.main(["finalize", "--confirm"])
+    assert readiness_clock.now == 0.5 and len(probes) == 7 and len(health) == 14
     assert configuration.origins(tls.settings()) == (NEW,)
     assert not migration.announcement_path().exists()
     assert tls.SITE.read_text().count("server_name department.example.org;") == 2
@@ -433,10 +488,93 @@ def test_domain_migration_lifecycle_and_renewal(migration_install, monkeypatch, 
 
 
 @LINUX
-def test_domain_migration_activation_and_finalization_rollback(migration_install, monkeypatch):
+def test_migration_probe_failure_boundaries(migration_install, monkeypatch, readiness_clock):
+    challenge = tls.WEBROOT / ".well-known/acme-challenge"
+    run = tls.run
+    token = ""
+    attempts = []
+
+    def request(args, **kwargs):
+        nonlocal token
+        if args[0] != "curl" or "--write-out" not in args:
+            return run(args, **kwargs)
+        attempts.append(args[-2])
+        timeout = kwargs["timeout"]
+        assert (
+            0
+            < float(args[args.index("--max-time") + 1])
+            <= timeout
+            <= min(2, 5 - readiness_clock.now)
+        )
+        if args[-1].startswith("http:"):
+            token = args[-1].split("/")[-1].removeprefix("firedash-")
+        if isinstance(_response, Exception):
+            raise _response
+        return _response
+
+    monkeypatch.setattr(tls, "run", request)
+    host = "department.example.org"
+    addresses = {host: {ipaddress.ip_address("192.0.2.1")}}
+    for _response, message in (
+        (b"private\n403", "HTTP 403"),
+        (b"private\n301", "HTTP 301"),
+        (b"private\n200", "unexpected content"),
+        (b"private\n20x", "no HTTP status"),
+        (tls.TLSCommandError("private", 63), "oversized"),
+        (FileNotFoundError("private"), "start curl"),
+        (InterruptedError(), None),
+    ):
+        attempts.clear()
+        with pytest.raises(tls.TLSError if message else InterruptedError, match=message) as error:
+            migration.probe_http(addresses)
+        assert len(attempts) == 1 and readiness_clock.now == 0
+        assert token and token not in str(error.value) and "private" not in str(error.value)
+        assert not list(challenge.iterdir())
+
+    for _response, message in (
+        (tls.TLSCommandError("private", 60), "certificate verification"),
+        (b'{"status":"private"}\n200', "unexpected content"),
+    ):
+        attempts.clear()
+        with pytest.raises(tls.TLSError, match=message) as error:
+            migration.verify_live(tls.settings(), recovery=True)
+        assert "Recovery HTTPS" in str(error.value) and "private" not in str(error.value)
+        assert len(attempts) == 1 and readiness_clock.now == 0
+
+
+@LINUX
+def test_domain_migration_activation_and_finalization_rollback(
+    migration_install, monkeypatch, readiness_clock
+):
     state = migration_install
     old_site = tls.SITE.read_bytes()
     old_renewal = state.renewal.read_bytes()
+    run = tls.run
+    requests = []
+
+    def stale(args, **kwargs):
+        if args[0] == "curl" and args[-1].startswith("http:"):
+            requests.append(args[-2])
+            if args[-2].startswith("department."):
+                return b"private\n421"
+            timeout = kwargs["timeout"]
+            assert float(args[args.index("--max-time") + 1]) == timeout
+            readiness_clock.now += timeout
+            raise subprocess.TimeoutExpired("private", timeout)
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(tls, "run", stale)
+    with pytest.raises(
+        tls.TLSError,
+        match=r"HTTP-01 migration readiness timed out.*department.example.org.*192.0.2.1.*HTTP 421",
+    ) as error:
+        migration.main(["migrate", "--to", NEW, "--confirm-origin", NEW])
+    assert "private" not in str(error.value) and "acme-challenge/" not in str(error.value)
+    assert readiness_clock.now == 5 and len(requests) == 6
+    assert len(state.versions) == 1 and not migration.journal_path().exists()
+    assert configuration.origins(tls.settings()) == (OLD,) and tls.SITE.read_bytes() == old_site
+    assert not list((tls.WEBROOT / ".well-known/acme-challenge").iterdir())
+    monkeypatch.setattr(tls, "run", run)
     state.failed_health = "department.example.org"
     with pytest.raises(tls.TLSError, match="HTTPS health"):
         migration.main(["begin", "--base-url", NEW, "--confirm-origin", NEW])

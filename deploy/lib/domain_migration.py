@@ -5,6 +5,7 @@
 """Move an established HTTP-01 installation between public HTTPS origins."""
 
 import argparse
+import ipaddress
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import shutil
 import signal
 import subprocess  # nosec B404
 import sys
+import time
 from contextlib import contextmanager
 from enum import Enum, auto
 from pathlib import Path
@@ -28,6 +30,7 @@ else:
 
 RELEASE = Path("/srv/firedash/current")
 TEMPLATE = RELEASE / "deploy/nginx/fire-backend.conf"
+READINESS_TIMEOUT = 5.0
 RUNTIME = "fire-backend.env"
 ARCHIVE_FILE = re.compile(r"(?:cert|chain|fullchain|privkey)([1-9][0-9]*)\.pem")
 
@@ -373,17 +376,45 @@ def curl(host, scheme, port, address, path):
     )
 
 
-def verify_live(values, *, addresses=None):
-    for service in ("nginx", "fire-backend.socket"):
-        tls.run(["systemctl", "is-active", "--quiet", service])
-    for host in tls.hostnames(values):
-        for address in addresses[host] if addresses else ("127.0.0.1",):
-            for path in ("/health/live", "/health/ready"):
+def verify_live(values, *, addresses=None, recovery=False):
+    phase = "Recovery HTTPS" if recovery else "Post-activation HTTPS"
+    deadline = time.monotonic() + READINESS_TIMEOUT if recovery or addresses is not None else None
+
+    def active(service):
+        command = ["systemctl", "is-active", "--quiet", service]
+        if deadline is None:
+            tls.run(command)
+            return
+        remaining = deadline - time.monotonic()
+        tls.require(remaining > 0, f"{phase} readiness timed out checking {service}")
+        try:
+            tls.run(command, timeout=remaining)
+        except (
+            tls.TLSCommandError,
+            subprocess.SubprocessError,
+            FileNotFoundError,
+            PermissionError,
+        ):
+            raise tls.TLSError(f"{phase} readiness could not confirm active {service}") from None
+
+    active("nginx")
+    active("fire-backend.socket")
+    paths = ("/health/live", "/health/ready")
+    if deadline is None:
+        # Keep ordinary read-only assessment a single observation per endpoint.
+        for host in tls.hostnames(values):
+            for path in paths:
                 tls.require(
-                    json.loads(curl(host, "https", 443, str(address), path)) == {"status": "ok"},
+                    json.loads(curl(host, "https", 443, "127.0.0.1", path)) == {"status": "ok"},
                     "HTTPS application health verification failed",
                 )
-    tls.run(["systemctl", "is-active", "--quiet", "fire-backend.service"])
+    else:
+        targets = {
+            host: addresses[host] if addresses is not None else (ipaddress.ip_address("127.0.0.1"),)
+            for host in tls.hostnames(values)
+        }
+        tls.wait_readiness(targets, paths, deadline=deadline, phase=phase, migration=True)
+    active("fire-backend.service")
 
 
 def verify_managed(values):
@@ -522,7 +553,7 @@ def recover(*, intended=None):
         check_configuration(values)
         verify_managed(values)
         start_backend()
-        verify_live(values)
+        verify_live(values, recovery=True)
         publish(values)
         handoff(values)
     else:
@@ -554,7 +585,7 @@ def recover(*, intended=None):
             tls.atomic(tls.ETC / "tls/deployed", snapshot["identity"].encode(), 0o600)
             start_backend()
         verify_managed(values)
-        verify_live(values)
+        verify_live(values, recovery=True)
         publish(values)
     path.unlink()
     tls.sync_directory(path.parent)
@@ -562,6 +593,7 @@ def recover(*, intended=None):
 
 
 def probe_http(addresses):
+    deadline = time.monotonic() + READINESS_TIMEOUT
     well_known = tls.WEBROOT / ".well-known"
     challenge = well_known / "acme-challenge"
     for directory in (tls.WEBROOT, well_known, challenge):
@@ -570,15 +602,14 @@ def probe_http(addresses):
     probe = challenge / ("firedash-" + token)
     tls.atomic(probe, token.encode(), 0o644, exclusive=True)
     try:
-        for host, records in addresses.items():
-            for address in records:
-                tls.require(
-                    curl(
-                        host, "http", 80, str(address), f"/.well-known/acme-challenge/{probe.name}"
-                    )
-                    == token.encode(),
-                    "HTTP-01 probe failed; check public DNS, TCP 80 and firewall",
-                )
+        tls.wait_readiness(
+            addresses,
+            (f"/.well-known/acme-challenge/{probe.name}",),
+            deadline=deadline,
+            phase="HTTP-01 migration",
+            expected=token.encode(),
+            migration=True,
+        )
     finally:
         probe.unlink(missing_ok=True)
 
@@ -606,7 +637,10 @@ def issue(values, lock_fd):
     ]
     for host in tls.hostnames(values):
         args += ["-d", host]
-    tls.run(args, pass_fds=(lock_fd,))
+    try:
+        tls.run(args, pass_fds=(lock_fd,))
+    except (subprocess.SubprocessError, FileNotFoundError, PermissionError):
+        raise tls.TLSError("ACME issuance failed; check Certbot and protected ACME logs") from None
     tls.require(tls.check_lineage(values).get("account") == account, "managed ACME account changed")
     check_lineage_paths(values)
     source = tls.lineage(values)
@@ -634,9 +668,17 @@ def migrate(values, candidate, *, finalizing, lock_fd):
         drain_mail()
         if not finalizing:
             # Add the second name on port 80 while leaving HTTPS on its original certificate.
-            tls.nginx_apply(
-                tls.nginx_text(values, http_hosts=tls.hostnames(candidate), template=TEMPLATE)
-            )
+            try:
+                tls.nginx_apply(
+                    tls.nginx_text(values, http_hosts=tls.hostnames(candidate), template=TEMPLATE)
+                )
+            except InterruptedError:
+                raise
+            except (tls.TLSError, OSError, subprocess.SubprocessError):
+                raise tls.TLSError(
+                    "Temporary HTTP configuration activation failed; "
+                    "check nginx -t and the Nginx service journal"
+                ) from None
         probe_http(addresses)
         issue(candidate, lock_fd)
         record["phase"] = "activation"

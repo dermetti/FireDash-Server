@@ -1039,10 +1039,16 @@ def prepare_dns(values):
     validate(*paths(), host, int(values.get("FIREDASH_TLS_WARNING_DAYS", "30")))
 
 
-def _http01_attempt(host, address, probe_name, timeout):
+def _readiness_attempt(host, address, path, timeout, *, expected, phase, migration):
     """Return a retryable failure category, or None after an exact HTTP 200."""
     address_text = f"[{address}]" if address.version == 6 else str(address)
-    phase = f"HTTP-01 local challenge probe on {address}"
+    health = expected is None
+    scheme, port = ("https", 443) if health else ("http", 80)
+    guidance = (
+        "check Nginx and the backend"
+        if health
+        else "check the Nginx challenge location and webroot permissions"
+    )
     try:
         output = run(
             [
@@ -1052,14 +1058,14 @@ def _http01_attempt(host, address, probe_name, timeout):
                 "*",
                 "--silent",
                 "--max-time",
-                f"{timeout:.3f}",
+                f"{int(timeout * 1000) / 1000:.3f}",
                 "--max-filesize",
                 "65536",
                 "--write-out",
                 "\n%{http_code}",
                 "--resolve",
-                f"{host}:80:{address_text}",
-                f"http://{host}/.well-known/acme-challenge/{probe_name}",
+                f"{host}:{port}:{address_text}",
+                f"{scheme}://{host}{path}",
             ],
             timeout=timeout,
         )
@@ -1070,58 +1076,86 @@ def _http01_attempt(host, address, probe_name, timeout):
             return "request timed out"
         if error.returncode in (7, 52, 55, 56):
             return "connection failed or closed"
+        if health and error.returncode == 60:
+            raise TLSError(
+                f"{phase} failed certificate verification; check the served chain and hostname"
+            ) from None
         if error.returncode == 63:
             raise TLSError(
                 f"{phase} returned an oversized response; check the Nginx site"
             ) from None
         raise TLSError(f"{phase} could not run (curl exit {error.returncode})") from None
-    except (FileNotFoundError, PermissionError):
+    except InterruptedError:
+        raise
+    except OSError:
         raise TLSError(
             f"{phase} could not start curl; check installation and permissions"
         ) from None
 
     body, separator, code = output.rpartition(b"\n")
     require(separator and re.fullmatch(rb"[1-5][0-9]{2}", code), f"{phase} returned no HTTP status")
+    require(len(body) <= 65536, f"{phase} returned an oversized response; check the Nginx site")
     status = int(code)
-    if status in (404, 503):
+    transient = (502, 503, 504) if health else (404, 503)
+    if status in transient or (migration and status == 421):
         # Older workers can still handle the request immediately after a reload.
         return f"HTTP {status}"
-    require(
-        status == 200,
-        f"{phase} failed (HTTP {status}); "
-        "check the Nginx challenge location and webroot permissions",
-    )
-    require(
-        body == HTTP01_PROBE_BODY,
-        f"{phase} returned unexpected content (HTTP 200); check the Nginx challenge location",
-    )
+    require(status == 200, f"{phase} failed (HTTP {status}); {guidance}")
+    if health:
+        try:
+            valid = json.loads(body) == {"status": "ok"}
+        except (ValueError, RecursionError):
+            valid = False
+    else:
+        valid = body == expected
+    require(valid, f"{phase} returned unexpected content (HTTP 200); {guidance}")
     return None
 
 
-def _wait_http01(host, addresses, probe_name):
-    deadline = time.monotonic() + HTTP01_READINESS_TIMEOUT
-    pending = dict.fromkeys(sorted(addresses, key=lambda ip: (ip.version, int(ip))), "not checked")
+def wait_readiness(addresses, paths, *, deadline, phase, expected=None, migration=False):
+    """Probe each destination immediately, retrying only pending observations."""
+    require(addresses and all(addresses.values()), f"{phase} requires an address for every host")
+    pending = {
+        (host, address, path): "not checked"
+        for host, records in addresses.items()
+        for address in sorted(records, key=lambda ip: (ip.version, int(ip)))
+        for path in paths
+    }
     while pending:
-        for address in tuple(pending):
+        for target in tuple(pending):
             remaining = deadline - time.monotonic()
             if remaining < 0.001:
                 break
-            failure = _http01_attempt(
-                host, address, probe_name, min(remaining, HTTP01_ATTEMPT_TIMEOUT)
+            host, address, path = target
+            # The challenge path contains a random token and must stay private.
+            label = f"{host} ({address})" if migration else str(address)
+            if expected is None:
+                label += f" {path}"
+            failure = _readiness_attempt(
+                *target,
+                min(remaining, HTTP01_ATTEMPT_TIMEOUT),
+                expected=expected,
+                phase=f"{phase} probe on {label}",
+                migration=migration,
             )
             if failure is None and time.monotonic() <= deadline:
-                del pending[address]
+                del pending[target]
             else:
-                pending[address] = failure or "request exceeded the readiness deadline"
+                pending[target] = failure or "request exceeded the readiness deadline"
         if not pending:
             return
         remaining = deadline - time.monotonic()
         if remaining < 0.001:
-            failures = ", ".join(f"{address}: {failure}" for address, failure in pending.items())
-            raise TLSError(
-                f"HTTP-01 local challenge readiness timed out ({failures}); "
-                "check the Nginx challenge location, webroot permissions and port 80"
+            failures = ", ".join(
+                f"{host} ({address}){path if expected is None else ''}: {failure}"
+                for (host, address, path), failure in pending.items()
             )
+            guidance = (
+                "Nginx and the backend"
+                if expected is None
+                else "the Nginx challenge location, webroot permissions and port 80"
+            )
+            raise TLSError(f"{phase} readiness timed out ({failures}); check {guidance}")
         time.sleep(min(remaining, HTTP01_RETRY_INTERVAL))
 
 
@@ -1147,7 +1181,13 @@ def _probe_http01(host, addresses):
             "firedash: Public TCP 80 must reach this server for HTTP-01; "
             "local probes cannot prove Internet reachability"
         )
-        _wait_http01(host, addresses, Path(probe.name).name)
+        wait_readiness(
+            {host: addresses},
+            (f"/.well-known/acme-challenge/{Path(probe.name).name}",),
+            deadline=time.monotonic() + HTTP01_READINESS_TIMEOUT,
+            phase="HTTP-01 local challenge",
+            expected=HTTP01_PROBE_BODY,
+        )
 
 
 def prepare(values):
