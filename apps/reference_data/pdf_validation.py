@@ -195,33 +195,92 @@ _CATEGORIES = {
 }
 
 
+def _is_font_alias(item: object) -> bool:
+    """Only a font binding can use /URI as a local page font identifier."""
+    import pikepdf
+
+    return (
+        isinstance(item, pikepdf.Dictionary)
+        and item.get("/Type") == pikepdf.Name.Font
+        and item.get("/Subtype") in (pikepdf.Name.Type1, pikepdf.Name.TrueType, pikepdf.Name.Type0)
+        and isinstance(item.get("/BaseFont"), pikepdf.Name)
+        and len(str(item["/BaseFont"])) > 1
+    )
+
+
+def _page_tree_ids(root: object) -> set[tuple[int, int]]:
+    """Only real page-tree nodes can introduce a trusted resource context."""
+    import pikepdf
+
+    ids: set[tuple[int, int]] = set()
+    if not isinstance(root, pikepdf.Dictionary):
+        return ids
+    pending = [root.get("/Pages")]
+    arrays: set[tuple[int, int]] = set()
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, pikepdf.Dictionary) or not node.is_indirect or node.objgen in ids:
+            continue
+        kind = node.get("/Type")
+        if kind not in (pikepdf.Name.Pages, pikepdf.Name.Page):
+            continue
+        ids.add(node.objgen)
+        kids = node.get("/Kids")
+        if kind == pikepdf.Name.Pages and isinstance(kids, pikepdf.Array):
+            if kids.is_indirect:
+                if kids.objgen in arrays:
+                    continue
+                arrays.add(kids.objgen)
+            pending.extend(kids[i] for i in range(len(kids)))
+    return ids
+
+
 def _first_prohibited_name(
     value: object,
-    seen: set[tuple[int, int]] | None = None,
+    seen: set[tuple[tuple[int, int], str]] | None = None,
     *,
     prohibited_names: Set[str] = PROHIBITED_NAMES,
+    context: str = "",
+    page_ids: set[tuple[int, int]] | None = None,
 ) -> str | None:
+    if page_ids is None:
+        page_ids = _page_tree_ids(value) if "/URI" in prohibited_names else set()
     if seen is None:
         seen = set()
     objgen = getattr(value, "objgen", None)
     if objgen and objgen != (0, 0):
-        if objgen in seen:
+        # A shared font map seen elsewhere must also pass the ordinary policy.
+        if (objgen, context) in seen:
             return None
-        seen.add(objgen)
+        seen.add((objgen, context))
     import pikepdf
 
     if isinstance(value, pikepdf.Name):
         return str(value) if str(value) in prohibited_names else None
     if isinstance(value, pikepdf.Dictionary | pikepdf.Stream):
         for key, item in value.items():
-            if str(key) in prohibited_names:
+            if str(key) in prohibited_names and not (
+                context == "fonts" and key == "/URI" and _is_font_alias(item)
+            ):
                 return str(key)
-            if name := _first_prohibited_name(item, seen, prohibited_names=prohibited_names):
+            child_context = ""
+            if isinstance(item, pikepdf.Dictionary):
+                if key == "/Resources" and objgen in page_ids:
+                    child_context = "resources"
+                elif context == "resources" and key == "/Font":
+                    child_context = "fonts"
+            if name := _first_prohibited_name(
+                item,
+                seen,
+                prohibited_names=prohibited_names,
+                context=child_context,
+                page_ids=page_ids,
+            ):
                 return name
     elif isinstance(value, pikepdf.Array):
         for index in range(len(value)):
             if name := _first_prohibited_name(
-                value[index], seen, prohibited_names=prohibited_names
+                value[index], seen, prohibited_names=prohibited_names, page_ids=page_ids
             ):
                 return name
     # PDF strings are ordinary document text, never PDF names.

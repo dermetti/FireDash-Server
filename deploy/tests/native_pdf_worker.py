@@ -39,7 +39,7 @@ def main() -> None:
             Next=pikepdf.Array([pikepdf.Dictionary(S=pikepdf.Name("/Launch"))])
         )
         document.save(active)
-    contact = io.BytesIO()
+    contact, tagged = io.BytesIO(), io.BytesIO()
     linked, chained = io.BytesIO(), io.BytesIO()
     file_linked, file_chained = io.BytesIO(), io.BytesIO()
     drawing = b"0.15 0.3 0.6 rg 30 55 110 75 re f\n"
@@ -78,6 +78,21 @@ def main() -> None:
             S=pikepdf.Name.GoTo, D=pikepdf.Array([page.obj, pikepdf.Name.Fit])
         )
         document.save(file_chained)
+        del uri["/Next"]
+        uri["/URI"] = "https://example.invalid/Pläne 1.pdf"
+        root = document.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.StructTreeRoot))
+        document.Root["/StructTreeRoot"] = root
+        link = page.obj.Annots[0]
+        link["/StructParent"] = 0
+        ref = pikepdf.Dictionary(Type=pikepdf.Name.OBJR, Obj=link)
+        element = document.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name.StructElem, S=pikepdf.Name.Link, P=root, Pg=page.obj, K=ref
+            )
+        )
+        root["/K"] = element
+        root["/ParentTree"] = pikepdf.Dictionary(Nums=pikepdf.Array([0, element]))
+        document.save(tagged, min_version="1.7")
     content = benign.getvalue()
     start = content.index(b"startxref\n") + len(b"startxref\n")
     end = content.index(b"\n", start)
@@ -95,6 +110,7 @@ def main() -> None:
             ("prohibited-action", active.getvalue(), "prohibited_pdf_content scripts"),
             ("ordinary-uri-link", linked.getvalue(), None),
             ("ordinary-contact-link", contact.getvalue(), None),
+            ("ordinary-tagged-link", tagged.getvalue(), None),
             ("chained-uri-link", chained.getvalue(), "prohibited_pdf_content scripts"),
             ("ordinary-file-uri-link", file_linked.getvalue(), None),
             ("chained-file-uri-link", file_chained.getvalue(), "prohibited_pdf_content actions"),
@@ -143,6 +159,10 @@ def main() -> None:
                         assert page_object.Annots[0].Subtype == pikepdf.Name.Link
                         assert page_object.Annots[0].Rect == pikepdf.Array([12, 24, 132, 48])
                         assert page_object.Annots[1].Dest[0].objgen == page_object.objgen
+                        if label == "ordinary-tagged-link":
+                            obj = sanitized.Root.StructTreeRoot.K.K.Obj
+                            assert obj.objgen == page_object.Annots[0].objgen != (0, 0)
+                            assert "/A" not in obj
                 # Fixed qpdf executable and synthetic output.
                 subprocess.run(  # nosec B603
                     ["/usr/bin/qpdf", "--check", str(output)], check=True, timeout=15

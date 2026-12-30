@@ -488,6 +488,9 @@ def test_missing_mime_dependency_is_infrastructure_failure(job, monkeypatch):
         + ["mailto:test@example.invalid"] * 2,
         [
             "MaIlTo:test@example.invalid?subject=Test%20A&body=Hallo%2C%20Welt",
+            "https://example.invalid/Pläne Straße 1",
+            "http://example.invalid/Tür 2",
+            "mailto:test@example.invalid?subject=Test&body=A%0D%0AB",
             "TEL:+491234;ext=2",
             "sms:+491234?body=Test%20A",
             "fax:+491234",
@@ -594,3 +597,263 @@ def test_bounded_content_reason_with_removable_link(job, name, category):
         document.save(source)
     assert pdf_worker.process(source, output) == f"ERR content prohibited_pdf_content{category}"
     assert not output.exists()
+
+
+def _tagged_links(document, targets):
+    root = document.make_indirect(
+        pikepdf.Dictionary(Type=pikepdf.Name.StructTreeRoot, K=pikepdf.Array())
+    )
+    document.Root["/StructTreeRoot"] = root
+    document.Root["/MarkInfo"] = pikepdf.Dictionary(Marked=True)
+    parents = pikepdf.Array()
+    for i, target in enumerate(targets):
+        page = document.pages[i].obj
+        action = pikepdf.Dictionary(S=pikepdf.Name.URI, URI=target)
+        link = document.make_indirect(_link(A=action, StructParent=i, P=page))
+        appearance = document.make_stream(b"0 0 8 8 re S\n")
+        appearance["/Subtype"] = pikepdf.Name.Form
+        appearance["/BBox"] = pikepdf.Array([0, 0, 8, 8])
+        link["/AP"] = pikepdf.Dictionary(N=appearance)
+        page.Annots.append(link)
+        ref = pikepdf.Dictionary(Type=pikepdf.Name.OBJR, Obj=link, Pg=page)
+        # Exercise both a single indirect child and a direct child in a kids array.
+        child = pikepdf.Array([ref]) if i % 2 else document.make_indirect(ref)
+        element = document.make_indirect(
+            pikepdf.Dictionary(Type=pikepdf.Name.StructElem, S=pikepdf.Name.Link, P=root, K=child)
+        )
+        root.K.append(element)
+        parents.append(i)
+        parents.append(element)
+    root["/ParentTree"] = document.make_indirect(pikepdf.Dictionary(Nums=parents))
+    root["/ParentTreeNextKey"] = len(targets)
+    return root
+
+
+def test_native_qpdf_tagged_links_preserve_navigation_and_structure(job, monkeypatch):
+    qpdf = shutil.which("qpdf")
+    if not qpdf:
+        pytest.skip("native qpdf unavailable")
+    monkeypatch.setattr(pdf_worker, "QPDF", qpdf)
+    source, output = job
+    targets = (
+        ["https://example.invalid"] * 36
+        + ["http://example.invalid"] * 9
+        + ["mailto:test@example.invalid"] * 2
+    )
+    drawing = b"10 10 40 20 re f\n"
+    with pikepdf.new() as document:
+        for _ in range(67):
+            page = document.add_blank_page()
+            page.obj["/Contents"] = document.make_stream(drawing)
+            page.obj["/Annots"] = pikepdf.Array()
+        _tagged_links(document, targets)
+        for i in range(93):
+            dest = pikepdf.Array([document.pages[(i + 1) % 67].obj, pikepdf.Name.Fit])
+            internal = _link(A=pikepdf.Dictionary(S=pikepdf.Name.GoTo, D=dest))
+            document.pages[i % 67].obj.Annots.append(document.make_indirect(internal))
+        document.save(source, min_version="1.7")
+    original = source.read_bytes()
+    result = pdf_worker.process(source, output)
+    size, count, digest = validate_pdf(output, strict=True)
+    assert source.read_bytes() == original
+    assert count == 67
+    assert result == f"OK {size} 67 {digest} cleaned"
+    with pikepdf.open(output) as sanitized:
+        root = sanitized.Root.StructTreeRoot
+        assert len(root.K) == len(targets)
+        assert sum(len(p.obj.Annots) for p in sanitized.pages) == 140
+        for i, page in enumerate(sanitized.pages):
+            assert page.obj.Contents.read_bytes() == drawing
+            if i < len(targets):
+                link = page.obj.Annots[0]
+                element = root.K[i]
+                ref = element.K[0] if i % 2 else element.K
+                assert ref.Type == pikepdf.Name.OBJR
+                assert ref.Pg.objgen == page.obj.objgen
+                assert ref.Obj.objgen == link.objgen != (0, 0)
+                assert link.AP.N.read_bytes() == b"0 0 8 8 re S\n"
+                assert link.P.objgen == page.obj.objgen
+                assert element.P.objgen == root.objgen
+                assert "/A" not in link and link.StructParent == i
+                assert root.ParentTree.Nums[2 * i + 1].objgen == element.objgen
+            start = int(i < len(targets))
+            for j in range(start, len(page.obj.Annots)):
+                action = page.obj.Annots[j].A
+                assert action.S == pikepdf.Name.GoTo
+                assert action.D[0].objgen == sanitized.pages[(i + 1) % 67].obj.objgen
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "other-link",
+        "other-objr",
+        "other-kids",
+        "wrong-page",
+        "wrong-annotation-page",
+        "missing-page",
+        "duplicate-element",
+        "duplicate-annotation",
+        "cycle",
+        "wrong-role",
+        "wrong-parent",
+        "duplicate",
+        "chain",
+    ],
+)
+def test_tagged_links_reject_ambiguous_references(job, monkeypatch, case):
+    source, output = job
+    with pikepdf.new() as document:
+        document.add_blank_page().obj["/Annots"] = pikepdf.Array()
+        other = document.add_blank_page()
+        root = _tagged_links(document, ["https://example.invalid"])
+        element = root.K[0]
+        ref = element.K
+        if case == "other-link":
+            document.Root["/Other"] = ref.Obj
+        elif case == "other-objr":
+            document.Root["/Other"] = ref
+        elif case == "other-kids":
+            element["/K"] = document.make_indirect(pikepdf.Array([ref]))
+            document.Root["/Other"] = element.K
+        elif case == "wrong-page":
+            ref["/Pg"] = other.obj
+        elif case == "wrong-annotation-page":
+            ref.Obj["/P"] = other.obj
+        elif case == "missing-page":
+            del ref["/Pg"]
+        elif case == "duplicate-element":
+            root.K.append(element)
+        elif case == "duplicate-annotation":
+            document.pages[0].obj.Annots.append(ref.Obj)
+        elif case == "cycle":
+            element["/K"] = pikepdf.Array([ref, element])
+        elif case == "wrong-role":
+            element["/S"] = pikepdf.Name.P
+        elif case == "wrong-parent":
+            element["/P"] = element
+        elif case == "duplicate":
+            element["/K"] = pikepdf.Array([ref, ref])
+        elif case == "chain":
+            ref.Obj.A["/Next"] = _web_action()
+        document.save(source, min_version="1.7")
+    run = Mock()
+    monkeypatch.setattr(pdf_worker.subprocess, "run", run)
+    assert pdf_worker.process(source, output) == "ERR content prohibited_pdf_content actions"
+    run.assert_not_called()
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "https://example.invalid/Plan A.pdf",
+        "http://example.invalid/Tür/Pläne 1?index=2#links",
+        "https://example.invalid/Straße".encode(),
+        "mailto:team@example.invalid?subject=Test&body=A%0D%0AB",
+        "mailto:team@example.invalid?BODY=A%0d%0aB&subject=Test",
+    ],
+)
+def test_removal_of_common_path_and_body_variants(target):
+    action = pikepdf.Dictionary(S=pikepdf.Name.URI, URI=pikepdf.String(target))
+    assert pdf_worker._is_ordinary_uri_link(_link(A=action))
+    action["/Next"] = _web_action()
+    assert not pdf_worker._is_ordinary_uri_link(_link(A=action))
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "https://example .invalid/Plan",
+        "https://example.invalid:70000/Plan A",
+        "https://example.invalid/Plan#A B",
+        "https://ä.example.invalid/Plan A",
+        "mailto:test@example.invalid?cc=A%0D%0AB&body=B",
+        "mailto:test@example.invalid?body=A%0DB",
+        "https://example.invalid/path?query=a b",
+        "https://example.invalid/a b%0d%0a",
+        "https://example.invalid/Plan A%2x",
+        "https://example.invalid/Plan\tA",
+        "https://user@example.invalid/Plan A",
+        "mailto:test%0D%0A@example.invalid?body=A%0D%0AB",
+        "mailto:test@example.invalid?body=A%0D%0AB&subject=C%0D%0AD",
+        "mailto:test@example.invalid?body=A%0AB",
+        "custom://example.invalid/Plan A",
+    ],
+)
+def test_path_and_body_exceptions_are_local(target):
+    action = pikepdf.Dictionary(S=pikepdf.Name.URI, URI=target)
+    assert not pdf_worker._is_ordinary_uri_link(_link(A=action))
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "alias",
+        "inherited",
+        "shared",
+        "fake-page",
+        "shared-resources",
+        "invalid-font",
+        "subtype",
+        "base",
+        "nested",
+        "name-value",
+    ],
+)
+def test_uri_font_alias_only_in_a_page_font_map(job, monkeypatch, case):
+    source, output = job
+    with pikepdf.new() as document:
+        page = document.add_blank_page()
+        font = pikepdf.Dictionary(
+            Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name.Helvetica
+        )
+        fonts = document.make_indirect(pikepdf.Dictionary(URI=font))
+        page.obj["/Resources"] = pikepdf.Dictionary(Font=fonts)
+        drawing = b"BT /URI 12 Tf 40 95 Td (Plan) Tj ET\n"
+        page.obj["/Contents"] = document.make_stream(drawing)
+        if case == "inherited":
+            document.Root.Pages["/Resources"] = page.obj.Resources
+            del page.obj["/Resources"]
+        elif case == "shared":
+            document.Root["/ZZOther"] = fonts
+        elif case == "fake-page":
+            del page.obj.Resources["/Font"]
+            document.Root["/Other"] = document.make_indirect(
+                pikepdf.Dictionary(Type=pikepdf.Name.Page, Resources=pikepdf.Dictionary(Font=fonts))
+            )
+        elif case == "shared-resources":
+            page.obj["/Resources"] = document.make_indirect(page.obj.Resources)
+            document.Root["/ZZOther"] = page.obj.Resources
+        elif case == "subtype":
+            fonts.URI["/Subtype"] = pikepdf.Name.Link
+        elif case == "base":
+            fonts.URI["/BaseFont"] = "Helvetica"
+        elif case == "invalid-font":
+            del fonts.URI["/Type"]
+        elif case == "nested":
+            fonts.URI["/Other"] = _web_action()
+        elif case == "name-value":
+            fonts.URI["/BaseFont"] = pikepdf.Name.URI
+        document.save(source)
+    if case in {"alias", "inherited"}:
+        qpdf = shutil.which("qpdf")
+        if not qpdf:
+            pytest.skip("native qpdf unavailable")
+        monkeypatch.setattr(pdf_worker, "QPDF", qpdf)
+        result = pdf_worker.process(source, output)
+        size, pages, digest = validate_pdf(output, strict=True)
+        assert result == f"OK {size} {pages} {digest}"
+        with pikepdf.open(output) as sanitized:
+            assert sanitized.pages[0].obj.Contents.read_bytes() == drawing
+            resources = sanitized.pages[0].obj.get(
+                "/Resources", sanitized.Root.Pages.get("/Resources")
+            )
+            assert resources is not None
+            assert resources.Font.URI.BaseFont == pikepdf.Name.Helvetica
+    else:
+        run = Mock()
+        monkeypatch.setattr(pdf_worker.subprocess, "run", run)
+        assert pdf_worker.process(source, output) == "ERR content prohibited_pdf_content actions"
+        run.assert_not_called()
+        assert not output.exists()

@@ -116,8 +116,20 @@ PDF names in both keys and values on input and output.
 Only ordinary page link annotations with a recognized external URI qualify
 for action removal. The worker never resolves or opens targets. It copies the
 annotation without its action, retaining its appearance and page content.
-The original graph is checked for other prohibited names before rewriting.
-Remaining URI names, including references elsewhere, fail validation.
+For tagged PDFs the worker follows structure children from `/StructTreeRoot`
+and redirects a matching `/Link` element's `/OBJR` to that same copy. It
+requires an unambiguous indirect annotation identity and consistent page
+ownership. It copies changed object references and child arrays, leaving
+unexpected references to the originals visible to the full graph check.
+
+Removal accepts literal spaces and German umlauts or ß in HTTP(S) paths
+and encoded CRLF pairs in the body field of mailto links. This classification
+never rewrites a destination into the output. The original graph is checked
+for other prohibited names before rewriting. Remaining URI actions and
+unexpected references fail validation. A key named `/URI` can denote a
+local font in a page or page-tree resource font map. Only a typed Type1,
+TrueType or Type0 font with a named BaseFont qualifies. The font's contents
+and any other use of the map are still checked. Name values have no exemption.
 Chained actions, scripts, launches, remote navigation, embedded or associated
 files, collections, XFA and multimedia remain prohibited. The normalized output
 must pass strict validation. Cleanup metadata contains no targets.

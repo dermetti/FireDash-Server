@@ -647,6 +647,13 @@ reauthentication. [File Libraries](file-libraries.md#shared-explorer-routes-and-
 
 FireDash disables ordinary external page links automatically (HTTP, HTTPS,
 FTP, FTPS, file including absolute local paths, mailto, tel, sms, fax and geo).
+This includes ordinary links referenced by accessibility tags when FireDash
+can identify the same link on the page. Internal page navigation is preserved.
+FireDash also handles spaces and German umlauts or ß in HTTP and HTTPS
+paths, encoded CRLF line breaks in mailto message bodies, and a local
+font named `/URI` in a valid page font map. A font name alone does not
+trigger a cleanup notice. Ambiguous links, additional actions and control
+characters in email addresses or headers can still cause rejection.
 The confirmation identifies cleaned uploads. Plan previews count cleaned PDFs.
 Visible addresses, phone numbers and page graphics remain on the page. Verify
 the normalized copy before publication. Rewriting can invalidate digital signatures.

@@ -51,6 +51,39 @@ OUTPUT = Path("/run/fire-pdf-sanitizer/output/sanitized.pdf")
 QPDF = "/usr/bin/qpdf"
 
 
+def _removal_candidate(uri: pikepdf.Object) -> str:
+    """Classify only. Never write back, open or log the resulting string."""
+    raw = bytes(uri)
+    if not raw.isascii() or b" " in raw:
+        # Some exporters leave literal spaces or umlauts in HTTP paths.
+        # Keep the authority, query, fragment and percent escapes under the
+        # original rules. Do not let URL parsing silently discard controls.
+        if any(c < 32 or c == 127 for c in raw):
+            return ""
+        try:
+            target = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            target = str(uri)  # PDFDocEncoding
+        match = re.fullmatch(r"(https?://[^/?#]+)(/[^?#]*)([?#].*)?", target, re.I)
+        if not match:
+            return ""
+        host, path, tail = match.groups("")
+        return host + re.sub(r"[ ÄÖÜäöüß]", "_", path) + tail
+
+    target = raw.decode("ascii")
+    if target[:7].lower() == "mailto:" and "?" in target and "%0" in target:
+        # RFC 6068 permits encoded CRLF in the message body only.
+        address, fields = target.split("?", 1)
+        fields = re.sub(
+            r"(?:^|&)body=[^&]*",
+            lambda match: re.sub("%0d%0a", "_", match.group(), flags=re.I),
+            fields,
+            flags=re.I,
+        )
+        return address + "?" + fields
+    return target
+
+
 def _is_ordinary_uri_link(annotation: pikepdf.Object) -> bool:
     if (
         not isinstance(annotation, pikepdf.Dictionary)
@@ -74,7 +107,7 @@ def _is_ordinary_uri_link(annotation: pikepdf.Object) -> bool:
     if not isinstance(uri, pikepdf.String):
         return False
     try:
-        target = bytes(uri).decode("ascii")
+        target = _removal_candidate(uri)
         # urlsplit is purely syntactic. Never resolve a host or fetch a target.
         if re.search(
             r"[^a-zA-Z0-9._~:/?#\[\]@!$&'()*+,;=%-]|%(?![0-9a-fA-F]{2})|%(?:[01][0-9a-fA-F]|7[fF])",
@@ -118,9 +151,90 @@ def _is_ordinary_uri_link(annotation: pikepdf.Object) -> bool:
         return False
 
 
+_ObjectId = tuple[int, int]
+_Replacements = dict[_ObjectId, tuple[_ObjectId, pikepdf.Object]]
+
+
+def _relink_tagged_annotations(document: pikepdf.Pdf, replacements: _Replacements) -> None:
+    """Follow only forward structure edges. Never edit shared references in place."""
+    root = document.Root.get("/StructTreeRoot")
+    if (
+        not isinstance(root, pikepdf.Dictionary)
+        or not root.is_indirect
+        or root.get("/Type") != pikepdf.Name.StructTreeRoot
+    ):
+        return
+    pending: list[pikepdf.Object] = [root]
+    # Defer writes until the forward walk rules out duplicate structure paths.
+    updates: list[tuple[pikepdf.Object, pikepdf.Object]] = []
+    seen = {root.objgen}
+    while pending:
+        owner = pending.pop()
+        kids = owner.get("/K")
+        if isinstance(kids, pikepdf.Array):
+            if kids.is_indirect:
+                if kids.objgen in seen:
+                    return
+                seen.add(kids.objgen)
+            children = [kids[i] for i in range(len(kids))]
+        elif isinstance(kids, pikepdf.Dictionary):
+            children = [kids]
+        else:
+            continue
+        changed = False
+        for index, child in enumerate(children):
+            if not isinstance(child, pikepdf.Dictionary):
+                continue
+            if child.get("/Type", pikepdf.Name.StructElem) == pikepdf.Name.StructElem:
+                if child.is_indirect:
+                    if child.objgen in seen:
+                        return
+                    seen.add(child.objgen)
+                parent = child.get("/P")
+                if (
+                    child.is_indirect
+                    and isinstance(child.get("/S"), pikepdf.Name)
+                    and isinstance(parent, pikepdf.Dictionary)
+                    and parent.objgen == owner.objgen
+                ):
+                    pending.append(child)
+                continue
+            if (
+                owner is root
+                or owner.get("/S") != pikepdf.Name.Link
+                or child.get("/Type") != pikepdf.Name.OBJR
+                or set(child.keys()) - {"/Type", "/Obj", "/Pg"}
+            ):
+                continue
+            original = child.get("/Obj")
+            if not isinstance(original, pikepdf.Dictionary) or not original.is_indirect:
+                continue
+            match = replacements.pop(original.objgen, None)
+            if match is None:
+                continue
+            page_id, clean = match
+            # /Pg on an OBJR takes precedence for links spanning several pages.
+            page = child.get("/Pg", owner.get("/Pg"))
+            if not isinstance(page, pikepdf.Dictionary) or page.objgen != page_id:
+                continue
+            # Preserve the structure element's identity for /P and /ParentTree.
+            # An unrelated reference to the old /K array or OBJR must still fail.
+            ref = pikepdf.Dictionary(dict(child.items()))
+            ref["/Obj"] = clean
+            children[index] = document.make_indirect(ref) if child.is_indirect else ref
+            changed = True
+        if changed:
+            updated = pikepdf.Array(children) if isinstance(kids, pikepdf.Array) else children[0]
+            updates.append((owner, updated))
+    for owner, updated in updates:
+        owner["/K"] = updated
+
+
 def _strip_uri_links(document: pikepdf.Pdf) -> bool:
     removed = False
+    replacements: _Replacements = {}
     for page in document.pages:
+        page_id = page.obj.objgen
         annotations = page.obj.get("/Annots")
         if not isinstance(annotations, pikepdf.Array):
             continue
@@ -129,16 +243,26 @@ def _strip_uri_links(document: pikepdf.Pdf) -> bool:
         for index, annotation in enumerate(retained):
             if not _is_ordinary_uri_link(annotation):
                 continue
-            # Replace only the page's annotation reference. An action, annotation,
-            # or annotation array shared elsewhere still faces the full name policy.
+            parent = annotation.get("/P")
+            if (annotation.is_indirect and annotation.objgen in replacements) or (
+                parent is not None
+                and (not isinstance(parent, pikepdf.Dictionary) or parent.objgen != page_id)
+            ):
+                # Keep the ambiguous reference visible to the full graph check.
+                continue
+            # The original stays intact for detection of unexpected sharing.
             clean = pikepdf.Dictionary(
                 {key: value for key, value in annotation.items() if key != "/A"}
             )
             retained[index] = document.make_indirect(clean) if annotation.is_indirect else clean
+            if annotation.is_indirect:
+                replacements[annotation.objgen] = (page_id, retained[index])
             changed = True
         if changed:
             page.obj["/Annots"] = pikepdf.Array(retained)
             removed = True
+    if replacements:
+        _relink_tagged_annotations(document, replacements)
     return removed
 
 
