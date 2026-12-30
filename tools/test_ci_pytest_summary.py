@@ -11,6 +11,7 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".github/scripts/summarize-pytest.py"
 summary = cast(Callable[[Path, str, str], str], run_path(str(SCRIPT))["summary"])
+report = cast(Callable[[Path, str, str, str], str], run_path(str(SCRIPT))["report"])
 COLLECTION = "collected 5 items / 2 deselected / 3 selected"
 INCOMPLETE = "- Status: Incomplete"
 
@@ -44,11 +45,12 @@ def test_complete_summary_uses_only_aggregate_results(
         encoding="utf-8",
     )
     passed, failed, errored, skipped = expected_counts
+    human = "1m 04.23s" if duration.startswith("64") else "0m 02.45s"
     assert summary(log, exit_code, outcome) == (
         f"- Status: {expected_status}\n"
         f"- Passed: {passed} · Failed: {failed} · Errored: {errored} · Skipped: {skipped}\n"
-        "- Selected: 3 · Deselected: 2\n"
-        f"- Duration: {duration.split()[0]}"
+        "- Collected: 5 · Selected: 3 · Deselected: 2\n"
+        f"- Pytest duration: {duration.split()[0]} ({human})"
     )
 
 
@@ -98,3 +100,78 @@ def test_incomplete_summary_omits_counts(
 
 def test_missing_log_is_incomplete(tmp_path: Path) -> None:
     assert summary(tmp_path / "missing.log", "0", "success") == INCOMPLETE
+
+
+@pytest.mark.parametrize("shard", range(4))
+def test_report_shard(tmp_path, shard):
+    log = tmp_path / "log"
+    log.write_text(f"{COLLECTION}\n=== 3 passed, 2 deselected in 2.45s ===\n")
+    assert report(log, "0", "success", str(shard)) == (
+        f"### Server test shard ID {shard} (4 shards)\n\n" + summary(log, "0", "success")
+    )
+
+
+@pytest.mark.parametrize("shard", ["4", "-1", "", "1\nsynthetic-private-marker"])
+def test_invalid_shard(tmp_path, shard):
+    assert report(tmp_path / "log", "0", "success", shard) == INCOMPLETE
+
+
+@pytest.mark.parametrize(
+    ("duration", "human"),
+    [
+        ("59.99s", "0m 59.99s"),
+        ("60.00s (0:01:00)", "1m 00.00s"),
+        ("120.00s (0:01:59)", "2m 00.00s"),
+        ("123.45s (0:02:03)", "2m 03.45s"),
+    ],
+)
+def test_duration_and_expected_outcomes(tmp_path, duration, human):
+    log = tmp_path / "log"
+    log.write_text(
+        f"{COLLECTION}\n"
+        f"= 1 passed, 2 deselected, 1 xfailed, 1 xpassed, 2 warnings in {duration} =\n"
+    )
+    assert summary(log, "0", "success").endswith(
+        f"Pytest duration: {duration.split()[0]} ({human})"
+    )
+
+
+@pytest.mark.parametrize(
+    "totals",
+    [
+        "3 passed, 2 deselected",
+        "3 passed, 2 deselected in 1.",
+        "3 passed, 2 deselected in -1.00s",
+        "3 passed, 2 deselected in 61.00s (0:02:01)",
+        "3 passed, 2 deselected in 60.00s (0:00:60)",
+        "1 passed, 3 passed, 2 deselected in 1.00s",
+        "3 passed, 1 private, 2 deselected in 1.00s",
+        "3 passed, 0 failed, 2 deselected in 1.00s",
+        "4 passed, 1 error, 2 deselected in 1.00s",
+        "3 passed, 4 errors, 2 deselected in 1.00s",
+        "3 passed, 1 error, 2 errors, 2 deselected in 1.00s",
+    ],
+)
+def test_invalid_totals(tmp_path, totals):
+    log = tmp_path / "log"
+    log.write_text(f"{COLLECTION}\n=== {totals} ===\n")
+    status = ("1", "failure") if "error" in totals else ("0", "success")
+    assert summary(log, *status) == INCOMPLETE
+
+
+def test_conflicting_collection(tmp_path):
+    log = tmp_path / "log"
+    log.write_text(
+        f"{COLLECTION}\ncollected 6 items / 2 deselected / 4 selected\n"
+        "=== 3 passed, 2 deselected in 1.00s ===\n"
+    )
+    assert summary(log, "0", "success") == INCOMPLETE
+
+
+def test_conflicting_totals(tmp_path):
+    log = tmp_path / "log"
+    log.write_text(
+        f"{COLLECTION}\n=== 3 failed, 2 deselected in 1.00s ===\n"
+        "=== 3 passed, 2 deselected in 1.00s ===\n"
+    )
+    assert summary(log, "0", "success") == INCOMPLETE

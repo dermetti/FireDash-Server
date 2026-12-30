@@ -8,69 +8,108 @@ import os
 import re
 from pathlib import Path
 
-COLLECTION = re.compile(r"collected ([0-9]+) items? / ([0-9]+) deselected / ([0-9]+) selected")
-TOTALS = re.compile(
-    r"=+ ([0-9]+ [a-z]+(?:, [0-9]+ [a-z]+)*) in ([0-9]+\.[0-9]+s)"
-    r"(?: \([0-9]+:[0-9]{2}:[0-9]{2}\))? =+"
+COLLECTION = re.compile(
+    r"collected ([0-9]{1,9}) items? / ([0-9]{1,9}) deselected / ([0-9]{1,9}) selected"
 )
+TOTALS = re.compile(
+    r"=+ ([0-9]{1,9} [a-z]+(?:, [0-9]{1,9} [a-z]+)*) in ([0-9]{1,5})\.([0-9]{2})s"
+    r"(?: \(([0-9]{1,2}:[0-9]{2}:[0-9]{2})\))? =+"
+)
+LABELS = {"passed", "failed", "error", "skipped", "xfailed", "xpassed", "deselected", "warning"}
+INCOMPLETE = "- Status: Incomplete"
 
 
 def summary(log: Path, exit_code: str, outcome: str) -> str:
-    incomplete = "- Status: Incomplete"
     status = {("0", "success"): "Passed", ("1", "failure"): "Failed"}.get((exit_code, outcome))
     if status is None:
-        return incomplete
+        return INCOMPLETE
 
     collection = None
-    last_line = ""
+    totals = None
     try:
         with log.open(encoding="utf-8", errors="replace") as output:
             for line in output:
-                if line.strip():
-                    last_line = line.strip()
-                    if collection is None:
-                        collection = COLLECTION.fullmatch(last_line)
+                line = line.strip()
+                if not line:
+                    continue
+                if totals is not None:
+                    return INCOMPLETE
+                if match := COLLECTION.fullmatch(line):
+                    if collection is not None:
+                        return INCOMPLETE
+                    collection = match
+                elif line.startswith("="):
+                    totals = TOTALS.fullmatch(line)
     except OSError:
-        return incomplete
+        return INCOMPLETE
 
-    totals = TOTALS.fullmatch(last_line)
     if collection is None or totals is None:
-        return incomplete
+        return INCOMPLETE
 
     collected, deselected, selected = map(int, collection.groups())
-    counts = {label: int(count) for count, label in re.findall(r"([0-9]+) ([a-z]+)", totals[1])}
+    counts: dict[str, int] = {}
+    for part in totals[1].split(", "):
+        count, label = part.split()
+        label = {"errors": "error", "warnings": "warning"}.get(label, label)
+        if label not in LABELS or label in counts or not int(count):
+            return INCOMPLETE
+        counts[label] = int(count)
     passed, failed, errored, skipped = (
         counts.get(key, 0) for key in ("passed", "failed", "error", "skipped")
     )
-    errored += counts.get("errors", 0)
-    # A teardown error can accompany another outcome for the same selected test.
-    reported = (
-        passed + failed + errored + skipped + counts.get("xfailed", 0) + counts.get("xpassed", 0)
-    )
+    # A setup error can replace a result. Each test can also have one teardown error.
+    results = passed + failed + skipped + counts.get("xfailed", 0) + counts.get("xpassed", 0)
     if (
-        collected != selected + deselected
+        not selected
+        or collected != selected + deselected
         or counts.get("deselected", 0) != deselected
-        or reported < selected
-        or (reported > selected and not errored)
+        or results > selected
+        or not selected <= results + errored <= 2 * selected
+        or (failed + errored == 0) != (status == "Passed")
     ):
-        return incomplete
-    if (failed + errored == 0) != (status == "Passed"):
-        return incomplete
+        return INCOMPLETE
+
+    seconds, fraction, clock = int(totals[2]), totals[3], totals[4]
+    minutes, remainder = divmod(seconds, 60)
+    if clock:
+        # pytest truncates its clock but rounds decimal seconds to hundredths.
+        hours, mins, secs = map(int, clock.split(":"))
+        elapsed = hours * 3600 + mins * 60 + secs
+        if (
+            mins >= 60
+            or secs >= 60
+            or elapsed < 60
+            or not (elapsed == seconds or (fraction == "00" and elapsed == seconds - 1))
+        ):
+            return INCOMPLETE
 
     return (
         f"- Status: {status}\n"
         f"- Passed: {passed} · Failed: {failed} · Errored: {errored} · Skipped: {skipped}\n"
-        f"- Selected: {selected} · Deselected: {deselected}\n"
-        f"- Duration: {totals[2]}"
+        f"- Collected: {collected} · Selected: {selected} · Deselected: {deselected}\n"
+        f"- Pytest duration: {seconds}.{fraction}s ({minutes}m {remainder:02}.{fraction}s)"
+    )
+
+
+def report(log: Path, exit_code: str, outcome: str, shard: str) -> str:
+    # Dependency installation may have failed before pytest could start.
+    if not exit_code:
+        return INCOMPLETE
+    from tools.ci_shard import SHARD_COUNT
+
+    if shard not in map(str, range(SHARD_COUNT)):
+        return INCOMPLETE
+    return f"### Server test shard ID {shard} ({SHARD_COUNT} shards)\n\n" + summary(
+        log, exit_code, outcome
     )
 
 
 if __name__ == "__main__":
-    print(f"### Server test shard {os.environ['SHARD']}\n")
     print(
-        summary(
+        report(
             Path(os.environ["RUNNER_TEMP"]) / "pytest-shard.log",
-            os.environ["PYTEST_EXIT_CODE"],
-            os.environ["PYTEST_OUTCOME"],
+            os.environ.get("PYTEST_EXIT_CODE", ""),
+            os.environ.get("PYTEST_OUTCOME", ""),
+            os.environ.get("SHARD", ""),
         )
     )

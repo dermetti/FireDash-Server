@@ -61,7 +61,7 @@ firedash-test --tb=no -m slow
 # Complete regression, including extended workloads, with skip and timing reports
 firedash-test --tb=no -ra --durations=25
 
-# Collect node IDs or run one CI shard locally (use 0 or 1)
+# Collect node IDs or run one CI shard locally (use ID 0, 1, 2 or 3)
 firedash-test --tb=no --collect-only -q
 firedash-test --tb=no --collect-only -q -p tools.ci_shard --ci-shard=0
 firedash-test --tb=no -p tools.ci_shard --ci-shard=1 -ra --durations=25
@@ -185,7 +185,9 @@ the catalog and dump comparison with PostgreSQL 17/PostGIS in CI.
 | `static-checks` | Ruff, mypy, Bandit, Django system checks, OpenAPI validation, and dependency integrity | 15 min |
 | `server-test-shards (0)` | Partition 0 of the complete PostgreSQL/PostGIS regression suite | 20 min |
 | `server-test-shards (1)` | Partition 1 of the complete PostgreSQL/PostGIS regression suite | 20 min |
-| `server-tests` | Required status that succeeds only when both shards succeed | 5 min |
+| `server-test-shards (2)` | Partition 2 of the complete PostgreSQL/PostGIS regression suite | 20 min |
+| `server-test-shards (3)` | Partition 3 of the complete PostgreSQL/PostGIS regression suite | 20 min |
+| `server-tests` | Required status that succeeds only when all four shards succeed | 5 min |
 | `deployment-security` | Native Debian 13 worker and wheel integrity, production database bootstrap and migrations, privilege and backup checks, deployment and privileged integration tests, and migration drift | 30 min |
 | `dependency-audit` | Independent advisory report for review | 15 min |
 | `acme-environment` | Pinned Debian 13 Certbot/plugin verification | 15 min |
@@ -200,20 +202,23 @@ root-only signing-key rotation test, native EULA evidence ownership and Linux
 credential metadata checks. Signing-key rotation exit 77 is a failed CI
 verification and means the check is unverified in an unsupported environment.
 
-Each shard has its own runner, workspace, scratch directory and PostgreSQL
-17/PostGIS service. The deployment-security job provisions its own service.
+Each of the four shards has its own runner, workspace, scratch directory,
+test log, disposable test database and PostgreSQL 17/PostGIS service.
+The deployment-security job provisions its own service.
 `tools.ci_shard` partitions the complete collection by the first byte of the
-SHA-256 digest of each UTF-8 pytest node ID modulo two. Selection is disjoint
+SHA-256 digest of each UTF-8 pytest node ID modulo four. Selection is disjoint
 and exhaustive, including parametrized, historical migration, and extended
-workload cases. Each shard runs pytest serially and the matrix uses
-`fail-fast: false`. Superseded runs on the same ref are cancelled. The
-workflow token has read-only contents access.
+workload cases. Before filtering, the plugin checks that the workflow matrix
+contains each zero-based ID exactly once. Each runner uses one serial pytest
+process and the matrix uses `fail-fast: false`. Superseded runs on the same
+ref are cancelled. The workflow token has read-only contents access.
 
 Runner APT and Python dependency installation steps have five-minute limits,
-the shard pytest step has ten minutes, and its reporting step has one minute.
+the shard pytest step has 15 minutes, and its reporting step has one minute.
 Job budgets also cover setup and reporting, so a job budget can expire first.
 A timeout cannot satisfy a mandatory gate. Four minutes is the routine CI
-performance objective and is outside the release criteria.
+performance objective and is outside the release criteria. The initial estimate
+of six to seven minutes for the server stage awaits hosted measurements.
 
 Runner and disposable Debian container APT installs use existing
 authenticated repositories, fresh indexes, 15-second HTTP/HTTPS connection
@@ -224,10 +229,14 @@ and the Debian container refreshes its own. Python installs retain locked
 binary wheels, hash verification and pip dependency checks. GeoDjango jobs
 install `gdal-bin --no-install-recommends`. The GIS check validates GEOS,
 EPSG/PROJ data, coordinate transformations and the GDAL GeoJSON driver.
-Both shards install qpdf and verify `qpdf --version` before pytest.
+All four shards install qpdf and verify `qpdf --version` before pytest.
 
-Each shard publishes an aggregate step summary with status, pass/fail/error/skip
-counts, selection counts and pytest duration for complete results. If the
+Each step summary identifies the shard ID and total shard count. For complete
+results it shows status, pass/fail/error/skip counts and the collection size
+before filtering. Selected tests belong to this shard. Deselected tests belong
+to the other shards and are distinct from skipped tests. Compare pytest time
+(seconds and minutes/seconds) with the Actions job duration to see how much
+time the runner spent outside pytest, including setup and reporting. If the
 summary step can run after an interruption, it marks incomplete results as
 such. The pytest exit status, detailed logs and slow-test timings remain
 available in the job.
@@ -250,7 +259,7 @@ alternative C.UTF-8 spelling.
   identity-switch test can be locally unverified if the environment cannot
   perform its required non-interactive sudo operation. Leave its conditions
   and host privileges intact.
-- **Hosted CI** verifies both independent shards, their result summaries and all
+- **Hosted CI** verifies all four independent shards, their result summaries and all
   release gates, including the actual service-container locale, production
   role/audit denials and backup readability. Both real native PDF tests belong
   in this verification. Previous local results do not certify a new candidate.

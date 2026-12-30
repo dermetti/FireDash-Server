@@ -96,7 +96,7 @@ jobs:
     needs: server-test-shards
     if: ${{ always() }}
     steps:
-      - name: Require both independent server test shards
+      - name: Require all four independent server test shards
         env:
           SHARD_RESULT: ${{ needs.server-test-shards.result }}
         run: test "$SHARD_RESULT" = success
@@ -107,7 +107,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1]
+        shard: [0, 1, 2, 3]
 
     services:
       postgres:
@@ -260,7 +260,7 @@ jobs:
           PYTEST_OUTCOME: ${{ steps.pytest.outcome }}
         run: |
           if [[ -f .github/scripts/summarize-pytest.py ]]; then
-            python3 .github/scripts/summarize-pytest.py >> "$GITHUB_STEP_SUMMARY"
+            PYTHONPATH=. python3 .github/scripts/summarize-pytest.py >> "$GITHUB_STEP_SUMMARY"
           else
             printf '### Server test shard %s\n\n- Status: Incomplete\n' "$SHARD" >> "$GITHUB_STEP_SUMMARY"
           fi
