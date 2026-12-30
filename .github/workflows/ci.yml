@@ -568,7 +568,7 @@ jobs:
           git archive HEAD | tar --exclude='.secrets' --exclude='provider-signing.key' -x -C "$source_snapshot"
           # Only filtered public source: allow unprivileged container users to read it.
           chmod -R a+rX "$source_snapshot"
-          docker run --rm -v "$source_snapshot:/source:ro" debian:13-slim bash -ceu '
+          docker run --rm -v "$source_snapshot:/source:ro" debian:13 bash -ceu '
             apt_options=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2)
             apt-get "${apt_options[@]}" --error-on=any update
             apt-get "${apt_options[@]}" install -y python3-venv ca-certificates util-linux certbot openssl restic sqv
