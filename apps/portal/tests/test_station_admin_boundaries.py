@@ -233,38 +233,14 @@ def test_vehicle_forms_persist_submitted_fields_and_active_state(client, station
 
 @pytest.mark.django_db
 def test_department_admin_must_change_station_scope_atomically(client, station_admin_scope):
-    station_admin, department, _, _, _, _, _ = station_admin_scope
-    department_admin = User.objects.create_user("scope@example.test", "Scope", "safe-password")
-    DepartmentMembership.objects.create(
-        user=department_admin, department=department, created_by=department_admin
-    )
-    additional_station = Station.objects.create(
-        department=department, name="Station Three", short_code="THR"
-    )
+    station_admin, department, _, additional_station, *_ = station_admin_scope
+    department_admin = department.created_by
     client.force_login(department_admin)
     session = client.session
     session["recent_reauthentication_at"] = timezone.now().timestamp()
     session.save()
 
-    response = client.post(
-        reverse("portal-department-manage", args=(department.id,)),
-        {
-            "action": "grant-station",
-            "user_id": station_admin.id,
-            "station_id": additional_station.id,
-        },
-    )
-
-    assert response.status_code == 403
-    assert not StationAdminAssignment.objects.filter(
-        user=station_admin, station=additional_station
-    ).exists()
     original = StationAdminAssignment.objects.get(user=station_admin, status="ACTIVE")
-    response = client.post(
-        reverse("portal-department-manage", args=(department.id,)),
-        {"action": "revoke-station", "assignment_id": original.id},
-    )
-    assert response.status_code == 403
     response = client.post(
         reverse("portal-administrator-detail", args=(department.pk, station_admin.pk)),
         {"action": "scope", "station_id": additional_station.pk},

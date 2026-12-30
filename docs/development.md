@@ -149,12 +149,27 @@ intact and avoid bulk database removal, forced drops, or terminating sessions.
 
 ## Test design and security
 
-- Test server behavior, persisted state, protocols, and security. Use response
-  context or form errors for filtering and validation. Retain rendered-output
-  assertions that protect escaping, tenant isolation, or secret
-  non-disclosure. CSS, wording, layout, and browser appearance belong in
-  manual acceptance. Keep functional HTTP/HTMX, CSRF, privacy/cache-header,
-  CLI diagnostic, and redaction coverage.
+- Inspect existing coverage first. Extend or correct a test at the same
+  regression boundary. Add a case only for a distinct failure, business rule,
+  security boundary, protocol requirement, or operational contract. When
+  replacing a workflow or architecture, adapt or remove obsolete tests in
+  the same change. Keep supported compatibility, rejection, and migration cases.
+- Parameterize representative input classes and meaningful boundaries.
+  Combine dimensions only when they interact. Preserve distinct malformed
+  inputs, security variations, supported protocol variants, and past regressions.
+- Test observable behavior, persisted state, authorization, protocols, and
+  side effects. Use response context or form errors for filtering and
+  validation. Check internal structure or call order only when required by
+  an approved security, performance, or operational contract.
+- Leave appearance, CSS, layout, placeholders, and ordinary wording to manual
+  acceptance. Check rendered output for functional controls, submission and
+  navigation targets, accessibility, escaping, tenant isolation, non-disclosure,
+  required legal or consent information, and other explicit product contracts.
+  Keep functional HTTP/HTMX, CSRF, privacy/cache-header, CLI diagnostic,
+  and redaction coverage.
+- Create only the data the scenario needs. Use lightweight fixtures and
+  efficient setup for prerequisites. Exercise real production services when
+  testing their behavior, side effects, or authorization decisions.
 - Preserve persisted authorization and negative unauthorized and cross-tenant
   coverage. Use rollback-isolated `django_db` for ordinary database tests and
   `transaction=True` for real commits, callback execution, visibility across
@@ -169,6 +184,11 @@ intact and avoid bulk database removal, forced drops, or terminating sessions.
   queue. Keep that queue in place when testing background work. Preserve the
   service boundaries in [architecture](architecture.md) and the credential
   and crypto controls in [security](security.md).
+
+In implementation reports, summarize collected pytest cases added, removed,
+and the net change. Distinguish cases from test function definitions and
+briefly explain significant changes. Focused collection counts suffice for
+localized work.
 
 ## CI release gates and isolation
 

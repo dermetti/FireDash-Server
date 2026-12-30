@@ -36,7 +36,8 @@ browser = _browser
 case = _case
 provider_release = _provider_release
 
-pytestmark = pytest.mark.django_db(transaction=True)
+# Live agreement review and acceptance require autocommit at entry.
+pytestmark = pytest.mark.django_db
 
 
 def initial(case):
@@ -73,7 +74,7 @@ def test_initial_choices_are_prominent_unselected_and_agpl_needs_no_verification
     page = browser.get(initial(case))
     html = page.content.decode()
     assert html.count('type="radio"') == 2 and " checked" not in html
-    assert "Acceptance history" not in html and "Legal status</h2>" not in html
+    assert "Acceptance history" not in html and 'id="legal-status-heading"' not in html
     assert browser.post(initial(case), {}).context["form"].errors
     monkeypatch.setattr(
         services, "verify_document_set", lambda *a, **k: pytest.fail("No AGPL provider traffic")
@@ -88,6 +89,7 @@ def test_initial_choices_are_prominent_unselected_and_agpl_needs_no_verification
 
 
 @pytest.mark.safety_onboarding
+@pytest.mark.django_db(transaction=True)
 def test_initial_review_then_accept_completes_selection(browser, case):
     decision = DepartmentLegalDecision.objects.create(
         department=case.department, onboarding_required=True
@@ -101,6 +103,7 @@ def test_initial_review_then_accept_completes_selection(browser, case):
     assert decision.onboarding_completed_at and decision.mode == "SUPPLEMENTARY"
 
 
+@pytest.mark.django_db(transaction=True)
 def test_review_single_complete_language_and_validation_anchor(browser, case):
     url = start(browser, case)
     german = browser.get(url)
@@ -119,6 +122,7 @@ def test_review_single_complete_language_and_validation_anchor(browser, case):
     )
 
 
+@pytest.mark.django_db(transaction=True)
 def test_agpl_choice_and_prior_applicable_acceptance_are_separate(browser, case):
     browser.post(start(browser, case), consent())
     url = reverse("portal-department-legal", args=(case.department.pk,))
@@ -131,6 +135,7 @@ def test_agpl_choice_and_prior_applicable_acceptance_are_separate(browser, case)
     assert DepartmentAcceptance.objects.count() == 1
 
 
+@pytest.mark.django_db(transaction=True)
 def test_system_preview_explicit_authorized_live_and_no_persistence(browser, case, monkeypatch):
     from apps.portal import legal_views
 
@@ -149,7 +154,8 @@ def test_system_preview_explicit_authorized_live_and_no_persistence(browser, cas
     monkeypatch.setattr(legal_views, "verify_document_set", verified)
     preview = browser.post(url)
     assert preview.status_code == 200 and b'id="agreement-de"' in preview.content
-    assert b"Accept supplementary agreement</button>" not in preview.content
+    assert b'id="acceptance"' not in preview.content
+    assert b"Accept supplementary agreement" not in preview.content
     agreements = preview.context["agreements"]
     english = browser.post(url, {"language": "en"})
     assert b'id="agreement-en"' in english.content
@@ -204,6 +210,8 @@ def test_settings_and_reminder_share_one_readonly_projection(browser, case, monk
     monkeypatch.setattr(views, "department_legal_status", counted)
     page = browser.get(reverse("portal-department-settings", args=(case.department.pk,)))
     assert page.status_code == 200 and calls == [True]
+    assert page.context["legal_status"].eula_state.value == "not_accepted"
+    assert page.context["department"] == case.department
 
 
 def test_changed_terms_acknowledgment_does_not_repeat_the_safety_or_eula_steps(browser, case):
@@ -250,6 +258,7 @@ def test_initial_gate_never_intercepts_authentication_api_or_emergency(case, mod
 
 
 @pytest.mark.safety_onboarding
+@pytest.mark.django_db(transaction=True)
 def test_new_department_administrator_acknowledges_safety_without_reaccepting(browser, case):
     from apps.accounts.models import User
     from apps.authorization.models import DepartmentMembership
@@ -270,6 +279,7 @@ def test_new_department_administrator_acknowledges_safety_without_reaccepting(br
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux protected projection support")
+@pytest.mark.django_db(transaction=True)
 def test_accepted_infrastructure_documents_are_local_scoped_and_exact(
     browser, case, monkeypatch, projection_directory, store, etc_base
 ):
@@ -407,6 +417,7 @@ def test_department_reassignment_rejects_stale_form_and_gates_station_post(brows
     assert not DepartmentLegalDecision.objects.filter(department=other).exists()
 
 
+@pytest.mark.django_db(transaction=True)
 def test_system_legal_attention_clears_after_acceptance(browser, case, monkeypatch):
     from dataclasses import replace
 
@@ -436,6 +447,7 @@ def test_system_legal_attention_clears_after_acceptance(browser, case, monkeypat
 
 
 @pytest.mark.safety_onboarding
+@pytest.mark.django_db(transaction=True)
 def test_provider_failure_preserves_facts_and_leaves_the_voluntary_choice_open(
     browser, case, monkeypatch
 ):
@@ -462,6 +474,7 @@ def test_provider_failure_preserves_facts_and_leaves_the_voluntary_choice_open(
     assert not DepartmentAcceptance.objects.exists()
 
 
+@pytest.mark.django_db(transaction=True)
 def test_legal_overview_uses_one_current_metadata_lookup_and_no_history(browser, case):
     from django.db import connection
     from django.test.utils import CaptureQueriesContext
@@ -553,6 +566,7 @@ def test_invalid_bilingual_terms_revision_is_unavailable_without_changing_acknow
     assert decision.licensing_acknowledged_at == original_status.context["licensing_date"]
 
 
+@pytest.mark.django_db(transaction=True)
 def test_infrastructure_scope_attention_counts_once_and_follows_confirmation(
     browser, case, monkeypatch
 ):
@@ -597,6 +611,7 @@ def test_infrastructure_scope_attention_counts_once_and_follows_confirmation(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux protected projection support")
+@pytest.mark.django_db(transaction=True)
 def test_scope_confirmation_uses_private_local_identity_and_fails_closed(
     browser, case, monkeypatch, projection_directory, store, etc_base, caplog
 ):

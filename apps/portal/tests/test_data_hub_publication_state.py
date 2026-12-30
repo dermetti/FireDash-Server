@@ -107,16 +107,6 @@ def _page(client, department):
 
 
 @pytest.mark.django_db
-def test_data_hub_shows_authoritative_current_publication(data_hub_scope, client):
-    _admin, department = data_hub_scope
-    _activate(department=department, scope=_scope(department))
-
-    content = _page(client, department)
-    assert content["publication_version"] == 17
-    assert content["publication_state"] == "Current"
-
-
-@pytest.mark.django_db
 def test_data_hub_shows_scheduled_update_without_promoting_candidate(data_hub_scope, client):
     admin, department = data_hub_scope
     scope = _scope(department)

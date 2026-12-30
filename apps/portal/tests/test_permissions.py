@@ -125,33 +125,21 @@ def test_department_admin_cannot_use_retired_station_actions(client, portal_data
     session["recent_reauthentication_at"] = timezone.now().timestamp()
     session.save()
 
-    assignment = StationAdminAssignment.objects.get(
-        user=station_admin, station=station, status=StationAdminAssignment.Status.ACTIVE
+    assignment = StationAdminAssignment.objects.get(user=station_admin, station=station)
+    other = Station.objects.create(department=department, name="Additional", short_code="ADD")
+    url = reverse("portal-department-manage", args=(department.id,))
+    before = list(StationAdminAssignment.objects.order_by("pk").values())
+    audits = AuditEvent.objects.count()
+    assert (
+        client.post(url, {"action": "revoke-station", "assignment_id": assignment.id}).status_code
+        == 403
     )
     response = client.post(
-        reverse("portal-department-manage", args=(department.id,)),
-        {"action": "revoke-station", "assignment_id": assignment.id},
+        url, {"action": "grant-station", "user_id": station_admin.id, "station_id": other.id}
     )
     assert response.status_code == 403
-    assignment.refresh_from_db()
-    assert assignment.status == StationAdminAssignment.Status.ACTIVE
-    assert not AuditEvent.objects.filter(
-        action="authorization.station_admin_revoked", target_uuid=assignment.id
-    ).exists()
-
-    client.force_login(station_admin)
-    assert client.get(reverse("portal-station-manage", args=(station.id,))).status_code == 200
-
-    client.force_login(department_admin)
-    session = client.session
-    session["recent_reauthentication_at"] = timezone.now().timestamp()
-    session.save()
-    response = client.post(
-        reverse("portal-department-manage", args=(department.id,)),
-        {"action": "grant-station", "user_id": station_admin.id, "station_id": station.id},
-    )
-    assert response.status_code == 403
-    assert not AuditEvent.objects.filter(action="authorization.station_admin_granted").exists()
+    assert list(StationAdminAssignment.objects.order_by("pk").values()) == before
+    assert AuditEvent.objects.count() == audits
     client.force_login(station_admin)
     assert client.get(reverse("portal-station-manage", args=(station.id,))).status_code == 200
 

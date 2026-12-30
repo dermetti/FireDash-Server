@@ -28,6 +28,9 @@ def test_shards_are_disjoint_exhaustive_deterministic_and_balanced():
     partitions = []
     for shard in range(4):
         config = config_for(shard)
+        assert (
+            ci_shard.pytest_report_header(config) == f"Independent CI shard ID {shard} (4 shards)"
+        )
         items = [SimpleNamespace(nodeid=n) for n in nodes]
         excluded = [item for item in items if expected[item.nodeid] != shard]
         ci_shard.pytest_collection_modifyitems(config, items)
@@ -64,13 +67,6 @@ def test_invalid_shard(value):
     ci_shard.pytest_addoption(SimpleNamespace(addoption=parser.add_argument))
     with pytest.raises(argparse.ArgumentError):
         parser.parse_args(["--ci-shard", value])
-
-
-@pytest.mark.parametrize("shard", range(4))
-def test_header(shard):
-    assert ci_shard.pytest_report_header(config_for(shard)) == (
-        f"Independent CI shard ID {shard} (4 shards)"
-    )
 
 
 def test_workflow_matrix():

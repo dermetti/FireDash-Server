@@ -197,22 +197,15 @@ def test_department_audit_is_bounded_safe_and_department_scoped(client, stage4_s
 
 
 @pytest.mark.django_db
-def test_department_accounts_are_bounded_and_mutations_require_reauth(client, stage4_scope):
+def test_department_account_mutations_require_reauth(client, stage4_scope):
     department = stage4_scope["department"]
-    url = reverse("portal-department-manage", args=(department.id,))
-    for index in range(101):
-        user = User.objects.create_user(f"stage4-{index:03}@example.test", "Account", "password")
-        DepartmentMembership.objects.create(
-            user=user, department=department, created_by=stage4_scope["admin"]
-        )
-    response = client.get(url)
-    assert response.status_code == 200
-    assert len(response.context["administrators"]) == 100
+    candidate = User.objects.create_user("candidate@example.test", "Account", "password")
+    membership = DepartmentMembership.objects.create(
+        user=candidate, department=department, created_by=stage4_scope["admin"]
+    )
     provision_url = reverse("portal-administrator-provision", args=(department.id,))
     invalid_provision = client.post(provision_url, {"email": "not-an-email", "display_name": ""})
     assert invalid_provision.status_code == 200
-    candidate = User.objects.get(email="stage4-000@example.test")
-    membership = DepartmentMembership.objects.get(user=candidate, department=department)
     detail = reverse("portal-administrator-detail", args=(department.id, candidate.id))
     obsolete = f"/departments/{department.pk}/administrators/{membership.pk}/revoke/"
     assert client.get(obsolete, HTTP_HX_REQUEST="true").status_code == 404

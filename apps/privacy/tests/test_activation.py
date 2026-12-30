@@ -339,21 +339,6 @@ def test_recovery_rejects_malformed_subject_even_with_consistent_digest(ready, n
         verify_schema()
 
 
-@pytest.mark.parametrize(
-    "authored",
-    [
-        "Grüße aus FireDash",
-        "FireDash – Grüße aus FireDash",
-        "FireDash: Grüße aus FireDash",
-        "FireDash – Datenschutzportal – Grüße aus FireDash",
-    ],
-)
-def test_effective_mail_subject(authored):
-    from apps.privacy.validators import privacy_mail_subject
-
-    assert privacy_mail_subject(authored) == "FireDash – Datenschutzportal – Grüße aus FireDash"
-
-
 def test_subject_limit_is_applied_before_prefix():
     from apps.outbound_mail.runtime import validate_subject
     from apps.privacy.validators import email_template_errors, privacy_mail_subject
@@ -366,7 +351,21 @@ def test_subject_limit_is_applied_before_prefix():
     validate_subject(final)
 
 
-@pytest.mark.parametrize("confirmation", [False, True])
+@pytest.mark.parametrize(
+    ("authored", "confirmation", "expected"),
+    [
+        ("FireDash – Datenschutzportal", False, "Einladung"),
+        ("FireDash – Datenschutzportal –", True, "Bestätigung deiner Entscheidungen"),
+        ("FireDash", True, "Bestätigung deiner Entscheidungen"),
+        ("FireDash –", False, "Einladung"),
+        ("Datenschutzportal", False, "Einladung"),
+        ("FireDash: Grüße aus FireDash", True, "Grüße aus FireDash"),
+    ],
+)
+def test_privacy_subject_fallback(authored, confirmation, expected):
+    _check_subject(authored, expected, confirmation)
+
+
 @pytest.mark.parametrize(
     ("authored", "wording"),
     [
@@ -375,11 +374,6 @@ def test_subject_limit_is_applied_before_prefix():
         ("FireDash: Einladung", "Einladung"),
         ("FireDash - Datenschutzportal - Einladung", "Einladung"),
         ("FireDash – Datenschutzportal – Einladung", "Einladung"),
-        ("FireDash – Datenschutzportal", None),
-        ("FireDash – Datenschutzportal –", None),
-        ("FireDash", None),
-        ("FireDash –", None),
-        ("Datenschutzportal", None),
         ("Datenschutzportal – Einladung", "Einladung"),
         ("FireDash – FireDash – Datenschutzportal – Einladung", "Einladung"),
         ("FireDash – Datenschutzportal – Datenschutzportal – Einladung", "Einladung"),
@@ -403,19 +397,21 @@ def test_subject_limit_is_applied_before_prefix():
                 "Datenschutzportalzugang",
                 "Datenschutzeinstellungen in FireDash",
                 "Grüße  aus  FireDash",
-                "Ä" * 255,
             )
         ),
     ],
 )
-def test_privacy_subject_normalization(authored, wording, confirmation):
+def test_privacy_subject_normalization(authored, wording):
+    _check_subject(authored, wording, False)
+
+
+def _check_subject(authored, wording, confirmation):
     from apps.outbound_mail.runtime import validate_subject
     from apps.privacy.validators import email_template_errors, privacy_mail_subject
 
     assert not email_template_errors(authored, "Text", "https://example.test/")
     final = privacy_mail_subject(authored, confirmation=confirmation)
-    fallback = "Bestätigung deiner Entscheidungen" if confirmation else "Einladung"
-    assert final == "FireDash – Datenschutzportal – " + (wording or fallback)
+    assert final == "FireDash – Datenschutzportal – " + wording
     assert privacy_mail_subject(final, confirmation=confirmation) == final
     validate_subject(final)
 

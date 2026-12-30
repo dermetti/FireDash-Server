@@ -2,7 +2,7 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
-"""Phase 2C Personnel create modal and lifecycle explanation regressions."""
+"""Personnel creation through the HTMX modal."""
 
 import pytest
 from django.urls import reverse
@@ -21,26 +21,20 @@ def personnel_ui_context(db):
     department = Department.objects.create(name="Personnel", short_code="PER", created_by=actor)
     DepartmentMembership.objects.create(user=actor, department=department, created_by=actor)
     station = Station.objects.create(department=department, name="Station", short_code="F25")
+    return actor, department, station
+
+
+def test_create_person_modal_rejects_foreign_station_and_invalid_email(
+    client, personnel_ui_context
+):
+    actor, department, _ = personnel_ui_context
     other = Department.objects.create(name="Other", short_code="OTH", created_by=actor)
     foreign_station = Station.objects.create(department=other, name="Foreign", short_code="F99")
-    return actor, department, station, foreign_station
-
-
-@pytest.mark.parametrize(
-    "eligible,email",
-    [(True, "commander@example.test"), (False, "commander@example.test"), (False, "")],
-)
-def test_create_person_modal_has_bootstrap_fields_and_bound_validation(
-    client, personnel_ui_context, eligible, email
-):
-    actor, department, station, foreign_station = personnel_ui_context
     client.force_login(actor)
     url = reverse("personnel-create", args=(department.id,))
     response = client.get(url, HTTP_HX_REQUEST="true")
     assert response.status_code == 200
     assert b'type="email"' in response.content
-    assert b'placeholder="name@example.com"' in response.content
-    assert b"Optional. Enter the official address assigned to this person." in response.content
 
     response = client.post(
         url,
@@ -58,6 +52,17 @@ def test_create_person_modal_has_bootstrap_fields_and_bound_validation(
     assert response.context["form"]["personnel_number"].value() == "P-1"
     assert not Person.objects.filter(department=department).exists()
 
+
+@pytest.mark.parametrize(
+    "eligible,email",
+    [(True, "commander@example.test"), (False, "commander@example.test"), (False, "")],
+)
+def test_create_person_modal_saves_contact_and_eligibility(
+    client, personnel_ui_context, eligible, email
+):
+    actor, department, station = personnel_ui_context
+    client.force_login(actor)
+    url = reverse("personnel-create", args=(department.id,))
     response = client.post(
         url,
         {

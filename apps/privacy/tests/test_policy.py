@@ -120,7 +120,10 @@ def test_retired_portal_settings_cannot_change_consent_or_mail(client, scope):
     )
     counts = [model.objects.count() for model in unaffected]
 
+    audits = AuditEvent.objects.count()
     assert client.post(url, PORTAL_VALUES).status_code == 403
+    assert AuditEvent.objects.count() == audits
+    assert [model.objects.count() for model in unaffected] == counts
     assert not PrivacyPolicy.objects.exists()
     assert (
         client.post(
@@ -164,33 +167,6 @@ def test_retired_portal_settings_cannot_change_consent_or_mail(client, scope):
         "expect_personnel_consent_changed": True,
         "expect_report_recipient_consent_changed": True,
     }
-
-
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("portal_url", "http://portal.example.test"),
-        ("portal_url", "//portal.example.test"),
-        ("portal_url", "https://user@portal.example.test/path"),
-        ("portal_url", "https://portal.example.test/path?query=value"),
-        ("portal_url", "https://portal.example.test/path#fragment"),
-        ("portal_url", "https://portal.example.test:65536/path"),
-        ("portal_url", "https://portal.example.test/path%0a"),
-        ("portal_email_domains", "*.example.test"),
-        ("portal_email_domains", "@example.test"),
-        ("portal_email_domains", "user@example.test"),
-        ("portal_email_domains", "example.test."),
-        ("portal_email_domains", "127.0.0.1"),
-    ],
-)
-def test_removed_draft_action_is_rejected(client, scope, field, value):
-    actor, department = scope
-    client.force_login(actor)
-    _reauth(client)
-    response = client.post(_url(department), {**PORTAL_VALUES, field: value})
-    assert response.status_code == 403
-    assert not PrivacyPolicy.objects.exists()
-    assert not AuditEvent.objects.filter(action=AUDIT_ACTION).exists()
 
 
 def test_activation_attempt_rejected_in_any_form_and_the_service(client, scope):
@@ -259,7 +235,12 @@ def test_persisted_department_scope_is_required_for_get_post_and_service(
             User.objects.filter(pk=actor.pk).update(is_active=False)
     update_privacy_policy(actor=owner, department=department, expect_personnel_consent=True)
     assert client.get(_url(department)).status_code == status
-    assert client.post(_url(department), PORTAL_VALUES).status_code == status
+    assert (
+        client.post(
+            _url(department), {"action": "consent-expectations", "expect_phonebook_consent": "on"}
+        ).status_code
+        == status
+    )
     assert client.post(_url(department), {"action": "portal-activate"}).status_code == status
     from apps.privacy.activation import set_portal_activation
 

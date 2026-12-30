@@ -364,28 +364,23 @@ def test_offline_workflow_contracts():
 
 
 @pytest.mark.parametrize(
-    ("complete", "action", "delivery", "publication", "failure"),
+    ("complete", "action", "delivery", "publication", "alert", "receipt", "failure"),
     [
-        ("true", "false", "success", "success", False),
-        ("true", "false", "skipped", "success", False),
-        ("true", "true", "success", "success", True),
-        ("false", "false", "skipped", "success", True),
-        ("true", "false", "failure", "success", True),
-        ("true", "false", "success", "failure", True),
-        ("", "", "skipped", "skipped", True),
-    ],
-)
-@pytest.mark.parametrize(
-    ("alert", "receipt"),
-    [
-        ("skipped", "skipped"),
-        ("success", "success"),
-        ("failure", "success"),
-        ("success", "failure"),
+        ("true", "false", "success", "success", "skipped", "skipped", False),
+        ("true", "false", "skipped", "success", "skipped", "skipped", False),
+        ("true", "false", "success", "success", "success", "success", False),
+        ("true", "true", "success", "success", "success", "success", True),
+        ("false", "false", "skipped", "success", "skipped", "skipped", True),
+        ("true", "false", "failure", "success", "skipped", "skipped", True),
+        ("true", "false", "success", "failure", "skipped", "skipped", True),
+        ("", "", "skipped", "skipped", "skipped", "skipped", True),
+        ("true", "false", "success", "success", "failure", "success", True),
+        ("true", "false", "success", "success", "success", "failure", True),
+        ("true", "false", "success", "success", "success", "skipped", True),
     ],
 )
 def test_final_workflow_status(
-    tmp_path, complete, action, delivery, publication, failure, alert, receipt
+    tmp_path, complete, action, delivery, publication, alert, receipt, failure
 ):
     import subprocess
 
@@ -408,7 +403,7 @@ def test_final_workflow_status(
         timeout=3,
         check=False,
     )
-    assert result.returncode == int(failure or "failure" in (alert, receipt))
+    assert result.returncode == int(failure)
 
 
 def test_incomplete_coverage_prevents_heartbeat(push, synthetic, monkeypatch):

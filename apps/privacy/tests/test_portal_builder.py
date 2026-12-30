@@ -169,9 +169,7 @@ def test_read_only_builder_navigation_and_sections(client, scope):
     ]
     assert len(markup.find("summary")) == 5
     assert all("tabindex" not in tag and "onclick" not in tag for tag in markup.find("summary"))
-    assert any(
-        "table-responsive" in (tag["class"] or "") for tag in markup.find("div", role="region")
-    )
+    assert markup.find("div", role="region", **{"aria-labelledby": "published-versions-heading"})
     assert markup.find("label", **{"for": "id_privacy_information_content"})
     assert not markup.find("textarea", name="privacy_contact")
     assert not markup.find("textarea", name="controller")
@@ -458,16 +456,8 @@ def test_preview_is_escaped_interactive_and_uses_saved_draft(client, scope):
     assert (
         "Administrationsvorschau – es werden keine Daten übermittelt." in response.content.decode()
     )
-    assert b">alex.example@example.invalid</dd>" in response.content
-    assert response.content.count(b"member-personal") == 1
-    assert response.content.count(b"bg-body-tertiary border rounded-3 p-3 p-md-4") == 3
-    assert response.content.count(b'class="form-label') == 4
     assert b'href="#purpose-1"' in response.content
-    assert b'fw-bold text-success">Ja</span>' in response.content
-    assert b'fw-bold text-danger">Nein</span>' in response.content
-    assert b'fw-bold text-warning-emphasis">Antwort fehlt</span>' in response.content
-    assert response.content.count(b"form-control-plaintext") == 2
-    assert b">Beispielwache (B01)</dd>" in response.content
+    assert b"Beispielwache (B01)" in response.content
     assert b"id_station" not in response.content
     assert b"<p>Welcome.<br>Please read.</p>" in response.content
     assert b"<p>Second paragraph.</p>" in response.content
@@ -820,9 +810,14 @@ def test_invalid_mail_stays_draft_without_publication_side_effects(
 def test_template_validation_without_queries(invalid, django_assert_num_queries):
     url = "https://portal.test/privacy/example/"
     with django_assert_num_queries(0):
-        assert not email_template_errors("Betreff", url + ".", url)
         assert "subject" in email_template_errors(invalid, "Text", url)
         assert "markdown_body" in email_template_errors("Betreff", invalid, url)
+
+
+def test_template_boundaries_without_queries(django_assert_num_queries):
+    url = "https://portal.test/privacy/example/"
+    with django_assert_num_queries(0):
+        assert not email_template_errors("Betreff", url + ".", url)
         assert not email_template_errors("a" * 255, "a" * 50000, url)
         assert "subject" in email_template_errors("a" * 256, "Text", url)
         assert "markdown_body" in email_template_errors("Betreff", "a" * 50001, url)

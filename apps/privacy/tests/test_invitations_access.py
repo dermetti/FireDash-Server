@@ -220,8 +220,8 @@ def test_manual_modal_draft_and_fallback(client, enabled, provider):
     hx = {"HTTP_HX_REQUEST": "true"}
     empty = client.get(home).content.decode()
     assert "Noch keine Einladungen geplant" in empty
-    assert f'class="btn btn-primary" href="{_url(department, "admit-select", "people")}"' in empty
-    assert f'class="btn btn-outline-secondary" href="{url}" hx-get="{url}"' in empty
+    assert f'href="{_url(department, "admit-select", "people")}"' in empty
+    assert f'href="{url}" hx-get="{url}"' in empty
     assert 'hx-target="#manual-invitation-container"' in empty
     assert 'id="manual-invitation-container"' in empty
     for route in ("admit-csv", "csv-template"):

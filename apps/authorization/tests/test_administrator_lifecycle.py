@@ -85,6 +85,7 @@ def test_station_lifecycle_transitions_and_historical_scope(admin_scope):
     revoke_station_admin(actor=actor, assignment=assignment)
     assignment.refresh_from_db()
     assert assignment.status == StationAdminAssignment.Status.REVOKED
+    assert assignment.revoked_by == actor
     with pytest.raises(ValueError):
         reinstate_station_admin(actor=actor, assignment=assignment)
 
@@ -162,149 +163,11 @@ def test_orphan_detection_and_permanent_removal_releases_email(admin_scope):
     ).exists()
 
 
-@pytest.mark.parametrize(
-    "conflict",
-    [
-        "foreign",
-        "foreign_suspended",
-        "foreign_department",
-        "foreign_department_suspended",
-        "department",
-        "department_suspended",
-        "system",
-        "pending_system",
-        "station",
-        "station_suspended",
-        "unrelated",
-    ],
-)
-def test_direct_station_grant_rejects_ineligible_targets_without_side_effects(
-    admin_scope, conflict, client
-):
-    actor, _, department, _, _, assignment = admin_scope
-    target = assignment.user
-    station = assignment.station
-    revoke_station_admin(actor=actor, assignment=assignment)
-    foreign = Department.objects.create(name="Foreign", short_code="F", created_by=actor)
-    other_station = Station.objects.create(
-        department=foreign if conflict.startswith("foreign") else department,
-        name="Other",
-        short_code="O",
-    )
-    if conflict in {"system", "pending_system"}:
-        SystemRole.objects.create(user=target)
-        if conflict == "pending_system":
-            target.is_active = False
-            target.save(update_fields=("is_active",))
-    elif "department" in conflict:
-        DepartmentMembership.objects.create(
-            user=target,
-            department=foreign if conflict.startswith("foreign") else department,
-            created_by=actor,
-            status="SUSPENDED" if conflict.endswith("suspended") else "ACTIVE",
-        )
-    elif conflict != "unrelated":
-        StationAdminAssignment.objects.create(
-            user=target,
-            station=other_station,
-            created_by=actor,
-            status="SUSPENDED" if conflict.endswith("suspended") else "ACTIVE",
-        )
-    else:
-        target = User.objects.create_user("unrelated@example.test", "Unrelated", "password")
-    client.force_login(actor)
-    before = list(StationAdminAssignment.objects.values())
-    audits = AuditEvent.objects.count()
-    with pytest.raises(PermissionDenied):
-        grant_station_admin(actor=actor, user=target, station=station)
-    session = client.session
-    session["recent_reauthentication_at"] = timezone.now().timestamp()
-    session.save()
-    response = client.post(
-        reverse("portal-department-manage", args=(department.pk,)),
-        {"action": "grant-station", "user_id": target.pk, "station_id": station.pk},
-    )
-    assert response.status_code == 403
-    assert list(StationAdminAssignment.objects.values()) == before
-    assert AuditEvent.objects.count() == audits
-
-
-@pytest.mark.django_db(transaction=True)
-def test_concurrent_cross_department_grants_serialize_on_target_account():
-    target = User.objects.create_user("race-target@example.test", "Target", "password")
-    scopes = []
-    for index in range(2):
-        actor = User.objects.create_user(f"race-{index}@example.test", "Actor", "password")
-        department = Department.objects.create(
-            name=f"Department {index}", short_code=str(index), created_by=actor
-        )
-        DepartmentMembership.objects.create(user=actor, department=department, created_by=actor)
-        station = Station.objects.create(department=department, name="Station", short_code="S")
-        StationAdminAssignment.objects.create(
-            user=target,
-            station=station,
-            created_by=actor,
-            status="REVOKED",
-            revoked_at=timezone.now(),
-            revoked_by=actor,
-        )
-        scopes.append((actor, station))
-    start = Barrier(2, timeout=15)
-
-    def grant(scope):
-        actor, station = scope
-        try:
-            start.wait()
-            grant_station_admin(actor=actor, user=target, station=station)
-            return True
-        except PermissionDenied:
-            return False
-        finally:
-            connections.close_all()
-
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        results = list(executor.map(grant, scopes))
-    assert sorted(results) == [False, False]
-    assert StationAdminAssignment.objects.filter(user=target, status="ACTIVE").count() == 0
-    assert StationAdminAssignment.objects.filter(user=target, status="REVOKED").count() == 2
-    assert AuditEvent.objects.filter(action="authorization.station_admin_granted").count() == 0
-
-
-def test_historical_station_authority_cannot_be_regranted(admin_scope):
+def test_direct_station_grant_is_disabled(admin_scope, django_assert_num_queries):
     actor, _, _, _, _, assignment = admin_scope
-    revoke_station_admin(actor=actor, assignment=assignment)
-    with pytest.raises(PermissionDenied):
-        grant_station_admin(actor=actor, user=assignment.user, station=assignment.station)
-    assignment.refresh_from_db()
-    assert assignment.status == "REVOKED"
-    assert assignment.revoked_by == actor
-
-
-def test_grant_cannot_bypass_station_suspension(admin_scope):
-    actor, _, _, _, _, assignment = admin_scope
-    suspend_station_admin(actor=actor, assignment=assignment)
-    audits = AuditEvent.objects.count()
-    with pytest.raises(PermissionDenied):
-        grant_station_admin(actor=actor, user=assignment.user, station=assignment.station)
-    assert AuditEvent.objects.count() == audits
-    assert StationAdminAssignment.objects.filter(user=assignment.user).count() == 1
-    reinstate_station_admin(actor=actor, assignment=assignment)
-    assignment.refresh_from_db()
-    assert assignment.status == "ACTIVE"
-
-
-@pytest.mark.parametrize("inactive", ["station", "department"])
-def test_station_grant_checks_persisted_operational_state(admin_scope, inactive):
-    actor, _, department, _, _, assignment = admin_scope
-    station = assignment.station
-    if inactive == "station":
-        Station.objects.filter(pk=station.pk).update(active=False)
-    else:
-        Department.objects.filter(pk=department.pk).update(status="SUSPENDED")
-    audits = AuditEvent.objects.count()
-    with pytest.raises(PermissionDenied):
-        grant_station_admin(actor=actor, user=assignment.user, station=station)
-    assert AuditEvent.objects.count() == audits
+    target = User.objects.create_user("unrelated@example.test", "Unrelated", "password")
+    with django_assert_num_queries(0), pytest.raises(PermissionDenied):
+        grant_station_admin(actor=actor, user=target, station=assignment.station)
 
 
 @pytest.mark.parametrize("kind", ["department", "station"])

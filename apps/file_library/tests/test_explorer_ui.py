@@ -133,10 +133,18 @@ def test_search_sort_pagination_and_breadcrumbs_are_shared(client, scope, role):
     child = services.create_folder(
         actor=actor, library_id=library.id, parent_id=root.id, name="Nested"
     )
-    for index in range(30):
-        services.create_folder(
-            actor=actor, library_id=library.id, parent_id=child.id, name=f"Result {index:02}"
-        )
+    Entry.objects.bulk_create(
+        [
+            Entry(
+                library=library,
+                parent=child,
+                name=f"Result {index:02}",
+                is_folder=True,
+                modified_by=actor,
+            )
+            for index in range(30)
+        ]
+    )
     client.force_login(actor)
     response = client.get(url(library), {"folder": child.id})
     assert [entry.name for entry in response.context["page"]] == [
@@ -175,8 +183,18 @@ def test_action_errors_preserve_values_and_move_browser(client, scope, role, pdf
         actor=actor, library_id=library.id, parent_id=folder.id, name="Child"
     )
     client.force_login(actor)
-    for index in range(27):
-        services.create_folder(actor=actor, library_id=library.id, name=f"Destination {index:02}")
+    Entry.objects.bulk_create(
+        [
+            Entry(
+                library=library,
+                parent=None,
+                name=f"Destination {index:02}",
+                is_folder=True,
+                modified_by=actor,
+            )
+            for index in range(27)
+        ]
+    )
     move = client.get(url(library, "move"), {"entry": folder.id})
     assert len(move.context["destinations"]) == 25
     assert (

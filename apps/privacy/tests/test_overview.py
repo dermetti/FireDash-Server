@@ -56,6 +56,7 @@ from apps.privacy.tests.test_consent_engine import (
     _withdraw,
 )
 from apps.privacy.tests.test_consent_engine import tenant as consent_tenant  # noqa: F401
+from apps.privacy.tests.test_portal_builder import Markup
 from apps.privacy.transfers import transfer_candidates
 from apps.privacy.types import ConsentAuthenticationMethod, ConsentState, DataScope, DeclarationKind
 from apps.reference_data.models import PhonebookEntry
@@ -384,7 +385,6 @@ def test_stable_pagination_and_bounded_queries(client, tenant):
     assert [row.id for row in second.context["rows"]] == ids[100:200]
     assert b'name="page" value="3"' in second.content
     assert b"q=same" not in second.content
-    assert b"table-responsive" in second.content
     assert b"change target:select" in second.content
     assert b'hx-sync="this:replace"' in second.content
     assert len(client.post(url, {"q": "", "page": 1}).context["rows"]) == 100
@@ -399,10 +399,10 @@ def test_stable_pagination_and_bounded_queries(client, tenant):
     assert b'id="privacy-filter-form"' in restore.content
     for page in (second, restored, restore):
         assert (
-            f'btn-warning" href="{reverse("dashboard")}" '
+            f'href="{reverse("dashboard")}" '
             'aria-label="1 general item requires attention. Open Overview."'
         ).encode() in page.content
-        assert b'<span class="badge text-bg-dark">1</span>' in page.content
+        assert page.context["nav_attention_total"]() == 1
 
 
 def test_reconcile_match_review_modal_reject_and_confirm(client, tenant):
@@ -516,6 +516,8 @@ def test_select_correct_and_detach_use_scoped_confirmation(client, tenant):
 def _compare(client, url, survivor):
     page = client.get(url)
     assert page.status_code == 200
+    choices = Markup(page).find("input", type="radio", name="survivor")
+    assert len(choices) == 2 and all("checked" not in choice for choice in choices)
     return {
         "action": "review",
         "survivor": str(survivor.pk),
@@ -564,11 +566,12 @@ def test_duplicate_review_stale_checks_and_consolidation(client, tenant):
     manual = _url(department, "identity-action", "consolidate", "subject", subject.pk)
     for path in (url, manual + f"?candidate={duplicate.pk}"):
         html = client.get(path).content.decode()
+        assert "Persönliche Angaben" in html and "Zugeordnete Datensätze" in html
+        assert "Einwilligungen und Nachweise" in html
         assert "Zusammenführung nicht möglich" in html and "Person 2 öffnen" in html
         assert "Schritt 1" not in html and 'name="survivor"' not in html
         assert "Folgen prüfen" not in html and "Identitäten zusammenführen" not in html
         assert ("Als verschiedene Personen markieren" in html) == (path == url)
-        assert html.count('class="table table-sm align-middle mb-0 identity-pair"') == 3
     other_person.delete()
     client.post(_url(department, "reconcile"))
     assert client.post(url, _merge_confirmation(client, url, subject))["Location"] == (
@@ -873,8 +876,7 @@ def test_prospective_records_are_distinct_from_attention_and_authorization(clien
     assert bool(links) == (case == "available")
     if links:
         html = dashboard.content.decode()
-        before, group = html.split('aria-labelledby="privacy-attention-heading"')
-        assert "alert-warning" in before.split("<section")[-1]
+        group = html.split('aria-labelledby="privacy-attention-heading"')[1]
         assert f'href="{links[0].url}">Hinweis · ' in html
         assert "Warnung · " in group
         assert links[0].level == "info" and "Übernahmebedarf prüfen" in links[0].text
@@ -1004,7 +1006,7 @@ def test_management_navigation_and_disabled_workflows(client, tenant):
         ]
         html = page.content.decode()
         links = re.findall(
-            r'<a class="nav-link[^"]*" href="([^"]+)"[^>]*>'
+            r'<a [^>]*href="([^"]+)"[^>]*>'
             r"(?:Personen &amp; Einwilligungen|Einladungen|Datenabgleich)</a>",
             html,
         )
@@ -1319,12 +1321,11 @@ def test_badge_routes(client, tenant, monkeypatch):
         assert page.context["nav_attention_total"]() == 3
         html = page.content.decode()
         assert (
-            'btn-warning" href="'
+            'href="'
             + reverse("dashboard")
             + '" aria-label="3 general items require attention. Open Overview."'
             in html
         )
-        assert '<span class="badge text-bg-dark">3</span>' in html
         if route == "dashboard":
             assert page.context["attention"] is general
             inventory = page.wsgi_request._firedash_privacy_overview[department.pk]
@@ -1337,7 +1338,6 @@ def test_badge_routes(client, tenant, monkeypatch):
             assert f'href="{mapping.url}"' in privacy
             assert f"<strong>3</strong> · {mapping.text}" in privacy
             assert mapping.description in privacy
-            assert "alert-warning" in before.split("<section")[-1]
         elif not route.startswith("privacy-"):
             assert not hasattr(page.wsgi_request, "_firedash_privacy_overview")
             assert "privacy-attention-heading" not in html
@@ -1375,10 +1375,9 @@ def test_zero_general_attention(client, legal_case, kind):
     assert page.context["attention"] == []
     html = page.content.decode()
     assert (
-        f'btn-outline-light" href="{reverse("dashboard")}" '
+        f'href="{reverse("dashboard")}" '
         'aria-label="No general items require attention. Open Overview."' in html
     )
-    assert "badge text-bg-dark" not in html.split("</nav>")[0]
     items = page.context["privacy_attention"]
     if kind == "none":
         assert not items and "privacy-attention-heading" not in html
@@ -1390,10 +1389,10 @@ def test_zero_general_attention(client, legal_case, kind):
         (item,) = items
         assert item.text in html and item.count == 1
         if kind == "transfer":
-            assert item.level == "info" and "alert-info" in html
+            assert item.level == "info"
             assert "attention=transfer_PERSONNEL" in item.url
         else:
-            assert item.level == "warning" and "alert-warning" in html
+            assert item.level == "warning"
 
 
 def test_reference_details(client, tenant):

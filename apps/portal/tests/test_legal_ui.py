@@ -36,7 +36,8 @@ from deploy.tests.test_eula import release as _release_fixture
 
 provider_release = _release_fixture
 case = _legal_case
-pytestmark = pytest.mark.django_db(transaction=True)
+# Live agreement review and acceptance require autocommit at entry.
+pytestmark = pytest.mark.django_db
 
 
 def legal_url(case):
@@ -111,6 +112,7 @@ def test_existing_department_and_initial_choice_agpl_without_verification(
 
 
 @pytest.mark.parametrize("language", ["de", "en"])
+@pytest.mark.django_db(transaction=True)
 def test_complete_review_acceptance_and_exact_private_downloads(browser, case, language):
     before = browser.get(legal_url(case)).context["safety_date"]
     url = start(browser, case)
@@ -154,6 +156,7 @@ def test_complete_review_acceptance_and_exact_private_downloads(browser, case, l
         {"organization_name": "\x1bUnsafe"},
     ],
 )
+@pytest.mark.django_db(transaction=True)
 def test_invalid_submissions_never_accept(browser, case, change):
     url = start(browser, case)
     response = browser.post(url, consent() | change)
@@ -161,6 +164,7 @@ def test_invalid_submissions_never_accept(browser, case, change):
     assert not DepartmentAcceptance.objects.exists()
 
 
+@pytest.mark.django_db(transaction=True)
 def test_cancellation_expiry_and_provider_failure_do_not_record_decisions(
     browser, case, monkeypatch
 ):
@@ -190,6 +194,7 @@ def test_cancellation_expiry_and_provider_failure_do_not_record_decisions(
     assert b"Review agreement" in page.content
 
 
+@pytest.mark.django_db(transaction=True)
 def test_reauthentication_returns_to_blank_review_without_replaying_post(
     browser, case, monkeypatch
 ):
@@ -222,6 +227,7 @@ def test_reauthentication_returns_to_blank_review_without_replaying_post(
 @pytest.mark.parametrize(
     "role", ["anonymous", "system", "station", "unrelated", "inactive", "suspended"]
 )
+@pytest.mark.django_db(transaction=True)
 def test_scope_and_roles_cannot_review_accept_or_read_evidence(client, case, role):
     actor = case.actor
     if role in ("system", "station", "unrelated"):
@@ -259,6 +265,7 @@ def test_scope_and_roles_cannot_review_accept_or_read_evidence(client, case, rol
     assert not DepartmentAgreementReview.objects.exists()
 
 
+@pytest.mark.django_db(transaction=True)
 def test_csrf_gets_and_cross_session_downloads(browser, case):
     page = browser.get(legal_url(case) + "?action=agpl")
     assert page.status_code == 200 and DepartmentLegalDecision.objects.get().mode == "AGPL_ONLY"
@@ -273,6 +280,7 @@ def test_csrf_gets_and_cross_session_downloads(browser, case):
     assert not DepartmentAcceptance.objects.exists()
 
 
+@pytest.mark.django_db(transaction=True)
 def test_review_escapes_provider_html_and_documents_are_not_in_session(browser, case):
     marker = '<script>alert("synthetic")</script><img src="https://remote.invalid/tracker">'
     for item in case.release.manifest["languages"].values():
@@ -293,6 +301,7 @@ def test_review_escapes_provider_html_and_documents_are_not_in_session(browser, 
     assert "Synthetic Confidential Provider" not in str(dict(browser.session))
 
 
+@pytest.mark.django_db(transaction=True)
 def test_reminders_are_nonblocking_and_revision_aware(browser, case):
     dashboard = reverse("dashboard")
     assert b"Supplementary EULA not accepted" in browser.get(dashboard).content
@@ -315,6 +324,7 @@ def test_reminders_are_nonblocking_and_revision_aware(browser, case):
 
 
 @pytest.mark.parametrize("agpl", [False, True])
+@pytest.mark.django_db(transaction=True)
 def test_actual_web_source_and_independent_infrastructure_scope_controls(
     browser, case, monkeypatch, agpl
 ):
@@ -336,7 +346,7 @@ def test_actual_web_source_and_independent_infrastructure_scope_controls(
     assert detail.context["legal_status"].acceptance_source == "departmental_web"
     assert detail.context["can_confirm_infrastructure_scope"]
     assert "Independent departmental web acceptance" in detail.content.decode()
-    assert "· Infrastructure acceptance</div>" not in detail.content.decode()
+    assert "· Infrastructure acceptance" not in detail.content.decode()
     overview = browser.get(reverse("portal-system-legal"))
     assert overview.context["eula"]["accepted"]
     eula = overview.context["eula"]
@@ -345,6 +355,7 @@ def test_actual_web_source_and_independent_infrastructure_scope_controls(
 
 
 @pytest.mark.safety_onboarding
+@pytest.mark.django_db(transaction=True)
 def test_confirmed_infrastructure_avoids_redundant_acceptance(browser, case, monkeypatch):
     from apps.organizations import legal
 
@@ -411,6 +422,7 @@ def test_legal_navigation_and_reminders_only_for_appropriate_administrators(brow
     )
 
 
+@pytest.mark.django_db(transaction=True)
 def test_evidence_and_review_downloads_reject_unrelated_department_and_global_role(browser, case):
     url = start(browser, case)
     browser.post(url, consent())
@@ -592,6 +604,7 @@ def test_revoked_scope_cannot_acknowledge_and_approval_actions_are_removed(brows
     assert historical.metadata == {"reference": "synthetic historical reference"}
 
 
+@pytest.mark.django_db(transaction=True)
 def test_acceptance_post_is_redacted_from_exception_reports(browser, case, monkeypatch):
     url = start(browser, case)
 
@@ -608,13 +621,7 @@ def test_acceptance_post_is_redacted_from_exception_reports(browser, case, monke
     assert not DepartmentAcceptance.objects.exists()
 
 
-def test_department_settings_retains_minimal_legal_projection(browser, case):
-    response = browser.get(reverse("portal-department-settings", args=(case.department.pk,)))
-    assert response.status_code == 200
-    assert response.context["legal_status"].eula_state.value == "not_accepted"
-    assert response.context["department"] == case.department
-
-
+@pytest.mark.django_db(transaction=True)
 def test_legal_get_exception_reports_redact_nested_document_context(browser, case, monkeypatch):
     from apps.portal import legal_views
 

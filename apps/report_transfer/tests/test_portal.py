@@ -55,8 +55,7 @@ def download_events():
 def assert_access_status(response, status, heading, message, *, overview=False):
     assert response.status_code == status
     html = response.content.decode()
-    assert '<section class="card access-card">' in html
-    assert f"<h1>{heading}</h1>" in html and f'<p class="muted">{message}</p>' in html
+    assert heading in html and message in html
     assert ('href="/reports/">Zur Berichtsübersicht</a>' in html) == overview
     assert (
         "Für einen erneuten Zugriff fordern Sie bitte in der Tablet-App einen neuen Link an."
@@ -682,7 +681,7 @@ def test_compact_overview_links_escaping_and_timezone(
     assert response.status_code == 200
     html = response.content.decode()
     reports = response.context["reports"]
-    cards = re.findall(r'<article class="card report-card">(.*?)</article>', html, re.S)
+    cards = re.findall(r"<article\b[^>]*>(.*?)</article>", html, re.S)
     assert len(cards) == len(reports) == 5
     assert reports == sorted(reports, key=lambda item: (item["finalized_at"], item["report_id"]))
     for report, card in zip(reports, cards, strict=True):
@@ -691,7 +690,7 @@ def test_compact_overview_links_escaping_and_timezone(
         detail_link = f'href="{reverse("report-portal-detail", args=[report_id])}"'
         completion_url = reverse("report-portal-complete", args=[report_id])
         assert card.count(detail_link) == 1
-        assert card.count(f'<a class="btn btn-success-outline" href="{completion_url}">') == 1
+        assert card.count(f'href="{completion_url}"') == 1
         assert card.count("Bericht geschrieben") == 1
         assert "<form" not in card and "<dialog" not in card
         assert "PDF" not in card
@@ -702,20 +701,17 @@ def test_compact_overview_links_escaping_and_timezone(
             assert "<details" not in card
         else:
             assert card.count("<details") == 1
-            downloads_match = re.search(
-                r'<details class="report-files">(.*?)</details>', card, re.S
-            )
+            downloads_match = re.search(r"<details\b[^>]*>(.*?)</details>", card, re.S)
             assert downloads_match is not None
             downloads_html = downloads_match.group(1)
             assert "Dateien herunterladen (1 Foto)" in downloads_html
-            assert downloads_html.count("<li>") == len(report["photos"])
             for photo in report["photos"]:
                 link = f'href="{photo["download_url"]}"'
                 assert card.count(link) == downloads_html.count(link) == 1
                 assert escape(photo["title"]) in downloads_html
         if report_id == str(custom.report_id):
             assert "&amp;lt;Foto&amp;gt; &amp; &quot;Original&quot;" in card
-        assert "<img" not in card and "<dl" not in card
+        assert "<img" not in card
         assert " open" not in card
     for removed in (
         "BERICHTSTRANSFER",
@@ -725,7 +721,6 @@ def test_compact_overview_links_escaping_and_timezone(
         "Report narrative",
         "Dokumentprüfsumme",
         "Serverannahme",
-        "eyebrow",
     ):
         assert removed not in html
     jpeg_decoder.assert_not_called()
@@ -759,14 +754,11 @@ def test_detail_preserves_original_content_and_downloads(submitted, mail, report
         "Bericht geschrieben",
     ):
         assert escape(text) in html
-    assert "<aside" not in html and 'class="layout"' not in html
     assert "&amp;lt;script&amp;gt;alert(1)&amp;lt;/script&amp;gt;" in html
-    assert '<div class="report-detail">' in html
-    completion_position = html.index('<section class="card completion-card">')
-    gallery_position = html.index('<section class="card photo-card">')
-    assert html.index(">Berichtsdaten</h2>") < html.index(">Summary</h2>") < gallery_position
-    assert gallery_position < completion_position
-    gallery = html[gallery_position:]
+    completion_url = reverse("report-portal-complete", args=[row.report_id])
+    gallery_start = html.index(f"Bilder ({len(response.context['photos'])})")
+    assert html.index("Berichtsdaten") < html.index("Summary") < gallery_start
+    gallery = html[gallery_start : html.index(f'href="{completion_url}"')]
     assert "Original attachment references" not in html
     assert document["sections"][-1]["blocks"][0]["kind"] == "attachment_refs"
     assert document["sections"][-1]["title"] == "Original attachment references"
@@ -780,12 +772,10 @@ def test_detail_preserves_original_content_and_downloads(submitted, mail, report
         assert f'href="{photo["download_url"]}"' in gallery
         assert escape(photo["title"]) in html and escape(photo["caption"]) in html
     assert "PDF" not in html
-    completion_url = reverse("report-portal-complete", args=[row.report_id])
-    assert html.count(f'<a class="btn btn-success-outline" href="{completion_url}">') == 1
+    assert html.count(f'href="{completion_url}"') == 1
     assert html.count("Bericht geschrieben") == 1 and "<dialog" not in html
     assert 'href="/reports/"' in html
     assert "SyBOS" not in html and "arbitrary.future-report" not in html
-    assert "eyebrow" not in html
 
 
 def test_detail_without_photos_keeps_completion_card(submitted, mail, report_key):  # noqa: F811
@@ -797,10 +787,10 @@ def test_detail_without_photos_keeps_completion_card(submitted, mail, report_key
     html = response.content.decode()
     assert "PDF" not in html
     completion_url = reverse("report-portal-complete", args=[row.report_id])
-    assert html.count(f'<a class="btn btn-success-outline" href="{completion_url}">') == 1
+    assert html.count(f'href="{completion_url}"') == 1
     assert html.count("Bericht geschrieben") == 1
-    assert html.index('class="card photo-card"') < html.index('class="card completion-card"')
-    assert "Bilder (0)" in html and "Keine Bilder vorhanden." in html
+    assert html.index("Bilder (0)") < html.index(f'href="{completion_url}"')
+    assert "Keine Bilder vorhanden." in html
     assert "JPEG herunterladen" not in html and "<img" not in html
 
 

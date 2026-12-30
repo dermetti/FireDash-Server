@@ -1437,17 +1437,9 @@ def test_prefill_correction_and_signed_name_state(member):
         [field] = Markup(page).find("input", name=name)
         assert "readonly" in field and field["value"] == value
     html = " ".join(page.content.decode().split())
-    assert html.count("member-personal") == 1
-    panel = html.split("member-personal")[1].split("</section>")[0]
-    assert "<h2 " in panel and ">Persönliche Angaben</h2>" in panel
-    assert panel.count("form-control-plaintext") == 2
-    action, email = panel.split("<dl", 1)
-    assert action.endswith("Name korrigieren</button> </div> ")
-    assert action.rsplit("<div", 1)[1].split(">", 1)[1].startswith(' <button type="submit"')
-    assert '<dt class="form-label">Dienstliche E-Mail-Adresse</dt>' in email
-    assert panel.count('class="form-label') == 4
-    assert email.count('<dd class="fw-normal ') == 2
-    assert html.count("bg-body-tertiary border rounded-3 p-3 p-md-4") >= len(versions) + 2
+    [edit] = Markup(page).find("button", type="submit", name="edit_name", value="1")
+    assert "formnovalidate" in edit
+    assert "Dienstliche E-Mail-Adresse" in html and subject.email in html
     for i, version in enumerate(versions, 1):
         fieldset = html.split(f'<fieldset id="purpose-{i}"')[1].split("</fieldset>")[0]
         assert fieldset.split(">", 1)[1].strip().startswith("<legend ")
@@ -1459,12 +1451,8 @@ def test_prefill_correction_and_signed_name_state(member):
     assert "Ich stimme zu" not in summary and "Nein danke" not in summary
     for i in range(1, len(versions) + 1):
         assert f'href="#purpose-{i}"' in summary
-    for color, word in (
-        ("success", "Ja"),
-        ("danger", "Nein"),
-        ("warning-emphasis", "Antwort fehlt"),
-    ):
-        assert summary.count(f'class="fw-bold text-{color}">{word}</span>') == len(versions)
+    for word in ("Ja", "Nein", "Antwort fehlt"):
+        assert summary.count(f">{word}<") == len(versions)
     assert summary.count("hidden x-bind:hidden") == 3 * len(versions)
     data = {
         "presentation": page.context["presentation"],

@@ -102,12 +102,11 @@ def test_missing_log_is_incomplete(tmp_path: Path) -> None:
     assert summary(tmp_path / "missing.log", "0", "success") == INCOMPLETE
 
 
-@pytest.mark.parametrize("shard", range(4))
-def test_report_shard(tmp_path, shard):
+def test_report_shard(tmp_path):
     log = tmp_path / "log"
     log.write_text(f"{COLLECTION}\n=== 3 passed, 2 deselected in 2.45s ===\n")
-    assert report(log, "0", "success", str(shard)) == (
-        f"### Server test shard ID {shard} (4 shards)\n\n" + summary(log, "0", "success")
+    assert report(log, "0", "success", "3") == (
+        "### Server test shard ID 3 (4 shards)\n\n" + summary(log, "0", "success")
     )
 
 

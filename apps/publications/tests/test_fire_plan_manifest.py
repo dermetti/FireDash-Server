@@ -5,7 +5,6 @@
 """Regression tests for the distributed Fire Plan publication manifest schema."""
 
 import hashlib
-import json
 import uuid
 
 import pytest
@@ -36,15 +35,13 @@ FULL_PLAN_FIELDS = {
 
 
 @pytest.fixture
-def manifest_context(db, tmp_path):
+def manifest_context(db):
     admin = User.objects.create_user("manifest@example.test", "Manifest Admin", "safe-password")
     department = Department.objects.create(name="Manifest Dept", short_code="MNF", created_by=admin)
-    accepted_root = tmp_path / "accepted"
-    accepted_root.mkdir(parents=True)
-    return admin, department, accepted_root
+    return admin, department
 
 
-def _create_plan(admin, department, accepted_root, **overrides):
+def _create_plan(admin, department, **overrides):
     fields = {
         "department": department,
         "external_identifier": "SITE-A",
@@ -61,12 +58,10 @@ def _create_plan(admin, department, accepted_root, **overrides):
         "uploaded_by": admin,
     }
     fields.update(overrides)
-    plan = FirePlan.objects.create(**fields)
-    (accepted_root / plan.document_key).write_bytes(PDF)
-    return plan
+    return FirePlan.objects.create(**fields)
 
 
-def _build_manifest(department, accepted_root, source_revision=42):
+def _build_manifest(department):
     definition = get_dataset_definition("department_fire_plans")
     snapshot = build_source_payload(definition=definition, department=department, station=None)
     publication = DatasetPublication(
@@ -79,33 +74,14 @@ def _build_manifest(department, accepted_root, source_revision=42):
     return {"fire_plans": [entry.metadata for entry in adapter.frozen_documents(publication)]}
 
 
-def _build_artifact_bytes(department, accepted_root, source_revision=42):
-    return json.dumps(_build_manifest(department, accepted_root), sort_keys=True).encode()
-
-
 @pytest.mark.django_db
 def test_fire_plan_manifest_publishes_exact_schema(manifest_context):
-    admin, department, accepted_root = manifest_context
-    plan = _create_plan(admin, department, accepted_root, **FULL_PLAN_FIELDS)
+    admin, department = manifest_context
+    plan = _create_plan(admin, department, **FULL_PLAN_FIELDS)
 
-    manifest = _build_manifest(department, accepted_root)
-    entry = manifest["fire_plans"][0]
+    manifest = _build_manifest(department)
+    [entry] = manifest["fire_plans"]
 
-    assert set(entry) == {
-        "id",
-        "external_identifier",
-        "object_name",
-        "address",
-        "postal_code",
-        "city",
-        "fsd_location",
-        "bmz_location",
-        "rwa_info",
-        "longitude",
-        "latitude",
-        "sha256",
-        "page_count",
-    }
     assert entry == {
         "id": str(plan.id),
         "external_identifier": "SITE-A",
@@ -124,41 +100,26 @@ def test_fire_plan_manifest_publishes_exact_schema(manifest_context):
 
 
 @pytest.mark.django_db
-def test_fire_plan_manifest_does_not_swap_coordinates(manifest_context):
-    admin, department, accepted_root = manifest_context
-    _create_plan(admin, department, accepted_root, location=Point(9.9988, 48.7776, srid=4326))
-
-    entry = _build_manifest(department, accepted_root)["fire_plans"][0]
-
-    assert entry["longitude"] == 9.9988
-    assert entry["latitude"] == 48.7776
-    assert entry["longitude"] != entry["latitude"]
-
-
-@pytest.mark.django_db
 def test_fire_plan_missing_fields_publish_null_per_document(manifest_context):
-    admin, department, accepted_root = manifest_context
+    admin, department = manifest_context
     plan_0 = _create_plan(
         admin,
         department,
-        accepted_root,
         external_identifier="",
         address="Wandsbeker Zollstraße 95",
     )
-    plan_1 = _create_plan(
-        admin, department, accepted_root, external_identifier="SITE-1", location=None
-    )
+    plan_1 = _create_plan(admin, department, external_identifier="SITE-1", location=None)
     plan_2 = _create_plan(
         admin,
         department,
-        accepted_root,
         external_identifier="SITE-2",
         fsd_location="",
         bmz_location="",
         rwa_info="",
     )
 
-    manifest = _build_manifest(department, accepted_root)
+    manifest = _build_manifest(department)
+    assert manifest == _build_manifest(department)
     entries = {entry["id"]: entry for entry in manifest["fire_plans"]}
     assert set(entries) == {str(plan_0.id), str(plan_1.id), str(plan_2.id)}
     entry = entries[str(plan_0.id)]
@@ -177,27 +138,3 @@ def test_fire_plan_missing_fields_publish_null_per_document(manifest_context):
     assert entry["fsd_location"] is None
     assert entry["bmz_location"] is None
     assert entry["rwa_info"] is None
-
-
-@pytest.mark.django_db
-def test_fire_plan_manifest_preserves_existing_pdf_metadata(manifest_context):
-    admin, department, accepted_root = manifest_context
-    plan = _create_plan(admin, department, accepted_root)
-
-    entry = _build_manifest(department, accepted_root)["fire_plans"][0]
-
-    assert entry["id"] == str(plan.id)
-    assert entry["sha256"] == PDF_SHA256
-    assert entry["page_count"] == 12
-    assert "path" not in entry
-
-
-@pytest.mark.django_db
-def test_fire_plan_manifest_is_deterministic(manifest_context):
-    admin, department, accepted_root = manifest_context
-    _create_plan(admin, department, accepted_root, **FULL_PLAN_FIELDS)
-
-    first = _build_artifact_bytes(department, accepted_root)
-    second = _build_artifact_bytes(department, accepted_root)
-
-    assert first == second

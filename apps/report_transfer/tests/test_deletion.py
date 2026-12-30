@@ -70,8 +70,9 @@ def test_confirm_exactly_one_and_keep_minimal_replay_record(submitted, mail, rep
     confirm = browser.get(path, secure=True, HTTP_SEC_PURPOSE="prefetch")
     assert confirm.status_code == 200 and b"Abbrechen" in confirm.content
     assert b'href="/reports/">Abbrechen</a>' in confirm.content
-    assert b'<p class="completion-report-title">Incident report</p>' in confirm.content
-    assert b'class="btn btn-danger">Best' in confirm.content
+    assert b"Incident report" in confirm.content
+    assert f'action="{path}"'.encode() in confirm.content
+    assert b'name="confirm" value="yes"' in confirm.content
     assert confirm["Cache-Control"] == "private, no-store"
     assert confirm["Content-Security-Policy"] == (
         "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; "

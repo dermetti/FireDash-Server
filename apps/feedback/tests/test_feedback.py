@@ -475,12 +475,12 @@ def test_ticket_pages(context, report_key, settings, tmp_path):  # noqa: F811
     client.force_login(user)
     url = f"/departments/{dep.pk}/feedback/"
     empty = client.get(url).content.decode()
-    assert '<h1 class="mb-1">Feedback / Tickets</h1>' in empty
+    assert "Feedback / Tickets" in empty
     assert "Noch keine Rückmeldungen vorhanden." in empty and "<table" not in empty
     assert 'hx-history="false"' in empty and "document.css" not in empty
     settings_url = f"/departments/{dep.pk}/settings/feedback/"
     assert settings_url in empty and 'name="days"' not in empty
-    assert empty.index("nach 30 Tagen") < empty.index("ticket-filter")
+    assert "nach 30 Tagen" in empty
     form = client.get(settings_url).content.decode()
     assert 'min="1" max="365"' in form and 'value="30"' in form
     assert send(encrypt(report_key, h, body)).status_code == 201
@@ -497,8 +497,8 @@ def test_ticket_pages(context, report_key, settings, tmp_path):  # noqa: F811
     assert "Keine Tickets mit diesem Status gefunden." in filtered and "<table" not in filtered
     assert 'value="CLOSED" selected' in filtered
     page = client.get(detail).content.decode()
-    assert f'href="{url}"' in page and '<h1 class="mb-1">Plan</h1>' in page
-    assert 'text-bg-warning">Offen' in page and "Plan fehlt." in page
+    assert f'href="{url}"' in page and ">Plan<" in page
+    assert ">Offen<" in page and "Plan fehlt." in page
     assert "Bitte prüfen" in page
     assert "Übernehmen" in page and "Zuweisen" in page and "Freigeben" not in page
     assert 'value="reopen"' not in page and 'value="close"' in page
@@ -516,7 +516,7 @@ def test_ticket_pages(context, report_key, settings, tmp_path):  # noqa: F811
     assert conflict.status_code == 409 and "inzwischen geändert" in conflict.content.decode()
     closed = client.post(detail, dict(action="close", version=2, note="Erledigt"), follow=True)
     page = closed.content.decode()
-    assert 'text-bg-success">Geschlossen' in page and "Erledigt" in page
+    assert ">Geschlossen<" in page and "Erledigt" in page
     assert "Wiedereröffnen" in page and 'value="assign"' not in page and 'value="close"' not in page
     url = settings_url
     assert client.post(url, dict(days=366)).status_code == 400
@@ -564,7 +564,7 @@ def test_ticket_list_queries(context, report_key, settings, tmp_path):  # noqa: 
     assert "1–25 von 26 Tickets" in page and "Plan</a>" not in page
     assert 'href="?page=2&amp;status=IN_PROGRESS"' in page
     assert 'hx-trigger="change"' in page and 'hx-push-url="true"' in page
-    assert page.count('text-bg-info text-wrap">In Bearbeitung') == 25
+    assert page.split("<tbody")[1].count(">In Bearbeitung<") == 25
     second = url + "?page=2&status=IN_PROGRESS"
     fragment = client.get(second, HTTP_HX_REQUEST="true").content.decode()
     assert "26–26 von 26 Tickets" in fragment and "Test 0</a>" in fragment
