@@ -12,6 +12,7 @@ from threading import Event
 import pytest
 from django.conf import settings
 from django.contrib.gis.geos import Point
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import close_old_connections, connection
 from django.test import Client
 from django.urls import reverse
@@ -517,32 +518,38 @@ def test_postgresql_stale_preview_from_another_connection_requires_repreview(con
 
 @pytest.mark.django_db
 def test_single_and_batch_fire_plan_inputs_share_identity_noop_and_dirty_once(
-    context, sanitizer_stub
+    client, context, sanitizer_stub
 ):
     actor, department = context
     source_pdf = b"test-pdf-content"
-    single = create_single_preview(
-        actor=actor,
-        department=department,
-        domain=ImportBatch.Domain.FIRE_PLANS,
-        values={
+    client.force_login(actor)
+    response = client.post(
+        reverse("reference-data-fire-plans", args=(department.id,)),
+        {
+            "document": SimpleUploadedFile("plan.pdf", source_pdf, "application/pdf"),
             "external_identifier": "FP-1",
             "object_name": "School",
             "address": "Main 1",
             "postal_code": "12345",
             "city": "Town",
-            "longitude": "8.2",
-            "latitude": "50.1",
+            "longitude": "0.0",
+            "latitude": "0.0",
         },
-        pdf_bytes=source_pdf,
     )
+    assert response.status_code == 302
+    single = ImportBatch.objects.get(department=department, domain=ImportBatch.Domain.FIRE_PLANS)
+    assert response.url == reverse("ingestion-preview", args=(department.id, single.id))
+    [row] = single.normalized_intent["rows"]
+    assert (row["longitude"], row["latitude"]) == (0.0, 0.0)
+    assert not FirePlan.objects.filter(department=department).exists()
     apply_preview(actor=actor, batch_id=single.id)
     original = FirePlan.objects.get(department=department, external_identifier="FP-1")
     assert original.source_pdf_sha256 == hashlib.sha256(source_pdf).hexdigest()
+    assert original.location == Point(0.0, 0.0, srid=4326)
 
     manifest = (
         "external_identifier,filename,object_name,address,postal_code,city,longitude,latitude,fsd_location,bmz_location,rwa_info,action\n"
-        "FP-1,renamed.pdf,School,Main 1,12345,Town,8.2,50.1,,,,upsert\n"
+        "FP-1,renamed.pdf,School,Main 1,12345,Town,0.0,0.0,,,,upsert\n"
     )
     batch = create_preview(
         actor=actor,

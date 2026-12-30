@@ -10,16 +10,16 @@ document.addEventListener('alpine:init', () => {
 
     filter() {
       const query = this.$refs.search.value.trim().toLowerCase();
-      let visible = 0;
+      let hasMatch = false;
       for (const section of this.$root.querySelectorAll('[data-settings-keywords]')) {
         const matches = section.dataset.settingsKeywords.toLowerCase().includes(query);
         // Keep server validation feedback visible even for unrelated searches.
         section.hidden = !matches && !section.querySelector(
           '.invalid-feedback, .errorlist, .alert-danger, [aria-invalid="true"]'
         );
-        if (!section.hidden) visible++;
+        if (matches) hasMatch = true;
       }
-      this.empty = visible === 0;
+      this.empty = query !== '' && !hasMatch;
     },
 
     clear() {
