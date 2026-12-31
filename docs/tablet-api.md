@@ -246,6 +246,14 @@ replaces both. Version without build preserves the existing build only if the
 version is unchanged; otherwise it clears the unknown build. Build without a
 version, or malformed telemetry, is ignored without changing authorization.
 
+Older clients can omit these headers. Successful Check-in and Refresh still
+update Last contact. Adoption establishes the initial version and build.
+Subsequent changes to the stored pair appear only in the tablet's Installation
+history for department administrators, including telemetry persisted before a
+426 response. They do not generate server-wide audit events. The timestamp is
+when the server detected the change. The actual app update time is unknown.
+Changes before this feature was introduced are not reconstructed.
+
 Every `/api/v1/...` handler selects API major 1 from its server route. System
 administrators may configure an independent minimum app version per supported
 generation in **System Settings → FireDash App Compatibility**. A missing row

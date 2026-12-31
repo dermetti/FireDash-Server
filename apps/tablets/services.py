@@ -34,6 +34,7 @@ from apps.tablets.models import (
     AdoptionInvitation,
     AdoptionRequest,
     AppInstallation,
+    InstallationVersionChange,
     Tablet,
 )
 from apps.tablets.versions import AppVersionError, parse_app_build, parse_app_version
@@ -189,17 +190,23 @@ def update_app_telemetry(
     build_supplied: bool,
     now: datetime,
 ) -> bool:
-    """Update telemetry only when a complete, valid version was supplied."""
+    """Call under the installation lock and save telemetry in the same transaction."""
     if app_version is None:
         return False
-    if app_version == installation.app_version:
-        installation.app_version_seen_at = now
-        if build_supplied:
-            installation.app_build = app_build
-    else:
-        installation.app_version = app_version
+    previous_version, previous_build = installation.app_version, installation.app_build
+    if build_supplied or app_version != previous_version:
         installation.app_build = app_build if build_supplied else None
-        installation.app_version_seen_at = now
+    installation.app_version = app_version
+    installation.app_version_seen_at = now
+    if (previous_version, previous_build) != (app_version, installation.app_build):
+        InstallationVersionChange.objects.create(
+            installation=installation,
+            detected_at=now,
+            previous_version=previous_version,
+            previous_build=previous_build,
+            new_version=app_version,
+            new_build=installation.app_build,
+        )
     return True
 
 

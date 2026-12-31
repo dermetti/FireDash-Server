@@ -15,6 +15,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from apps.assignments.models import TabletVehicleAssignment
+from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership
 from apps.organizations.models import Department, Station, Vehicle
 from apps.publications.hpke import HPKE_CIPHERSUITE
@@ -29,6 +30,7 @@ from apps.tablets.services import (
     create_adoption_request,
     create_tablet,
     mark_stale_installations,
+    refresh_installation_lease,
     retire_tablet,
     verify_credential,
 )
@@ -317,15 +319,59 @@ def test_adoption_completion_replay_rejects_expiry_invalidation_and_changed_proo
 
 def test_version_only_telemetry_preserves_build_when_version_is_unchanged(operational_tablet):
     installation, credential = _adopt(*operational_tablet)
-    installation.app_build = 7
-    installation.save(update_fields=("app_build",))
-    check_in(installation=installation, credential=credential, app_version="1.0.0")
+    changes = installation.version_changes
+    assert not changes.exists()
+    audit_count = AuditEvent.objects.count()
+    initial_seen = installation.app_version_seen_at
+    for build in (7, 7, None):
+        check_in(
+            installation=installation,
+            credential=credential,
+            app_version="1.0.0",
+            app_build=build,
+            build_supplied=build is not None,
+        )
     installation.refresh_from_db()
     assert installation.app_build == 7
+    assert installation.app_version_seen_at > changes.get().detected_at > initial_seen
     check_in(installation=installation, credential=credential, app_version="1.0.1")
     installation.refresh_from_db()
     assert installation.app_version == "1.0.1"
     assert installation.app_build is None
+    assert AuditEvent.objects.count() == audit_count
+
+    for build in (8, 9):
+        refresh_installation_lease(
+            installation=installation,
+            credential=credential,
+            app_version="1.0.1",
+            app_build=build,
+            build_supplied=True,
+        )
+    assert AuditEvent.objects.count() == audit_count + 2
+    assert (
+        AuditEvent.objects.filter(
+            action="tablet.self_refreshed", target_uuid=installation.pk
+        ).count()
+        == 2
+    )
+    assert list(
+        changes.order_by("detected_at").values_list(
+            "previous_version", "previous_build", "new_version", "new_build"
+        )
+    ) == [
+        ("1.0.0", None, "1.0.0", 7),
+        ("1.0.0", 7, "1.0.1", None),
+        ("1.0.1", None, "1.0.1", 8),
+        ("1.0.1", 8, "1.0.1", 9),
+    ]
+    with transaction.atomic():
+        check_in(installation=installation, credential=credential, app_version="1.0.0")
+        assert changes.count() == 5
+        transaction.set_rollback(True)
+    installation.refresh_from_db()
+    assert (installation.app_version, installation.app_build) == ("1.0.1", 9)
+    assert changes.count() == 4
 
 
 def test_check_in_renews_only_near_expiry_and_recovers_when_stale(operational_tablet):
@@ -349,7 +395,11 @@ def test_check_in_renews_only_near_expiry_and_recovers_when_stale(operational_ta
 
     installation.authorization_valid_until = timezone.now() - timedelta(seconds=1)
     installation.save(update_fields=("authorization_valid_until",))
-    recovered = check_in(installation=installation, credential=credential)
+    recovered = check_in(installation=installation, credential=credential, app_version="1.0.2")
+    installation.refresh_from_db()
+    change = installation.version_changes.get()
+    assert change.new_version == installation.app_version == "1.0.2"
+    assert change.detected_at == installation.last_successful_check_in_at
     assert recovered.status == AppInstallation.Status.ACTIVE
     assert recovered.authorization_valid_until > timezone.now()
 
@@ -461,20 +511,24 @@ def test_retire_tablet_revokes_installations_and_grants(operational_tablet):
     assert installation.revocation_reason == "End of life"
 
 
+@pytest.mark.django_db(transaction=True)
 def test_concurrent_check_in_is_serialized(operational_tablet):
     installation, credential = _adopt(*operational_tablet)
-    lease_tokens = []
+    barrier = threading.Barrier(2)
 
     def do_check_in():
-        install = AppInstallation.objects.get(pk=installation.pk)
-        with transaction.atomic():
-            renewed = check_in(installation=install, credential=credential)
-            lease_tokens.append(renewed.authorization_valid_until)
+        close_old_connections()
+        try:
+            install = AppInstallation.objects.get(pk=installation.pk)
+            barrier.wait(timeout=10)
+            return check_in(installation=install, credential=credential, app_version="1.0.1")
+        finally:
+            close_old_connections()
 
-    do_check_in()
-    do_check_in()
-    assert len(lease_tokens) == 2
-    assert lease_tokens[1] == lease_tokens[0]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(lambda _: do_check_in(), range(2))
+    assert first.authorization_valid_until == second.authorization_valid_until
+    assert installation.version_changes.get().new_version == "1.0.1"
 
 
 def test_adoption_request_ids_are_unique(db, operational_tablet):

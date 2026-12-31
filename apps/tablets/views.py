@@ -33,6 +33,7 @@ from apps.authorization.scopes import (
 )
 from apps.organizations.models import Department, Station
 from apps.tablets.forms import TabletForm, TabletReasonForm, TabletVehicleAssignmentForm
+from apps.tablets.history import installation_history
 from apps.tablets.models import (
     AdoptionInvitation,
     AppInstallation,
@@ -356,6 +357,23 @@ def tablet_detail(request: HttpRequest, department_id, tablet_id) -> HttpRespons
     department, station = _tablet_management_scope(request, department_id)
     tablets, assignments = tablet_management_queries(department, station, timezone.now())
     tablet = get_object_or_404(tablets, pk=tablet_id)
+    history_request = _is_hx(request) and (
+        request.headers.get("HX-Target") == "installation-history" or "history_page" in request.GET
+    )
+    history = None
+    if station is None:
+        history = installation_history(tablet, request.GET.get("history_page"))
+    if history_request:
+        if station is not None:
+            raise PermissionDenied
+        return render(
+            request,
+            "tablets/_installation_history.html",
+            {
+                "department": department,
+                "history": history,
+            },
+        )
     vehicle = current_vehicle(tablet, assignments=assignments)
     installations = tablet.installations.order_by("-adopted_at")
     current_installation = installations.filter(
@@ -377,7 +395,7 @@ def tablet_detail(request: HttpRequest, department_id, tablet_id) -> HttpRespons
     }
     if station is None:
         context.update(
-            installations=installations,
+            history=history,
             adoption_ready=tablet_adoption_ready(tablet),
             activity=(
                 TabletApiActivity.objects.filter(app_installation__tablet=tablet)

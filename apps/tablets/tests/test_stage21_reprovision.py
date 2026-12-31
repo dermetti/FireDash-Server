@@ -6,9 +6,14 @@
 
 import uuid
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+
 from apps.publications.hpke import HPKE_CIPHERSUITE
+from apps.tablets.history import installation_history
 from apps.tablets.models import AppInstallation, Tablet
 from apps.tablets.services import (
+    check_in,
     complete_adoption,
     create_adoption_request,
     initiate_installation_replacement,
@@ -22,6 +27,7 @@ def _reprovision(user, tablet, token):
         token=token,
         installation_uuid=uuid.uuid4(),
         app_version="2.0.0",
+        app_build=17,
         hpke_public_key=_p256_public_key(),
         hpke_ciphersuite=HPKE_CIPHERSUITE,
     )
@@ -34,7 +40,14 @@ def _reprovision(user, tablet, token):
 
 def test_reprovision_keeps_tablet_identity_and_assignment(operational_tablet):
     user, tablet = operational_tablet
-    previous, _ = _adopt(user, tablet)
+    previous, credential = _adopt(user, tablet)
+    check_in(
+        installation=previous,
+        credential=credential,
+        app_version="1.0.0",
+        app_build=8,
+        build_supplied=True,
+    )
     assignment_before = tablet.vehicle_assignments.filter(
         valid_until__isnull=True, ended_at__isnull=True
     ).first()
@@ -43,7 +56,31 @@ def test_reprovision_keeps_tablet_identity_and_assignment(operational_tablet):
     assert invitation.tablet_id == tablet.id
     previous.refresh_from_db()
     assert previous.status == AppInstallation.Status.ACTIVE
-    new_installation, _ = _reprovision(user, tablet, token)
+    with CaptureQueriesContext(connection) as pending:
+        history = installation_history(tablet, None)
+    assert [label for _, label in history] == [
+        "Re-provisioning initiated",
+        "App build detected · 1.0.0 (8)",
+        "FireDash adopted · 1.0.0",
+    ]
+    new_installation, new_credential = _reprovision(user, tablet, token)
+    check_in(
+        installation=new_installation,
+        credential=new_credential,
+        app_version="2.0.0",
+        app_build=18,
+        build_supplied=True,
+    )
+    with CaptureQueriesContext(connection) as completed:
+        history = installation_history(tablet, None)
+    assert len(completed) == len(pending) == 3
+    assert [label for _, label in history] == [
+        "New app build detected · 2.0.0 (17) → 2.0.0 (18)",
+        "FireDash re-provisioned · 2.0.0 (17)",
+        "Re-provisioning initiated",
+        "App build detected · 1.0.0 (8)",
+        "FireDash adopted · 1.0.0",
+    ]
 
     tablet.refresh_from_db()
     previous.refresh_from_db()

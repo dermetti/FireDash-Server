@@ -335,6 +335,7 @@ APPROVED_FORWARD_MIGRATIONS = {
     REPORT_RETENTION_MIGRATION,
     PERSONNEL_EMAIL_MIGRATION,
     ("tablets", "0010_installation_credential_index"),
+    ("tablets", "0011_installation_version_change"),
     ("organizations", "0008_infrastructure_department_association"),
     ("organizations", "0009_departmental_legal_evidence"),
     LICENSING_ACKNOWLEDGMENT_MIGRATION,
@@ -563,6 +564,7 @@ def assert_only_approved_forward_changes(before, after, *, pg_version):
     for contract in (
         departmental,
         forward_contract("feedback-forward-contract.json", department_owner),
+        forward_contract("tablet-version-forward-contract.json", department_owner),
         forward_contract("privacy-change-forward-contract.json", department_owner),
         privacy_consent_forward_additions(department_owner),
         privacy_engine_forward_additions(department_owner, pg_version=pg_version),
@@ -862,6 +864,7 @@ def assert_unassigned_upgrade_fingerprints(db, before):
         assert table not in before
         assert after.pop(table) == (0, None)
     for table in (
+        "tablets_installationversionchange",
         "feedback_feedbackticket",
         "feedback_feedbackpolicy",
         "feedback_feedbackpayload",
@@ -1126,6 +1129,9 @@ def test_permanent_graph_and_accepted_source_are_unchanged():
     assert loader.disk_migrations[
         ("tablets", "0010_installation_credential_index")
     ].dependencies == [("tablets", "0003_squashed_0009_beta")]
+    assert loader.disk_migrations[("tablets", "0011_installation_version_change")].dependencies == [
+        ("tablets", "0010_installation_credential_index")
+    ]
     association = loader.disk_migrations[
         ("organizations", "0008_infrastructure_department_association")
     ]
@@ -1691,6 +1697,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
                 | privacy_retention_forward_contract("")["additions"]["indexes"]
                 | recovery_retention_forward_contract("")["additions"]["indexes"]
                 | forward_contract("feedback-forward-contract.json", "")["indexes"]
+                | forward_contract("tablet-version-forward-contract.json", "")["indexes"]
             )
             - offboarding["removals"]["indexes"]
         }
@@ -1731,6 +1738,7 @@ def test_established_phase_one_forward_upgrade_preserves_schema_records_and_hist
             | privacy_retention_forward_contract("")["additions"]["indexes"]
             | recovery_retention_forward_contract("")["additions"]["indexes"]
             | forward_contract("feedback-forward-contract.json", "")["indexes"]
+            | forward_contract("tablet-version-forward-contract.json", "")["indexes"]
         ):
             owner = next(owner for name, _, owner, _ in upgraded["ownership"] if name == table)
             assert current_owners[index] == (owner, None)

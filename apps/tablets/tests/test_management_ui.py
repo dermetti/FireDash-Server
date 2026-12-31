@@ -18,10 +18,17 @@ from django.utils import timezone
 from apps.accounts.models import User
 from apps.assignments.models import TabletVehicleAssignment
 from apps.audit.models import AuditEvent
+from apps.audit.services import record_event
 from apps.authorization.models import DepartmentMembership, StationAdminAssignment
 from apps.organizations.models import Department, Station, Vehicle
 from apps.publications.models import DatasetKeyGrant, DatasetPublication, DatasetScopeState
-from apps.tablets.models import AdoptionInvitation, AppInstallation, Tablet
+from apps.tablets.history import installation_history
+from apps.tablets.models import (
+    AdoptionInvitation,
+    AppInstallation,
+    InstallationVersionChange,
+    Tablet,
+)
 from apps.tablets.queries import tablet_adoption_ready, tablet_status_counts
 from apps.tablets.services import create_adoption_invitation
 
@@ -363,6 +370,81 @@ def _adopted_installation(tablet, credential_hash="f" * 64, fingerprint="b" * 64
         adopted_at=now,
         authorization_valid_until=now + timedelta(days=7),
     )
+
+
+def test_installation_history_pagination_and_scope(client, tablet_ui_scope):
+    scope = tablet_ui_scope
+    tablet = _pending_tablet(scope.department, status=Tablet.Status.ACTIVE)
+    _assign(tablet, scope.vehicle, scope.admin)
+    installation = _adopted_installation(tablet)
+    installation.app_build = 1234
+    installation.save(update_fields=["app_build"])
+    other = _adopted_installation(_pending_tablet(scope.department, display_name="Other iPad"))
+    now = timezone.now()
+    InstallationVersionChange.objects.bulk_create(
+        [
+            InstallationVersionChange(
+                id=uuid.UUID(int=i),
+                installation=installation if i <= 11 else other,
+                detected_at=now,
+                previous_version=f"1.0.{i - 1}",
+                new_version=f"1.0.{i}",
+            )
+            for i in range(1, 13)
+        ]
+    )
+    for action, department, target in (
+        ("tablet.became_stale", scope.department, installation),
+        ("tablet.stale_auto_recovered", scope.department, installation),
+        ("tablet.self_refreshed", scope.department, installation),
+        ("tablet.installation_revoked", scope.other_department, installation),
+        ("tablet.installation_revoked", scope.department, other),
+    ):
+        record_event(
+            action=action,
+            department=department,
+            target_type="app_installation",
+            target_uuid=target.id,
+            metadata={"private": "hidden-detail"},
+        )
+    with CaptureQueriesContext(connection) as queries:
+        page = installation_history(tablet, None)
+    assert len(queries) == 2
+    assert len(page) == 10
+    assert [label for _, label in page][:2] == [
+        "Installation recovered",
+        "Installation became stale",
+    ]
+    url = reverse("tablet-detail", args=(scope.department.pk, tablet.pk))
+    headers = {"HX-Request": "true", "HX-Target": "installation-history"}
+    client.force_login(scope.admin)
+    first = client.get(url, {"history_page": "bad"})
+    assert first.context["history"].number == 1
+    assert b"9.9.9 (Build 1234)" in first.content
+    assert b"hidden-detail" not in first.content
+    assert b'href="?history_page=2"' in first.content
+    assert first.context["history"][-1][1] == "New app version detected · 1.0.3 → 1.0.4"
+    params = {"history_page": 2, "installation": str(other.id)}
+    partial = client.get(url, params, headers=headers)
+    full = client.get(url, params)
+    assert partial.status_code == full.status_code == 200
+    assert b"Current installation" in full.content
+    assert b"Current installation" not in partial.content
+    assert partial.content.strip() in full.content
+    assert [label for _, label in partial.context["history"]] == [
+        f"New app version detected · 1.0.{i - 1} → 1.0.{i}" for i in (3, 2, 1)
+    ]
+    assert str(installation.pk).encode() not in partial.content
+    client.force_login(scope.station_admin)
+    station = client.get(url, params)
+    assert station.status_code == 200
+    assert b"installation-history" not in station.content
+    assert b"New app version detected" not in station.content
+    assert client.get(url, params, headers=headers).status_code == 403
+    client.force_login(scope.other_admin)
+    for department in (scope.department, scope.other_department):
+        path = reverse("tablet-detail", args=(department.pk, tablet.pk))
+        assert client.get(path, params, headers=headers).status_code == 404
 
 
 @pytest.mark.django_db

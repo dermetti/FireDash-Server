@@ -135,6 +135,25 @@ class AppInstallation(models.Model):
         ]
 
 
+class InstallationVersionChange(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    installation = models.ForeignKey(
+        AppInstallation, on_delete=models.CASCADE, related_name="version_changes", db_index=False
+    )
+    detected_at = models.DateTimeField()
+    previous_version = models.CharField(max_length=64, validators=[validate_app_version])
+    previous_build = models.PositiveBigIntegerField(null=True, blank=True)
+    new_version = models.CharField(max_length=64, validators=[validate_app_version])
+    new_build = models.PositiveBigIntegerField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=("installation", "-detected_at", "-id"), name="tablet_version_detected_idx"
+            )
+        ]
+
+
 class AdoptionInvitation(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     tablet = models.ForeignKey(

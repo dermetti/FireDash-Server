@@ -1,0 +1,118 @@
+{
+  "columns": [
+    [
+      "tablets_installationversionchange",
+      "detected_at",
+      "timestamp with time zone",
+      true,
+      "",
+      null
+    ],
+    [
+      "tablets_installationversionchange",
+      "id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "tablets_installationversionchange",
+      "installation_id",
+      "uuid",
+      true,
+      "",
+      null
+    ],
+    [
+      "tablets_installationversionchange",
+      "new_build",
+      "bigint",
+      false,
+      "",
+      null
+    ],
+    [
+      "tablets_installationversionchange",
+      "new_version",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ],
+    [
+      "tablets_installationversionchange",
+      "previous_build",
+      "bigint",
+      false,
+      "",
+      null
+    ],
+    [
+      "tablets_installationversionchange",
+      "previous_version",
+      "character varying(64)",
+      true,
+      "",
+      null
+    ]
+  ],
+  "constraints": [
+    [
+      "tablets_installationversionchange",
+      "tablets_installation_installation_id_49e8067d_fk_tablets_a",
+      "f",
+      "FOREIGN KEY (installation_id) REFERENCES tablets_appinstallation(id) DEFERRABLE INITIALLY DEFERRED",
+      true,
+      true,
+      true
+    ],
+    [
+      "tablets_installationversionchange",
+      "tablets_installationversionchange_new_build_check",
+      "c",
+      "CHECK ((new_build >= 0))",
+      false,
+      false,
+      true
+    ],
+    [
+      "tablets_installationversionchange",
+      "tablets_installationversionchange_pkey",
+      "p",
+      "PRIMARY KEY (id)",
+      false,
+      false,
+      true
+    ],
+    [
+      "tablets_installationversionchange",
+      "tablets_installationversionchange_previous_build_check",
+      "c",
+      "CHECK ((previous_build >= 0))",
+      false,
+      false,
+      true
+    ]
+  ],
+  "indexes": [
+    [
+      "tablets_installationversionchange",
+      "tablet_version_detected_idx",
+      "CREATE INDEX tablet_version_detected_idx ON public.tablets_installationversionchange USING btree (installation_id, detected_at DESC, id DESC)"
+    ],
+    [
+      "tablets_installationversionchange",
+      "tablets_installationversionchange_pkey",
+      "CREATE UNIQUE INDEX tablets_installationversionchange_pkey ON public.tablets_installationversionchange USING btree (id)"
+    ]
+  ],
+  "ownership": [
+    [
+      "tablets_installationversionchange",
+      "r",
+      "$OWNER",
+      null
+    ]
+  ]
+}

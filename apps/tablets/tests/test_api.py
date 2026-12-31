@@ -895,12 +895,45 @@ def test_check_in_reports_upgrade_before_lease_renewal_but_accepts_new_version_t
     assert upgraded.status_code == 200
     assert installation.app_version == "1.0.1"
     assert installation.app_build == 57
+    assert installation.version_changes.count() == 1
+    for endpoint, build in (("check-in", 55), ("refresh", 56)):
+        blocked = client.generic(
+            "POST",
+            f"/api/v1/tablet/{endpoint}",
+            b"",
+            HTTP_X_FIREDASH_APP_VERSION="1.0.0",
+            HTTP_X_FIREDASH_APP_BUILD=str(build),
+            **_authorization(credential),
+        )
+        assert blocked.status_code == 426
+        installation.refresh_from_db()
+        change = installation.version_changes.get(new_build=build)
+        assert change.detected_at == installation.app_version_seen_at
+        assert change.new_version == installation.app_version == "1.0.0"
+        assert installation.app_build == build
+    assert installation.version_changes.count() == 3
 
 
 def test_version_only_header_preserves_matching_build_and_clears_changed_build(api_context):
     client, installation, credential, _ = api_context
     installation.app_build = 7
     installation.save(update_fields=("app_build",))
+    seen = installation.app_version_seen_at
+    for headers in (
+        {},
+        {"HTTP_X_FIREDASH_APP_BUILD": "42"},
+        {"HTTP_X_FIREDASH_APP_VERSION": "bad"},
+        {"HTTP_X_FIREDASH_APP_VERSION": "2.0.0", "HTTP_X_FIREDASH_APP_BUILD": "0"},
+    ):
+        previous_contact = installation.last_successful_check_in_at
+        response = client.generic(
+            "POST", "/api/v1/tablet/check-in", b"", **headers, **_authorization(credential)
+        )
+        assert response.status_code == 200
+        installation.refresh_from_db()
+        assert installation.last_successful_check_in_at != previous_contact
+        assert installation.app_version_seen_at == seen
+    assert not installation.version_changes.exists()
     same = client.post(
         "/api/v1/tablet/check-in",
         {},
