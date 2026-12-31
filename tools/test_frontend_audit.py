@@ -34,23 +34,18 @@ DETAIL = {
 }
 
 
-def test_installed_assets_and_browser_defaults():
+def test_installed_assets():
     from django.template import Engine
-    from rest_framework.renderers import BrowsableAPIRenderer
 
-    from apps.tablets.api import AdoptionPreviewView
-
-    assert BrowsableAPIRenderer in AdoptionPreviewView.renderer_classes
     template = Engine.get_default().get_template("rest_framework/base.html").source
     assert all(
         s in template for s in ["jquery-3.7.1.min.js", "bootstrap.min.js", "prettify-min.js"]
     )
     packages = audit.inventory(True)
     assert packages == audit.inventory()
-    assert len(packages) == 103
+    assert len(packages) == 11
     assert len(packages["bootstrap", "5.3.3"]) == 2
     assert len(packages["bootstrap", "3.4.1"]) == 2
-    assert len(packages["dompurify", "3.4.13"]) == 2
     assert ("@vue/shared", "3.1.5") in packages and ("@vue/shared", "3.5.41") in packages
 
 
@@ -77,8 +72,7 @@ def workspace(tmp_path, monkeypatch):
         "missing",
         "bytes",
         "extra",
-        "sidecar",
-        "swagger",
+        "drf hash",
         "package",
         "duplicate",
         "embedded",
@@ -98,12 +92,10 @@ def test_inventory_drift(workspace, change):
             path.write_bytes(b"changed")
         case "extra":
             path.with_name("new.js").touch()
-        case "sidecar":
-            data["sidecar_version"] = "9.0.0"
-        case "swagger":
-            data["swagger_assets"][0]["sha256"] = "1" * 64
+        case "drf hash":
+            data["drf_assets"][0]["sha256"] = "1" * 64
         case "package":
-            data["swagger_bundled_packages"].pop()
+            data["vendor"][1]["packages"].pop()
         case "embedded":
             data["vendor"][1]["packages"][1]["version"] = "2.11.9"
         case "duplicate":
@@ -251,8 +243,7 @@ def test_detail_metadata_mismatch_and_unavailable_page(monkeypatch):
         "base.txt",
         "production-constraints.txt",
         "production.lock",
-        "missing",
-        "wrong",
+        "dev.txt",
         "duplicate",
         "policy",
     ],
@@ -261,15 +252,11 @@ def test_delivery_evidence(workspace, file):
     pin = "drf-spectacular-sidecar==2026.10.1"
     if file == "policy":
         workspace.write_text(
-            workspace.read_text().replace("development-only", "production-delivered")
+            workspace.read_text().replace("production-installed-excluded", "production-delivered")
         )
-    elif file in {"missing", "wrong", "duplicate"}:
+    elif file == "duplicate":
         dev = Path("requirements/dev.txt")
-        dev.write_text(
-            dev.read_text().replace(
-                pin, {"missing": "", "wrong": pin + "1", "duplicate": pin + "\n" + pin}[file]
-            )
-        )
+        dev.write_text(dev.read_text() + dev.read_text().splitlines()[-1] + "\n")
     else:
         path = Path("requirements") / file
         path.write_text(
@@ -286,12 +273,6 @@ def test_exposure_partition():
     from collections import Counter
 
     packages = audit.inventory()
-    assert (
-        len(
-            json.loads(Path("docs/frontend-inventory.json").read_text())["swagger_bundled_packages"]
-        )
-        == 90
-    )
     assert Counter(
         scope for parents in packages.values() for scope in audit.exposures(parents)
-    ) == {"production-delivered": 9, "development-only": 92, "production-installed-excluded": 2}
+    ) == {"production-delivered": 9, "production-installed-excluded": 2}

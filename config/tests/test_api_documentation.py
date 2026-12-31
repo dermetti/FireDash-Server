@@ -2,49 +2,15 @@
 # Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 # See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
-"""Development API docs use pinned local executable assets and preserve schema routing."""
-
-from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import pytest
 from django.conf import settings
-from django.contrib.staticfiles import finders
 from django.urls import reverse
 
 
-class Assets(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.urls = []
-
-    def handle_starttag(self, tag, attrs):
-        attributes = dict(attrs)
-        if tag == "script" and "src" in attributes:
-            self.urls.append(attributes["src"])
-        if tag == "link" and attributes.get("rel") in ("stylesheet", "icon"):
-            self.urls.append(attributes["href"])
-
-
-def test_public_swagger_uses_only_discoverable_local_assets(client):
-    response = client.get(reverse("openapi-docs"))
-    assert response.status_code == 200
-    assets = Assets()
-    assets.feed(response.content.decode())
-    assert len(assets.urls) == 4  # bundle, preset, CSS, favicon
-    assert "cdn.jsdelivr.net" not in response.content.decode()
-    assert "@latest" not in response.content.decode()
-    for url in assets.urls:
-        assert url is not None
-        parsed = urlsplit(url)
-        assert not parsed.scheme and not parsed.netloc
-        assert parsed.path.startswith(settings.STATIC_URL + "drf_spectacular_sidecar/")
-        found = finders.find(parsed.path.removeprefix(settings.STATIC_URL))
-        assert found and Path(found).is_file()
-
-
 def test_openapi_schema_route_remains_public_and_valid(client):
+    assert client.get("/api/v1/docs/").status_code == 404
     response = client.get(reverse("openapi-schema"), HTTP_ACCEPT="application/vnd.oai.openapi+json")
     assert response.status_code == 200
     schema = response.json()
@@ -95,7 +61,7 @@ if __name__ == "__main__":
     from apps.tablets.api_urls import urlpatterns
 
     production = settings.SETTINGS_MODULE == "config.settings.production"
-    assert ("drf_spectacular_sidecar" in settings.INSTALLED_APPS) != production
+    assert "drf_spectacular_sidecar" not in settings.INSTALLED_APPS
     with TemporaryDirectory() as scratch:
         root = Path(scratch) / "output"
         extra = Path(scratch) / "input"
@@ -124,22 +90,11 @@ if __name__ == "__main__":
             assert (root / name).exists() != production
         if not production:
             assert (root / "rest_framework/js/bootstrap.min.js").is_file()
-            assert (root / "drf_spectacular_sidecar/swagger-ui-dist/swagger-ui-bundle.js").is_file()
     assert not settings.DEBUG
-    if settings.SETTINGS_MODULE == "config.settings.development":
-        from rest_framework.renderers import BrowsableAPIRenderer
-
-        local = Client(HTTP_HOST="localhost")
-        test_public_swagger_uses_only_discoverable_local_assets(local)
-        test_openapi_schema_route_remains_public_and_valid(local)
-        from apps.tablets.api import AdoptionPreviewView
-
-        assert BrowsableAPIRenderer in AdoptionPreviewView.renderer_classes
-        raise SystemExit(0)
-
-    assert settings.SETTINGS_MODULE == "config.settings.production"
-    client = Client(HTTP_HOST="api.example.org")
-    for route in ("docs", "schema"):
+    client = Client(HTTP_HOST="api.example.org" if production else "localhost")
+    if not production:
+        test_openapi_schema_route_remains_public_and_valid(client)
+    for route in ("docs", "schema") if production else ("docs",):
         try:
             reverse("openapi-" + route)
         except NoReverseMatch:

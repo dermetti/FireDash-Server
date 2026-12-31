@@ -4,7 +4,7 @@
 
 from django.conf import settings
 from django.urls import include, path
-from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
+from drf_spectacular.views import SpectacularAPIView
 
 from apps.accounts.views import public_impressum
 from apps.feedback.views import feedback_settings
@@ -45,9 +45,4 @@ urlpatterns = [
 if settings.API_DOCUMENTATION_ENABLED:
     urlpatterns += [
         path("api/v1/schema/", SpectacularAPIView.as_view(), name="openapi-schema"),
-        path(
-            "api/v1/docs/",
-            SpectacularSwaggerView.as_view(url_name="openapi-schema"),
-            name="openapi-docs",
-        ),
     ]

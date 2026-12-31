@@ -46,10 +46,11 @@ separately approved operator validation.
   accepted migration graph, approved forward extensions, and fresh vs.
   accepted-upgrade catalog/dump equivalence on PostgreSQL 17/PostGIS. Keep
   production-schema and runtime permissions intact.
-- [ ] Confirm production returns ordinary 404s for both documentation URLs,
-  rejects HTML-only API requests and retains authorized sync on a real iPad.
-  Check manifest refresh, protected dataset and document downloads and 304s.
-  Verify local Swagger and offline schema generation separately.
+- [ ] Confirm `/api/v1/docs/` returns 404 in every profile. Verify the public
+  schema in development and tests, a production 404 for `/api/v1/schema/`
+  and [offline validation](development.md#local-tests-and-quality-checks).
+  Check rejection of HTML-only API requests and authorized sync on a real
+  iPad, including manifest refresh, protected dataset and document downloads and 304s.
 - [ ] On disposable Debian 13 LXC/KVM verify static directory permissions before upgrade and
   after reboot. Confirm an unexpected static mount at 0700 aborts without
   changing either directory, ownership or content. Verify trusted fresh and
@@ -65,7 +66,7 @@ separately approved operator validation.
   fresh host and a stale upgrade, interrupted retry and compatible rollback.
   Confirm the active environment lacks sidecar, both retired namespaces are
   absent from origin delivery, and admin, GIS, vendor and portal assets remain.
-  Verify the frontend digest and all three exposure labels in monitoring.
+  Verify the frontend digest and both [inventory exposure classes](frontend-dependencies.md#maintained-inventory) in monitoring.
 - [ ] Verify full constrained hosted development coverage, complete the [monitoring operator checklist](dependency-security.md#operator-checklist) and review all actionable findings and coverage gaps.
 - [ ] Publish completed CI advisory evidence and review native Debian 13 amd64
   hash install, imports and `pip check`, actual installed dependency inventory,

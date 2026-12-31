@@ -181,7 +181,7 @@ def test_adoption_parser_failure_in_debug(settings, monkeypatch, diagnostic_cons
         f"{reverse('api-adoption-preview')}?private={QUERY_SECRET}",
         request_body,
         content_type="application/json",
-        HTTP_ACCEPT=f"application/json, {accept}" if accept == "text/plain" else accept,
+        HTTP_ACCEPT=f"application/json, {accept}",
         HTTP_REFERER=f"https://example.test/{HEADER_SECRET}",
     )
     assert response.status_code == 500

@@ -88,13 +88,19 @@ reporter explicitly when checking that code.
 .venv/bin/mypy . .github/scripts/summarize-pytest.py
 ```
 
-Development and the test profiles opt into Swagger UI, HTTP schema delivery
-and browsable DRF responses independently of DEBUG. Use
-`.venv/bin/python manage.py spectacular --validate --settings=config.settings.development`
-for offline OpenAPI 3.1 generation and validation. Production retains the
-generator and omits both documentation routes. The development install
-above provides the exact sidecar pin for local Swagger. Run
-`.venv/bin/python -m tools.frontend_audit` to verify installed assets.
+Generate and validate OpenAPI 3.1 offline with
+`.venv/bin/python manage.py spectacular --validate --settings=config.settings.development`.
+The command writes the schema to standard output. Development and tests also
+serve the public schema at `/api/v1/schema/` independently of DEBUG. Production
+keeps offline generation only. Application endpoints use JSON in every profile
+and support binary transfers on the two [download routes](tablet-api.md).
+HTML-only requests receive 406 during API content negotiation.
+
+Run `.venv/bin/python -m tools.frontend_audit` to verify vendor and DRF assets.
+The audit checks the declared inventory. A leftover `drf-spectacular-sidecar`
+installation in an existing development environment is inactive. Remove it once
+with `.venv/bin/python -m pip uninstall drf-spectacular-sidecar` and run
+`.venv/bin/python -m pip check`.
 Use disposable static roots for profile comparisons. Production finders
 exclude the two framework namespaces during collection. Running collection
 alone leaves stale files in an existing root.

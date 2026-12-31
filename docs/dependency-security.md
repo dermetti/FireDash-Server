@@ -136,9 +136,8 @@ no cross-run memory of unreviewed scores.
 
 Use the [review register](dependency-advisory-reviews.json) for exact versions,
 dispositions, rationale and expiry. Check deployment assumptions independently.
-Review Pillow usage including indirect image processing, the
-[Swagger integration](frontend-dependencies.md#advisory-review) and actual
-delivery of DRF assets when reassessing applicability.
+Review Pillow usage including indirect image processing and actual
+[delivery of DRF assets](frontend-dependencies.md#maintained-inventory) when reassessing applicability.
 
 Use a JSON array. For each owner decision copy the complete matching entry in
 `monitoring.json` → `findings`, remove `status` and any derived `new_fix`, `previous_severity` and

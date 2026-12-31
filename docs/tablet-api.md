@@ -2,8 +2,8 @@
 
 This document defines the iOS/tablet protocol, including lifecycle, retries,
 headers, canonical bytes and cryptographic verification. Development and test
-profiles expose object shapes through OpenAPI at `/api/v1/schema/` and
-Swagger UI at `/api/v1/docs/`. Production omits both documentation routes.
+profiles expose OpenAPI at `/api/v1/schema/`. Production omits this route.
+See [development](development.md#local-tests-and-quality-checks) for offline generation and validation.
 
 ## API conventions
 

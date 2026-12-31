@@ -144,7 +144,7 @@ def test_alias_and_effective_root(layout):
             activation.validate(layout, value, EXCLUDED, os.getuid(), layout.parent / "new")
 
 
-def test_upgrade_and_regenerate_prior_profile(tmp_path, mount_evidence):
+def test_upgrade_and_regenerate_prior_profile(tmp_path, mount_evidence, settings):
     from django.core.management import call_command
     from django.test import override_settings
 
@@ -157,7 +157,14 @@ def test_upgrade_and_regenerate_prior_profile(tmp_path, mount_evidence):
         call_command("collectstatic", interactive=False, verbosity=0)
         return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
-    with override_settings(STATIC_ROOT=str(root)):
+    # Historical releases collected Sidecar alongside DRF.
+    legacy = tmp_path / "legacy"
+    asset = legacy / "drf_spectacular_sidecar" / "swagger-ui-dist" / "swagger-ui-bundle.js"
+    asset.parent.mkdir(parents=True)
+    asset.write_bytes(b"previous release")
+    with override_settings(
+        STATIC_ROOT=str(root), STATICFILES_DIRS=[*settings.STATICFILES_DIRS, legacy]
+    ):
         prior = collect()
         assert {p.parts[0] for p in prior} >= set(EXCLUDED)
         for name in EXCLUDED:

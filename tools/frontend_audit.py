@@ -21,7 +21,6 @@ from tools.dependency_audit import ADVISORY_ID, dev_pins, lock_manifest, project
 
 EXPOSURE = {
     "static/vendor": "production-delivered",
-    "drf_spectacular_sidecar": "development-only",
     "rest_framework": "production-installed-excluded",
 }
 
@@ -59,12 +58,6 @@ DRF = {
     "css/bootstrap.min.css": "bootstrap",
     "js/prettify-min.js": None,
     "css/prettify.css": None,
-}
-SWAGGER = {
-    "swagger-ui-bundle.js",
-    "swagger-ui-standalone-preset.js",
-    "swagger-ui.css",
-    "favicon-32x32.png",
 }
 
 
@@ -111,21 +104,18 @@ def inventory(installed=False) -> dict[PAIR, list[str]]:
             "exposure_by_source",
             "member_declaration",
             "review_date",
-            "swagger_ui_version",
-            "sidecar_version",
-            "source",
             "inventory_method",
-            "swagger_assets",
-            "swagger_bundled_packages",
-            "advisory_details",
             "vendor",
             "drf_version",
             "drf_assets",
-            "swagger_packages",
             "components_sha256",
         }
     )
-    require(isinstance(data["advisory_details"], dict) and isinstance(data["vendor"], list))
+    require(
+        isinstance(data["inventory_method"], str)
+        and data["inventory_method"].strip()
+        and isinstance(data["vendor"], list)
+    )
     lock = lock_manifest(Path("requirements/production.lock"))
     require(data["exposure_by_source"] == EXPOSURE)
     sidecar = "drf-spectacular-sidecar"
@@ -141,18 +131,13 @@ def inventory(installed=False) -> dict[PAIR, list[str]]:
     ]
     require(includes == ["-r base.txt"])
     pins = dev_pins(lock)
-    require(pins and sidecar in pins and pins[sidecar] == data["sidecar_version"])
-    roots = {}
-    for dist, key, module in [
-        ("drf-spectacular-sidecar", "sidecar_version", "drf_spectacular_sidecar"),
-        ("djangorestframework", "drf_version", "rest_framework"),
-    ]:
-        if dist != sidecar:
-            require(lock[dist] == data[key])
-        if installed:
-            package = metadata.distribution(dist)
-            require(package.version == data[key])
-            roots[dist] = Path(str(package.locate_file(module + "/static")))
+    require(pins and sidecar not in pins)
+    require(lock["djangorestframework"] == data["drf_version"])
+    drf = None
+    if installed:
+        package = metadata.distribution("djangorestframework")
+        require(package.version == data["drf_version"])
+        drf = Path(str(package.locate_file("rest_framework/static")))
     result: dict[PAIR, list[str]] = {}
     hashes = {
         item["path"]: item["sha256"]
@@ -160,7 +145,6 @@ def inventory(installed=False) -> dict[PAIR, list[str]]:
             *data["vendor"],
             data["member_declaration"],
             *data["drf_assets"],
-            *data["swagger_assets"],
         ]
     }
 
@@ -182,7 +166,6 @@ def inventory(installed=False) -> dict[PAIR, list[str]]:
         name, version = components[0]
         require(versions.setdefault(name, version) == version)
         add(components, f"{name}@{version}", [path], "static/vendor")
-    drf = roots.get("djangorestframework")
     if drf:
         framework_files = {
             "css/bootstrap-theme.min.css",
@@ -209,30 +192,6 @@ def inventory(installed=False) -> dict[PAIR, list[str]]:
         name, version = components[0]
         require(versions.setdefault("drf:" + name, version) == version)
         add(components, "djangorestframework@" + data["drf_version"], [path], "rest_framework")
-    root = roots.get("drf-spectacular-sidecar")
-    prefix = "drf_spectacular_sidecar/swagger-ui-dist/"
-    swagger = assets(data["swagger_assets"], prefix, SWAGGER, root)
-    if root:
-        require(
-            {
-                str(p.relative_to(root))
-                for p in root.rglob("*")
-                if p.suffix in {".js", ".css", ".html"}
-            }
-            == {p for p in swagger if p.endswith((".js", ".css"))}
-            | {
-                prefix + "oauth2-redirect.js",
-                prefix + "oauth2-redirect.html",
-                "drf_spectacular_sidecar/redoc/bundles/redoc.standalone.js",
-            }
-        )
-    version = data["swagger_ui_version"]
-    top = pairs(data["swagger_packages"])
-    require(top == [("swagger-ui-dist", version), ("swagger-ui", version)])
-    parent = f"drf-spectacular-sidecar@{data['sidecar_version']}/swagger-ui-dist@{version}"
-    add(top, parent, swagger, "drf_spectacular_sidecar")
-    bundled = pairs(data["swagger_bundled_packages"])
-    add(bundled, parent, [p for p in swagger if p.endswith(".js")], "drf_spectacular_sidecar")
     require(
         hashlib.sha256(json.dumps(sorted(result)).encode()).hexdigest() == data["components_sha256"]
     )
@@ -507,4 +466,10 @@ def scan(packages, deadline, cache=None):
 
 
 if __name__ == "__main__":
-    print(f"Verified vendor and installed assets for {len(inventory(True))} npm pairs")
+    print(f"Verified vendor and installed DRF assets for {len(inventory(True))} npm pairs")
+    try:
+        metadata.distribution("drf-spectacular-sidecar")
+    except metadata.PackageNotFoundError:
+        pass
+    else:
+        print("Obsolete drf-spectacular-sidecar is still installed outside the active inventory.")

@@ -6,25 +6,9 @@ import os
 
 from config.settings.base import *  # noqa: F403
 from config.settings.base import BASE_DIR
-from config.settings.base import INSTALLED_APPS as BASE_APPS
-from config.settings.base import REST_FRAMEWORK as BASE_REST_FRAMEWORK
-from config.settings.base import SPECTACULAR_SETTINGS as BASE_SCHEMA
 from config.settings.env import get_bool, get_env, get_typed_env
 
-INSTALLED_APPS = [*BASE_APPS, "drf_spectacular_sidecar"]
-SPECTACULAR_SETTINGS = {
-    **BASE_SCHEMA,
-    "SWAGGER_UI_DIST": "SIDECAR",
-    "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
-}
 API_DOCUMENTATION_ENABLED = True
-REST_FRAMEWORK = {
-    **BASE_REST_FRAMEWORK,
-    "DEFAULT_RENDERER_CLASSES": [
-        "rest_framework.renderers.JSONRenderer",
-        "rest_framework.renderers.BrowsableAPIRenderer",
-    ],
-}
 
 DEBUG = get_bool("DJANGO_DEBUG", default=True)
 ALLOWED_HOSTS = ["localhost", "127.0.0.1", "[::1]"]

@@ -19,29 +19,12 @@ contacting an advisory service.
 | Alpine JS | 3.14.3 | [npm distribution](https://registry.npmjs.org/alpinejs/3.14.3), `dist/cdn.min.js` | MIT |
 | Alpine CSP JS | 3.17.6 | [npm distribution](https://registry.npmjs.org/@alpinejs/csp/-/csp-3.17.6.tgz), `dist/cdn.min.js` | MIT |
 | HTMX JS | 2.0.6 | [npm distribution](https://registry.npmjs.org/htmx.org/2.0.6), `dist/htmx.min.js` | 0BSD |
-| Swagger UI bundle JS | 5.33.1 | [sidecar tag distribution metadata](https://github.com/tfranzel/drf-spectacular-sidecar/blob/2026.10.1/distributions.json), [npm distribution](https://registry.npmjs.org/swagger-ui-dist/5.33.1) | Apache-2.0 plus bundled notices |
-| Swagger standalone preset JS | 5.33.1 | same distribution | Apache-2.0 plus bundled notices |
-| Swagger CSS | 5.33.1 | same distribution | Apache-2.0 |
-| Swagger favicon | 5.33.1 | same distribution | Apache-2.0 |
-
-The four Swagger assets are delivered by
-`drf-spectacular-sidecar==2026.10.1` (BSD-3-Clause wrapper), pinned in
-development requirements only. Development and tests discover these assets. Sidecar includes upstream
-LICENSE and bundled JS license notices. Its Redoc 2.5.4 assets are present in the
-package but no Redoc route is exposed or loaded by FireDash.
 
 Bootstrap bundles Popper 2.11.8 (MIT); Alpine bundles Vue reactivity/shared 3.1.5
 (MIT). Versions are supported by their upstream versioned
 [Bootstrap lock](https://github.com/twbs/bootstrap/blob/v5.3.3/package-lock.json)
 and [Alpine lock](https://github.com/alpinejs/alpine/blob/v3.14.3/package-lock.json).
-Their bytes are covered by the enclosing file hashes. Swagger includes React and
-React DOM 18.3.1 (MIT), DOMPurify 3.4.13 (Apache-2.0 OR MPL-2.0), qs 6.15.2
-(BSD-3-Clause), and other supporting dependencies. The
-[machine-readable inventory](frontend-inventory.json) records 90 bundled package
-identities/versions/licenses from the shipped source maps matched to Swagger's
-versioned build lock, aggregate asset hashes and the actual advisory matches.
-This is practical bundle provenance, not a claim of a complete source audit or
-that every package's upstream license obligations have been independently certified.
+Their bytes are covered by the enclosing file hashes.
 
 ## Member declaration assets
 
@@ -59,38 +42,10 @@ at its existing version.
 
 Review embedded JavaScript independently of Python packages. Use the
 [review register](dependency-advisory-reviews.json) for dispositions and
-expiry. These examples illustrate conditions to check when assessing Swagger.
-
-| Package | Advisory IDs | Reported fix | Applicability / disposition |
-| --- | --- | --- | --- |
-| DOMPurify 3.4.13 | GHSA-6688-9rhm-gjv2, GHSA-p98j-92pf-mc4p | 3.4.16 | Require IN_PLACE / DOM node sanitization and, for the latter, node-removing hooks. |
-| DOMPurify 3.4.13 | GHSA-c6gr-qvv4-5v3f | 3.4.17 | Requires XHTML parser mode and additional SVG allowance. |
-| DOMPurify 3.4.13 | GHSA-cg2g-xh64-v4q7, GHSA-mrv2-3pqr-j5jr | 3.4.17 | Require shadow-root DOM/template modes or IN_PLACE with node-removing hooks. |
-| qs 6.15.2 | GHSA-4mjr-xmp4-gh2g, GHSA-x5fp-wj9c-mxmx | 6.16.0 | Malicious object stringify failure / nondefault comma-parsing array-limit bypass. |
-| qs 6.15.2 | GHSA-6pq8-jhm2-2vcw | 6.16.1 | Nondefault comma stringify of objects with hostile toString can throw. |
-
-The reviewed [Swagger Markdown implementation](https://github.com/swagger-api/swagger-ui/blob/v5.33.1/src/core/components/providers/markdown.jsx)
-sanitizes strings, returns strings, and does not enable those DOMPurify modes.
-Its hook adds link attributes and does not detach nodes. The listed DOMPurify
-preconditions are therefore absent from this integration; this is source-based
-applicability analysis, not browser exploit testing. FireDash serves its own
-fixed schema and does not add sanitizer hooks or remote schema selection.
-
-The qs advisories describe synchronous exceptions or client-side allocation;
-this copy executes in the documentation browser, not a Django/Node server.
-Adversarial Try-it-out input and all Swagger-client call paths have not been
-exhaustively exercised. Retain these findings for release-owner review; do not
-claim the bundle is advisory-free or independently proven unreachable. Reported
-fixes are available in upstream packages, but sidecar's current pinned release
-does not include them. Review a future sidecar release or controlled asset
-update for remediation.
-
-Advisory evidence: [OSV API](https://google.github.io/osv.dev/api/), individual
-OSV/GHSA records linked in the JSON; upstream advisory pages for
+expiry. Check [OSV](https://google.github.io/osv.dev/api/) and upstream advisory pages for
 [Bootstrap](https://github.com/twbs/bootstrap/security/advisories),
 [Alpine](https://github.com/alpinejs/alpine/security/advisories),
-[HTMX](https://github.com/bigskysoftware/htmx/security/advisories) and
-[Swagger](https://github.com/swagger-api/swagger-ui/security/advisories).
+[HTMX](https://github.com/bigskysoftware/htmx/security/advisories).
 Repeat version-specific advisory review at release time. Absence of reported
 advisories is not proof of complete dependency security.
 
@@ -100,41 +55,36 @@ The [JSON inventory](frontend-inventory.json) drives daily npm version queries.
 The package names in each vendor list identify the parent first, then its
 embedded components. Bootstrap CSS and JS share one query. Popper belongs
 to the JS bundle. Keep both Alpine builds and both Vue version sets distinct.
-The Swagger query covers the delivered `swagger-ui-dist` and the corresponding
-`swagger-ui` upstream release separately. The 90 supporting pairs represent
-the union of the two JavaScript maps, so both files are recorded as possible
-parents. Historical review fields are evidence only and never suppress a query.
+Historical review fields are evidence only and never suppress a query.
 
-Django staticfiles also collects installed package resources. DRF 3.18.3's
-browsable renderer is available in development and tests only. Production excludes both
-framework namespaces during collection and [activation](deployment.md#static-asset-activation).
+Django staticfiles also collects installed package resources. DRF 3.18.3
+ships browser assets even though application APIs do not render HTML.
+Production excludes the DRF and legacy documentation namespaces during
+collection and [activation](deployment.md#static-asset-activation).
 DRF's base template references jQuery 3.7.1 and Bootstrap JS/CSS 3.4.1.
 The shipped banners establish these versions. Monitor them independently
 from the portal's Bootstrap. Prettify JS/CSS are hashed, but their exact
 version is unresolved and excluded from npm queries pending reliable evidence.
 DRF's own scripts and styles follow its Python distribution. Unreferenced
-theme and Font Awesome files, Redoc, OAuth redirect helpers and Django admin
-vendor resources remain available in development. Production retains Django
-admin and GIS resources. The inventory's `exposure_by_source` classifies
-nine vendor pairs as `production-delivered`, two Swagger identities and 90
-bundled pairs as `development-only`, and DRF Bootstrap and jQuery as
-`production-installed-excluded`. The latter policy also covers unversioned
-Prettify. Sidecar's Redoc and OAuth helpers are development-only. No supported
-admin or Redoc route or configured OAuth use was identified. Reclassify
-them if routing, templates, renderer defaults or collection changes. Installed
+theme and Font Awesome files and Django admin vendor resources remain
+available in development. Production retains Django admin and GIS resources.
+The inventory classifies nine vendor pairs as `production-delivered` and
+DRF Bootstrap and jQuery as `production-installed-excluded`. The latter
+policy also covers unversioned Prettify. Reassess delivery when routing,
+templates, renderer defaults or collection changes. Installed
 package metadata outside static directories and browser-test fixtures are
 outside the runtime inventory. Collection alone does not establish page use.
 
 For a reviewed asset update, verify upstream distribution, license, build
 lock and archive integrity. Compare shipped bytes and update SHA-256 values,
 package identities, parent associations, provenance and any required CSP/SRI
-values together. Rebuild the Swagger map union when changing sidecar.
+values together.
 `components_sha256` hashes Python's default JSON serialization of
 the sorted list of all distinct queried (name, version) pairs encoded as UTF-8. Review additions
 and removals before replacing the digest. Update explicit runtime file
 classifications in `tools/frontend_audit.py` and the inventory regressions.
 Run `.venv/bin/python -m tools.frontend_audit` after installing the reviewed
-dependencies. This offline CI check verifies committed bytes, installed
-sidecar and DRF versions and selected installed assets. Scheduled monitoring
+dependencies. This offline CI check verifies committed bytes, the installed
+DRF version and selected DRF assets. Scheduled monitoring
 validates repository bytes, metadata and lock consistency without installing
 Django. [Dependency security](dependency-security.md) describes review and failure handling.

@@ -1551,19 +1551,8 @@ def test_bodyless_check_in_renews_without_storage(api_context):
     assert installation.storage_observed_at is None
 
 
-def test_production_configuration_negotiation(api_context, monkeypatch):
-    from django.utils.module_loading import import_string
-    from rest_framework.views import APIView
-
-    from config.settings.base import REST_FRAMEWORK
-
+def test_configuration_negotiation(api_context):
     client, installation, credential, _ = api_context
-    # Use the production renderer policy with the disposable test database.
-    monkeypatch.setattr(
-        APIView,
-        "renderer_classes",
-        [import_string(name) for name in REST_FRAMEWORK["DEFAULT_RENDERER_CLASSES"]],
-    )
     path = "/api/v1/tablet/configuration"
     auth = _authorization(credential)
     for accept in (

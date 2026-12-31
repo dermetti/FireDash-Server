@@ -13,8 +13,6 @@ repository-local Linux development environment, with
 `-c requirements/production-constraints.txt` to reproduce production versions.
 The generated constraints contain versions without wheel hashes.
 Production retains Django, DRF and drf-spectacular.
-The exact drf-spectacular-sidecar 2026.10.1 pin belongs only in dev.txt.
-It supplies local documentation assets and stays in the development audit.
 Recompute the required union from the manifests on each change.
 
 ## Generate or update
