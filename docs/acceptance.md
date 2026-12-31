@@ -4,7 +4,20 @@ Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 -->
 
-# Release acceptance
+# Acceptance guide
+
+Choose checks for the capability under review. Keep the complete
+[CI gate](development.md#ci-release-gates-and-isolation) intact. Start in
+an isolated environment with synthetic data. Use controlled recipients and
+check [mail privacy](operations.md#brevo-privacy-checks-for-member-mail)
+before sending. Record only sanitized observations outside this guide.
+Exclude credentials, access URLs, message bodies, form data and sensitive
+network captures. Record browser, viewport and device versions where relevant.
+
+- [Server and database](#candidate-release-and-database) · [Native deployment](#native-deployment-security) · [PDF capacity](#pdf-processing-and-workload-capacity)
+- [Tablet lifecycle](#tablet-lifecycle-and-signed-delivery) · [Fake iPad](#fake-ipad-app-updates) · [Feedback](#fake-ipad-feedback-acceptance) · [Reports](#report-transfer-acceptance)
+- [Administration](#administration-publication-and-imports) · [Explorer](#publication-and-explorer-acceptance) · [Privacy](#privacy-management) · [Mail](#transactional-email)
+- [Certificates](#certificate-lifecycle) · [Recovery](#recovery-exercises) · [Cryptography](#cryptographic-interoperability-and-transport)
 
 Record the exact reviewed candidate SHA, environment, verification stage,
 operator, date, and outcome in release evidence. Reuse this checklist for each
@@ -37,14 +50,14 @@ separately approved operator validation.
   rejects HTML-only API requests and retains authorized sync on a real iPad.
   Check manifest refresh, protected dataset and document downloads and 304s.
   Verify local Swagger and offline schema generation separately.
-- [ ] On disposable Debian 13 LXC/KVM verify SEC-F16 before upgrade and
+- [ ] On disposable Debian 13 LXC/KVM verify static directory permissions before upgrade and
   after reboot. Confirm an unexpected static mount at 0700 aborts without
   changing either directory, ownership or content. Verify trusted fresh and
   repeat installs converge to 0711/0755 and replaced tmpfiles rules leave
   those modes alone.
-- [ ] Verify SEC-F17 on disposable Debian 13, Proxmox LXC and KVM with
+- [ ] Verify mount detection on disposable Debian 13, Proxmox LXC and KVM with
   dedicated parent storage and unrelated namespace attachments. Confirm
-  static and pending mounts fail with sanitized diagnostics. Verify SEC-F18
+  static and pending mounts fail with sanitized diagnostics. Verify bootstrap
   provisions pristine hosts and stops before apt with legacy or partial
   state and missing prerequisites. Check legal preview and a pinned retry
   after prerequisite repair, including the older bootstrap limitation.
@@ -53,14 +66,14 @@ separately approved operator validation.
   Confirm the active environment lacks sidecar, both retired namespaces are
   absent from origin delivery, and admin, GIS, vendor and portal assets remain.
   Verify the frontend digest and all three exposure labels in monitoring.
-- [ ] Verify full constrained hosted development coverage, complete the [SEC-01.2 operator checklist](SEC-01.md#operator-checklist) and review all actionable findings and coverage gaps.
+- [ ] Verify full constrained hosted development coverage, complete the [monitoring operator checklist](dependency-security.md#operator-checklist) and review all actionable findings and coverage gaps.
 - [ ] Publish completed CI advisory evidence and review native Debian 13 amd64
   hash install, imports and `pip check`, actual installed dependency inventory,
   ACME environment and bundled JavaScript. Apply the
   [dependency review policy](production-dependencies.md#release-advisory-review).
-- [ ] Complete independent security assessment, intake of remaining installer
-  issues, and EULA/privacy/legal review before beta approval. Resolve an
-  owner-approved retention policy for remaining transfer metadata, audit and personnel.
+- [ ] Complete independent security and installer review. Check EULA, privacy
+  and legal requirements and reconcile retained transfer, audit and
+  personnel data with the approved policies.
 
 ## Native deployment security
 
@@ -107,7 +120,7 @@ separately approved operator validation.
 ## PDF processing and workload capacity
 
 - [ ] Rehearse the controlled legacy-to-unified PDF upgrade during maintenance
-  without administrative uploads (FD-SEC-026). Verify the intended filesystem
+  without administrative uploads. Verify the intended filesystem
   layout and installed PDF packages on the actual Debian/systemd/LXC host.
 - [ ] Run the deployment verifier's `verify_library_pdf_sanitizer` operation
   as `fire_backend` with the real broker and isolated worker. Confirm benign,
@@ -148,9 +161,9 @@ separately approved operator validation.
 
 ## Tablet lifecycle and signed delivery
 
-- [ ] Exercise normal adoption, lost completion recovery with a separate
-  human-created invitation, ordinary lease threshold and inactive empty sync,
-  STALE recovery, loss, revocation and retirement. After replacement or
+- [ ] Check normal adoption and [lost completion recovery](#fake-ipad-app-updates).
+  Verify the lease renewal threshold, inactive empty sync, STALE recovery,
+  loss, revocation and retirement. After replacement or
   revocation, status remains callable and protected terminal probes are denied.
 - [ ] With an adopted Fake iPad, run `verify`, `check-in`, `refresh`, and
   `status` against its private state root. Check `update-check --expect-unchanged
@@ -182,7 +195,7 @@ separately approved operator validation.
   consistent general Attention totals across pages and the quiet empty state.
   Test suspend/reinstate/revoke for department and station roles,
   unauthorized and cross-tenant access, and last-effective-admin protection.
-- [ ] ADMIN-03.1 (D31 A) · Check the numeric general badge after full loads,
+- [ ] Check the numeric general badge after full loads,
   native fallback and history restore. Check live filters and modal validation.
   With member access enabled, verify one Department Overview **Datenschutz**
   group with individual links and counts. Check wrapping and keyboard access,
@@ -206,7 +219,7 @@ separately approved operator validation.
   and stale artifact cleanup. Verify safe predecessor selection, conflicting
   work refusal, terminal snapshot purge and post-commit artifact cleanup.
 
-## Report Transfer beta acceptance
+## Report Transfer acceptance
 
 - [ ] Real tablet/Swift: independently construct ReportDocument v1 and exact
   RSA-OAEP-256/A256GCM JSON/JPEG JWE; verify limits, scope, hashes, matching IDs,
@@ -269,12 +282,12 @@ separately approved operator validation.
   `retention_after_download_hours` in standalone configuration and signed
   manifests, deletes local content immediately after validated HTTP 201 or exact
   HTTP 200 acceptance, and handles terminal EXPIRED and post-horizon 404. The
-  proposed local lifetime is 48–72 hours from creation start. Verify the final
-  duration on supported devices after owner approval.
-- [ ] Native Debian/LXC: isolated helper tests plus standard exact-SHA installer
-  convergence/final verifier prove actual systemd credential mounts, namespace
-  probe, private spool modes, denied worker/Nginx access, expiry unit schedule
-  and key preservation. Require actual service-identity and mount-namespace evidence.
+  local lifetime for unsent reports requires a separate owner decision and
+  device verification.
+- [ ] On disposable Debian 13 amd64, run the isolated helper checks and
+  verify the exact-SHA installation and repeat convergence. Inspect systemd
+  credential mounts, the namespace probe, private spool modes, denied worker
+  and Nginx access, expiry scheduling and key preservation. Require actual service-identity and mount-namespace evidence.
   Verify protected credential backup restoration and external snapshot exclusions;
   provider mail delivery is a separate check, not part of deployment verification.
 
@@ -283,10 +296,14 @@ with private adopted state and an authorized disposable mailbox.
 
 ## Fake iPad app updates
 
-Use a private state directory (`$STATE`) and an authorized disposable test
+Run from the Linux checkout. These commands create an installation, change
+reported app identity and can renew authorization and replace local data.
+Set the shell variables before use. Protect the state directory like a device
+credential. Use a private state directory (`$STATE`) and an authorized disposable test
 origin (`$ORIGIN`). The versions below are synthetic. Adopt once with a fresh
 directory and enter the invitation token at the prompt. For an existing
-installation, skip adoption and reuse its state directory.
+installation, skip adoption and reuse its state directory. Use an active,
+assigned tablet with compatible versions and a valid lease for refresh.
 
 ```bash
 .venv/bin/python -m tools.fake_ipad adopt --server "$ORIGIN" --state-dir "$STATE" --app-version 1.0.0 --app-build 57
@@ -307,9 +324,31 @@ Both commands send bodyless POSTs and default to `configured`. For one contact,
 omits the build. Neither mode clears local identity. The server retains a
 known build when the reported version is unchanged.
 
+For a separate lost-response exercise use a disposable test tablet, a new
+invitation and a fresh private directory `RECOVERY_STATE`. This simulates
+loss after successful adoption. The client must repeat the exact proof for
+the same installation and receive a fresh credential. No second invitation
+is used for the replay.
+
+```bash
+.venv/bin/python -m tools.fake_ipad adopt --server "$ORIGIN" --state-dir "$RECOVERY_STATE" --app-version 1.0.11 --simulate-lost-completion-response
+```
+
+For the original tablet entitled to `station_personnel`, establish a verified baseline.
+Keep publications unchanged between verification and the comparison. A pending
+manifest needs time for worker processing before the checks can complete.
+
+```bash
+.venv/bin/python -m tools.fake_ipad status --state-dir "$STATE"
+.venv/bin/python -m tools.fake_ipad configuration --state-dir "$STATE"
+.venv/bin/python -m tools.fake_ipad download --state-dir "$STATE" --dataset station_personnel
+.venv/bin/python -m tools.fake_ipad verify --state-dir "$STATE"
+.venv/bin/python -m tools.fake_ipad update-check --state-dir "$STATE" --expect-unchanged station_personnel
+```
+
 ## Fake iPad feedback acceptance
 
-Use an authorized Alpha installation with a current vehicle assignment and
+Use an authorized test installation with a current vehicle assignment and
 private adopted state. Use synthetic text only. Command arguments can appear
 in shell history and process listings. Sending creates a real ticket and may
 notify department administrators. No recipient is needed.
@@ -333,6 +372,24 @@ notify department administrators. No recipient is needed.
   The next feedback command removes expired files. Local device reset also
   clears them. See the [feedback contract](feedback.md) for production behavior.
 
+### Ticket and device checks
+
+- [ ] Exercise simultaneous retries and quota pressure. Verify one ticket and
+  one job per eligible recipient. Test altered bodies, wrong JWE purpose,
+  malformed images, another installation and a foreign department.
+- [ ] On a device verify the notice, preview removal, metadata stripping,
+  cancellation, timeout recovery and local expiry. Check no plaintext history.
+- [ ] Check denial for station, system and foreign accounts including direct
+  image links. Try assignment, permission loss and stale updates in two tabs.
+  Check mail failure and ensure audit and notifications omit ticket content.
+- [ ] Use **Feedback und Tickets** in Department System Settings to review
+  storage and confirm shorter retention. Check reopening, filters, pagination
+  and read-only overview on mobile and desktop.
+- [ ] In isolation delete a ticket, verify image denial, quota release and
+  neutral replay. Check cleanup at the deadline, concurrent reopening,
+  rollback on failure and retry. Restore a pre-deletion snapshot with rotated
+  keys. Verify due cleanup and suppression of restored jobs before release.
+
 ## Document Generation v2 acceptance
 
 Review the [upgrade inventory and rollback precautions](deployment.md#publication-policy-and-document-schema-upgrades).
@@ -346,7 +403,7 @@ and verification history. Use its private state root for verification.
   Files and Station Files. Verify `document-manifest-v2`, generic generation URLs,
   complete frozen metadata and READY installation-specific grants. Empty complete
   snapshots also activate correctly; no schema-1 document fallback is used.
-- [ ] Run `python -m tools.fake_ipad verify --state-dir <existing-private-state-root>`
+- [ ] Run `.venv/bin/python -m tools.fake_ipad verify --state-dir "$STATE"`
   from the canonical workspace only after authorizing live verification. Verify
   complete/generation Ed25519 signatures with exact retained key versions, HPKE
   binding/unwrap, AES-KW, ciphertext lengths/hashes, AES-GCM and sanitized PDF
@@ -367,7 +424,7 @@ and verification history. Use its private state root for verification.
   complete snapshot activation, original PDF rendering and recovery. Fake iPad
   success is not Swift interoperability or a complete iPad UI acceptance result.
 
-## Publication and Explorer beta acceptance
+## Publication and Explorer acceptance
 
 - [ ] As authorized System/Department admins, inspect shared detail
   status/actions/history, Rebuild confirmation, disabled/conflicting work and
@@ -380,7 +437,7 @@ and verification history. Use its private state root for verification.
   and refusal without one. Review both retention policies with the read-only
   audit; actual flag activation/destructive cleanup requires separate approval.
 
-### Department Administrator station libraries (E.12.1-F10)
+### Department Administrator station libraries
 
 Use disposable acceptance data with two active stations in the department, an
 inactive or retired station, a station in a different department, and a synthetic
@@ -421,7 +478,7 @@ PDF.
   unavailable and that the retired station's historical Explorer requires recent
   reauthentication and allows preview and download only.
 
-### Personnel station assignments (E.12.1-F11)
+### Personnel station assignments
 
 Use disposable acceptance data with an active person, three active stations
 in one department, a configured department timezone, and a Station
@@ -461,7 +518,7 @@ Administrator for one station. Sign in as a Department Administrator first.
 12. Disable JavaScript and repeat opening, validating, cancelling, and
     submitting the standalone assignment forms.
 
-### Personnel detail and report recipients (E.12.1-F11.1)
+### Personnel detail and report recipients
 
 Use synthetic personnel and addresses. Keep this browser check local to the
 administrative UI with no report submission or mail send.
@@ -487,7 +544,7 @@ administrative UI with no report submission or mail send.
    and opening and submitting the standalone edit and eligibility forms with
    JavaScript disabled.
 
-### Station Administrator Tablet Management (E.12.1-F12)
+### Station Administrator Tablet Management
 
 Use synthetic tablet assets in a disposable department with two active
 stations. Give the first station two active vehicles and one inactive vehicle.
@@ -569,21 +626,48 @@ This gate applies when the operator opts in to TLS backups.
   validation, resumption/early-data and compatibility checks. Keep SSH
   operational verification independent from the advisory-only installer check.
 - [ ] Before approving any successor application protocol, complete the
-  [candidate feasibility and release gates](FireDash_Cryptographic_Architecture.md#10-verification-and-acceptance-requirements)
+  [interoperability and approval requirements](FireDash_Cryptographic_Architecture.md#interoperability-and-approval)
   with bidirectional Swift/Python evidence. Record exact protocol, dependencies,
   trust migration, downgrade, mixed-version and recovery decisions separately.
 
-## Integrated Privacy Management Alpha acceptance
+## Privacy management
+
+### Integrated workflow
+
+Use [administrator instructions](administrator-guide.md#department-privacy-administration)
+and [policy rules](privacy-consent-domain.md#policy-evaluator). For automated
+coverage see `apps/privacy/tests/`, `apps/publications/tests/test_privacy_fail_forward.py`
+and `apps/report_transfer/tests/`. HTTP tests cannot establish actual browser
+behavior or mailbox delivery.
 
 Record the tested server and Swift revisions, environment, outcomes and any
-remaining exceptions. Run the enabled member workflows in an isolated Alpha
+remaining exceptions. Run the enabled member workflows in an isolated
 test configuration with disposable contacts and routed test mail. Keep
 production activation blocked until the separate product-owner approval.
 
-- [ ] PRIVACY-17.3.3 · Browser **BLOCKED** locally. Check 1440 × 900,
+1. Publish a test portal, activate it and open an empty draft. Mix linked,
+   unlinked, manual and CSV recipients. Complete one missing address in the
+   draft and resolve conflicts separately. Check that preparation writes
+   neither operational addresses nor admissions.
+2. Review one exact group, confirm once and compare queue and audit counts.
+   Verify held recipients remain. Distinguish provider acceptance from actual
+   receipt. The invitation contains a general portal URL.
+3. Request access through the neutral entry page. Confirm the personal link
+   once by POST and attempt replay. Check isolation from administrator sessions.
+4. Grant personnel consent, refuse another purpose and inspect the confirmation
+   attachment. Compare member TXT, administrator exports and dashboard counts.
+   Verify the decision alone grants no commander role.
+5. Sync a permitted publication. Withdraw consent and check immediate live
+   restrictions, cleanup, confirmation and unchanged prior evidence. Simulate
+   build failure, then sync the clean successor with the Fake iPad. Check
+   removed entries, old download denial and grant revocation.
+
+### Inventory and invitation browser checks
+
+- [ ] Check 1440 × 900,
   1024 × 768 and 768 × 1024 with HTMX and Alpine together, each alone and
   neither. Inspect cards, wrapping, keyboard focus and horizontal overflow.
-  Search for Müller in the overview, reset from a later page with contextual
+  Search for a synthetic surname in the overview, reset from a later page with contextual
   filters, change station and immediately search again. Confirm the search
   field and results agree, including with HTMX alone.
 - [ ] Switch **Herkunft** while carrying checks across pages. Check linked
@@ -593,22 +677,21 @@ production activation blocked until the separate product-owner approval.
   live requests and verify controls recover. Compare actual draft membership,
   counts excluding **Bereits hinzugefügt**, removal, clearing and station
   codes through review. Confirm no delivery without explicit confirmation.
-- [ ] PRIVACY-17.3.2 · Browser verification remains open. At 1440 × 900,
-  1024 × 768 and 768 × 1024 inspect both inventory cards, long names, multiple
+- [ ] At the same sizes inspect both inventory cards, long names, multiple
   station codes, four columns and single badges without page overflow. Check
   visible keyboard focus, delayed search, combined filters, quick counts,
   contextual dashboard links, reset and paging with and without scripts.
   Compare full grants, mixed complete answers and revised open purposes on
   detail. Verify repeat preparation reaches review without automatic sending,
   generic matching links or empty action cards. Check blocked cleanup links.
-- [ ] Check PRIVACY-16.1 on desktop and mobile with keyboard, rapid input,
+- [ ] Check privacy navigation on desktop and mobile with keyboard, rapid input,
   history restore and JavaScript disabled. Check all three subsections, active
   detail links, System Settings separation and direct/HTMX role denials.
 - [ ] Compare all four counts against filters on linked, unlinked and merged
   records, including refusal, withdrawal, changed purposes and delivery issues.
   Verify POST-only personal search and pagination, no search URLs or HTMX
-  snapshots, the 100-row limit and the 12-query fragment regression at 1 and
-  225 matching people.
+  snapshots and the 100-row limit. Verify the fragment query budget in the
+  overview regression across small and large populations.
 - [ ] At 1440 × 900, 1024 × 768 and 768 × 1024 check empty and mixed drafts,
   long station names and addresses, keyboard focus and no page overflow.
   Repeat with scripts disabled. Delay and fail live requests, type then act
@@ -647,8 +730,16 @@ production activation blocked until the separate product-owner approval.
   whole-group rollback and preservation of draft entries. Disable the portal
   and check planning and sending are denied while evidence, inventory and
   existing reconciliation remain available.
+
+### Activation and member browser checks
+
+- [ ] Exercise access confirmation, declaration, withdrawal and logout under
+  HTTPS in Safari on iPadOS, Firefox and Chromium. Check origin handling
+  with no-referrer. Follow every validation summary link on a long form by
+  keyboard. Ensure sticky progress leaves errors visible and repeated labels
+  reach the correct fields. Repeat with Alpine blocked and scripts disabled.
 - [ ] Verify the [Brevo controls](operations.md#brevo-privacy-checks-for-member-mail)
-  on the actual Alpha account. Record plan, tracking and rewriting status,
+  on the controlled account. Record plan, tracking and rewriting status,
   retention period, disabled previews and controlled mailbox/log inspection
   without storing sensitive content. Anonymous tracking still counts events.
 - [ ] Publish plain text containing organization and contacts. Check escaped
@@ -660,13 +751,6 @@ production activation blocked until the separate product-owner approval.
   terminal invitations, unchanged refusals and withdrawals, and fresh links
   required after reactivation. Check undecided ordinary eligibility and
   grant-only portal transfers. Confirm upgrades preserve activation.
-- [ ] Restore an enabled backup in isolation and verify unchanged state.
-  Confirm takeover reports disabled portals, rerunning reports zero and
-  Department review and explicit reactivation are required.
-- [ ] Use **Feedback und Tickets** in Department System Settings to review
-  storage and confirm shorter retention. Check reopening, filters, pagination
-  and read-only overview on mobile and desktop.
-
 - [ ] Verify Department administration, station and cross-Department denial,
   recent reauthentication, evidence downloads and closed-family archive access.
 - [ ] Exercise admission, actual magic-link and confirmation delivery, duplicate
@@ -689,8 +773,10 @@ production activation blocked until the separate product-owner approval.
   information, paginated history, TXT and denial of direct or mixed member
   JSON requests. Verify authorized administrative JSON still matches its digest.
 
-- [ ] PRIVACY-17.2 · At 1440 × 900, 1024 × 768 and 768 × 1024, use the
-  keyboard with scripts disabled. Verify focus, long addresses and station
+### Address correction and identity review
+
+- [ ] At desktop and tablet sizes use the keyboard with scripts disabled.
+  Verify focus, long addresses and station
   names without horizontal overflow. Start correction from both operational
   details, compare old and new addresses and check empty contacts stay empty.
   Reauthenticate and verify a fresh confirmation is required. Check stale
@@ -699,11 +785,9 @@ production activation blocked until the separate product-owner approval.
   address release and recovery of revoked access without mail. Link an
   operational record after preview and verify departure is blocked. Compare
   deleting one contact with permanent departure from either operational area.
-- [ ] Confirm the draft only offers missing-address completion. Filter Weitere
-  Personen by each linked station with and without HTMX. Verify all distinct
-  codes, checked and carried choices, reset and explicit addition.
-
-### PRIVACY-17.5.5 · Practical Alpha checks pending
+- [ ] Check missing-address completion on the draft. Filter by station in
+  the unified picker and verify all current codes for people with multiple
+  links. Check carried choices, reset and explicit addition.
 
 - [ ] Open each manual candidate type, page through details and return to manual
   mode. Compare ordinary list returns. Check personal and operational stations separately.
@@ -714,74 +798,37 @@ production activation blocked until the separate product-owner approval.
   directions and explicit confirmation. With two active personnel records,
   verify consolidation is blocked and only a current automatic proposal allows rejection.
 
-### PRIVACY-17.5.4 · Independent review, Hosted CI #381 and product-owner Alpha passed
-
-- [x] Compare both entry routes, active navigation, return links, operational
+- [ ] Compare both entry routes, active navigation, return links, operational
   roles, review reasons, independent pagination, evidence and invitation eligibility.
-- [x] Check correction and readmission. Verify current release is unavailable.
+- [ ] Check correction and readmission. Verify current-address release is unavailable.
   Resolve a retained former reservation with reauthentication. Check the current
   address stays intact and completed departure allows reuse without old evidence.
-- [x] Compare live and synthetic forms at 375, 768 and 1280 px. Check bold labels,
+- [ ] Compare live and synthetic forms at 375, 768 and 1280 px. Check bold labels,
   long values, correction, station states, keyboard focus, purpose cards and
   linked Ja/Nein/Antwort fehlt updates including dependent answers. Without
   scripts verify navigation, validation and native submission.
 
-### PRIVACY-17.5.3 · Practical Alpha checks pending
-
 - [ ] In **Manuell vergleichen**, tab between checkboxes and names after filtering.
   Verify selection stays independent. Open protected matching details for linked
   records and privacy details for each unlinked personnel or phonebook record.
-- [ ] Compare the declaration and preview on desktop and mobile, also without
-  scripts. Check the single **Persönliche Angaben** panel, smaller labels,
-  long values, name correction, validation and locked or selectable stations.
-
-### PRIVACY-17.5.2 · Practical Alpha checks pending
-
 - [ ] Compare winter, summer and midnight dates in decisions, withdrawals and evidence with the Department timezone and UTC download.
 - [ ] On narrow screens and without scripts, check long email wrapping, fixed station during name correction and submission, and synthetic preview.
 - [ ] Try missing and inactive assignments, no station and replacement. Check subsequent locking and rejection after an administrative change.
-- [ ] Tab between checkbox and linked name. Verify independent selection and protected correction or departure access. Check unlinked candidates too.
-
-### PRIVACY-17.5.1 · Alpha review identified F09–F11
-
-Use synthetic recipients on desktop and a narrow, short screen.
 
 - [ ] Check the name row, correction button and separate email label with known, missing and invalid names and in preview.
 - [ ] Check picker, manual and CSV actions. Open the dialog by keyboard, trigger a policy error, scroll, cancel and reopen. Check focus, fresh fields and backdrop cleanup.
 - [ ] Correct an error and add the first recipient. Check count, filters, removal and preview without sending. Repeat without scripts on the full page.
 - [ ] Verify **Manuell vergleichen** opens selection and **Automatisch abgleichen** runs only on explicit activation.
 
-### PRIVACY-17.5 · Previous Alpha checklist
-
-The product owner accepted the functionality with the layout finding and UI requests assigned to 17.5.1. Independent source review and hosted CI #376 passed for 17.5.
-
-Use synthetic data with and without scripts. Check keyboard focus and
-wrapping on phone, tablet and desktop.
-
 - [ ] Submit a prefilled name unchanged. Complete partial and missing names.
-- [ ] Correct Bauster to Baustert, trigger a field error, follow the summary link and check the warning, new receipt and unchanged earlier evidence.
-- [ ] Check empty and single selections, one linked Hübner row, cross-search selection and protected details via the linked name.
-- [ ] Review Baustert with differing and then matching values. Check the pending review explanation, two equal cards and no single-person numbering.
-- [ ] Repeat Delitz, Wendt, multiple stations and numbered groups below.
-
-### PRIVACY-17.4 · Practical Alpha checks (BLOCKED locally)
-
-Use synthetic records on desktop and tablet. Check wrapping, side-by-side
-and stacked cards, visible keyboard focus, search, reset and native POST
-with scripts disabled.
-
-- [ ] Delitz · One case. Compare both sources and accept or reject a contact without email.
-- [ ] Wendt · Keep two unlinked records separate. Reconcile, reopen under **Entschieden**, link and verify one invitation choice without admission.
-- [ ] Baustert · Check the portal spelling difference and unchanged evidence after confirmation.
-- [ ] Additional role · Filter one station, see both and assign or separate the second contact.
-- [ ] Müller · Resolve four entries into two people. Reopen, inspect protected correction and check that stale changes fail.
-
-### Earlier matching checks (worklist presentation superseded by 17.4)
-
-- [ ] In Datenabgleich verify the default open reviews, case counts versus
-  affected rows, and both directions of **Ohne Zuordnung**. Check that
-  searching and paging never link records. Test rapid changes, keyboard
-  focus, narrow screens and ordinary POST without JavaScript.
+  Use **Name korrigieren**, trigger a field error and verify summary navigation,
+  warning, new receipt and unchanged earlier evidence.
+- [ ] Compare two unlinked records without email. Decide separately, reopen
+  under **Entschieden** and link only after verification. Check a spelling
+  difference and an earlier unresolved review where names now agree.
+- [ ] Filter by one station and verify both stations in a connected case.
+  Group four entries into two people. Reject incomplete grouping and stale
+  changes. Search and paging alone must leave links untouched.
 - [ ] Link one identity to one personnel and two phonebook records. Check one
   row, replace one link and detach another. Verify audit, evidence and
   unrelated links. Add an unlinked record to the invitation draft without
@@ -800,6 +847,9 @@ with scripts disabled.
 - [ ] Review an unresolved identity conflict, block operational processing
   without deleting the wrong record, then resolve it with explicit ownership.
   Exercise manual and CSV processing and authorized portal transfers.
+
+### Enforcement, retention and tablet verification
+
 - [ ] Withdraw and offboard. Verify immediate processing restrictions,
   failed cleanup visibility and retry, evidence reduction, and fresh
   re-admission without inherited credentials or consent.
@@ -810,10 +860,26 @@ with scripts disabled.
   empty datasets. Verify Known-Good delivery before activation and exclusion
   of historical generations after it. Use a compatible iPad build to verify
   schema 1 and 2, full dataset replacement, scope removal, UUID recipient
-  selection, legacy local email removal and the existing offline contract.
+  selection and legacy local email removal. Interrupt synchronization after
+  lease renewal and assess [remaining offline access](privacy-consent-domain.md#consent-compliant-publications-and-fail-forward).
+  Verify successful replacement after reconnection.
 - [ ] Verify configured retention and actual maintenance for evidence,
   credentials, attempts, import residues, audit metadata and protected
   personnel references.
+- [ ] Before production require independent source and security review, green
+  hosted CI, compatible device acceptance and deployment, organizational
+  and privacy readiness, explicit owner approval and a process for external
+  withdrawals. Review mailbox reassignment, offline data and transition risks.
+
+## Recovery exercises
+
+Use the [recovery runbook](operations.md#guided-application-recovery) with
+separate recovery credentials on an isolated disposable host. Takeover
+replaces data and can restore earlier authorizations.
+
+- [ ] Restore an enabled backup in isolation and verify unchanged state.
+  Confirm takeover reports disabled portals, rerunning reports zero and
+  Department review and explicit reactivation are required.
 - [ ] Configure a disposable encrypted Restic repository. Observe hourly
   combined backup, logical retention, daily prune and stale or partial failure
   alerts. Verify independent TLS and repository credentials remain outside
@@ -821,7 +887,7 @@ with scripts disabled.
 - [ ] On a representative isolated deployment, restore with the Recovery
   Assistant and verify actual service permissions, credential invalidation,
   suppressed mail, report metadata with absent payloads, and active refusals.
-  Interrupt takeover and release on a disposable Alpha host. Verify that every
+  Interrupt takeover and release. Verify that every
   guarded unit stays held after reboot and that restarting the assistant
   quiesces units left running after abrupt termination without reboot. Exercise
   the interruption boundary during final cleanup and verify normal unit
@@ -829,23 +895,15 @@ with scripts disabled.
   mismatch blocks rollback creation and a credential overlap blocks takeover.
   Restore a validated rollback point, review restored access and loss of
   post-backup changes, and verify controlled public release and HTTPS health.
-- [ ] Before production require independent source and security review, green
-  hosted CI, compatible Swift acceptance and deployment, personnel schemas 1
-  and 2, removal of legacy email data, verified empty dataset replacement,
-  integrated Alpha acceptance, organizational and privacy readiness and explicit
-  owner approval. Alpha implementation grants no production approval.
 
-## Deferred milestone traceability
+## Transactional email
 
-The E.12.1 labels above identify deferred browser checks. Keep them open until
-operator evidence is recorded. E.13 traceability remains open until the
-approved milestone record is available. Keep all applicable capability checks
-open while reconciling that record.
-
-## MAIL-01
-
+- [ ] On an isolated portal publish an information change, a revised purpose
+  and a combined change. Compare recipient eligibility and the [notification
+  reason](privacy-consent-domain.md#publication-change-notifications) with the
+  resulting subject. Check address-change mail during the domain exercise.
 - [ ] Use controlled recipients and the [Brevo checks](operations.md#brevo-privacy-checks-for-member-mail).
-  Check the configured From identity and all five [subjects](MAIL-01.md).
+  Check the configured From identity and all applicable [subjects](transactional-email.md).
   Include managed and separately configured department SMTP where available.
 - [ ] In Outlook and raw source compare plain text, HTML, and the decoded
   destination. Check umlauts, paragraphs, escaped markup, redirects, pixels

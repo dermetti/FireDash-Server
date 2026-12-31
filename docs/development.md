@@ -6,6 +6,8 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # Development
 
+Follow the [documentation guide](documentation-guide.md) when changing behavior or documentation.
+
 ## Linux environment
 
 Use Linux for development and testing. Supported environments include Debian
@@ -97,21 +99,21 @@ Use disposable static roots for profile comparisons. Production finders
 exclude the two framework namespaces during collection. Running collection
 alone leaves stale files in an existing root.
 
-The fake iPad follows the reviewed Swift 1.0.6 build 64 request builder.
-It omits explicit `Accept` on main and generation manifests and both
+The fake iPad in `tools/fake_ipad` omits explicit `Accept` on main and generation manifests and both
 ciphertext download families, including existing conditional probes.
 Other requests default to JSON. Signed data, same-origin checks, protected
 binary types, ETags, ranges where supported, hashes and conditional checks
 remain enforced. Test both omitted and wildcard headers because URLSession
-wire behavior still requires device acceptance.
+wire behavior still requires device acceptance. See the [Fake iPad walkthrough](acceptance.md#fake-ipad-app-updates)
+for adoption, update and synchronization commands.
 
 The type gate includes tests and tools. API changes also need OpenAPI schema
 validation with `manage.py spectacular --validate`. Publication changes
 normally need publication, tablet manifest/API, and portal coverage. Review
-links and commands for documentation-only changes. D-54 calls for focused
+links and commands for documentation-only changes. Use focused
 local regression and integration coverage. Run the complete local suite
 when the actual changes justify it. Hosted CI remains the full-suite release
-gate. Follow the local `AGENTS.md` for Git authorization. The full suite includes
+gate. Follow applicable local instructions for Git authorization. The full suite includes
 existing release-packaging tests that invoke read-only Git commands, so confirm
 authorization for those subprocesses if Git operations are restricted.
 
@@ -256,9 +258,7 @@ Runner APT and Python dependency installation steps have five-minute limits,
 the shard pytest step has 15 minutes, and its reporting step has one minute.
 Job budgets also cover setup and reporting, so a job budget can expire first.
 A timeout cannot satisfy a mandatory gate. Four minutes is the routine CI
-performance objective and is outside the release criteria. Hosted runs have
-confirmed full four-shard coverage within the initial six-to-seven-minute
-server stage estimate. Runner performance varies.
+performance objective and is outside the release criteria. Runner performance varies.
 
 Runner and disposable Debian container APT installs use existing
 authenticated repositories, fresh indexes, 15-second HTTP/HTTPS connection
@@ -323,4 +323,4 @@ lives in `apps/report_transfer/tests/`,
 `apps/outbound_mail/tests/test_recipients.py`, `tools/fake_ipad/test_reports.py`
 and `tools/test_report_transfer_deployment.py`. Real tablet, mailbox, browser
 and native Debian evidence belongs in
-[Report Transfer beta acceptance](acceptance.md#report-transfer-beta-acceptance).
+[Report Transfer acceptance](acceptance.md#report-transfer-acceptance).

@@ -6,6 +6,41 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # Architecture
 
+## Request and processing paths
+
+```mermaid
+flowchart LR
+    Browser[Admin and portal browsers] --> Edge[Nginx]
+    Tablet[Tablet] --> Edge
+    Edge --> Web[Gunicorn and Django]
+    Web --> DB[(PostgreSQL and PostGIS)]
+    Web --> Broker[PDF broker]
+    Broker --> Sandbox[Isolated PDF worker]
+    Workers[Publication workers] <--> DB
+    Workers --> Files[Protected artifacts]
+    Edge --> Files
+    Mail[Privacy and feedback workers] <--> DB
+    Mail --> Provider[Configured mail provider]
+    Web --> Provider
+```
+
+Nginx terminates HTTPS and forwards application requests through the
+backend socket. Django resolves persisted authority before serving
+administrative pages, portal content or tablet responses. Artifact downloads
+require an internal redirect after authorization. Uploaded PDFs cross the
+[isolated ingestion boundary](security.md#pdf-sanitisation) before acceptance.
+
+PostgreSQL holds canonical records, work state and audit data. Filesystem
+assets have a separate lifetime. A database dump alone cannot restore the
+service. [Timers and workers](operations.md#schedulers-and-workers) process
+queued work and expiry. A failed publication can leave the last authorized
+generation in service. A committed mail job does not prove receipt. Use
+[controlled recovery](operations.md#guided-application-recovery) to reconcile
+data, service credentials and restored access before reopening ingress.
+
+See [deployment](deployment.md#supported-target) for host requirements and
+[security](security.md#trust-boundaries) for the service identities.
+
 ## Product and tenancy boundary
 
 FireDash Server provisions reference data for fire departments and their
@@ -74,7 +109,7 @@ entries from earlier releases remain intact.
 ## Platform
 
 The server uses Django 5.2, Django REST Framework, PostgreSQL 17 with PostGIS,
-Gunicorn behind Nginx, and hardened systemd units on Debian LXC. PostgreSQL is
+Gunicorn behind Nginx, and hardened systemd units on Debian 13 amd64. PostgreSQL is
 the authoritative work queue and state store. FireDash does not use Redis,
 Celery, Docker, Kubernetes, or a separate queue broker.
 
@@ -148,14 +183,14 @@ Publication scopes are first-class persisted identity: `SYSTEM` has no departmen
 
 SYSTEM-managed configuration is distinct from SYSTEM-published datasets. Vehicle Rescue Guides is the first such configuration: one system-administered Euro RESCUE HTTPS web URL is delivered as a signed tablet capability to every authorized installation. It has no publication, artifact, build, or per-department copy. SYSTEM datasets retain their own globally authored publication lifecycle; Dangerous Goods is an implemented SYSTEM dataset (`dangerous_goods`, schema 1,
 encrypted JSON) with explicit system exposure; SYSTEM ownership alone grants no
-distribution authorization. Licensing and offline rescue artifacts are not implemented.
+distribution authorization. Vehicle Rescue Guides provides a web link only.
 
 Publication work is split into three operational lanes:
 
 1. **Delivery** is a persistent worker that polls at roughly two seconds and
    generates `DatasetKeyGrant` and `SignedManifest` records only.
 2. **Build** processes dataset builds only. Source changes coalesce into one
-   queued intent per scope for the nightly build window at 00:05 UTC. An
+   queued intent per scope for the [nightly build window](operations.md#publication-retention-policy-and-audit). An
    authorised Build & publish action can promote that same intent and wake the build
    service through a narrow Unix socket.
 3. **Maintenance** performs credential-free retention and artifact cleanup.
@@ -192,14 +227,13 @@ Maintenance removes superseded ciphertext and terminal source snapshots
 without rollback protection or an extra waiting period. The current generation
 remains deliverable until a current successor activates. A successor with an
 empty collection uses the normal signed and encrypted delivery contract.
-See [privacy publication rules](privacy-consent-domain.md#pm-10-consent-compliant-publications-and-fail-forward).
+See [privacy publication rules](privacy-consent-domain.md#consent-compliant-publications-and-fail-forward).
 
-Under D-55 the personnel snapshot shares the live report recipient policy.
+The personnel snapshot shares the live report recipient policy.
 The published commander flag reflects digital report eligibility at snapshot
 time. The manifest worker resolves the authorized publication set once and
 uses it to prepare its key grants. Standalone grant requests still authorize
-independently. See [PM-11](privacy-consent-domain.md#pm-11-digital-report-recipient-eligibility-and-tablet-compatibility).
-
+independently. See [recipient eligibility](privacy-consent-domain.md#digital-report-recipient-eligibility-and-tablet-compatibility).
 
 All four PDF datasets (`department_fire_plans`, `department_klgv_plans`,
 `department_files`, `station_files`) use the generic Document Generation v2
@@ -210,13 +244,11 @@ manifest and download endpoints. Dataset adapters own frozen metadata, source
 membership and accepted-PDF lookup; encryption and delivery remain shared.
 There are no document ZIPs or publication-level companion artifacts.
 
-Tablet sync fetches and verifies the
-latest signed generation, compares with the locally active generation, reuses
-identical local artifacts, downloads only missing/changed artifacts, verifies and
-decrypts each required new artifact, then atomically activates the new generation
-only after everything required is ready; documents absent from the new manifest
-are deleted/gc'd only after activation, and any failed download/decrypt/import
-retains the previous complete generation. Deterministic keys/nonces are never
+A compatible client verifies the signed generation and compares it with the
+local generation. It can reuse identical verified artifacts. It must download,
+verify and decrypt changed or missing artifacts before atomic activation.
+Only then may it collect obsolete documents. Download, decryption or import
+failure preserves the previous complete generation within its authorization limits. Deterministic keys/nonces are never
 derived for deduplication; deduplication reuses already-built immutable artifacts
 when sanitized content is unchanged.
 
@@ -316,10 +348,9 @@ submission identity for bounded 96-hour replay protection.
 Outbound mail delivers the one-use access link through the shared mail
 infrastructure. See the [security boundary](security.md#report-transfer-trust-boundary).
 
+## Encrypted application recovery
 
-### Encrypted application recovery
-
-FireDash schedules one combined Restic backup per hour and separates daily
+When configured, FireDash schedules one combined Restic backup per hour and separates daily
 repository pruning from snapshot creation. The read-only PostgreSQL backup
 role produces a durable logical dump. Immutable file references enable the
 recovery assistant to detect cross-storage inconsistencies during an isolated
@@ -340,7 +371,7 @@ The sidebar and horizontal links share one navigation definition. Opening an
 unrelated page requires no inventory queries. The module stays available when
 member access is disabled.
 
-Under ADMIN-03.1 (D31 A), navigation resolves the effective administrative
+Navigation resolves the effective administrative
 scope before rendering. The first consumer of general Attention triggers
 the calculation. The shell and Overview reuse the list and numeric total
 within that request. Fragments without a consumer skip this work. Full
@@ -351,27 +382,13 @@ Only the Department Administrator dashboard with member access enabled
 adds the **Datenschutz** group. Its overlapping counts stay outside the
 general badge. No privacy attention state persists between requests.
 
-The existing [PrivacyOverview](privacy-consent-domain.md#pm-05-privacy-overview-and-administrative-identity-workflows)
-serves the inventory and the reconciliation worklist. A CSRF-protected POST to
-the overview URL carries personal search criteria, filters and page numbers.
-HTMX replaces results in place with history disabled. Ordinary form submission
-returns the complete page. The request cache reuses the authorized inventory
-and the shell's same-department policy. PostgreSQL returns one aggregate per
-inventory branch and at most 100 ordered records per page.
+The [privacy inventory](privacy-consent-domain.md#inventory-and-consent)
+combines canonical people and unlinked operational records. Matching derives
+connected cases from this inventory. Search and paging use protected POSTs
+with full-page fallback. An explicit reconciliation action can establish
+links without admitting someone to the member portal.
 
 ### Administrative identity reconciliation
-
-**Datenabgleich** projects the same three disjoint branches as Personen &
-Einwilligungen. It filters open cases, proposals, conflicts, duplicates and
-link presence in PostgreSQL. Worklist and candidate filters use CSRF-protected
-POST, including pagination. HTMX replaces only the results. Full-page review
-is available without scripting. The explicit reconciliation POST remains the
-only way to start a department-wide scan from the worklist.
-
-A dedicated detail route reuses the authorized inventory context. When the
-portal is enabled, opening an unlinked operational detail can initialize or
-touch the temporary invitation draft. Only a separate POST submits the signed
-source reference to the existing selection service.
 
 Duplicate comparison and consequence review are read-only. Django signatures
 expire after 15 minutes and bind the actor, login, department, ordered pair,
@@ -386,8 +403,8 @@ identity on success, preventing replay.
 
 ### Administrative invitation drafts
 
-The invitation page, its personnel, phonebook and Weitere Personen pickers,
-CSV import, manual entry and contextual detail actions share one draft per active administrator login
+The unified people picker, CSV import, manual entry and contextual detail
+actions share one draft per active administrator login
 and department. Preparation writes only temporary session data. The existing
 database session backend stores a separately signed record in a reserved key
 namespace. Django's ordinary authentication session never contains draft data.

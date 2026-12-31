@@ -30,7 +30,7 @@ blank optional `email` preserves an existing address.
 Correct any Station identifier that also matches a retired Station and create
 a new preview. Imports cannot reactivate it or alter its historical identity.
 
-Versioned input formats
+## Versioned input formats
 
 - [Hydrants v1](formats/hydrants-v1.md)
 - [Personnel v1](formats/personnel-v1.md)
@@ -48,7 +48,7 @@ Phonebook CSV uses required columns
 `personal_email` for the individually assigned official email of a named contact.
 A blank or omitted address preserves existing values on update. Address conflicts
 appear in the existing duplicate review and authentication-linked corrections
-use the authorized Datenschutzübersicht workflow. Functional contacts can omit
+use the [protected address correction](administrator-guide.md#correct-an-address-or-restore-access). Functional contacts can omit
 names and email as before. Start staged Upsert with the downloadable
 [phonebook template](../apps/ingestion/static/ingestion/templates/phonebook-v1.csv).
 Fire Plan/KLGV ZIP manifests are transport input and never become the tablet
@@ -70,7 +70,7 @@ is separate from global Vehicle Rescue Guides URL configuration.
 Current generated dataset schemas/formats are listed in the
 [Tablet API inventory](tablet-api.md#document-snapshot-caching-and-supported-dataset-inventory).
 All four document datasets are schema-2 `document-manifest-v2`; JSON/GeoJSON
-reference datasets remain schema 1. The retained
+reference datasets use their own schema versions, including schema 2 for station personnel. The retained
 [PDF bundle v1 specification](formats/pdf-bundle-v1.md) is historical compatibility
 only, with no active production registry delivery or administrator intake path.
 The [adoption HPKE v1 contract](formats/adoption-hpke-v1.md) remains active and

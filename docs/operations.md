@@ -10,7 +10,18 @@ For installation, routine updates and interrupted-upgrade recovery, use
 [Deployment](deployment.md). Apply host tuning through the allowlist in
 [Configuration](configuration.md), then converge the installation.
 
+- **Routine checks** — [CLI](#administration-cli), [health and logs](#health-and-logs), [timers](#schedulers-and-workers) and [backup status](#routine-checks)
+- **Maintenance** — [signing keys](#publication-signing-key-rotation), [release cleanup](#manual-release-cleanup), [import staging](#canonical-import-staging), [retention](#publication-retention-policy-and-audit) and [hostname changes](#managed-hostname-change)
+- **Delivery problems** — [Report Transfer](#report-transfer-expiry-and-recovery), [privacy mail](#privacy-publication-mail), [privacy cleanup](#privacy-cleanup-and-evidence) and [Feedback](#feedback-operations)
+- **Recovery** — [troubleshooting](#safe-troubleshooting), [application restore](#guided-application-recovery), [certificates](#certificates-and-tls-recovery) and [incidents](security.md#suspected-credential-compromise)
+
 ## Administration CLI
+
+Run host commands on the installed server. Examples using `python manage.py`
+assume the active release, its `venv/bin/python` and the named authorized
+service account with its provisioned settings and credentials. Preserve the
+same access boundaries as the corresponding unit. Never print or source
+credential files in an interactive shell.
 
 Prefer `firedash` for routine administration. Run `firedash help` or append
 `--help` to any command. `firedash backup` and `firedash release` print help.
@@ -23,11 +34,12 @@ An inactive backend can wait on a listening socket. Application backup is
 optional. A timer or a successful service result alone cannot establish
 freshness, repository integrity or recovery readiness. For a first local repository, follow [guided setup](#backup-and-restore).
 
-```sh
-sudo firedash backup status
-sudo firedash backup run
-sudo firedash backup prune
-```
+| Task on the installed host | Command | Effect |
+| --- | --- | --- |
+| Check configured repository | `sudo firedash backup status` | Read freshness and retention status |
+| Create a recovery point | `sudo firedash backup run` | Write a combined snapshot |
+| Apply retention | `sudo firedash backup prune` | Remove expired recovery points and reclaim space. [Review retention first](#backup-and-restore). |
+| Recover an installation | `sudo firedash backup restore` | Interactive validation and separately confirmed destructive replacement. [Read the recovery procedure first](#guided-application-recovery). |
 
 Help returns 0 and syntax errors return 2. Version and status return 1 for
 invalid or inaccessible essential state or a release mismatch. Older
@@ -109,7 +121,7 @@ shared infrastructure fails. Brief responsible personnel on when to switch
 and how to use it. Test intended functions and fallbacks under realistic
 conditions and document the results and any internal operational approval.
 Repeat testing at intervals determined by risk and after significant changes
-to software, infrastructure, data or procedures, including beyond beta.
+to software, infrastructure, data or procedures.
 
 The installer/operator must acknowledge the operational safety notice before a
 fresh install. Each web administrator must explicitly acknowledge it before
@@ -137,8 +149,8 @@ relevant service journal.
 ```sh
 systemctl status fire-backend fire-publication-delivery
 journalctl -u fire-backend -u fire-publication-delivery --since '30 minutes ago'
-curl --fail "https://<host>/health/live"
-curl --fail "https://<host>/health/ready"
+curl --fail "https://firedash.example.org/health/live"
+curl --fail "https://firedash.example.org/health/ready"
 ```
 
 Do not paste credentials, bearer tokens, CEKs, KEKs, private keys, adoption
@@ -190,7 +202,7 @@ The HTTP result has the same schema and metrics described below, with
 #### External monitoring
 
 For repository dependency monitoring, scheduled execution freshness and
-optional direct ntfy alerts, follow the [SEC-01 operator checklist](SEC-01.md#operator-checklist).
+optional direct ntfy alerts, follow the [dependency monitoring operator checklist](dependency-security.md#operator-checklist).
 Direct alerts report findings and technical failures. A separate Uptime
 Kuma push monitor detects missing complete scheduled scans within the
 48-hour freshness policy. Keep its credentials and notification path
@@ -371,14 +383,19 @@ solutions remain necessary.
 
 Confirm these units have the intended state:
 
-- `fire-publication-delivery.service` — persistent low-latency grants and manifests;
-- `fire-publication-build.socket` and `fire-publication-build.timer` — manual wake and nightly 00:05 builds;
-- `fire-publication-maintenance.timer` — artifact and manifest housekeeping;
-- `fire-import-staging-maintenance.timer` — expiration of private import staging;
-- `fire-stale-installation.timer` — expiration/stale processing;
-- `fire-temporary-assignment-expiry.timer` — assignment expiry;
-- `fire-report-expiry.timer` - five-minute report ciphertext expiry and receipt recovery;
-- `fire-backup.timer` — backup schedule.
+- `fire-publication-delivery.service` — persistent low-latency grants and manifests
+- `fire-publication-build.socket` and `fire-publication-build.timer` — manual wake and nightly 00:05 builds
+- `fire-publication-maintenance.timer` for daily artifact and manifest housekeeping
+- `fire-import-staging-maintenance.timer` for daily [staging and session maintenance](#canonical-import-staging)
+- `fire-stale-installation.timer` every 15 minutes and `fire-temporary-assignment-expiry.timer` hourly
+- `fire-report-expiry.timer` every five minutes for ciphertext expiry and receipt recovery
+- `fire-privacy-delivery.timer` every 30 seconds for mail and [privacy cleanup](#privacy-cleanup-and-evidence)
+- `fire-feedback.timer` every five minutes for [notifications and retention](#feedback-operations)
+- When configured, `fire-backup.timer` at minute 15 each hour and `fire-backup-prune.timer` daily at 04:45 UTC
+- For managed TLS, `fire-tls-renew.timer` twice daily. Check the separate `fire-tls-backup.timer` only for [scheduled TLS backups](tls-management.md#protected-inventory).
+
+Calendar entries without an explicit timezone use host time. Check the
+[UTC build eligibility rule](#publication-retention-policy-and-audit) against the host clock.
 
 Use `systemctl list-timers` and targeted `journalctl` queries. A manifest
 pending response is normal while the delivery worker creates a signature; if
@@ -518,14 +535,15 @@ executables, process roots, mappings and command lines still protect releases.
 Keep the exclusive window throughout preview and manual execution.
 
 Run the preview from outside the release tree. Review **every eligible SHA**
-and the protected reasons, then supply the printed digest only after approval.
+and the protected reasons. **The second command deletes eligible releases.**
+Set `REVIEW_DIGEST` to the printed digest only after approving that preview.
 
 ```sh
 sudo firedash release cleanup
-sudo firedash release cleanup --apply --review <digest>
+sudo firedash release cleanup --apply --review "${REVIEW_DIGEST:?}"
 ```
 
-Replace angle-bracket placeholders before running. Both modes recalculate the
+Both modes recalculate the
 inventory. A changed plan requires another review. Exit 0 means success, 1
 means blocked or interrupted and 2 means invalid arguments. Estimated allocated
 bytes can differ from the measured filesystem free-space change during traffic.
@@ -561,11 +579,13 @@ record manually to authorize deletion.
 
 With incomplete history, wait for three distinct verified successes or independently
 identify and protect one predecessor for each missing slot. For example, with
-only the last success known, review and authorize using the same two full SHAs.
+only the last success known, set `KEEP_ONE` and `KEEP_TWO` to the verified
+full SHAs. Use the same values for both commands. Set `REVIEW_DIGEST` from
+this new preview before authorizing removal.
 
 ```sh
-sudo firedash release cleanup --keep <sha1> --keep <sha2>
-sudo firedash release cleanup --keep <sha1> --keep <sha2> --apply --review <digest>
+sudo firedash release cleanup --keep "${KEEP_ONE:?}" --keep "${KEEP_TWO:?}"
+sudo firedash release cleanup --keep "${KEEP_ONE:?}" --keep "${KEEP_TWO:?}" --apply --review "${REVIEW_DIGEST:?}"
 ```
 
 Repeat these protections while history remains incomplete. They never become
@@ -657,7 +677,7 @@ dated in the future or older than two hours. Both daily steps are blocked
 if the initial check fails. Failed removal or verification
 blocks physical pruning. Investigate failures, restore hourly backups if needed
 and retry the daily service or await its next run. Each retry reads current
-inventory. `fire-backup status` reports retention overruns without changing data.
+inventory. `sudo firedash backup status` reports retention overruns without changing data.
 Independent TLS and infrastructure backups follow their own policies.
 Keep each installation's repository or stable installation identity separate.
 Legacy snapshots require isolated validation of a combined point followed by
@@ -693,7 +713,7 @@ ciphertext and releases its references. Missing data still required by a
 retained generation, or an ambiguous storage or reference state, blocks
 takeover. Review the asset failure and choose a complete recovery point.
 
-For Alpha acceptance, restore an exact encrypted snapshot from an upgraded
+For a recovery exercise, restore an exact encrypted snapshot from an upgraded
 installation with historical signed Fire Plans and retained File Library
 generations. Verify the isolated recovery checks and exercise delivery with an
 authorized installation before recording acceptance.
@@ -800,7 +820,8 @@ Import sources and temporary sanitized PDF outputs live under the private
 `fire-import-staging-maintenance.service` runs `python manage.py
 cleanup_import_staging` as `fire_backend` to expire unapplied previews after
 seven days and applied source material after 30 days (or the configured
-retention). This cleanup does not change canonical records, publication
+retention). [Personnel and phonebook imports](privacy-consent-domain.md#retention-and-permanent-deletion)
+release terminal source data earlier. This cleanup does not change canonical records, publication
 artifacts, audit history, or keys. `fire_publication` has no access to this
 directory.
 
@@ -826,10 +847,12 @@ maintenance migration. Do not use the normal installer as a repair tool:
 
 1. Quiesce application writers using the normal deployment maintenance
    procedure and take a retained logical custom-format UTF-8 backup with the
-   backup role:
+   backup role. Set `DUMP_FILE` to a fresh absolute path in a private
+   directory and restrict creation permissions.
 
    ```sh
-   pg_dump --format=custom --encoding=UTF8 --file=<root-only-dump> fire_backend
+   umask 077
+   pg_dump --format=custom --encoding=UTF8 --file="${DUMP_FILE:?}" fire_backend
    ```
 
    Keep the dump root-only and inspect its command diagnostics; this is not a
@@ -838,10 +861,11 @@ maintenance migration. Do not use the normal installer as a repair tool:
    `TEMPLATE template0`, `ENCODING UTF8`, `LC_COLLATE C.utf8`, and `LC_CTYPE
    C.utf8`. Apply the FireDash database `CONNECT`/schema grants to that new
    database; do not use `--create` or `--clean` during this repair.
-3. Restore the custom dump directly into that replacement:
+3. Set `REPLACEMENT_DB` to the verified empty replacement database name.
+   Confirm the restore identity and target again before writing the dump.
 
    ```sh
-   pg_restore --exit-on-error --dbname=<replacement-database> <root-only-dump>
+   pg_restore --exit-on-error --dbname="${REPLACEMENT_DB:?}" "${DUMP_FILE:?}"
    ```
 
    The restore must stop visibly on an invalid UTF-8 byte sequence; do not
@@ -935,11 +959,11 @@ backups; external snapshot operators must enforce the same exclusion. A database
 restore cannot recover excluded report contents, recreate used tokens or prove
 missing download events. Do not fabricate packages or extend deadlines. Revoke
 unusable grants and let retained metadata/content follow their existing expiry;
-new reports require the normal tablet workflow. Metadata tombstone/transfer/session
-retention still needs an explicit privacy policy. The daily
+new reports require the normal tablet workflow. Check the [report retention clocks](report-transfer.md#retention-and-cleanup)
+for content, replay and transfer generations. The daily
 [staging maintenance service](#canonical-import-staging) clears expired Django sessions. Review swap/core dumps/APM and token-path logging
 at every ingress. Native filesystem, systemd credentials and real timer execution
-require [target acceptance](acceptance.md#report-transfer-beta-acceptance).
+require [target acceptance](acceptance.md#report-transfer-acceptance).
 
 ## Privacy publication mail
 
@@ -986,7 +1010,7 @@ should treat exported TXT and JSON as personal records.
 A confirmation is delivered once, with a verified UTF-8 privacy information
 attachment for the applicable versions. Address correction, access revocation
 and closure invalidate pending delivery. A provider handoff already authorized
-may still finish after revocation. PM-09 permanently revokes affected report
+may still finish after revocation. The authorization change permanently revokes affected report
 generations, including access through bound sessions, in the authorization
 mutation transaction. Fail Forward and tablet synchronization replace the
 active Known-Good personal dataset through its established publication flow.
@@ -1008,7 +1032,7 @@ diagnostics and omits request URLs from its access format. Operators control
 journal, proxy and any external ingress log access and rotation. Restrict
 mail-provider retention and exported evidence separately. Encrypted hourly
 backups, seven-day backup retention and controlled restore credential
-invalidation belong to PM-12.2.
+invalidation follow the [backup and recovery procedure](#backup-and-restore).
 
 ## Publication retention policy and audit
 
@@ -1031,7 +1055,6 @@ eligible at 00:05 UTC, or use the authorized immediate build action. The
 existing systemd unit uses the host timezone for its 00:05 calendar entry.
 The prior active publication remains
 available to eligible tablets until successful successor activation.
-
 
 Owner-controlled read-only inventory in the normal deployed environment:
 
@@ -1082,20 +1105,20 @@ artifact root. Review journal parsers that assume an old combined removal total.
 
 ## File publication logical-revert reconciliation
 
-The supported command uses an exact persisted department UUID and the normal
-deployed application environment (not test settings):
+In the [deployed application environment](#administration-cli), set
+`DEPARTMENT_ID` to the exact persisted UUID of the department under review.
 
-```console
-python manage.py reconcile_file_publications --department <department-uuid>
+```sh
+python manage.py reconcile_file_publications --department "${DEPARTMENT_ID:?}"
 ```
 
 The default is read-only, including no audit writes, though it takes source/scope
 locks while assessing. It includes only department/station file scopes in that
 department. Review every scope before separately authorizing mutation:
 
-```console
-python manage.py reconcile_file_publications --department <department-uuid> --apply
-python manage.py reconcile_file_publications --department <department-uuid>
+```sh
+python manage.py reconcile_file_publications --department "${DEPARTMENT_ID:?}" --apply
+python manage.py reconcile_file_publications --department "${DEPARTMENT_ID:?}"
 ```
 
 Apply rechecks source under department-source -> scope -> library locking,
@@ -1129,7 +1152,6 @@ legacy payloads requires a reviewed compatible database/storage/key backup;
 signed manifests and immutable historical rows must never be rewritten to fake
 readiness.
 
-
 ## Certificates and TLS recovery
 
 Monitor failed `fire-tls-renew.service` runs and expiration warnings. Use
@@ -1140,8 +1162,8 @@ service and its coverage freshness separately.
 
 ## Feedback operations
 
-Check fire-feedback.timer and fire-feedback.service every deployment.
-The five-minute timer runs process_feedback with at most 25 deliveries,
+Check `fire-feedback.timer` and `fire-feedback.service` every deployment.
+The five-minute timer runs `process_feedback` with at most 25 deliveries,
 50 expired closed tickets and 50 replay expirations per invocation.
 Cleanup takes overdue tickets in rounds across departments, oldest deadline
 first within a round. A failed deletion rolls back individually and fails
@@ -1152,13 +1174,13 @@ transient negative responses allow up to three attempts. A provider can
 accept mail before the server observes the result.
 
 The encrypted backup includes the database, environment, application KEKs,
-feedback-keyring.json and feedback-public-key.json. Keep SECRET_KEY stable
+`feedback-keyring.json` and `feedback-public-key.json`. Keep `SECRET_KEY` stable
 while any replay record exists. Changing it loses installation lookup and
 invalidates recovery binding checks. Retain all historical KEKs needed by
 restorable snapshots. The outbound mail rotation command also inventories
 and re-encrypts feedback. For transport rotation add a distinct RSA key
-under a fresh feedback kid, derive the matching public credential, update
-FEEDBACK_ACTIVE_KEY and refresh web and manifest workers together. Keep
+under a fresh Feedback `kid`, derive the matching public credential, update
+the managed `FEEDBACK_ACTIVE_KEY` selector and refresh web and manifest workers together. Keep
 prior decryption keys for outstanding uploads. Accepted content uses KEKs.
 
 During recovery, verify the isolated database read-only. Confirmed quiesced
@@ -1169,10 +1191,9 @@ edits can be lost, deleted tickets can reappear and restored replay records
 cannot prevent every replay. The owner accepts this window. Existing backup
 rotation, maintenance and release controls continue unchanged.
 
-
 ## Brevo privacy checks for member mail
 
-Before Alpha mail, verify the actual sending account and plan with Brevo.
+Before sending member mail, verify the actual sending account and plan with Brevo.
 Review the impact on any other users of that account before changing settings.
 
 1. In **Settings → Transactional emails → Retention rules**, choose the shortest
@@ -1190,12 +1211,12 @@ Review the impact on any other users of that account before changing settings.
    previews, webhooks and exports for body or link exposure. Do not copy tokens,
    full URLs or recipient data into review notes. Restrict log and export access.
 
-[MAIL-01](MAIL-01.md) sends complete plain text and simple HTML in one message.
+[Transactional email](transactional-email.md) sends complete plain text and simple HTML in one message.
 FireDash generates direct HTTPS links without tracking parameters or remote
 assets. Brevo and receiving gateways may independently rewrite links or add
 tracking. Compare the decoded HTML href with the complete plain URL locally
 and check redirect domains with controlled recipients. HTML cannot guarantee
-tracking is disabled. See the [Alpha sender procedure](administrator-guide.md#alpha-brevo-sender).
+tracking is disabled. See the [sender procedure](administrator-guide.md#change-a-brevo-sender).
 
 FireDash supplies both representations through the existing [transactional API](https://developers.brevo.com/reference/send-transac-email). It does not rely on an
 undocumented per-message opt-out. The provider processes recipient and content
@@ -1203,23 +1224,14 @@ and may retain delivery metadata. FireDash cannot guarantee provider deletion.
 
 ## Managed hostname change
 
-Follow the [ordered HTTP-01 procedure](tls-management.md#migrate-a-managed-http-01-hostname).
-```bash
-sudo firedash domain check --to https://new.example.org
-sudo firedash domain migrate --to https://new.example.org
-sudo firedash domain status
-sudo firedash domain finalize
-```
-
-The check is read-only. Pending backup preparation returns a nonzero exit
-status. Resolve technical blockers first. Migration and finalization reuse
-or refresh application and TLS backups before asking for confirmation.
-The old address remains available until explicit finalization after all
-active tablets acknowledge the change. Status shows recorded restore results.
+Start with the [ordered HTTP-01 procedure](tls-management.md#migrate-a-managed-http-01-hostname).
+Use `sudo firedash domain status` to check progress. Keep the old address
+available until the required acknowledgements and explicit finalization.
+Status shows recorded restore results.
 For optional manual TLS preparation run `sudo firedash domain backup`.
 Review [local credentials, approvals and interrupted setup](tls-management.md#local-tls-preparation).
 Keep both DNS records through recovery. Inspect scheduling and delivery totals
-with `firedash domain status`. A pending journal requires `firedash domain recover`.
+with `sudo firedash domain status`. A pending journal requires `sudo firedash domain recover`.
 After database recovery pending and failed deliveries are obsolete, interrupted
 attempts are unknown and completed migration markers remain. Never replay
 historical notifications. Reissue report links through the normal workflow

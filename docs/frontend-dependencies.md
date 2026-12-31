@@ -6,24 +6,25 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # Locally served frontend dependency inventory
 
-Reviewed 2026-11-25 using versioned upstream distributions and OSV's npm advisory
-records. No Node build or runtime CDN is used. File SHA-256 values below identify
-actual shipped bytes, not merely upstream version labels.
+Assets are served locally without a Node build or runtime CDN. The
+[frontend inventory](frontend-inventory.json) owns the exact file paths
+and SHA-256 digests. Verify them from a prepared development checkout with
+`.venv/bin/python -m tools.frontend_audit`. This checks local files without
+contacting an advisory service.
 
-| Dependency / asset | Version | Source | License | SHA-256 |
-| --- | --- | --- | --- | --- |
-| Bootstrap CSS | 5.3.3 | [npm distribution](https://registry.npmjs.org/bootstrap/5.3.3), `dist/css/bootstrap.min.css` | MIT | `3c8f27e6009ccfd710a905e6dcf12d0ee3c6f2ac7da05b0572d3e0d12e736fc8` |
-| Bootstrap bundle JS | 5.3.3 | same distribution, `dist/js/bootstrap.bundle.min.js` | MIT | `0833b2e9c3a26c258476c46266e6877fc75218625162e0460be9a3a098a61c6c` |
-| Alpine JS | 3.14.3 | [npm distribution](https://registry.npmjs.org/alpinejs/3.14.3), `dist/cdn.min.js` | MIT | `689f513978d11d69f4d33794f7296c9a586a2e55de79bb447cddbc3f474f9f07` |
-| Alpine CSP JS | 3.17.6 | [npm distribution](https://registry.npmjs.org/@alpinejs/csp/-/csp-3.17.6.tgz), `dist/cdn.min.js` | MIT | `4f1fac7f289fcd8ef4d00f8d0d99a002afe0bcc98c8807bc585b0992bf7fc892` |
-| HTMX JS | 2.0.6 | [npm distribution](https://registry.npmjs.org/htmx.org/2.0.6), `dist/htmx.min.js` | 0BSD | `b6768eed4f3af85b73a75054701bd60e17cac718aef2b7f6b254e5e0e2045616` |
-| Swagger UI bundle JS | 5.33.1 | [sidecar tag distribution metadata](https://github.com/tfranzel/drf-spectacular-sidecar/blob/2026.10.1/distributions.json), [npm distribution](https://registry.npmjs.org/swagger-ui-dist/5.33.1) | Apache-2.0 plus bundled notices | `050bc415ee7048dcd881682678f720264e7da5e373f7461d7c58c755305255f7` |
-| Swagger standalone preset JS | 5.33.1 | same distribution | Apache-2.0 plus bundled notices | `5243d492e14505e0cab87ac8b0195d0e615943e651743b2b698450a46eb470be` |
-| Swagger CSS | 5.33.1 | same distribution | Apache-2.0 | `1ac324f7dcd27e4b9386b4bd6421271ec147e922a22c05ba24b11515e9aa6321` |
-| Swagger favicon | 5.33.1 | same distribution | Apache-2.0 | `3ed612f41e050ca5e7000cad6f1cbe7e7da39f65fca99c02e99e6591056e5837` |
+| Dependency / asset | Version | Source | License |
+| --- | --- | --- | --- |
+| Bootstrap CSS | 5.3.3 | [npm distribution](https://registry.npmjs.org/bootstrap/5.3.3), `dist/css/bootstrap.min.css` | MIT |
+| Bootstrap bundle JS | 5.3.3 | same distribution, `dist/js/bootstrap.bundle.min.js` | MIT |
+| Alpine JS | 3.14.3 | [npm distribution](https://registry.npmjs.org/alpinejs/3.14.3), `dist/cdn.min.js` | MIT |
+| Alpine CSP JS | 3.17.6 | [npm distribution](https://registry.npmjs.org/@alpinejs/csp/-/csp-3.17.6.tgz), `dist/cdn.min.js` | MIT |
+| HTMX JS | 2.0.6 | [npm distribution](https://registry.npmjs.org/htmx.org/2.0.6), `dist/htmx.min.js` | 0BSD |
+| Swagger UI bundle JS | 5.33.1 | [sidecar tag distribution metadata](https://github.com/tfranzel/drf-spectacular-sidecar/blob/2026.10.1/distributions.json), [npm distribution](https://registry.npmjs.org/swagger-ui-dist/5.33.1) | Apache-2.0 plus bundled notices |
+| Swagger standalone preset JS | 5.33.1 | same distribution | Apache-2.0 plus bundled notices |
+| Swagger CSS | 5.33.1 | same distribution | Apache-2.0 |
+| Swagger favicon | 5.33.1 | same distribution | Apache-2.0 |
 
-The eight original assets were byte-compared with the corresponding versioned npm
-tarballs. The four Swagger assets are delivered by
+The four Swagger assets are delivered by
 `drf-spectacular-sidecar==2026.10.1` (BSD-3-Clause wrapper), pinned in
 development requirements only. Development and tests discover these assets. Sidecar includes upstream
 LICENSE and bundled JS license notices. Its Redoc 2.5.4 assets are present in the
@@ -42,7 +43,7 @@ versioned build lock, aggregate asset hashes and the actual advisory matches.
 This is practical bundle provenance, not a claim of a complete source audit or
 that every package's upstream license obligations have been independently certified.
 
-### Member declaration supplement, 2026-12-20
+## Member declaration assets
 
 The [official CSP build](https://alpinejs.dev/advanced/csp) is served only
 on the authenticated declaration form. Version 3.14.3 of the CSP evaluator
@@ -50,19 +51,15 @@ only resolves property paths. Version 3.17.6 supports the required declarative
 expressions. Verify npm SHA-512 archive integrity and byte-compare the shipped
 asset. Its license banner identifies Vue shared and reactivity 3.5.41.
 See `static/vendor/alpine/CSP-LICENSE.txt` and the `member_declaration`
-entry in the machine-readable inventory. OSV npm querybatch returned no
-matches for these three versions. Include all three in release-time review
+entry in the machine-readable inventory. Include all three in release-time review
 and update the CSP and SRI hash together. The administrative runtime stays
 at its existing version.
 
 ## Advisory review
 
-Targeted OSV npm version queries returned no entries for Bootstrap 5.3.3,
-Alpine 3.14.3, HTMX 2.0.6, Popper 2.11.8, Vue reactivity/shared 3.1.5 or
-Swagger UI 5.33.1 itself. The 90-package Swagger bundle query **did** identify
-eight entries (five low, three moderate) in two supporting packages; Python pip-audit does not
-establish the safety of these embedded JavaScript packages. Exact IDs and
-reported affected/fixed ranges are retained in the JSON inventory.
+Review embedded JavaScript independently of Python packages. Use the
+[review register](dependency-advisory-reviews.json) for dispositions and
+expiry. These examples illustrate conditions to check when assessing Swagger.
 
 | Package | Advisory IDs | Reported fix | Applicability / disposition |
 | --- | --- | --- | --- |
@@ -97,7 +94,7 @@ OSV/GHSA records linked in the JSON; upstream advisory pages for
 Repeat version-specific advisory review at release time. Absence of reported
 advisories is not proof of complete dependency security.
 
-## SEC-01 maintained inventory
+## Maintained inventory
 
 The [JSON inventory](frontend-inventory.json) drives daily npm version queries.
 The package names in each vendor list identify the parent first, then its
@@ -140,4 +137,4 @@ Run `.venv/bin/python -m tools.frontend_audit` after installing the reviewed
 dependencies. This offline CI check verifies committed bytes, installed
 sidecar and DRF versions and selected installed assets. Scheduled monitoring
 validates repository bytes, metadata and lock consistency without installing
-Django. [SEC-01](SEC-01.md) describes review and failure handling.
+Django. [Dependency security](dependency-security.md) describes review and failure handling.

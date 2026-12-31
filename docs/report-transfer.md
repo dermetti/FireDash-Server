@@ -6,7 +6,7 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # Report Transfer
 
-This is the authoritative feature guide for the supported beta reporting workflow.
+This is the authoritative feature guide for the supported reporting workflow.
 Authenticated tablets submit encrypted ReportDocument JSON and JPEGs; recipients
 receive controlled Magic-Link access to the report portal for temporary HTML
 viewing and individual JPEG downloads. Recipients can confirm completion to
@@ -16,7 +16,7 @@ delete a report early.
 request/response contracts. [Configuration](configuration.md#report-transfer),
 [deployment](deployment.md#report-transfer-provisioning),
 [operations](operations.md#report-transfer-expiry-and-recovery) and
-[acceptance](acceptance.md#report-transfer-beta-acceptance) own their respective
+[acceptance](acceptance.md#report-transfer-acceptance) own their respective
 operator procedures. Report Transfer has no publication/generation relationship
 and never imports reports into canonical reference data.
 
@@ -30,7 +30,7 @@ retain client order. There is no report-type registry or type-specific renderer.
 
 | Object | Structure and bounds |
 | --- | --- |
-| Document | `report_id` canonical UUID matching the transport; integer `schema_version: 1`; `report_type` (1 to 80 characters); `title` (1 to 200); `header`, `sections`, `attachments`, `finalization` |
+| Document | `report_id` canonical UUID matching the transport; integer `schema_version: 1`; `report_type` (1 to 80 characters, `feedback` is reserved); `title` (1 to 200); `header`, `sections`, `attachments`, `finalization` |
 | Header / fields | Ordered arrays of 0 to 100 `{key,label,value}` entries; label 1 to 200 characters; value is typed as below |
 | Section | `{key,title,blocks}`; title 1 to 200; at most 50 sections, 50 blocks per section and 200 blocks overall |
 | Text block | `{key,kind:"text",text}`; text 0 to 20,000 characters |
@@ -72,7 +72,8 @@ The server records acceptance, not a `report_finalized` audit event.
 
 The exact envelope/header fields are in the
 [submission contract](tablet-api.md#post-apiv1tabletreport-submissions).
-The five flattened JWE members use canonical unpadded Base64url. The protected
+The five flattened JWE members use canonical unpadded Base64url.
+Limit the encoded `protected` member to 4,096 characters. The protected
 header binds submission/report/recipient UUIDs and installation/department/station
 scope with `typ: firedash-report+jwe`, `package_version: 1`,
 `schema_version: transport-json-v1`, `alg: RSA-OAEP-256`, `enc: A256GCM` and `kid`.
@@ -184,7 +185,7 @@ domain restriction is enabled, match an approved exact domain. Subdomains need
 their own approval. The operational consent gate covers direct links, plausible
 and persisted unresolved identity relationships, canonical families and reserved
 addresses, and pending cleanup. Effective PERSONNEL or REPORT_RECIPIENT refusal
-blocks receipt. UNDECIDED permits receipt subject to D-40, which requires a
+blocks receipt. UNDECIDED permits receipt subject to the [personnel consent rule](privacy-consent-domain.md#operational-consent-and-identity), which requires a
 later applicable report grant after a personnel refusal and deliberate
 administrative reassignment to commander eligibility. PHONEBOOK and unscoped
 decisions alone leave report eligibility unchanged. Privacy Overview uses the
@@ -206,7 +207,7 @@ revoked generation. After reauthorization the same personnel UUID can request
 a fresh grant for eligible reports. A new personnel UUID has its own reports.
 
 After committing the grant, the server rechecks authorization and uses the
-verified department provider for one send attempt. [MAIL-01](MAIL-01.md) supplies the same
+verified department provider for one send attempt. [Transactional email](transactional-email.md) supplies the same
 HTTPS access link and one-time login guidance in plain text and HTML.
 The message omits report content, recipient name and attachments, and the
 recipient display name is generic. Only SENT grants permit login. Provider
@@ -398,9 +399,8 @@ encrypted-envelope SHA-256, server acceptance time, effective `expires_at`,
 and terminal EXPIRED state. It has no document digest, key version, payload
 path, recipient, department or station reference. The same uniqueness constraints
 cover live and terminal rows. The cleanup timer removes terminal identities after
-96 hours from acceptance once physical deletion is complete. The proposed local
-tablet lifetime is 48–72 hours from creation start and awaits the owner's final
-decision. The app must delete local report content immediately after validating
+96 hours from acceptance once physical deletion is complete. Unsent tablet
+retention is separate from server expiry. The app must delete local report content immediately after validating
 HTTP 201 or exact HTTP 200 acceptance. After technical record pruning, status
 can return 404 and the server can no longer recognize reuse of those identities.
 Transfer generations have a separate 96-hour retention window measured from
@@ -422,9 +422,10 @@ audit retention policy independently.
 
 Cleanup can retire logged-out and idle portal bindings. Transfer rows still
 support revocation, token use detection, mail throttles, and request idempotency.
-Their metadata and retention, related contact/personnel policy, database backup
-retention, and audit anonymization remain part of the broader privacy work.
-Schedule Django `clearsessions` separately.
+See [privacy retention](privacy-consent-domain.md#retention-and-permanent-deletion)
+and the [backup policy](operations.md#backup-and-restore) for related records.
+The installed daily [staging maintenance service](operations.md#canonical-import-staging)
+also runs Django `clearsessions`.
 
 The private spool stores ciphertext outside publication/media/import/accepted
 source trees. Exclude it and all report temporary files and receipts from
@@ -444,10 +445,12 @@ exclude pre-v1 documents. Let old content expire and
 submit fresh v1 content with fresh identities. Previously issued grants need no
 rewrite. Request IDs reserved under the earlier selection-based contract cannot
 be repurposed for recipient-based requests; use a fresh intentional request ID.
-The retired `TabletReportDeliveryRequest` table/model remains inert for migration
-compatibility; removing it requires a separate authorized task.
+The retired `TabletReportDeliveryRequest` table and model remain inert for
+migration compatibility.
 
-For authorized disposable testing, run `python -m tools.fake_ipad report-test`
+**These commands change server state and can send mail.** Use only an
+authorized disposable installation and mailbox. From the checkout run
+`.venv/bin/python -m tools.fake_ipad report-test`
 with common `--server` and `--state-dir` flags after the report subcommand:
 
 | Command | Purpose |
@@ -459,12 +462,10 @@ with common `--server` and `--state-dir` flags after the report subcommand:
 | `link --recipient-personnel-id UUID --transfer-request-id UUID` | Recover saved request outcome without a new generation/send |
 | `revoke --transfer-id UUID` | Explicitly revoke that installation's grant |
 
-These commands write server state; `link` can send real email. Use only an
-authorized test installation/mailbox, never production. Existing adopted state
+Existing adopted state
 and datasets stay intact; the separate owner-protected `report-test/` directory
 holds encrypted packages and minimal request/delivery metadata, no plaintext,
-CEKs, private report keys, mailboxes, tokens or URLs. Protect Windows state with
-private ACLs. Report commands reject identity overrides and `--save-plaintext`.
+CEKs, private report keys, mailboxes, tokens or URLs. Report commands reject identity overrides and `--save-plaintext`.
 `retry` displays HTTP 200 and terminal EXPIRED for an exact retained replay.
 `link` accepts server-confirmed EXPIRED history and blocks missing, malformed,
 failed or uncertain checks. The Fake iPad keeps synthetic ciphertext for
@@ -482,5 +483,5 @@ downloads and previews, authorized completion, neutral empty snapshots,
 interrupted streams, receipt recovery and cleanup retries.
 These automated scenarios do not establish real Swift/JWE compatibility, browser
 saving, mailbox delivery or native systemd isolation. Follow the concise
-[beta acceptance checklist](acceptance.md#report-transfer-beta-acceptance) and
+[acceptance checklist](acceptance.md#report-transfer-acceptance) and
 [development testing safety rules](development.md#test-database-and-scratch-isolation).

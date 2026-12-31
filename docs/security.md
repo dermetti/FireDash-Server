@@ -12,24 +12,33 @@ FireDash separates web, publication, database, and PDF-processing duties.
 `fire_backend`/Gunicorn authorises requests but does not receive the
 publication KEK or Ed25519 private signing key. Hardened
 `fire_publication` delivery and build services receive only the credentials
-they genuinely need through systemd `LoadCredential`. Maintenance is
-credential-free. The web account can connect to the single publication-build
+they genuinely need through systemd `LoadCredential`. Publication maintenance receives no publication keys. The web account can connect to the single publication-build
 wake socket but has no sudo, systemd-manager, D-Bus, or arbitrary service-start
 privilege.
 
 Nginx is the TLS edge and serves authorised publication artifacts only through
 an internal protected location after Django issues `X-Accel-Redirect`.
 PostgreSQL roles separate schema ownership, runtime access, and backup work.
-Audit events are append-only and database protections must remain enabled.
+Runtime audit writes are append-only. Preserve database protections and the restricted [retention functions](privacy-consent-domain.md#retention-and-permanent-deletion).
 Runtime reads the migration recorder but cannot modify it. Backup can read
 required tables and sequences without mutating them. Keep owner-only schema
 changes, prohibited service-role memberships and effective role-denial checks.
 Honor tenant and station scope and derive authority from persisted roles.
 Conflicting active or suspended authority and inconsistent identities fail
-closed. Before beta, review historical accounts combining system and tenant
+closed. Review existing accounts combining system and tenant
 authority, department and station roles, or authority across stations or
 departments. Resolve identified conflicts through an owner-reviewed process
 that preserves audit history and each department's last effective administrator.
+
+### Access and session isolation
+
+System authority alone grants no tenant administration rights. Scope each
+request to the effective [department or station assignment](administrator-guide.md#scope-and-roles).
+Check MFA and recent reauthentication where required by the action. Never
+infer permissions from a selected URL, a hidden button or a session draft.
+Keep administrator sessions, [member access](#member-declaration-browser-boundary),
+[report access](#report-transfer-trust-boundary) and [tablet credentials](tablet-api.md#credential-lifecycle-and-installation-states)
+separate. Recheck access after role changes and deny ambiguous assignments.
 
 ## Administrative SSH and hybrid post-quantum key exchange
 
@@ -102,7 +111,7 @@ configuration in use directly.
 The [Tablet API](tablet-api.md) and [versioned adoption profile](formats/adoption-hpke-v1.md)
 define the active wire requirements. Preserve immutable artifact identity and
 historical verification keys. The [cryptographic architecture](FireDash_Cryptographic_Architecture.md)
-records current mechanisms and proposed design policy with its approval status.
+documents current mechanisms, key ownership and approval boundaries.
 
 ## PDF sanitisation
 
@@ -171,6 +180,13 @@ counts, timestamps, and error summaries, never the secret/payload material.
 Do not treat a repository history rewrite as containment, and do not claim a
 formal certification based on these controls.
 
+Plan Django secret replacement with recovery and data owners. The secret
+also protects tablet credential digests, privacy access data and Feedback
+replay fingerprints.
+An unrelated replacement can break recognition of earlier submissions.
+Check session invalidation, retained replay behavior and outstanding links
+before reopening traffic.
+
 ## Dependency exposure
 
 Use the [production dependency review](production-dependencies.md#release-advisory-review)
@@ -185,11 +201,12 @@ encrypted spool and receipts out of infrastructure backups and snapshots, and
 review swap, dumps and external telemetry for exposure to decrypted content.
 Claimed report author and signature metadata is supplied by the app. Recipient
 authority and access derive from persisted server state as specified in
-[Report Transfer](report-transfer.md#recipient-and-portal-access). Each JPEG
-stream rechecks persisted access before handing off each chunk. The deletion
-cutoff precedes retryable spool removal. Terminal records retain only bounded
-technical submission identity, with separate append-only audit. Transfer,
-mail/provider and audit metadata retention remain part of broader privacy work.
+[Report Transfer](report-transfer.md#recipient-and-portal-access). Each new JPEG request checks current access. An authorized stream
+checks the captured deadline before each chunk. It can finish after revocation.
+The [deletion cutoff](report-transfer.md#retention-and-cleanup) precedes
+retryable spool removal. Terminal records retain bounded technical identity.
+See [privacy retention](privacy-consent-domain.md#retention-and-permanent-deletion)
+for audit and related records. Review external mail retention separately.
 
 ## Ingress, setup credentials and MFA
 
@@ -199,8 +216,10 @@ replacement of the connecting-peer address and the application's socket
 checks. Gunicorn's server-created socket must be AF_UNIX and match the
 configured local path. Missing or malformed proxy provenance does not
 establish a trusted client IP. Preserve both per-account and per-address
-authentication throttles. Login, setup and adoption entry routes share
-20 requests/minute per peer with burst 40 and HTTP 429 on exhaustion.
+authentication throttles. Login, setup, adoption and Feedback submission and
+status routes share 20 requests/minute per peer with burst 40. The `/privacy/`
+namespace has its own 120 requests/minute per peer with burst 60. The proxy
+returns HTTP 429 on exhaustion. Application throttles apply independently.
 The effective request admission and buffering limits require verification on
 the actual Nginx and Gunicorn stack.
 
@@ -211,7 +230,7 @@ mail infrastructure as operator-controlled boundaries. Preserve sanitized
 request IDs and ordinary fixed error diagnostics. Verify the effective host
 configuration before public exposure.
 
-Existing account setup, privacy and report links remain valid. A GET matches
+For account setup, privacy and report links, a GET matches
 the credential and immediately returns a local 303 to a confirmation URL with
 a random operation ID. The ID alone grants no access. Each tab needs its
 matching signed, host-only Secure, HttpOnly, SameSite=Lax cookie. It binds the
@@ -222,8 +241,7 @@ contexts first. The server enforces the earlier
 of ten minutes and the original expiry. Reloads and form corrections do not
 extend either deadline. Reopen the original link if confirmation expires.
 Only the CSRF-protected POST can consume access. Setup remains valid for 24
-hours and both mail links for 60 minutes. The tablet API, QR payloads and
-Swift clients are unchanged.
+hours and both mail links for 60 minutes.
 
 One-time administrator setup links, tablet invitations, monitoring tokens
 and MFA enrollment use private no-store responses and disable HTMX history

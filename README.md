@@ -6,36 +6,28 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # FireDash Server
 
-FireDash Server is the secure reference-data service for fire departments. It
-distributes authorized departmental and station reference datasets to tablets.
-It also accepts encrypted, structured report submissions from authenticated
-tablets. Report Transfer temporarily stores encrypted JSON/JPEG packages and
-provides controlled recipient access through a Magic-Link report portal,
-separately from publication and reference-data ingestion.
+FireDash Server is a self-hosted Django application for fire departments.
+Administrators manage stations, personnel, vehicles and tablet installations.
+They import reference data and publish signed, encrypted updates for authorized
+tablets. Members can record privacy decisions in a separate portal. Tablets
+can send corrections to department administrators and transfer encrypted
+incident reports for time-limited recipient access.
 
-The service is a Django 5.2 and Django REST Framework application backed by
-PostgreSQL/PostGIS. Gunicorn runs behind Nginx, and hardened systemd services
-run the publication and PDF-sanitisation boundaries on Debian LXC hosts.
+## Get started
 
-After installation, use the [FireDash administration CLI](docs/operations.md#administration-cli).
-Start with `firedash help`, `sudo firedash status` and `sudo firedash backup status`.
-For routine upgrades, run `sudo firedash update`. Start a [managed HTTP-01 hostname change](docs/tls-management.md#migrate-a-managed-http-01-hostname)
-with `sudo firedash domain check --to https://new.example.org`. Migration prepares backups automatically.
+- **Operators** — [Install on Debian 13 amd64](docs/deployment.md) with
+  systemd, Nginx, Gunicorn and PostgreSQL 17/PostGIS. Choose a
+  [TLS mode](docs/tls-management.md) first. On an installed server start with
+  `firedash help` and `sudo firedash status`. Review
+  [backup and recovery](docs/operations.md#backup-and-restore) before updates.
+- **Administrators** — [Set up the department and provision tablets](docs/administrator-guide.md).
+  Review the [security boundaries](docs/security.md) before processing real data.
+- **Developers** — [Set up a Linux checkout and run tests](docs/development.md),
+  explore the [architecture](docs/architecture.md) or implement the
+  [tablet API](docs/tablet-api.md).
 
-Start here:
-
-- [Documentation index](docs/README.md)
-- [Architecture](docs/architecture.md)
-- [Cryptographic architecture and approval status](docs/FireDash_Cryptographic_Architecture.md)
-- [Report Transfer](docs/report-transfer.md)
-- [Development](docs/development.md)
-- [Deployment](docs/deployment.md)
-
-Only development and test profiles expose the generated API schema at
-`/api/v1/schema/`, with interactive documentation at `/api/v1/docs/`.
-Install the development requirements for local Swagger. Production keeps
-offline schema generation and excludes the Swagger and DRF browser assets
-from static delivery. See [upgrade and recovery](docs/deployment.md#static-asset-activation).
+Use the [documentation index](docs/README.md) for feature guides, integration
+contracts and maintenance instructions.
 
 ## License and operational safety
 

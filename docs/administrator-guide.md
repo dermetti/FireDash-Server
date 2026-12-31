@@ -6,7 +6,7 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # Administrator guide
 
-This guide is for departmental application administrators. Server credentials,
+This guide covers the web interface for system, department and station administrators. Server credentials,
 systemd units, and cryptographic key files are operator responsibilities; see
 [deployment.md](deployment.md) and [operations.md](operations.md).
 Coordinate a [managed hostname change](tls-management.md#migrate-a-managed-http-01-hostname)
@@ -19,12 +19,40 @@ same browser, including across tabs. Previously opened administrator forms may
 need to be reloaded. If FireDash cannot verify a submission, use **Open
 administrator sign-in** and sign in again before returning to the form.
 
+- [Set up a department](#bring-a-department-online) · [Administrator accounts](#administrator-accounts) · [Settings and search](#system-settings)
+- [Stations, vehicles and personnel](#stations-vehicles-and-personnel) · [Tablets](#tablets) · [Report Transfer](#report-transfer)
+- [Reference data](#reference-data) · [Imports](#canonical-data-imports) · [File Explorer](#shared-file-explorer) · [Publications](#publications)
+- [Privacy](#department-privacy-administration) · [Member portal](#configure-the-member-portal) · [Email](#outbound-email) · [Feedback](#administration--feedback--tickets)
+
 ## Scope and roles
 
 Work only in departments and stations for which your account has the required
 role. Administrative actions are audited. Sensitive actions can require a
 fresh TOTP reauthentication; after it succeeds, return to the management page
 and submit the action deliberately again.
+
+| Your role | Start here |
+| --- | --- |
+| System Administrator | Manage departments and server-wide settings. Provision an initial administrator where needed. System access alone gives no authority to handle department records. |
+| Department Administrator | Manage [accounts](#administrator-accounts), [stations and personnel](#stations-vehicles-and-personnel), [tablets](#tablets), [publications](#publications), [privacy](#department-privacy-administration) and [feedback](#administration--feedback--tickets). |
+| Station Administrator | Use your station's Personnel, [tablet transfers](#transfer-a-tablet) and [file library](#shared-file-explorer). Check the displayed station before changing records. |
+
+### Bring a department online
+
+1. As System Administrator open **Departments**, choose **Create Department**
+   and check **Department information** and **Department lifecycle** on the
+   detail page. Status changes affect administrative access. Managed outbound
+   email eligibility only permits selection of the central service.
+2. In an operational department without an effective administrator, use
+   **Provision Department Administrator**. Deliver the setup link privately.
+   Use [Administrator Accounts](#administrator-accounts) for subsequent access.
+3. As Department Administrator review the safety and legal prompts. Check
+   department information and timezone under [System Settings](#system-settings).
+   Set up stations and vehicles before assigning tablets.
+4. Add or import records through the [Data Hub](#reference-data). Monitor
+   [publication status](#publications) and verify delivery on an authorized
+   tablet. If a scope is missing, check assignment, eligibility and the
+   current publication before starting another build.
 
 ## Safety and supplementary agreement
 
@@ -77,7 +105,11 @@ existing channels. See [the approved notices](../legal/README.md).
 
 ## Stations, vehicles, and personnel
 
-New Stations are active and appear in the default **Stations** list. Use the
+As Department Administrator open **Stations** and enter a name and short code
+under **Create Station**. The address is optional. For a batch, choose
+**Import Stations and Vehicles** and follow the [CSV format](formats/station-vehicles-v1.md).
+
+New stations are active and appear in the default **Stations** list. Use the
 Status filter to find inactive or retired records. Station details have
 separate **Edit Data** and **Station lifecycle** sections. Department
 Administrators confirm lifecycle changes after recent reauthentication.
@@ -112,11 +144,18 @@ the retired Station detail page. Opening historical documents requires recent
 reauthentication. Existing report recipients keep access
 subject to the original expiry, revocation and authorization rules.
 
-Station publications are withdrawn from online delivery when a Station leaves
-operation. After activation, deliberately publish or restore applicable Station
-data before it can be delivered again. Offline Tablets may still hold data
+Station publications are withdrawn from online delivery when a station leaves
+operation. After reactivation, publish a new generation. Older generations
+cannot be restored for that station. Offline Tablets may still hold data
 downloaded earlier. They reconcile when they reconnect, and their existing
 signed authorization and expiry still apply while they are offline.
+
+### Create a vehicle
+
+As Department Administrator open the active station and select **Create Vehicle**.
+Enter a display name and optionally a call sign and asset identifier. Check
+**Active** for operational use. Save and verify the vehicle under **Vehicles**
+before [assigning a tablet](#tablets).
 
 ### Personnel station assignments
 
@@ -369,9 +408,10 @@ to authorized Department Administrators. Admission and invitation sending are
 locked. Use **Datenschutzeinstellungen** in System Settings for activation,
 publication, expectations and retention.
 
-## Member portal for Alpha acceptance
+## Configure the member portal
 
-Use synthetic identities and controlled test recipients only. Under Department
+Use synthetic identities and controlled recipients for [acceptance](acceptance.md#privacy-management).
+Production activation requires separate approval. Under Department
 System Settings → **Datenschutzeinstellungen**, open **Portal-Konfiguration**.
 Write the complete privacy information in plain text, including the responsible
 organization and contact details. Review any older separate entry and transfer
@@ -416,7 +456,7 @@ or choose **Name korrigieren** and confirm the declaration as usual. Check
 the spelling in the receipt after a change. Earlier declarations, personnel
 and phonebook names stay unchanged.
 
-Members see their official email and active station as text. Only members
+Members see their authenticated portal email and active station as text. Only members
 without an active station can choose an active Department station or
 **Keine Wachzuordnung**. An inactive or retired assignment requires a choice.
 Portal dates and times use the current Department timezone. Original evidence
@@ -471,6 +511,13 @@ An expected decision flags follow-up. Portal transfers require an applicable gra
 
 ## Reference data
 
+Open **Data Hub** in the intended scope. Use the module for the source
+records and [Publications](#publications) to investigate delivery. Department
+users see system-provided information read-only. System Administrators use
+**System Data Hub** for the Vehicle Rescue Guides HTTPS destination and the
+[Dangerous Goods import](dataset-ingest.md#import-formats-versus-generated-delivery).
+The former is a signed configuration link. The latter is a published dataset.
+
 Manage hydrants in the appropriate department and import them through the
 provided validation workflow. Upload fire-plan PDFs only through the
 quarantine and sanitisation workflow; an accepted file is the version used for
@@ -497,7 +544,7 @@ the list by station name or short code.
   correct a pending address, offboard the pending account and provision again.
 - **Suspend** signs the administrator out and stops access immediately.
   **Reinstate** requires a new login and MFA using the existing credentials.
-  Temporary File Library access must be requested again.
+  File library access follows the [current role and station](file-libraries.md).
   Older installations may show **Suspended** accounts whose initial setup
   never finished. Their setup links are invalid and there is no password
   to restore. Use **Offboard** and provision a new account.
@@ -525,10 +572,10 @@ Pending and suspended administrators do not count toward that requirement.
 
 ## Publications
 
-The Publications page is organised as:
+Use these sections of **Publications** to track work.
 
-1. **Scheduled updates** — coalesced source changes waiting for the nightly
-   00:05 UTC build. Use **Build & publish now** to expedite valid work.
+1. **Scheduled updates** — source changes grouped for the
+   [nightly build](operations.md#publication-retention-policy-and-audit). Use **Build & publish now** to expedite valid work.
 2. **Building / publishing** — active work. Do not submit another build while
    a scope is already building.
 3. **Attention / failures** — safe build error information and the previous
@@ -563,27 +610,15 @@ successor with no remaining people or entries is still a normal publication.
 Regular maintenance clears superseded content and terminal build snapshots
 for these datasets without reserving rollback versions.
 
-
 After Station reactivation, publish a new generation for operational delivery.
 Publications from before reactivation are ineligible for rollback or as
 replacement versions when deleting the current publication.
 
-Maintenance always protects the current publication. With the default
-`PUBLICATION_RETENTION_RESTORE_AWARE_ENABLED=False`, it also protects the two
-newest superseded publications with READY artifact metadata, which need not be
-restorable. With separately approved `True`, it selects up to two strictly
-restorable predecessors instead (the count is configurable). Selection is
-metadata-based, not a physical ciphertext audit. Enabling the policy can expose
-previously protected invalid generations to the next cleanup; turning it off
-cannot recover removed payloads or references. Operators must review the
-[read-only retention audit](operations.md#publication-retention-policy-and-audit)
-and backups before separate owner approval. Deployed flag values are unknown
-from the repository. Older successful superseded publications become
-**Obsolete** and their operational payloads can be removed. After the terminal
-snapshot retention period, **Failed** and **Cancelled** attempts have only
-their retained source snapshot purged; their terminal status and immutable
-attempt identity do not change. Do not treat a retained history row as proof
-that its artifact or source snapshot remains available.
+For datasets that support rollback, maintenance protects the current
+publication and a limited set of predecessors. An entry in history does
+not guarantee its artifact or source snapshot is still available. Check
+the displayed rollback status. Operators manage [retention and restore
+eligibility](operations.md#publication-retention-policy-and-audit).
 
 ## Publication detail and explicit Rebuild
 
@@ -695,6 +730,32 @@ quiet positive status rather than an empty warning block.
 
 ## Tablets
 
+### Register the hardware
+
+As Department Administrator choose **Register tablet**. Enter a unique display
+name for this department. If automatic numbering is enabled, the read-only
+asset number is a preview. Check the allocated number after saving. Otherwise
+leave it blank or supply a unique department asset number. Use **Assign** to
+select an operational vehicle. For a new installation on existing hardware
+use [re-provisioning](#re-provision-firedash).
+
+### Adopt and check an installation
+
+1. As Department Administrator open the tablet, verify its vehicle and use
+   **Start adoption**. Keep the invitation private. Complete setup on the
+   intended device and check the current installation before activating it.
+2. Check **Last contact**, **Health** and **App version**. A build appears
+   only when known. **Installation history** is available to department
+   administrators. It records detected version or build changes, including
+   updates reported during a compatibility rejection. The time records when
+   the server saw the change.
+3. If the device reports **Upgrade Required**, compare the version with
+   [the system minimum](#firedash-app-compatibility). Update the app and
+   check in again. A higher build alone cannot meet a version minimum.
+   Use [re-provisioning](#re-provision-firedash) for a replacement installation.
+
+### Asset state and authorization
+
 A Tablet is the physical organisational asset (for example `FD-014`). It is
 identified by its display name and optional asset number, and its **asset
 state** is one of **Active**, **Inactive**, **Lost**, or **Retired**:
@@ -719,13 +780,12 @@ Tablet when it is ready for service. Department administrators set the
 maximum offline lease under **System Settings → Tablet authorization**. The
 default is seven days, with an allowed range of 3–365 days.
 
-An ordinary successful check-in always records activity but renews the lease
-only when 48 hours or less remain. A current Stale installation automatically
+An ordinary successful check-in records contact. For an active operational
+installation it renews the lease when 48 hours or less remain. An inactive
+tablet can report contact without renewal. A current Stale installation automatically
 returns to Active when it reconnects with its durable credential and the Tablet
-is Active with a valid assignment. The iPad's **Refresh tablet** action calls
-the authenticated refresh endpoint to top up an active, authorised tablet to
-the department maximum, then performs its existing configuration, manifest,
-and conditional-download synchronisation. Refresh cannot reactivate stale,
+is Active with a valid assignment. On a compatible device, **Refresh tablet** requests an explicit top-up
+to the department lease and starts [synchronization](tablet-api.md#lease-check-in-refresh-tablet). Refresh cannot reactivate stale,
 expired, replaced, revoked, or inactive installations.
 
 ## Vehicle retirement and unassigned Tablet recovery
@@ -805,6 +865,11 @@ physical asset's identity.
 
 ## System Settings
 
+Use **Search settings** with an English or German keyword to narrow the
+visible cards. The filter runs locally on predefined terms. Cards with
+validation errors remain visible. **Clear search** restores the list.
+Without Alpine, browse the cards directly.
+
 System administrators use **System Settings** for **Outbound Email**,
 **FireDash App Compatibility**, **Locale and time display**, **Monitoring API**, and **Impressum**. Department
 administrators use their department's **System Settings** for department
@@ -828,7 +893,7 @@ The **Impressum** card configures provider identification for this installation.
 links directly to an HTTPS page for the responsible operator. **Locally hosted
 Impressum** publishes plain text and a clickable contact email at `/impressum/`,
 accessible without signing in. Replace or remove all placeholders from the German
-example before saving. Only the login page displays the link.
+example before saving. Check the public login page after saving.
 
 Select **Save Impressum settings** to publish the chosen mode. If prompted for
 MFA reauthentication, return to System Settings and submit the changes again.
@@ -840,18 +905,22 @@ System administrators configure server-wide Email API (Brevo) or SMTP delivery
 and verify the active provider. Department administrators can disable delivery,
 select the FireDash managed service when eligible, or use their own SMTP server.
 The department card shows whether the managed service is currently available.
-On the dedicated page, an empty approved-domain list leaves recipients
-unrestricted by domain. A saved list restricts recipients to those exact domains.
+On the dedicated page, an unrestricted policy allows all otherwise eligible
+addresses. Saving approved domains limits report recipients and privacy
+portal access to those exact domains. A damaged enabled restriction blocks
+both. Correct it or explicitly choose **Domainbeschränkung aufheben und speichern**
+only if unrestricted access is intended. Feedback alerts use administrator
+account addresses independently.
 When editing SMTP settings, leave the password blank to keep saved credentials.
 Configuration verification checks the provider without sending a message.
 
-### Alpha Brevo sender
+### Change a Brevo sender
 
 1. Confirm the new sender is authorized in Brevo. Retain the former sender.
    Plan for managed delivery to be unavailable until verification succeeds.
-2. As system administrator open **FireDash Server → Outbound Email**.
-   Choose **Email API** and **Brevo** in provider settings. Set **Sender name**
-   to `FireDash Admin` and **Sender email** to `admin@firedash.mjblab.de`.
+2. As System Administrator open **System Settings → Outbound Email**.
+   Choose **Email API** and **Brevo** in provider settings. Enter the authorized
+   **Sender name** and **Sender email** (for example `admin@example.org`).
    Select **Save API sender**. Leave the API key unchanged.
 3. Saving clears verification and keeps the delivery mode. Active Brevo needs
    no reactivation. If delivery is disabled and enabling it is intended,
@@ -859,14 +928,14 @@ Configuration verification checks the provider without sending a message.
    before verification. Editing settings alone does not switch an active SMTP service.
 4. Select **Verify active provider** and check success and **Active sender**.
    This checks account access without sending mail. Verify sender acceptance
-   separately with [controlled mail](acceptance.md#mail-01). Review pending
+   separately with [controlled mail](acceptance.md#transactional-email). Review pending
    invitation approvals again. Department SMTP retains its own sender.
 
 For invitations and confirmations enter the authored subject only, for example
 `Einladung` or `Bestätigung deiner Entscheidungen`. The invitation review
 shows the actual prefixed subject. A product or category prefix alone selects
 the corresponding wording above. Tabs count toward the 255-character limit
-and become spaces for delivery. See [MAIL-01](MAIL-01.md).
+and become spaces for delivery. See [Transactional email](transactional-email.md).
 
 ### FireDash App Compatibility
 
@@ -892,12 +961,29 @@ Tablets manage device storage locally. Source-library quotas are
 administered separately in System Settings. See
 [File libraries](file-libraries.md#device-storage-is-managed-locally).
 
+## Report Transfer
+
+Check **Commander** and **Report delivery** on the personnel record.
+Verify current eligibility, the individually assigned official email,
+[privacy restrictions](privacy-consent-domain.md#operational-consent-and-identity)
+and [outbound settings](#outbound-email). A consent grant alone never
+assigns the role. The sender selects the recipient on the tablet and requests
+access mail separately from uploading. Later reports need a new snapshot.
+
+Use a separate browser session for recipient access. Open the personal link
+and confirm deliberately. Protect downloaded files independently. For a missing
+report check the recipient, current grant, revocation and
+[expiry](report-transfer.md#retention-and-cleanup). Provider acceptance
+does not prove mailbox delivery.
+
 ## Administration → Feedback / Tickets
 
 Active department administrators can review all tickets in their department.
 System administrators (including dual roles) and superusers are excluded.
 Filter by status, open a reference, claim or assign a ticket, release it or
-close it with an optional note. Reload after a conflict. Reopening clears
+close it with an optional note of up to 2,000 characters. Claim or assignment
+starts work. Release returns it to open. Loss of eligibility can release
+assigned work. Reload after a conflict. Reopening clears
 the note and previous deadline. Review open work monthly, especially the
 90-day flags. Investigate delivery warnings even if the ticket is visible.
 
@@ -907,7 +993,8 @@ starts a 30-day default period. Choose 1–365 days in Department System Setting
 **Feedback und Tickets**. A shorter
 period requires confirmation after reviewing the immediate deletion count.
 The current period applies to all closed tickets from their last closure.
-See [recovery limitations](operations.md#feedback-operations).
+See [ticket handling, notifications and deletion](feedback.md) and
+[recovery limitations](operations.md#feedback-operations).
 
 ## Portal address changes
 

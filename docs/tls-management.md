@@ -10,6 +10,12 @@ Use [Deployment](deployment.md#standard-installation-and-updates) for the instal
 [Configuration](configuration.md#tls-settings) for settings, and
 [Acceptance](acceptance.md#certificate-lifecycle) for release evidence.
 
+The installer examples below change the host. Run them from a verified
+release checkout as an authorized operator. Set `APPROVED_SHA` to its full
+40-character commit ID. Complete the [installation prerequisites and legal
+steps](deployment.md#standard-installation-and-updates) and use `--acme-agree-tos`
+only after reviewing and accepting the subscriber agreement.
+
 ## Modes and ownership
 
 | Mode | Issuance and renewal | Existing paths |
@@ -47,16 +53,16 @@ firewalls. Outbound HTTPS and working DNS resolution are also required.
 Run the normal exact-SHA installer entrypoint. A fresh installation defaults to
 HTTP-01 and prompts for the origin, ACME contact email and explicit acceptance
 of the applicable [Let's Encrypt subscriber agreement](https://letsencrypt.org/repository/).
-For repeatable noninteractive configuration:
+To supply the TLS settings explicitly during installation, run
 
 ```sh
-sudo bash deploy/install.sh --ref <approved-sha> \
+sudo bash deploy/install.sh --ref "${APPROVED_SHA:?}" \
   --base-url https://firedash.example.org --tls-mode letsencrypt-http01 \
   --acme-email operator@example.org --acme-agree-tos
 ```
 
-Missing inputs still use the protected terminal prompt; supply initial admin
-options as documented for a completely unattended first install. The installer
+Missing inputs still use the protected terminal prompt. Unattended installation
+also requires advance safety acknowledgment, legal mode and initial admin options. The installer
 installs Debian Certbot/Nginx prerequisites when absent. It validates hostname
 and all locally resolved A/AAAA addresses, installs only the FireDash HTTP
 bootstrap site, and probes a random challenge through each address. These local
@@ -145,7 +151,7 @@ through protected file editing/provisioning, never CLI arguments or application
 configuration. Use least-privilege DNS-zone credentials where supported.
 
 ```sh
-sudo bash deploy/install.sh --ref <approved-sha> \
+sudo bash deploy/install.sh --ref "${APPROVED_SHA:?}" \
   --base-url https://firedash.example.org --tls-mode letsencrypt-dns01 \
   --tls-dns-backend certbot-multi --tls-dns-provider cloudflare \
   --tls-dns-plugin-approved --tls-certbot /opt/fire-backend-acme/bin/certbot \
@@ -182,7 +188,7 @@ This example adopts an existing Netcup lineage. Use the reviewed host paths
 and retain the existing DNS authenticator:
 
 ```sh
-sudo bash deploy/install.sh --ref <approved-sha> \
+sudo bash deploy/install.sh --ref "${APPROVED_SHA:?}" \
   --base-url https://firedash.example.org --tls-mode letsencrypt-dns01 \
   --tls-dns-backend certbot-existing --tls-dns-authenticator dns-netcup \
   --tls-dns-plugin-approved --tls-adopt-dns01 \
@@ -247,12 +253,11 @@ journalctl -u fire-tls-renew.service --since '7 days ago'
 sudo bash /srv/firedash/current/deploy/verify-deployment.sh
 ```
 
-An authorized operator can test the configured lineage's staging renewal with
-`sudo python3 /usr/local/lib/fire-backend/tls.py dry-run`. This takes the shared
-lock and uses Certbot's `--dry-run`, without `--run-deploy-hooks`; it does not
-activate certificates, reload Nginx, or change application state. It still
-contacts external services and, for DNS-01, uses the configured DNS account to
-create/remove validation TXT records. Run automated integration exercises only
+**A staging renewal contacts external services.** DNS-01 creates and removes
+validation TXT records with the configured DNS account. An authorized operator
+can run `sudo python3 /usr/local/lib/fire-backend/tls.py dry-run`. This takes
+the shared lock and runs Certbot's `--dry-run` without `--run-deploy-hooks`.
+It leaves active certificates, Nginx and the application unchanged. Run automated integration exercises only
 with disposable staging accounts/credentials, never the live Netcup file.
 
 The verifier checks hostname, matching key, dates, Nginx paths, tool/plugin,
@@ -409,9 +414,8 @@ selected inventory. No plaintext archive or credential bundle is staged. The
 manifest has metadata and hashes, not secret contents, and is encrypted too.
 
 During a hostname transition, this inventory includes the dual-name TLS state
-and installation settings. To resume tablet announcements after restore, also
-retain the matching `fire-backend.env` and `domain-transition.json` in a separate
-protected backup. See the [domain migration procedure](#migrate-a-managed-http-01-hostname).
+including `domain-transition.json` and `install.conf`. Retain the matching
+application backup with `fire-backend.env` and `install.conf` for recovery. See the [domain migration procedure](#migrate-a-managed-http-01-hostname).
 
 For scheduled HTTPS REST backups, after reviewed unit/helper installation and explicit repository provisioning:
 
@@ -572,19 +576,14 @@ HTTP-01 `firedash` lineage. Manual TLS, DNS-01 and reverse proxies are outside
 this workflow. The legacy `firedash-migrate-domain` executable runs the same
 checks. Plan a short application restart at activation and finalization.
 
-Use these commands in order, waiting for tablet acknowledgements before
-finalizing. The older `begin` command and `--base-url` option remain supported.
-
-```bash
-sudo firedash domain check --to https://new.example.org
-sudo firedash domain migrate --to https://new.example.org
-sudo firedash domain status
-sudo firedash domain finalize
-```
+Wait for tablet acknowledgements before finalizing. The older `begin`
+command and `--base-url` option remain supported.
 
 1. **Check without changing the domain.** Update and verify the release first.
    Run `sudo firedash backup setup` only for a new application repository.
-   Keep the installation ID stable. The read-only check exits nonzero for
+   Keep the installation ID stable. Run
+   `sudo firedash domain check --to https://new.example.org`.
+   The read-only check exits nonzero for
    pending preparation as well as blockers. Resolve blockers first. When
    only preparation is pending, continue with `migrate`. No backup, package
    approval, certificate request or domain change occurs during `check`.
@@ -692,6 +691,5 @@ Do not activate restored programs or substitute a new migration ID.
 
 The migration trusts HTTPS authentication of the previously trusted origin.
 An attacker who controls that origin and can serve valid HTTPS can issue
-fraudulent instructions. The server requires a compatible App update to enforce
-origin trust. A client that accepts unrestricted server URL changes lacks this trust
+fraudulent instructions. Clients must enforce [origin trust](tablet-api.md#client-origin-trust-requirements). A client that accepts unrestricted server URL changes lacks this trust
 boundary. Verify the supported app release before rollout.

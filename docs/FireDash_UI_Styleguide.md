@@ -4,27 +4,18 @@ Additional terms pursuant to Section 7 of the AGPL-3.0 apply to this file.
 See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 -->
 
-# FireDash UI Styleguide
+# FireDash UI style guide
 
-**Purpose:** A practical design and implementation guide for future FireDash Server UI additions, especially new Data Hub modules and administration pages.
+Use [Django templates, Bootstrap, HTMX and Alpine](#frontend-architecture).
+Keep authorization and lifecycle decisions on the server. Design for desktop
+administration, tablet and narrow displays with progressive enhancement.
 
-**Primary UI stack:** Django templates for rendering, Bootstrap for presentation, HTMX for server communication and dynamic fragments, and Alpine.js for local interaction state.
+- [Shell](#application-shell) · [Navigation](#navigation-and-context) · [Accessibility](#accessibility)
+- [Cards](#cards-and-administrative-task-ownership) · [Data Hub](#data-hub-style) · [Lists](#management-lists) · [Search](#filtering-and-search)
+- [Forms](#forms) · [Modals](#modals) · [Settings](#settings-pages) · [HTMX](#htmx-usage)
+- [Member forms](#member-declarations-and-administrative-preview) · [Explorer](#file-management-and-file-explorer)
 
----
-
-# 1. Design principles
-
-FireDash is an operational administration application, not a marketing site and not a decorative dashboard.
-
-Every page should feel:
-
-- calm;
-- operational;
-- predictable;
-- sparse rather than crowded;
-- understandable without training;
-- desktop-browser-first;
-- progressively enhanced rather than SPA-like.
+## Design principles
 
 Every page should help an administrator answer:
 
@@ -39,9 +30,7 @@ Every page should help an administrator answer:
 
 Do not introduce visual complexity simply because Bootstrap offers a component for it.
 
----
-
-# 2. Application shell
+## Application shell
 
 Authenticated administration uses one shared shell:
 
@@ -55,7 +44,7 @@ Authenticated administration uses one shared shell:
 └────────────────┴───────────────────────────────────────────┘
 ```
 
-## Desktop
+### Desktop
 
 Desktop is the primary target.
 
@@ -66,7 +55,7 @@ Desktop is the primary target.
 - Use the available width without making pages visually dense.
 - Prefer vertical stacking over many side-by-side cards.
 
-## Tablet/mobile
+### Tablet/mobile
 
 Tablet/mobile support remains functional but secondary.
 
@@ -75,7 +64,7 @@ Tablet/mobile support remains functional but secondary.
 - Do not create separate mobile templates.
 - Do not damage desktop usability merely to avoid every possible horizontal wrap.
 
-## Report Portal
+### Report Portal
 
 The Report Portal uses the dedicated `portal_base.html` layout and local
 `portal.css` with native HTML and no scripts. Keep the compact report cards and
@@ -93,9 +82,7 @@ individual report states. Offer a link to the report overview only when the
 session was reauthorized and the snapshot has an available report. The neutral
 empty snapshot and operational failures have their own messages.
 
----
-
-# 3. Global page anatomy
+## Global page anatomy
 
 Management pages should normally follow this vertical structure:
 
@@ -117,7 +104,7 @@ Contextual resource actions
 
 Do not add empty Status cards merely for consistency.
 
-## Page header
+### Page header
 
 Every management page starts with:
 
@@ -127,7 +114,7 @@ Every management page starts with:
 
 Avoid large hero banners.
 
-## Feedback
+### Feedback
 
 Mutation feedback appears immediately below the page header.
 
@@ -146,9 +133,7 @@ Feedback should state:
 
 Do not rely on toast notifications for important operational feedback.
 
----
-
-# 4. Typography and information hierarchy
+## Typography and information hierarchy
 
 Use Bootstrap’s normal type scale and semantic HTML.
 
@@ -170,9 +155,7 @@ Rules:
 - Secondary IDs, versions and timestamps should visually support—not compete with—the primary record name.
 - Use bold text sparingly for state or labels, not whole paragraphs.
 
----
-
-# 5. Spacing and layout
+## Spacing and layout
 
 Prefer a clear vertical rhythm.
 
@@ -193,9 +176,7 @@ General rules:
 - Avoid multiple unrelated cards in the same row unless comparison is genuinely useful.
 - Settings cards should normally span the full content width and appear one per row.
 
----
-
-# 6. Cards and administrative task ownership
+## Cards and administrative task ownership
 
 Every administrative page and section serves one clear task. Show only the
 facts and controls needed to complete it. Use task names, semantic headings,
@@ -205,7 +186,7 @@ decorative badges and technical identifiers outside diagnostic workflows.
 Keep restrictions, required decisions, errors and consequences visible.
 Explain exceptions where the user can act on them.
 
-## Information cards
+### Information cards
 
 Answer one question per card, for example who the person is, which decisions
 apply or which records belong to them. Stack compact full-width cards vertically.
@@ -215,7 +196,7 @@ Keep control collections out of these cards. Avoid nested cards and decorative
 wrappers. Leave standard management lists unboxed and give empty primary
 results a useful empty state.
 
-## Action cards and navigation
+### Action cards and navigation
 
 Group related, available operations by task and give peers equal prominence.
 Separate destructive or exceptional work. Omit empty action cards. Avoid long
@@ -227,7 +208,7 @@ link beside an action when it shortens a real workflow. Preserve visible focus,
 keyboard operation and intentional whole-card navigation such as Data Hub.
 Never nest interactive elements inside a link.
 
-## Ownership in practice
+### Ownership in practice
 
 Personnel owns master data, functions, assignments, official addresses and
 departure. Phonebook owns contact details, addresses and contact lifecycle.
@@ -239,12 +220,10 @@ identity maintenance. Settings own activation and configuration. Members make
 and withdraw decisions and inspect their own evidence and privacy information.
 
 Apply these rules to new and revised administrative pages. The
-[privacy person detail](PRIVACY-17.md) is the reference. Reuse its structure
+[privacy person detail](administrator-guide.md#review-identities-in-datenabgleich) is the reference. Reuse its structure
 where useful without exposing every related feature on every page.
 
----
-
-# 7. Data Hub style
+## Data Hub style
 
 The Data Hub is the visual gateway to distributed/reference data and, for
 system administrators, global system-managed configuration.
@@ -259,7 +238,7 @@ Typical modules:
 - KLGV Plans
 - Dangerous Goods (SYSTEM-published encrypted JSON)
 
-## 7.1 Card anatomy
+### Card anatomy
 
 Each Data Hub card should follow the same structure:
 
@@ -304,7 +283,7 @@ Suggested HTML structure:
 </div>
 ```
 
-## 7.2 Data Hub card content
+### Data Hub card content
 
 Cards may show:
 
@@ -338,7 +317,7 @@ must never be presented as current. Use readable states such as:
 - `v17 · Update failed`;
 - `Not published` when there is no active publication.
 
-### Template-owned module metadata
+#### Template-owned module metadata
 
 Keep static titles, descriptions, icon choices, count labels and accessible
 navigation text in Django templates. `portal/_data_hub_module.html` selects
@@ -365,7 +344,7 @@ Backend tests cover authorization, state, filtering and safe output; they do not
 assert visual appearance or the presence of UI controls. Preserve external-link safety
 attributes and never nest links or buttons inside navigation cards.
 
-## 7.3 System-managed configuration cards
+### System-managed configuration cards
 
 SYSTEM-managed configuration is not a SYSTEM publication. It has no source
 revision, publication version, staging/build state, rollback, dirty state, or
@@ -392,10 +371,9 @@ not editable. Department Data Hub displays the same effective URL read-only.
 
 SYSTEM publications remain different: system administrators publish a dataset
 once globally, and eligible departments consume the authoritative publication
-read-only. Ownership scope remains distinct from delivery mode and from any
-future entitlement decision.
+read-only. Ownership scope remains distinct from delivery mode and distribution authorization.
 
-## 7.4 Data Hub icons
+### Data Hub icons
 
 Icons should improve recognition, not decorate the page.
 
@@ -417,7 +395,7 @@ Suggested conceptual mapping:
 
 For KLGV, the visual should communicate **Kleingartenverein / allotment-garden plans**, not a generic unknown-file icon.
 
-## 7.5 Data Hub grid
+### Data Hub grid
 
 Desktop recommendation:
 
@@ -429,9 +407,7 @@ At narrow widths the grid may collapse naturally.
 
 The Data Hub itself may be visually card-based even though ordinary management lists should not be boxed.
 
----
-
-# 8. Status language
+## Status language
 
 Use Bootstrap semantic colors consistently:
 
@@ -467,9 +443,7 @@ green badge with no label
 
 Color communicates state, not decoration.
 
----
-
-# 9. Overview and attention UI
+## Overview and attention UI
 
 Overview is attention-first.
 
@@ -503,9 +477,7 @@ Use concise operational wording:
 
 Prefer a meaningful link to the affected resource over a generic “More”.
 
----
-
-# 10. Management lists
+## Management lists
 
 All potentially large management lists must be:
 
@@ -528,7 +500,7 @@ Results table
 Previous                         Next
 ```
 
-## 10.1 Table presentation
+### Table presentation
 
 Baseline:
 
@@ -538,19 +510,17 @@ Baseline:
 
 Management tables should normally be part of the page document flow.
 
-Do not wrap desktop-first management lists in:
+Unless the data requires horizontal scrolling, avoid these wrappers for desktop management lists.
 
 - `.table-responsive`;
 - `overflow-auto`;
 - `overflow-x-auto`;
 - fixed-height containers;
-- max-height containers;
-
-unless horizontal overflow is genuinely required by the data.
+- max-height containers.
 
 The page owns vertical scrolling.
 
-## 10.2 Columns
+### Columns
 
 Avoid excessive columns.
 
@@ -571,7 +541,7 @@ HLF 1
 Vehicle ID · 17
 ```
 
-## 10.3 Record navigation
+### Record navigation
 
 The primary record name or identifier links to detail.
 
@@ -584,9 +554,7 @@ Do not make the whole row clickable.
 
 Do not include a redundant `View details` item in Actions when the primary record already links to detail.
 
----
-
-# 11. Filtering and search
+## Filtering and search
 
 Filter server-backed lists on the server.
 
@@ -595,6 +563,11 @@ Put static English and German terms in `data-settings-keywords` on each
 authorized section inside its permission check. Never index rendered text
 or form values. Hide sections in place, keep validation errors visible and
 cloak only the search controls so all sections remain usable without Alpine.
+Match trimmed, case-insensitive substrings. **Clear search** returns focus
+to the field. Reuse `static/components/settings_search.js`.
+
+For non-sensitive filters use the following pattern. For privacy searches,
+keep criteria in POST bodies, omit URL updates and disable HTMX history.
 
 Use HTMX to refresh server-rendered results. Preserve ordinary GET form submission as a fallback.
 
@@ -642,11 +615,9 @@ Rules:
 
 Historical/inactive records should normally remain hidden until explicitly selected.
 
----
+## Actions
 
-# 12. Actions
-
-## Module-level actions
+### Module-level actions
 
 The Actions section contains workflows that create or initiate module-level work.
 
@@ -660,7 +631,7 @@ Examples:
 
 Use a small number of clearly prioritized buttons.
 
-## Resource actions
+### Resource actions
 
 Actions affecting one existing resource belong:
 
@@ -681,7 +652,7 @@ Lifecycle transitions must come from backend rules.
 
 Never use a generic free-form status dropdown to bypass domain lifecycle semantics.
 
-## Destructive actions
+### Destructive actions
 
 Use `btn-danger` only for genuinely destructive actions.
 
@@ -691,9 +662,7 @@ Permanent Delete should normally be:
 - explicitly confirmed;
 - clearly separated from normal lifecycle actions.
 
----
-
-# 13. Forms
+## Forms
 
 All forms use Bootstrap’s form language.
 
@@ -732,9 +701,7 @@ Rules:
 - validation errors appear adjacent to their field;
 - helper text is permanent where the concept is non-obvious.
 
----
-
-# 14. Modals
+## Modals
 
 Use Bootstrap/HTMX modals for short focused interactions:
 
@@ -754,7 +721,7 @@ Use dedicated pages for:
 - settings;
 - large workflows.
 
-## Simple form dialogs
+### Simple form dialogs
 
 Extend `components/_simple_form_modal.html` for a single POST to the current
 path. Keep the header, scrolling body and footer directly inside
@@ -766,7 +733,16 @@ dialog without an enclosing upload form.
 Use `components/_coordinate_lookup.html` for the static WGS84 link. Never add
 record data to the URL. Keep staged values and Apply instructions in ingestion.
 
-## Modal behavior
+### Modal behavior
+
+Use `components/_htmx_action_modal.html` once for the target container.
+It records the opener before an external request, opens the Bootstrap
+instance after swap, disposes stale instances and clears the container on
+dismissal. It restores focus if the opener is still mounted. Keep close
+and cancel keyboard accessible. Check Tab, Shift+Tab and Escape after a
+validation response. Simple forms scroll and become full screen below the
+Bootstrap small breakpoint. Preserve one-time content cleanup and history
+controls in [security](security.md#ingress-setup-credentials-and-mfa).
 
 Required flow:
 
@@ -791,9 +767,7 @@ Use explicit button types:
 
 Validation errors must preserve entered values.
 
----
-
-# 15. Detail pages
+## Detail pages
 
 Detail pages are the authoritative place for:
 
@@ -824,7 +798,7 @@ Danger zone
 
 Do not crowd detail pages with every possible related record. Keep histories bounded.
 
-## Personnel station assignments
+### Personnel station assignments
 
 In the Department Administrator Personnel list, show the current home station
 and short code in one column, with the effective temporary assignment count
@@ -852,7 +826,7 @@ recipient policy to show neutral, success or warning text. The optional contact
 field is in **Edit Data**. Use two wrapping rows separated by a divider for
 **Offboard** and **Anonymize**, retaining their explanations.
 
-## Station Administrator tablet management
+### Station Administrator tablet management
 
 Show the fixed station name and short code under **Devices / Tablets**. Use
 the shared tablet summary, filters and results table with counts and vehicle
@@ -868,9 +842,7 @@ with an empty choice and show only alternative operational vehicles in the
 station. Keep Cancel available when there are no eligible targets. Transfer
 feedback confirms the assignment change.
 
----
-
-# 16. Import pages
+## Import pages
 
 Imports are domain-specific and each scope owns an explicit user-facing
 template/page while sharing the ingestion wizard services and partials.
@@ -934,9 +906,7 @@ wording, and expose an accessible live status. Final import Apply uses
 minute.` Do not call synchronous processing a background job or invent progress
 percentages; normal page flow remains preferred.
 
----
-
-# 17. Settings pages
+## Settings pages
 
 Settings and status pages use separate full-width cards, one card per row.
 
@@ -949,7 +919,7 @@ Tablet authorization
 [settings...]
 [Apply]
 
-Personnel retention
+File storage quotas
 [settings...]
 [Apply]
 
@@ -972,15 +942,13 @@ or verification state in its card. Link to a dedicated page with one
 
 Do not expose backend implementation details as user-facing settings unless they represent an authoritative supported policy.
 
----
-
-# 18. Navigation and context
+## Navigation and context
 
 Navigation is role-specific.
 
 Do not make one giant sidebar with disabled entries.
 
-## Department Administrator
+### Department Administrator
 
 ```text
 Overview
@@ -1005,7 +973,7 @@ Administration
     Legal
 ```
 
-PRIVACY-16.1 approves a horizontal navigation exception for
+Use horizontal navigation as an exception for
 **Datenschutzverwaltung**. While active, show the same three links in both
 sidebars and in a wrapping navigation row under the shared department header.
 Mark only the current subsection in each list. The parent opens **Personen &
@@ -1026,10 +994,11 @@ Always show Personal, Telefonbuch and Berichtsempfänger on person detail,
 then current individual purposes in publication order. Use compact badges
 with text, including gray **Nicht erforderlich** and yellow **Offen**.
 Keep operational links separate. Only Einladungen owns bulk selection.
-
-**Einladungen** keeps personnel, phonebook, Weitere Personen, manual entry, CSV import and
-a subordinate template download in **Empfänger hinzufügen** above **Geplante
-Einladungen**. Hide list controls only for an empty draft. Keep **Liste leeren**
+**Einladungen** groups **Personen auswählen**, manual entry, CSV import
+and the template download in **Empfänger hinzufügen** above **Geplante
+Einladungen**. Use one picker for linked people, independent personnel
+and personal contacts, with origin filters including **Weitere Personen**.
+Hide list controls only for an empty draft. Keep **Liste leeren**
 as a separate native POST outside the live filter form. Use a responsive
 table with person, station, address, source, status and actions. Show readiness,
 declaration and individual resend state in text. Keep search inputs mounted
@@ -1037,7 +1006,7 @@ during POST fragment updates. Preserve selection across pages and distinguish
 page selection from adding every filtered match. Show the complete message
 and exact group with one address checkbox only on the final review page.
 
-## Station Administrator
+### Station Administrator
 
 ```text
 Overview
@@ -1047,7 +1016,7 @@ Station
     Tablets
 ```
 
-## System Administrator
+### System Administrator
 
 ```text
 Overview
@@ -1064,9 +1033,7 @@ Data Hub modules do not each need permanent sidebar entries.
 
 Pages not directly reachable from sidebar/Data Hub should provide a visible link back to their base scope.
 
----
-
-# 19. Dates and time
+## Dates and time
 
 Prefer readable operational display:
 
@@ -1094,8 +1061,6 @@ policy from the page's administrative scope, including when a system page
 displays a department record. Both policies use the same formatting rules.
 Keep authoritative legal and explicitly required UTC representations intact.
 
----
-
 ## Member declarations and administrative preview
 
 Use the three wrapping member tabs, Department branding and POST logout.
@@ -1108,7 +1073,23 @@ Never move focus after an answer. Keep native details and required inputs
 usable without Alpine. Only enhance submission gating and live counts when
 the runtime loads. Use the same layout in the separate synthetic preview.
 
-# 20. Accessibility
+Use bold labels and regular values in **Persönliche Angaben**. Place
+**Name korrigieren** next to known names and separate from the email.
+Give each purpose a shaded card and link **Ja**, **Nein** or **Antwort fehlt**
+from the confirmation summary. Validation errors need both field feedback
+and keyboard-accessible summary links. Keep the CSP-specific member runtime
+separate from the administrative preview.
+
+## Loading, errors and themes
+
+Keep filters mounted during result swaps. Indicate pending work, guard
+against duplicate submissions and restore controls after failure. Preserve
+native navigation and valid input on redisplay. Make empty results distinct
+from request failure. Use Bootstrap semantic colors, borders and surfaces.
+Check light and dark themes for legible muted text, focus rings, badges,
+dialog backdrops and validation messages.
+
+## Accessibility
 
 Every interactive element must work with:
 
@@ -1128,17 +1109,9 @@ Required:
 - status text in addition to color;
 - no critical icon-only controls.
 
-Prefer:
+Label the menu **Actions ▼**. Avoid unlabeled three-dot menus.
 
-```text
-Actions ▼
-```
-
-over unlabeled three-dot menus.
-
----
-
-# 21. HTMX usage
+## HTMX usage
 
 HTMX is appropriate for:
 
@@ -1152,11 +1125,9 @@ HTMX is appropriate for:
 
 Do not replace the whole application shell unnecessarily.
 
-HTMX is transport/progressive enhancement—not a client-side domain state store.
+Use HTMX for transport and progressive enhancement. Keep authoritative domain state on the server.
 
----
-
-# 22. Frontend Architecture
+## Frontend Architecture
 
 Prefer native HTML wherever it meets the interaction requirements. Use Django
 templates and Bootstrap for rendering and presentation, HTMX for server
@@ -1171,21 +1142,20 @@ including inline scripts and HTML event handlers. Approved third-party
 libraries and browser test instrumentation are excluded.
 
 Keep business logic, authorization and lifecycle decisions on the server.
-Preserve existing security-sensitive browser behavior. Remediation of
-unrelated existing scripts is tracked separately in post-Beta F13.
+Preserve existing security-sensitive browser behavior.
 
----
+## New Data Hub module checklist
 
-# 23. New Data Hub module checklist
-
-Before adding a future Data Hub dataset/module, answer:
+Review these questions when adding a Data Hub dataset or module.
 
 ### Identity
+
 - What is the module’s short human-readable name?
 - What icon represents it clearly?
 - What is the primary record name/identifier?
 
 ### Card
+
 - One-line description?
 - Active/current count?
 - Publication state?
@@ -1193,6 +1163,7 @@ Before adding a future Data Hub dataset/module, answer:
 - `Open module →` destination?
 
 ### Module page
+
 - Page title and short description?
 - Meaningful status/context?
 - Create/import actions?
@@ -1203,6 +1174,7 @@ Before adding a future Data Hub dataset/module, answer:
 - Server-side pagination?
 
 ### Data lifecycle
+
 - What is active?
 - What is historical/inactive?
 - What is published?
@@ -1211,6 +1183,7 @@ Before adding a future Data Hub dataset/module, answer:
 - Is deletion different from retirement/deactivation?
 
 ### Import
+
 - Accepted formats?
 - Template?
 - Upsert/Merge semantics?
@@ -1218,6 +1191,7 @@ Before adding a future Data Hub dataset/module, answer:
 - Ambiguous references fail safely?
 
 ### Security
+
 - Department or station scope?
 - Department Admin permissions?
 - Station Admin permissions?
@@ -1227,9 +1201,7 @@ Before adding a future Data Hub dataset/module, answer:
 
 A new Data Hub module should not be considered complete until these questions have explicit answers.
 
----
-
-# 24. UI anti-patterns
+## UI anti-patterns
 
 Avoid:
 
@@ -1250,9 +1222,7 @@ Avoid:
 - side-by-side full-width settings cards;
 - fake UI for backend features that do not exist.
 
----
-
-# 25. Definition of a FireDash-consistent addition
+## Definition of a FireDash-consistent addition
 
 A new page or module is FireDash-consistent when:
 
@@ -1270,16 +1240,17 @@ A new page or module is FireDash-consistent when:
 - authorization is enforced server-side;
 - destructive/security-sensitive operations remain audited;
 - the page remains understandable without product-specific UI training.
-# Publication ownership scopes
+
+## Publication ownership scopes
 
 Publication ownership is explicit and must be shown independently from delivery and licensing.
-`SYSTEM` publications are authored and published once by system administration and appear to eligible departments as read-only **System managed** content. `DEPARTMENT` publications are **Department managed**. `STATION` publications are department-managed and labelled **Station scoped**. “Web” and future “Offline” describe delivery, not ownership; eligibility/entitlement is a separate authorization decision.
+`SYSTEM` publications are authored and published once by system administration and appear to eligible departments as read-only **System managed** content. `DEPARTMENT` publications are **Department managed**. `STATION` publications are department-managed and labelled **Station scoped**. Show delivery mode separately. Determine eligibility from the applicable authorization rules.
 
 System-managed configuration is global configuration inherited by departments, but is not publication data. Vehicle Rescue Guides is implemented as one system-managed Euro RESCUE **Web** URL: system administrators edit it from System Data Hub and departments see it read-only as **System managed**. It has no publication lifecycle or department-specific copy. Dangerous Goods (`dangerous_goods`) is an implemented SYSTEM publication with
 its own lifecycle and explicit distribution authorization, not inherited
 configuration. No premium licensing model is implemented.
 
-## File Management and File Explorer
+### File Management and File Explorer
 
 One shared File Management parent and one shared File Explorer child serve
 Department and Station Administrators. The parent owns scope, usage and the
@@ -1333,7 +1304,7 @@ menus against clipping, not just their closed markup. See
 [File Libraries](file-libraries.md#shared-explorer-routes-and-permissions) for
 routes and the authorization/operation contract.
 
-### Publication detail conventions
+#### Publication detail conventions
 
 Use shared status and Publication actions cards, responsive paginated history,
 conditional danger zone and existing polling during active work. Identify System,
@@ -1345,7 +1316,7 @@ uses the scoped POST and `confirm_rebuild=yes`. Stale requests can still fail
 service validation. Destructive active deletion must explain safe-predecessor
 requirements. Follow existing scoped permissions rather than a new UI policy.
 
-### Source quotas and retired capacity UI
+#### Source quotas and retired capacity UI
 
 Source-library usage and quota feedback remain current. Over-quota guidance must
 explain that growth is blocked while deletion, metadata edits and non-growing

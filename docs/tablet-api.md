@@ -11,6 +11,8 @@ All operational API paths begin with `/api/v1/` and have **no trailing slash**.
 Production uses HTTPS. Send JSON as `Content-Type: application/json`. JSON
 success uses `application/json`, problem details use `application/problem+json`
 and successful artifact transfers use `application/octet-stream`.
+Report Transfer and Feedback application errors can instead return a JSON
+object with a `code` member. Handle proxy errors without assuming JSON.
 
 Production uses JSON as the only default DRF renderer. Omitted `Accept`,
 `*/*`, JSON and browser preferences allowing JSON select JSON for ordinary
@@ -26,7 +28,8 @@ On success they deliver binary data even when JSON was negotiated. Clients
 can omit `Accept`. Keep validating ETags, empty conditional 304 responses
 and problem JSON on applicable failures.
 
-Use lower-case, hyphenated UUID strings. Binary fields use strict standard RFC
+Use lower-case, hyphenated UUID strings. Except where a profile specifies otherwise (notably Base64URL in JWE),
+binary fields use strict standard RFC
 4648 Base64 (`+` and `/`, with padding): reject URL-safe substitutions,
 whitespace, malformed padding, PEM, DER, and JWK wrappers. The opaque
 installation credential is URL-safe and must be used verbatim.
@@ -48,7 +51,7 @@ the credential itself and compares its protected digest.
 
 ## Encrypted Report Transfer
 
-The supported beta reporting workflow uploads an encrypted ReportDocument JSON
+The supported reporting workflow uploads an encrypted ReportDocument JSON
 package with JPEG attachments, stores the encrypted submission, and emails an
 authorized recipient a Magic Link to the report portal for temporary HTML viewing
 and individual JPEG downloads.
@@ -87,13 +90,14 @@ response. Re-encryption conflicts even when plaintext is identical. Outer JSON
 whitespace/member order may change, but its five string values must stay identical.
 Within the 96-hour technical retention window from initial server acceptance,
 exact replay of a deleted or expired report returns EXPIRED without recreating
-content or extending either retention clock. Current scope and recipient
-authorization still apply. A conflicting replay returns 409. Cleanup prunes the
+content or extending either retention clock. The installation must still be
+authorized and match the original scope. Exact replay returns technical
+metadata even after recipient revocation. A new submission requires fresh
+recipient authorization. A conflicting replay returns 409. Cleanup prunes the
 technical record after the window once physical deletion is complete. After
 pruning, the server can no longer detect reuse of those identities.
 
-The proposed local report lifetime is 48–72 hours from the start of creation.
-The final duration is pending owner decision. The app must delete local report
+The server does not set the local lifetime of unsent drafts. The app must delete local report
 content immediately after validating HTTP 201 or an exact HTTP 200 acceptance
 replay. Persist the exact encrypted envelope securely while awaiting acceptance
 within the local lifetime. Coordinate queue/status and signed configuration
@@ -117,13 +121,15 @@ Send exactly `{"transfer_request_id":"<UUID>","recipient_personnel_id":"<UUID>"}
 within 4096 bytes. `submission_ids`, email addresses and extra members are rejected.
 The default report limit is 20 (operator range 1 to 100).
 The server snapshots available, unexpired submissions belonging to this
-installation and recipient. It verifies their stored payloads, enforces report
+installation and recipient, including earlier stations in the department.
+It verifies their stored payloads, enforces report
 count and mail-rate limits, revokes prior grants for that installation/recipient,
 and attempts one Magic-Link email through the configured provider. Recipient
 eligibility, a valid personnel email address and exact department domain policy are rechecked.
 
-A new transfer returns HTTP 201; an authorized replay with the same UUID and
-recipient returns HTTP 200 without another send. Both return only
+A new transfer returns HTTP 201. For the authorized installation, replay
+with the same UUID and recipient returns HTTP 200 with the recorded outcome,
+even after recipient revocation. It cannot grant access or send mail again. Both return only
 `{transfer_id, status}`. Status is `SENT`, `FAILED`, `UNKNOWN`, `PROCESSING`,
 or `REVOKED`; no mailbox, token or provider details appear in the response.
 Reusing a request UUID for a different recipient yields 409
@@ -174,7 +180,7 @@ Shared authentication and app-version failures use the standard tablet problem
 response below. The four routes require a current,
 active, assigned installation and retain normal app compatibility checks.
 
-Errors have this RFC 9457 shape:
+Standard tablet problem responses have this RFC 9457 shape.
 
 ```json
 {"type":"https://fire-backend.internal/problems/<code>","title":"Forbidden","status":403,"code":"stable_machine_code","detail":"Safe reason.","request_id":"correlation id"}
@@ -183,19 +189,21 @@ Errors have this RFC 9457 shape:
 Switch on HTTP status plus `code`, never title or detail. Keep `request_id` only for support diagnostics. Current authentication and
 authorisation failures are rendered as 403; malformed input is 400; unknown
 routes/resources are 404; a queued manifest is 202; conditional matches are
-304. Report Transfer additionally uses the JSON `{code}` errors described above.
+304. Report Transfer and Feedback also use the JSON `{code}` errors described above.
 
 ## Endpoint matrix
 
 | Method and path | Authentication | Request body / headers | Success | Other results | Eligible state |
 | --- | --- | --- | --- | --- | --- |
-| `POST /api/v1/adoption/preview` | None | preview JSON | 201 challenge | 400, 403 | Valid unused adoption invitation; operational tablet |
-| `POST /api/v1/adoption/complete` | None | completion JSON | 201 credential | 400, 403 | Matching unexpired challenge/invitation |
-| `POST /api/v1/tablet/check-in` | Bearer | Optional empty JSON object or no body; optional version/build headers | 200 lease JSON | 400, 403, 426 | ACTIVE operational; eligible current STALE recovers automatically; INACTIVE records control-plane contact without operational renewal |
+| `POST /api/v1/adoption/preview` | None | Preview JSON | 201 challenge | 400, 403, 426 | Valid unused invitation and eligible assigned tablet, including INACTIVE |
+| `POST /api/v1/adoption/complete` | None | Completion JSON | 201 credential | 400, 403 | Matching live challenge and invitation or [bounded completion recovery](#provisioning-origin-and-completion-recovery) |
+| `POST /api/v1/tablet/check-in` | Bearer | No body or JSON object with optional `domain_transition_ack` on the new origin. Optional version/build headers | 200 lease JSON | 400, 403, 426 | ACTIVE operational. Eligible current STALE recovers automatically. INACTIVE records control-plane contact without operational renewal |
 | `POST /api/v1/tablet/refresh` | Bearer | No body; optional version/build headers | 200 lease JSON | 403, 426 | ACTIVE, unexpired, operational |
 | `GET /api/v1/tablet/status` | Bearer | None | 200 status JSON | 403 | Any recognized credential, including REPLACED |
 | `POST /api/v1/tablet/report-submissions` | Bearer | Flattened JWE JSON | 201 new / 200 replay submission | 400, 403, 409, 413, 426, 503 | Active assigned installation; authorized recipient for new submissions |
 | `GET /api/v1/tablet/report-submissions/<submission_id>/status` | Bearer | None | 200 submission status | 403, 404, 426, 503 | Owning active assigned installation |
+| `POST /api/v1/tablet/feedback-submissions` | Bearer | [Feedback JWE](feedback.md) | 201 new / 200 replay | 400, 403, 404, 409, 413, 415, 426, 429, 503 | Active assigned installation |
+| `GET /api/v1/tablet/feedback-submissions/{submission_id}/status` | Bearer | None | 200 receipt | 403, 404, 426, 429 | Same authorized installation and original scope |
 | `POST /api/v1/tablet/report-transfers` | Bearer | UUID `transfer_request_id`, UUID `recipient_personnel_id` | 201 new / 200 replay `{transfer_id,status}` | 400, 403, 409, 413, 426, 429, 503 | Active assigned installation; authorized recipient and available reports for new transfers |
 | `POST /api/v1/tablet/report-transfers/<transfer_id>/revoke` | Bearer | None | 200 `{transfer_id,status:"REVOKED"}` | 403, 404, 426, 503 | Owning active assigned installation |
 | `GET /api/v1/tablet/configuration` | Bearer | None | 200 configuration JSON | 403, 426 | ACTIVE or INACTIVE current installation with a valid assignment |
@@ -230,11 +238,12 @@ verification requires the complete body.
 
 ## App version, build, and compatibility
 
-FireDash app versions are exactly numeric `MAJOR.MINOR.PATCH`; compare the
-three components numerically. `app_build` is a positive binary diagnostic
-number and is never a compatibility axis. Adoption preview
-require `app_version` and accept optional `app_build`. Check-in and Refresh
-may send:
+Use numeric `MAJOR.MINOR.PATCH`, with three decimal components from 0 to
+2,147,483,647 and no leading zeros. Compare components numerically.
+The build is a diagnostic integer from 1 to 9,223,372,036,854,775,807.
+Only the version determines compatibility. Adoption preview requires
+`app_version` and accepts optional `app_build`. Check-in and Refresh
+may send these headers (canonical decimal build, no leading zeros).
 
 ```http
 X-FireDash-App-Version: 1.2.0
@@ -258,11 +267,14 @@ Every `/api/v1/...` handler selects API major 1 from its server route. System
 administrators may configure an independent minimum app version per supported
 generation in **System Settings → FireDash App Compatibility**. A missing row
 or blank value imposes no additional minimum for that generation. If configured and the
-effective current version is lower, non-status calls return 426 with
+effective version is lower, adoption preview and authenticated installation
+requests other than the installation status probe return 426 with
 `code: "client_update_required"` and `minimum_app_version`. Check-in and
 Refresh process valid telemetry before this decision, then do not renew or top
 up an unsupported client. Dataset schema/minimum version and immutable
-publication version remain independent compatibility concepts.
+publication version remain independent compatibility concepts. Adoption
+completion validates its challenge and proof without repeating the preview
+minimum-version check. Submission status routes require a compatible version.
 
 ## Provisioning origin and completion recovery
 
@@ -284,11 +296,11 @@ expiry, or administrative invalidation.
 ## Credential lifecycle and installation states
 
 Generate one random UUID as `installation_uuid` and one P-256 key pair before
-adoption. Completion returns `credential` exactly once. Store it in Keychain
+adoption. Store the latest successful completion `credential` in Keychain
 with device-only access appropriate to the application; never log, display,
 back up, or place it in a URL.
 
-New adoption replaces prior ACTIVE/STALE installations for the tablet. A STALE
+Successful adoption replaces prior ACTIVE/STALE installations for the tablet. A STALE
 installation normally retains its durable credential and recovers through an
 eligible check-in; it does not need an administrator invitation. A REPLACED
 credential is accepted only by the
@@ -403,7 +415,7 @@ revocation, and tablet removal also block recovery.
 
 ## Lease, check-in, Refresh tablet
 
-Department lease policy is server-owned: default seven days, minimum three.
+The department sets the lease length from 3 to 365 days. The default is seven days.
 
 `POST /api/v1/tablet/check-in` accepts no request body or a JSON object with an
 optional `domain_transition_ack` field. An ordinary check-in can send an empty object.
@@ -420,16 +432,7 @@ authorization and optional app version/build headers remain unchanged. A bodyles
 request needs no Content-Type. `POST /api/v1/tablet/refresh` remains a separate,
 bodyless request.
 
-Tablet storage telemetry is currently disabled. The iPad app manages device
-storage locally, checks available space before downloading and activating updates,
-and preserves previously verified data when an update cannot fit. Offline lease
-and authorization requirements still apply. The server receives no automatic
-device-capacity measurements or derived insufficient-storage reports. No diagnostic
-report API is provided by this change. Future MDM-based inventory or capacity
-monitoring is a separate project.
-
-Source-library quotas, department/station quota policies, PDF size restrictions,
-source usage accounting, and server filesystem safeguards still apply.
+See [device storage](#device-storage-and-file-library-quotas) for local capacity handling.
 
 Check-in records activity after request validation. With more
 than 48 hours remaining it leaves `authorization_valid_until` unchanged. With
@@ -483,8 +486,8 @@ a server-managed hostname change. The existing response fields are unchanged.
 {
   "domain_transition": {
     "migration_id": "aa351ac9-5e72-4366-a006-dcb5a89d68b1",
-    "previous_origin": "https://demo.example.de",
-    "new_origin": "https://firedash.department.example.de",
+    "previous_origin": "https://old.example.org",
+    "new_origin": "https://new.example.org",
     "valid_until": "2026-12-07T10:10:00Z"
   }
 }
@@ -506,7 +509,7 @@ tablets registered directly on the new origin during the transition. They must
 acknowledge the matching announcement at their already trusted origin to count
 toward finalization. Refresh stays bodyless.
 
-### Requirements for the future App
+### Client origin trust requirements
 
 - Persist the trusted HTTPS origin alongside installation credentials.
   Initialize it safely for existing installations, and enforce origin changes
@@ -533,8 +536,7 @@ toward finalization. Refresh stays bodyless.
   response was lost. Preserve the installation UUID, credentials, encryption
   keys, vault, PIN, and downloaded data.
 
-The current App still permits unrestricted server URL changes. A compatible App
-release is required to enforce this trust contract.
+Verify origin locking and transition recovery on each client build before rollout.
 
 ## Configuration and signing keys
 
@@ -544,7 +546,9 @@ release is required to enforce this trust contract.
 {"installation_id":"...","tablet_id":"...","department_id":"...","station_id":"...","vehicle_id":"...","report_transfer":{"version":1,"enabled":false}}
 ```
 
-This is the currently authorised vehicle assignment. `report_transfer` is always
+The optional [feedback configuration](feedback.md#configuration-and-upload)
+also appears in signed configuration when available. Derive vehicle and
+station from the current assignment. `report_transfer` is always
 present. When unavailable it is `{"version":1,"enabled":false}`; when enabled it
 includes `kid`, `alg`, `enc`, `public_key_pem`, `max_request_bytes`, `max_json_bytes`,
 `max_jpeg_bytes`, `max_attachments`, `max_image_pixels`, `document_schema_versions`,
@@ -567,7 +571,7 @@ authorisation state or applying a newly retrieved manifest.
 ```
 
 Require `algorithm == "Ed25519"`, the requested matching version, strict
-Base64, and exactly 32 decoded bytes. In the current beta, the initial trust
+Base64, and exactly 32 decoded bytes. The initial trust
 bootstrap is the key obtained from this authenticated HTTPS FireDash backend.
 There is currently no independent signing root and no public-key pinning
 mechanism. HTTPS transport and installation authentication are therefore part
@@ -644,7 +648,7 @@ currently assigned Station scope). It never contains another Station's Phonebook
 Each decrypted JSON artifact has this stable shape:
 
 ```json
-{"entries":[{"id":"<canonical UUID>","first_name":"Ada","last_name":"Lovelace","organization_unit":"Operations","function":"Duty officer","phone_number":"040 42851 2300"}],"source_revision":1}
+{"entries":[{"id":"<canonical UUID>","first_name":"Ada","last_name":"Lovelace","organization_unit":"Operations","function":"Duty officer","phone_number":"+1 202 555 0147"}],"source_revision":1}
 ```
 
 `department_phonebook` contains only department-wide entries; `station_phonebook` contains
@@ -786,7 +790,7 @@ usable, but prompt complete purge is the required client behavior.
 | State | Meaning | Required action / transition |
 | --- | --- | --- |
 | Unprovisioned | No usable credential/key pair | Generate UUID/P-256 pair and complete adoption. |
-| Adoption preview/challenge | Challenge held only until expiry | Open 32-byte nonce, HMAC exact info, complete once. |
+| Adoption preview/challenge | Challenge held only until expiry | Open the 32-byte nonce, HMAC the exact info and submit completion. Use only [bounded recovery](#provisioning-origin-and-completion-recovery) for lost results. |
 | Active | Credential and lease valid | Foreground: check-in, configuration, conditional manifest. |
 | Refreshing | User selected **Refresh tablet** | Refresh, configuration, conditional manifest, reconcile datasets. |
 | Manifest pending | Server returned 202 | Retain cache; wait at least `Retry-After` and never retry earlier, then retry only manifest. |
@@ -815,7 +819,9 @@ infer a lease renewal.
 | 400 | Treat as client/protocol error; do not blind-retry malformed canonical crypto input. |
 | 401 or 403 | The API does not promise a stable authentication/authorisation distinction. If status can be fetched, use it to distinguish terminal revoked/replaced purge from an eligible stale check-in retry; otherwise enter credential recovery and do not assume cached authority remains valid. |
 | 404 | Treat unknown signing key/resource/publication as a safe protocol/state error; do not substitute another key or dataset. |
-| 409 / 429 | Not currently a tablet API contract; if received, do not infer special semantics unless a future server contract defines them. |
+| 409 | Check the endpoint code. Resolve quota or availability problems. Never change the bytes or recipient under an existing request identity. |
+| 426 | Preserve verified state subject to existing lease limits. Update the client to meet `minimum_app_version`. |
+| 429 | Back off and honor `Retry-After` when present. Proxy throttling may omit the application error body. |
 | Invalid Base64, point, JSON canonicalization, or UUID/scope | Reject the candidate without cache replacement. |
 | Manifest or artifact Ed25519 failure | Security failure: discard candidate, retain known-good cache, surface support/recovery. |
 | HPKE or AES-GCM failure | Reject candidate and its CEK; do not attempt plaintext parsing. |
@@ -981,14 +987,14 @@ KLGV rollout defaults disabled per department. Internal test datasets are not a
 production contract. Required flags do not waive publication discoverability or
 authorization. Administrator upload format versions are independent of these
 generated schemas. Historical monolithic PDF bundles are not v2 delivery and
-have no fallback/redirect/cutover protocol in the supported beta interface.
+have no fallback/redirect/cutover protocol in the supported interface.
 
 ### `department_hydrants` (`artifact_format: geojson`)
 
 The plaintext is a GeoJSON FeatureCollection:
 
 ```json
-{"type":"FeatureCollection","features":[{"type":"Feature","id":"hydrant UUID","geometry":{"type":"Point","coordinates":[longitude,latitude]},"properties":{"external_identifier":"string","street":"string or null","house_number":"string or null","location":"string or null","hydrant_type":"string","diameter_mm":100,"status":"string"}}],"schema_version":1,"source_revision":42}
+{"type":"FeatureCollection","features":[{"type":"Feature","id":"00000000-0000-4000-8000-000000000001","geometry":{"type":"Point","coordinates":[10.0,53.5]},"properties":{"external_identifier":"string","street":"string or null","house_number":"string or null","location":"string or null","hydrant_type":"string","diameter_mm":100,"status":"string"}}],"schema_version":1,"source_revision":42}
 ```
 
 Coordinates are `[longitude, latitude]`. `source_revision` is diagnostic
@@ -1105,8 +1111,8 @@ artifact. Each scope has independent publication versions. The complete signed
 tablet manifest discovers only the installation's current department library
 and assigned vehicle's station library. Both published datasets are `required:true`.
 The existing unsupported-required-type/schema rule applies: a client without
-file-library support must not activate that candidate complete manifest. The future
-iPad implementation must supply that support; this server does not report delivery.
+file-library support must not activate that candidate complete manifest.
+The server does not report delivery.
 
 Descriptors use the existing explicit scope object (not a string):
 
@@ -1201,16 +1207,10 @@ identity is `library.id`; no synthetic folder UUID is inserted into `folders`.
 
 ### Device storage and file-library quotas
 
-Tablet storage telemetry is currently disabled. The iPad app manages device
-storage locally, checks available space before downloading and activating updates,
-and preserves previously verified data when an update cannot fit. Offline lease
-and authorization requirements still apply. The server receives no automatic
-device-capacity measurements or derived insufficient-storage reports. No diagnostic
-report API is provided by this change. Future MDM-based inventory or capacity
-monitoring is a separate project.
-
-Source-library quotas, department/station quota policies, PDF size restrictions,
-source usage accounting, and server filesystem safeguards still apply.
+The server receives no device-capacity measurements or insufficient-storage
+reports. Clients must check space before download and activation, preserving
+verified data if an update cannot fit. Lease and authorization limits still
+apply. See [source quotas](file-libraries.md#department-quota-policies).
 
 Authorized department and station publications follow the normal lifecycle without
 capacity projections, thresholds, approval, or telemetry rechecks. Historical
@@ -1249,8 +1249,7 @@ snapshots, artifacts and summaries omit addresses and email-specific metrics.
 A current signed schema 1 generation remains deliverable until superseded.
 The server builds only schema 2 and never reactivates a historical generation.
 
-The current Swift implementation requires a compatibility update. During the
-transition the client must read schemas 1 and 2, ignoring legacy commander
+During the transition the client must read schemas 1 and 2, ignoring legacy commander
 email fields without retaining or using them. Installing a verified successor
 must completely replace the corresponding personnel or phonebook contents,
 including empty collections and any legacy email values. Remove datasets no
@@ -1297,13 +1296,10 @@ Use these deterministic materials when building Swift interoperability tests:
 | Report Transfer contracts and recipient policy | `apps/report_transfer/`, `apps/outbound_mail/recipients.py` | `apps/report_transfer/tests/`, `apps/outbound_mail/tests/test_recipients.py` |
 | Dataset schemas | `apps/publications/registry.py`, `apps/publications/builders.py` | publication builder tests |
 
-## /api/v1 beta freeze
+## API v1 compatibility
 
-`/api/v1` is **BETA FROZEN** for the final beta interface documented here,
-including the four Report Transfer routes. The pre-beta tablet PDF-mail API
-and its attachment-limit configuration were intentionally retired before this
-freeze; they are outside the supported compatibility contract. No `/api/v2`
-is introduced by that correction. Supported v1 routes, fields, field types, and
+The `/api/v1` contract is frozen. The retired tablet PDF-mail API and its
+attachment-limit setting are outside this contract. Supported v1 routes, fields, field types, and
 meanings will not be removed, renamed, or changed. Later v1 evolution is
 additive and optional; a breaking wire or lifecycle change requires a future
 `/api/v2`. Exact-version historical signing-key retrieval is part of this v1

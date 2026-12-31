@@ -6,16 +6,19 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # Deployment
 
-**Downgrade compatibility for privacy publications.** Since PRIVACY-18.1, new
+**Downgrade compatibility for privacy publications.** New
 publications use `firedash-privacy-portal-v2`. Before downgrading, verify that
 the target release supports every stored snapshot format. Older releases with
 only v1 support may fail to read or verify v2 publications and their evidence.
 Keep a v2-capable release when v2 snapshots exist. Preserve original snapshots
 and digests unchanged.
 
-This is the installation authority for FireDash Server. Runtime procedures are
-in [operations.md](operations.md); setting names are in
-[configuration.md](configuration.md).
+- For a new host start with [first installation](#first-installation).
+- For updates check [rollback prerequisites](#activation-and-rollback-prerequisites),
+  [tablet compatibility](#personnel-schema-2-tablet-rollout) and
+  [backup readiness](#application-backup-readiness) before using the [installer](#standard-installation-and-updates).
+- For a running installation use [operations](operations.md),
+  [configuration](configuration.md) and [TLS management](tls-management.md).
 
 ## Supported target
 
@@ -42,6 +45,19 @@ stderr. Retain sanitized output and service journals. Choose the certificate
 mode in [TLS management](tls-management.md#modes-and-ownership) before running
 the installer.
 
+## First installation
+
+1. Confirm the [host requirements](#supported-target), root access, working DNS
+   and the intended public HTTPS origin. Choose the [certificate mode](tls-management.md#modes-and-ownership).
+2. Follow [standard installation](#standard-installation-and-updates) from a
+   trusted terminal. Have the initial administrator details ready. Read the
+   safety notice and choose the licensing path during setup.
+3. Check the reported release and verifier results. Use the private setup URL
+   to complete [administrator setup](administrator-guide.md#administrator-accounts).
+4. Confirm HTTPS access and [service health](operations.md#health-and-logs).
+   Establish [backup and recovery](operations.md#backup-and-restore) before
+   relying on the installation. Then [bring a department online](administrator-guide.md#bring-a-department-online).
+
 ## Standard installation and updates
 
 Establish working, securely configured administrative access before installing
@@ -51,7 +67,9 @@ and same-release convergence. Legal preview and safety acknowledgment
 preparation exit before this check. SSH warnings are advisory and remain visible
 with `--quiet`. See the [SSH hardening procedure](security.md#administrative-ssh-and-hybrid-post-quantum-key-exchange).
 
-Use `sudo firedash update` for routine upgrades. Fresh installations, upgrades
+**Before upgrading**, verify a recoverable backup, review [rollback limits](#installation-and-rollback)
+and check [schema and tablet compatibility](#publication-policy-and-document-schema-upgrades).
+An upgrade can migrate stored data. Use `sudo firedash update` for routine upgrades. Fresh installations, upgrades
 and same-SHA convergence install the standalone administration command at
 `/usr/local/sbin/firedash` (root:root, 0755). The installer checks the destination
 before deployment and atomically publishes the command after verification.
@@ -78,7 +96,7 @@ bootstrap download or remote-code pipe.
 
 Stage zero checks curl, Git, Python 3 and ca-certificates before fetching
 any release, including for legal preview. With all four present, ordinary
-updates proceed unchanged. For missing prerequisites, SEC-F18 takes the
+updates proceed unchanged. For missing prerequisites, the installer takes the
 installer lock just for provisioning. It stops before apt on contention
 or if it finds FireDash configuration, storage, release directories,
 tmpfiles policy or a recovery hold, including partial installations and
@@ -95,7 +113,9 @@ the installed bootstrap is suspect, use a separately verified copy of the
 corrected standalone script from the approved release. Do not edit the
 immutable release or remove state markers to force provisioning.
 
-For a first installation only, retain the remote bootstrap method:
+**First installation only.** This command executes the remote `main` bootstrap
+as root. Use it only when you trust that source. For a reviewed release, run
+a verified local bootstrap with `--ref` set to the approved full SHA.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dermetti/FireDash-Server/main/deploy/install.sh | sudo bash
@@ -292,7 +312,7 @@ NAT-controlled egress path may configure an HTTP(S) proxy with the persistent
 deployment option:
 
 ```sh
-sudo bash /srv/firedash/current/deploy/install.sh --outbound-mail-https-proxy=http://proxy.example:3128
+sudo bash /srv/firedash/current/deploy/install.sh --outbound-mail-https-proxy=http://proxy.example.org:3128
 ```
 
 The installer stores this deployment-owned value in
@@ -308,7 +328,7 @@ The root-owned PDF sanitizer broker remains outside the web process. Its Unix
 socket is accessible to the web service only, accepts a canonical job UUID,
 and launches a per-job `fire_pdf_sanitizer` sandbox with private networking,
 a read-only quarantined input, and only the designated output path writable.
-If required sandbox properties are unavailable in the LXC, PDF uploads must
+If required sandbox properties are unavailable on the host, PDF uploads must
 fail rather than falling back to a direct converter invocation.
 
 Install compatible GEOS/GDAL libraries for GeoDjango/PostGIS and configure
@@ -381,7 +401,7 @@ Source names at this level use ASCII letters, digits, dots, underscores and
 hyphens (128 characters each, 256 entries and 32 KiB of metadata at most).
 Completed releases are reused without adding or rewriting metadata.
 
-SEC-F16 moves filesystem checks ahead of permission changes. Under the
+The installer checks filesystems before permission changes. Under the
 installer lock, an existing FireDash tmpfiles definition triggers a read-only
 check before TLS prerequisite or bootstrap package installation. Both calls
 to `create-service-users.sh` independently check Linux mountinfo, trusted
@@ -392,7 +412,7 @@ is dedicated to FireDash. Never substitute other storage or change mounts
 during installation. Mounts at or below `static`, including same-device
 binds, and missing or malformed mount evidence stop convergence.
 
-SEC-F17 checks the decoded Linux mount attachment point (field five).
+The installer checks the decoded Linux mount attachment point (field five).
 A filesystem-specific internal root such as an nsfs namespace identifier
 is valid. Its attachment remains subject to the same static and pending
 recovery boundaries. On mount evidence errors verify that the installer
@@ -524,7 +544,7 @@ database; current releases can require normal forward migrations. See the
 
 For upgrades from the old PDF-processing stack, schedule maintenance with no
 administrative PDF uploads. Bootstrap can replace internal helpers before the
-old application is quiesced (FD-SEC-026). An obsolete PDF sandbox path may be
+old application is quiesced. An obsolete PDF sandbox path may be
 absent when the effective sandbox allows that optional mount. Require the
 [installed-host acceptance checks](acceptance.md#native-deployment-security)
 before reopening service.
@@ -619,7 +639,7 @@ not permission to fall back to an insecure credential path.
 Review the [Report Transfer backup and recovery boundary](operations.md#report-transfer-expiry-and-recovery)
 before upgrading. Use the same approved SHA for a failed-install retry after
 repairing credentials or local configuration. Complete the separate
-[Report Transfer acceptance](acceptance.md#report-transfer-beta-acceptance).
+[Report Transfer acceptance](acceptance.md#report-transfer-acceptance).
 
 ### Report Transfer retention upgrade
 
@@ -675,8 +695,6 @@ is enabled and check pending cleanup through Department settings. Migration
 and restarts preserve the stored state. Never enable a Department as an install
 step. Reinstating the old constraint would fail with enabled rows. Follow the
 [recovery procedure](operations.md#backup-and-restore) for disaster takeover.
-Practical acceptance remains scheduled for the Proxmox test server after the
-remaining development packages.
 
 ### Debian systemd property rendering
 
@@ -695,7 +713,7 @@ command/environment and five-minute timer configuration. Scalar runtime
 properties must be readable (plain or `Property=value`); missing/opaque values
 fail verification. Never print unit contents or credential values.
 
-The [native acceptance gate](acceptance.md#report-transfer-beta-acceptance)
+The [native acceptance gate](acceptance.md#report-transfer-acceptance)
 requires the running mount-namespace probe and actual root/service-identity
 ownership and access checks.
 
@@ -706,8 +724,8 @@ apply when crossing the corresponding legacy transitions.
 
 ### Personnel schema 2 tablet rollout
 
-The current Swift app requires a compatibility release. Install and verify it
-on affected tablets before deploying the corresponding server release. Verify
+Verify and install a compatible client on affected tablets before deploying
+the corresponding server release. Check
 both personnel schemas in the transition, removal of legacy commander email
 data, UUID-based report recipient selection, and full replacement or removal of
 personnel and phonebook contents as defined in the
@@ -771,7 +789,6 @@ references and backups. Next scheduled maintenance can retire previously
 protected invalid generations; disabling afterward cannot recover deleted
 ciphertext or references. See [Operations](operations.md#publication-retention-policy-and-audit).
 
-
 ## Legacy file-library quotas
 
 If the target migration plan includes file-library 0008, quiesce old application
@@ -801,7 +818,7 @@ publication jobs or audit rows, and does not backfill customized values. Its dat
 conversion is not reversed automatically: doing so could undo later administrator
 intent. Schema rollback restores the old callable defaults only.
 
-### PM-13 recovery release checks
+## Recovery release checks
 
 The [Recovery Assistant](operations.md#guided-application-recovery) requires
 a prepared target with the matching release, origin and PostgreSQL major,
@@ -812,9 +829,9 @@ before the operator approves public release. Keep recovery maintenance
 overrides in place if checks fail. The installer will not advance an
 installation held for unresolved recovery. Actual service startup, failure,
 reboot, rollback and release remain part of
-[practical Alpha acceptance](acceptance.md#integrated-privacy-management-alpha-acceptance).
+[recovery exercises](acceptance.md#recovery-exercises).
 
-### PM-12.1 privacy retention upgrade
+## Privacy retention upgrade
 
 The forward migration `privacy.0013_closed_evidence_retention` assigns the
 three-year default to existing Department privacy policies and installs the
@@ -825,6 +842,9 @@ already makes it eligible. Review any Department-specific requirement before
 resuming maintenance. Follow the established owner-run schema migration
 and role verification steps. The runtime can invoke the fixed-purpose
 functions and retains its existing append-only evidence and audit privileges.
+
+## Application backup readiness
+
 For a first local repository after successful installation, run
 `sudo firedash backup setup` from a terminal and follow the
 [backup onboarding procedure](operations.md#first-local-application-backup).
@@ -834,7 +854,7 @@ The installer can enable existing backup timers when both credentials and
 `backup.env` are present. Guided setup publishes that file only after initial
 backup verification.
 
-PM-12.2 schedules application backups hourly at minute 15 UTC and repository
+The installer schedules application backups hourly at minute 15 UTC and repository
 pruning at 04:45 UTC when operators provision the application backup
 configuration and credentials. The independent TLS and EULA recovery paths
 remain separate. Prepare and validate the repository before relying on the
@@ -847,9 +867,9 @@ quiesced. Use the [guided recovery procedure](operations.md#guided-application-r
 ## Feedback deployment
 
 The installer provisions separate feedback transport credentials under
-/etc/fire-backend/credentials. Only the web service receives the private
+`/etc/fire-backend/credentials`. Only the web service receives the private
 ring. Manifest workers receive the public credential. Check the 12 MiB
-Nginx submission limit and the five-minute fire-feedback.timer after
+Nginx submission limit and the five-minute `fire-feedback.timer` after
 upgrade. Include that timer in quiescing and controlled activation.
 Restore matching release, database and credential inventory on rollback.
 See [feedback operations](operations.md#feedback-operations).

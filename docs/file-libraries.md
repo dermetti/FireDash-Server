@@ -18,8 +18,7 @@ inactive departments are denied.
 Station selection opens a library in its own URL. The selector does not store a
 station in the session, change authority or require recent reauthentication.
 Legacy Temporary Station Access records and related audit events are retained.
-Outstanding grants became ineffective when library authorization stopped reading
-them. The former activation and release POST endpoints return HTTP 410.
+Legacy grants confer no access. The former activation and release POST endpoints return HTTP 410.
 Existing lifecycle and maintenance hooks can still revoke and audit old records,
 including when a station is deactivated or retired.
 
@@ -117,9 +116,11 @@ denies old station-library identifiers. Administrative scope checks also apply
 to direct generic publication lifecycle URLs and services.
 
 Replacements create new immutable `Content` objects. Deletion unlinks logical
-documents immediately. Old content remains until explicit maintenance:
+documents immediately. For exceptional collection, use the [installed service environment](operations.md#administration-cli).
+**This command removes unreferenced content and its files.** Verify retention,
+backups and the age cutoff before running it.
 
-```
+```sh
 python manage.py collect_library_content --older-than-days 7
 ```
 
@@ -134,10 +135,11 @@ current content, not unique physical bytes. Uploads are not deduplicated.
 
 Filesystem promotion still precedes database commit. Ordinary failures remove
 newly promoted files; crashes, an enclosing transaction rollback, or failed
-post-commit unlink can leave an orphan. Run the narrow reconciliation command
-as the accepted-storage owner, alongside the existing maintenance jobs:
+post-commit unlink can leave an orphan. The daily staging service reconciles these files automatically.
+For investigation as the accepted-storage owner, review the dry run first.
+**The second command deletes eligible orphan files.**
 
-```
+```sh
 python manage.py reconcile_library_storage --older-than-days 7 --dry-run
 python manage.py reconcile_library_storage --older-than-days 7
 ```
@@ -159,9 +161,9 @@ current-source quota, so physical disk capacity still needs ordinary monitoring.
 
 ## Device storage is managed locally
 
-Tablet storage telemetry is currently disabled. The iPad app manages device
-storage locally, checks available space before downloading and activating updates,
-and preserves previously verified data when an update cannot fit. Offline lease
+Tablet storage telemetry is disabled. Clients must manage storage locally,
+check available space before downloading and activating updates, and preserve
+[verified data](tablet-api.md#device-storage-and-file-library-quotas) when an update cannot fit. Offline lease
 and authorization requirements still apply. The server receives no automatic
 device-capacity measurements or derived insufficient-storage reports.
 
@@ -186,7 +188,7 @@ for capacity follow the normal schedule. Claiming freezes current source under
 the existing locks. Clean-source reconciliation preserves explicit rebuild
 intent.
 
-The tablet renders the configured department root name with the display-only
+Clients must render the configured department root name with the display-only
 suffix ` (global)`. The suffix is excluded from stored names and signed source
 metadata. See [Tablet API](tablet-api.md) for client compatibility and
 [Acceptance](acceptance.md#document-generation-v2-acceptance) for host and

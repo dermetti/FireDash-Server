@@ -53,7 +53,8 @@ keeps resulting evidence under `/etc/fire-backend/eula/`; neither
 [local evidence](../deploy/EULA-evidence.md).
 
 Schema-1 migration compares the complete frozen installer baseline before
-maintenance. Managed secrets and all four key selectors are preserved exactly.
+maintenance. Managed secrets and the four original key selectors are preserved exactly.
+An absent Feedback selector defaults to `feedback-1`.
 A changed allowlisted limit needs an explicitly matching operator override;
 unclassified settings or altered fixed values stop deployment for review.
 No values are printed. An unchanged verified schema-1 server receives empty
@@ -76,6 +77,7 @@ interrupted atomic runtime/install-file promotion; rerun the installer to conver
 | `AUTH_THROTTLE_LOCKOUT_SECONDS` | `900` | Throttle lockout. |
 | `RECENT_REAUTH_MAX_AGE_SECONDS` | `900` | Fresh step-up-auth window. |
 | `TRUSTED_PROXY_IPS` | `127.0.0.1,::1` | Addresses trusted to supply proxy metadata. |
+| `TRUSTED_PROXY_UNIX_SOCKET` | Empty in base settings, `/run/fire-backend/gunicorn.sock` in production | Fixed setting for [trusted ingress](security.md#ingress-setup-credentials-and-mfa). |
 
 ## PostgreSQL
 
@@ -119,7 +121,10 @@ only by the application identity; it contains no publication credentials.
 The broker socket is private to the application path.
 
 Nginx limits ordinary form bodies to 3 MiB and the Tablet API to 64 KiB,
-with a 96 MiB exception for report submission. The single-plan PDF routes
+with exceptions of 96 MiB for report submissions and 12 MiB for Feedback
+submissions. HTTPS `/privacy/` allows 16 KiB and `/health/application`
+allows 1 KiB. See [ingress throttling](security.md#ingress-setup-credentials-and-mfa).
+The single-plan PDF routes
 allow 101 MiB for a 100 MiB PDF plus framing. Bulk and library upload routes
 allow 300 MiB by default and scale for a larger configured ingestion ceiling,
 up to 600 MiB. Application limits apply independently. Nginx buffers large
@@ -173,7 +178,6 @@ Fail Forward overrides predecessor protection and the terminal snapshot age.
 Regular maintenance removes their superseded artifacts and terminal source
 snapshots. The batch-size setting still bounds a maintenance pass.
 
-
 The independent `audit_publication_retention` command compares both policies
 read-only. Enabling restore-aware selection requires separate owner approval,
 review of affected candidates, shared references and backups. The next scheduled
@@ -214,10 +218,11 @@ not a signing-key rotation input.
 
 ## Application-secret encryption
 
-Application credentials stored in PostgreSQL use their own AES-256-GCM key
-ring. It is unrelated to publication encryption and signing credentials. The
-web service receives it through systemd as `application-secret-kek-ring`;
-non-systemd deployments set the explicit `APPLICATION_SECRET_KEK_CREDENTIAL_PATH`
+Stored outbound mail credentials and encrypted Feedback fields share an
+AES-256-GCM key ring, independent of publication encryption and signing.
+The web, privacy delivery and Feedback services receive it through systemd
+as `application-secret-kek-ring`.
+For non-systemd use, set the explicit `APPLICATION_SECRET_KEK_CREDENTIAL_PATH`
 to an equivalently protected file. Do not put key material in the environment
 file in production.
 
@@ -251,12 +256,16 @@ Generate each new key as 32 cryptographically random bytes and store its
 standard-Base64 value only in the root-managed key-ring credential. Back up that
 credential separately from PostgreSQL, with access controls equivalent to other
 production key material. A PostgreSQL backup alone cannot restore encrypted mail
-credentials: recovery requires every corresponding application-secret key
+credentials or tickets. Recovery requires every corresponding application-secret key
 version.
 
-To rotate an outbound-mail credential key, first add the new version to the
-key-ring while retaining all old versions, then set
-`APPLICATION_SECRET_KEK_VERSION` to the new version and reload the service.
+For a planned rotation, add the new version while retaining all old versions.
+The installer preserves the key selector. It is not an `overrides.env`
+setting. Use the authorized credential maintenance process for your installation.
+Coordinate `APPLICATION_SECRET_KEK_VERSION` and credential delivery across
+all three services. Restart consumers with the updated ring and active version.
+The rotation command includes Feedback. Use the [authorized application
+environment](operations.md#administration-cli) with that same configuration.
 Run `python manage.py rotate_outbound_mail_secrets --status`, then
 `python manage.py rotate_outbound_mail_secrets --rotate`; rerunning the rotate
 command is safe after an interruption because already-current envelopes are
@@ -417,7 +426,6 @@ interval (48 hours) and transfer-request parser limit (4096 bytes) are fixed
 behavior, not additional `REPORT_TRANSFER_*` environment settings. Request
 limits still require upstream timeout/concurrency and spool-capacity planning.
 
-
 ## TLS settings
 
 These literal root-only `install.conf` settings are installer configuration,
@@ -475,7 +483,32 @@ when its configuration exists. Deployment backup checks warn rather than fail;
 standalone backup monitoring retains strict failure reporting. See
 [optional TLS backups and recovery](tls-management.md#backup-ownership-and-repository).
 
-### Closed privacy evidence retention
+## Feedback
+
+| Internal setting | Default |
+| --- | --- |
+| `FEEDBACK_ACTIVE_KEY` | `feedback-1` |
+| `FEEDBACK_KEYRING_PATH` | systemd credential `feedback-keyring` |
+| `FEEDBACK_PUBLIC_KEY_PATH` | systemd credential `feedback-public-key` |
+
+See [advertised limits](feedback.md#configuration-and-upload) and
+[key continuity](operations.md#feedback-operations). Keep these credentials
+separate from Report Transfer.
+
+## Privacy mail limits
+
+| Internal setting | Default |
+| --- | ---: |
+| `PRIVACY_MAGIC_EMAIL_MINUTE` | 1 |
+| `PRIVACY_MAGIC_EMAIL_HOUR` | 5 |
+| `PRIVACY_MAGIC_IP_MINUTE` | 20 |
+| `PRIVACY_MAGIC_DEPARTMENT_HOUR` | 1000 |
+| `PRIVACY_INVITATION_DEPARTMENT_HOUR` | 2000 |
+
+See [admission and revocation](privacy-consent-domain.md#invitations-authentication-and-transactional-revocation)
+for scope and enforcement.
+
+## Closed privacy evidence retention
 
 Department Administrators set **Aufbewahrungsfrist in Jahren** in
 **Datenschutzeinstellungen**. The default is three calendar years and the
@@ -484,7 +517,7 @@ It applies from the recorded offboarding time to all retained closed
 identities in that Department, including ones closed before a policy change
 or upgrade. Active identities and refusals stay under the ongoing enforcement
 rules. Changes require recent reauthentication. A shorter period also
-requires explicit confirmation. See the [retention matrix](privacy-consent-domain.md#pm-121-retention-and-permanent-deletion).
+requires explicit confirmation. See the [retention matrix](privacy-consent-domain.md#retention-and-permanent-deletion).
 
 ## Managed origin transition
 

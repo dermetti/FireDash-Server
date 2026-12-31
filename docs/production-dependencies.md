@@ -12,22 +12,23 @@ binary-wheel SHA-256 per package. Use `requirements/dev.txt` in the
 repository-local Linux development environment, with
 `-c requirements/production-constraints.txt` to reproduce production versions.
 The generated constraints contain versions without wheel hashes.
-SEC-01.3.2 retains Django, DRF and drf-spectacular in production.
+Production retains Django, DRF and drf-spectacular.
 The exact drf-spectacular-sidecar 2026.10.1 pin belongs only in dev.txt.
 It supplies local documentation assets and stays in the development audit.
-The regenerated lock has 33 packages from 12 direct inputs. No retained
-wheel changed. The ten additional development requirements bring the
-required union to 43. Recompute from manifests on each change.
+Recompute the required union from the manifests on each change.
 
 ## Generate or update
 
 Use a disposable development environment with Python 3.13, pip and `packaging`
 (provided by the existing development tooling). Native Debian 13 amd64 is the
-preferred execution environment. From the repository root:
+preferred execution environment. In a checkout with the local virtual
+environment, use `.venv/bin/python tools/production_lock.py check` for validation.
+**Generation replaces the lock and constraints.** Start with reviewed inputs
+and check the resulting diff before using them.
 
 ```sh
-python tools/production_lock.py generate
-python tools/production_lock.py check
+.venv/bin/python tools/production_lock.py generate
+.venv/bin/python tools/production_lock.py check
 ```
 
 Generation invokes the real pip resolver against HTTPS PyPI with explicit
@@ -93,7 +94,7 @@ application runtime lock.
 
 ## Installed-host acceptance
 
-Record the actual beta release's `pip list --format=json`, `pip check` and
+Record the installed release's `pip list --format=json`, `pip check` and
 installed-environment advisory review separately from repository lock results.
 Inventory Debian packages with versions and security status, accounting for
 Debian security backports rather than comparing upstream version strings alone.
@@ -136,7 +137,7 @@ block production release approval through an explicit release decision. Require
 green quality checks independently of this review. This policy triggers no
 automatic deployment or credential operation.
 
-For local reproduction, run `python tools/dependency_audit.py`. It audits
+For local reproduction, run `.venv/bin/python tools/dependency_audit.py`. It audits
 `requirements/production.lock` and `deploy/acme/requirements.lock` with
 `--no-deps --disable-pip` (every dependency is enumerated in these complete
 locks), and `requirements/dev.txt` with resolution. Separate JSON and summary
@@ -144,28 +145,15 @@ sections retain each result. `pip-audit --local` separately audits an actual
 installed environment; it does not establish a fresh resolution or clear a
 host that was not inspected. Always record the scan mode and incomplete results.
 
-### Findings to reconcile against installed environments
-
-FD-SEC-004 concerned an installed development environment. The resolved
-application requirement sets superseded the open status for those resolutions
-only. Installed development hosts and the selected Certbot/plugin environment
-still require their own review. Use these advisory identifiers when evaluating
-hosts that may retain the affected versions. Verify current applicability and
-patched ranges before closing a finding.
-
-| Observed package | Observed version | Advisories to reconcile against installed versions |
-| --- | --- | --- |
-| certifi | 2026.7.22 | PYSEC-2026-4320 |
-| filelock | 3.32.2 | GHSA-v4x8-3wr5-3wq8, GHSA-9vhv-jxww-xfm5, GHSA-567q-5qvw-pf92, GHSA-m462-7rxw-wvpg, GHSA-j8f7-rjxc-mr56, GHSA-8mx5-7m5m-r77g, GHSA-69hj-f68j-2879, GHSA-9c4x-gm8v-wgc4, GHSA-rfpc-qcw5-3pc4, GHSA-cwqr-hh33-gh44, GHSA-fq56-3cx3-fjxp, GHSA-6627-m3xw-93mp |
-| msgpack | 1.2.1 | GHSA-j586-36cw-2gc2 |
-| sqlparse | 0.5.5 | PYSEC-2026-3698, PYSEC-2026-3697, PYSEC-2026-3699, PYSEC-2026-3696, PYSEC-2026-3923 |
-| urllib3 | 2.7.0 | PYSEC-2026-4177, PYSEC-2026-4176, PYSEC-2026-4175 |
+Check installed versions independently of lock resolution, including developer
+hosts and the selected Certbot/plugin environment. Reconcile installed versions
+with affected and patched ranges before closing a finding.
 
 Also review the [bundled JavaScript findings](frontend-dependencies.md#advisory-review).
 
-## SEC-01 monitoring contract
+## Monitoring contract
 
-The [monitoring procedure](SEC-01.md) adds daily strict security outcomes,
+The [monitoring procedure](dependency-security.md) adds daily strict security outcomes,
 Monday stable-release comparison and manual dispatch. The standard CI audit
 remains informational. Both paths use pip-audit 2.9.0. Development resolution
 uses a wheel-only pip dry run with `--isolated --ignore-installed`, explicit
@@ -174,7 +162,7 @@ Validate active dependency edges, markers and extras, every production pin
 and every directly pinned development tool. Audit the entire resulting set
 with `--no-deps --disable-pip` and check the returned set again. Other
 development transitives resolve afresh. Missing wheels or incomplete plans
-require investigation. See [SEC-F08](SEC-01.md#development-resolution)
-for the previous omission risk and hosted verification procedure. This does not inspect installed hosts.
+require investigation. See [development resolution](dependency-security.md#development-resolution)
+for coverage checks and hosted verification. This does not inspect installed hosts.
 Raw scanner diagnostics and descriptions are not published. Review decisions
 never remove packages or advisories from scanning.

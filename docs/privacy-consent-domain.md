@@ -6,11 +6,22 @@ See legal/AGPL-ADDITIONAL-TERMS.de.md and legal/AGPL-ADDITIONAL-TERMS.en.md.
 
 # Privacy consent domain
 
-PM-02.1 through PM-03.2 implement internal identity, versioned forms, the consent
-engine, operational identity reconciliation and canonical subject families
-for [Privacy Management PRD 2.1](FireDash_Privacy_Management_PRD_2.1.md).
-The Portal Builder publishes immutable versions. Department administrators
-control access separately for Alpha acceptance.
+This reference describes department-scoped processing. For web tasks see
+[privacy administration](administrator-guide.md#department-privacy-administration).
+For worker failures see [operations](operations.md#privacy-cleanup-and-evidence).
+
+- **Configure** — [activation](#department-activation), [drafts](#administrative-portal-builder),
+  [information revisions](#privacy-information-revisions) and [change mail](#publication-change-notifications).
+- **Identify** — [matching](#operational-identity-and-reconciliation),
+  [families](#canonical-subject-families), [inventory](#inventory-and-consent)
+  and [admission](#official-address-and-explicit-admission).
+- **Decide** — [policy matrix](#policy-evaluator), [declarations](#member-declarations-and-evidence)
+  and [evidence digests](#canonical-portal-declaration-and-request-digests).
+- **Enforce** — [operational rules](#operational-consent-and-identity),
+  [offboarding](#offboarding-refusal-cleanup-and-reduced-evidence),
+  [report access](#report-access-revocation-and-processing-boundaries),
+  [publications](#consent-compliant-publications-and-fail-forward)
+  and [retention](#retention-and-permanent-deletion).
 
 ## Department activation
 
@@ -23,7 +34,7 @@ excludes system administrators and superusers. The ten-minute signed review
 binds the actor, Department, desired and previous states, policy timestamp,
 publication ID and digest, and the canonical address for activation.
 
-Activation checks the current v1 digest, identity, required text, templates,
+Activation checks the current publication digest, identity, required text, templates,
 block fingerprints and Department references, HTTPS route, published Impressum,
 effective provider and recipient policy. It performs no network check.
 Publication changes the current form without changing access. Neither operation
@@ -37,7 +48,7 @@ leave decisions, evidence, expectations and retention deadlines intact.
 
 | Record | Stored fields and invariants |
 | --- | --- |
-| `PrivacySubject` | UUID, department, current email, optional first and last names, optional station, optional canonical subject, creation and update timestamps. The database requires a nonempty, lowercase, space-trimmed ASCII representation and makes it unique within the department. Django validates the address, strips surrounding whitespace, lowercases the ASCII local part, and converts the domain to lowercase IDNA ASCII. |
+| `PrivacySubject` | UUID, department, optional current email, optional first and last names, optional station, optional canonical subject, creation and update timestamps. For non-null email the database requires a nonempty, lowercase, space-trimmed ASCII representation and makes it unique within the department. Django validates the address, strips surrounding whitespace, lowercases the ASCII local part, and converts the domain to lowercase IDNA ASCII. |
 | `ConsentDefinition` | Stable UUID and department. PostgreSQL prevents changes to this identity and its department. |
 | `ConsentDefinitionVersion` | Internal bigint ID, definition, sequential text version number, semantic purpose revision, title, original plain text, explicit accept and decline labels, sorted scope array, creation timestamp, responsible user, and lowercase SHA-256 fingerprint. The database checks positive revisions, uniqueness per definition and version number, canonical scope sets, fingerprint format, and append rules. |
 
@@ -57,12 +68,8 @@ the service refuses to reuse it. Appending to an existing definition also locks
 that definition. A missing or foreign definition
 ID receives the same denial. Audit writes are in the same transaction. Audit
 metadata omits subject email and names and omits the original consent content.
-Subject management and standalone definition editing have no exposed views, routes
-or Django admin registrations. The Portal Builder is the administrative
-publication path for consent definitions. The ORM is a trusted persistence
-layer. Caller authentication and mailbox ownership checks belong in the future
-member workflow. Portal email changes and administrative identity review UI
-remain deferred.
+Use the Portal Builder to publish definitions. Use protected identity review
+and address correction for member records. A subject alone grants no access.
 
 ## Text versions and semantic purpose revisions
 
@@ -83,11 +90,9 @@ The append trigger locks the parent and checks these numeric and scope
 transitions against the latest version. PostgreSQL rejects updates to version
 rows and definition identities, including bulk writes by the table owner.
 Delete and truncate are blocked for non-owner roles. The database owner can
-remove rows, so a future authorized retention workflow can remove eligible
-history. Such a workflow must preserve the latest version of any continuing
-definition for allocation, account for portal and declaration evidence references, and define
-any whole-definition removal. This package schedules no deletion and chooses
-no retention periods.
+remove rows subject to dependencies. Preserve the latest version of any
+continuing definition and all versions used in portal and declaration evidence.
+Closed-family deletion retains shared definitions.
 
 ## Content fingerprint
 
@@ -114,7 +119,8 @@ content hashing to the normal application insertion path.
 | Record | Stored fields and invariants |
 | --- | --- |
 | `PrivacyPortalVersion` | UUID, department, sequential version number, publisher, UTC publication time, complete JSON content snapshot and SHA-256 digest. The ordered blocks retain the stable definition UUID, exact definition version ID and version number, purpose revision, original plain text, labels, scopes, fingerprint and scope applicability start. The general content includes the title, preamble, controller, version and exact content of privacy information, confirmation, withdrawal and both email templates. |
-| `PrivacyDeclaration` | UUID, subject, department, per-subject sequence, kind, previous declaration, portal version for a full submission, UTC server time, authentication method, UUID idempotency key and request digest. The hashed snapshot includes the confirmed names, subject email, station ID, name and short code when assigned, exact form and privacy information for a submission, and the ordered decisions. A withdrawal retains each original granted block, the originating event and declaration identifiers, evidence and portal digests, and original withdrawal text. |
+| `PrivacyDeclaration` | UUID, department, original subject and sequence, kind, previous declaration, portal version for a submission, UTC server time, authentication method, idempotency key and hashed evidence core. Withdrawals preserve the original grant references and withdrawal text. |
+| `DeclarationIdentity` | Separately hashed names and station snapshot, with a separate request digest for replay. Removed on offboarding. |
 | `ConsentEvent` | Internal ID, declaration, department, subject, exact definition version, stable definition, purpose revision, position, event kind and exact historical scopes. Submissions record a grant or decline for each block. Withdrawals use a distinct withdrawn event. |
 | `EffectiveConsent` | Unique active canonical subject, definition and purpose revision, with a pointer to an explicit event for that purpose in the same family. |
 | `EffectiveScopeConsent` | Unique active canonical subject and technical scope, with a pointer to an explicit event covering that scope in the same family. |
@@ -139,23 +145,24 @@ from JSON or independently confirm presentation, completeness of an arbitrary
 SQL insert, or which person authenticated. Portal block references inside
 JSON are verified against department-scoped immutable definition versions
 when publishing and when recording evidence. Definition versions referenced
-by events are protected by database foreign keys. A future retention workflow
-must also preserve definition versions referenced within retained portal snapshots.
+by events are protected by database foreign keys. Preserve versions referenced
+within retained portal snapshots too.
 
-All three evidence tables, plus the PM-02.1 definition history, reject SQL
+Evidence tables and definition history reject SQL
 updates, including updates by the table owner. The production runtime has
 SELECT and INSERT on evidence. The definition parent also grants UPDATE on
 its ID column alone so that PostgreSQL permits the append path to lock the row.
 The definition trigger rejects actual updates. Delete and truncate require
-the table owner and remain subject to foreign key dependencies. The owner
-path is reserved for a future controlled retention workflow. This package
-selects no retention periods and schedules no cleanup.
+the table owner and remain subject to foreign key dependencies. The runtime
+uses restricted functions for [eligible deletion](#retention-and-permanent-deletion).
 
 ## Canonical portal, declaration and request digests
 
-Portal, declaration and request objects each carry a separate format identifier
-(`firedash-privacy-portal-v2`, historically `firedash-privacy-portal-v1`, `firedash-privacy-declaration-v1` and
-`firedash-consent-request-v1`). The encoder uses sorted object keys, compact
+New publications use `firedash-privacy-portal-v2`. Preserve
+`firedash-privacy-portal-v1` bytes for historical verification.
+Declaration cores use `firedash-privacy-declaration-v2`, identity supplements
+`firedash-privacy-declaration-identity-v1` and requests
+`firedash-consent-request-v1`. The encoder uses sorted object keys, compact
 JSON, UTF-8, direct Unicode, and no trailing newline. It rejects nonfinite
 numbers. UUIDs use lowercase hyphenated strings and timestamps use ISO 8601
 UTC with six fractional digits and a `+00:00` offset. Array order is significant.
@@ -163,15 +170,16 @@ Plain text, labels and privacy information retain their exact whitespace and
 line endings. The resulting SHA-256 hashes are stored as lowercase hexadecimal.
 
 The portal hash covers the identifier, department, version, publisher, publication
-time, every configured field and ordered block. The declaration hash covers
-the identifier, subject, department, kind, previous identifier, sequence,
-authentication method, timestamp, identity and station snapshots, form snapshot
-when applicable, decisions and request hash. A full submission's request hash
-covers the authentication method, kind, presented form UUID, expected latest
-declaration UUID, confirmed names and explicit answers sorted by stable definition
-UUID. A withdrawal request uses its authentication method and either one
-definition UUID and revision or the full-withdrawal action. The idempotency key
-is scoped by subject and stored separately from the request hash. There are no
+time, every configured field and ordered block. The core hash covers the
+format, declaration UUID, subject, department, kind, previous identifier,
+sequence, authentication method, timestamp, email, portal digest and snapshot
+when applicable, and ordered decisions. The supplement binds names and station
+(ID, name and short code if assigned) to the declaration UUID.
+The separate request digest binds authentication and operation to the
+submission (portal version, expected latest declaration, confirmed names,
+answers) or withdrawal target. Member submissions include station and
+presentation digest, withdrawals bind the presentation too. The idempotency
+key is scoped by subject and stored separately. There are no
 IP addresses, link tokens, or reauthentication secrets in evidence.
 
 ## Applicability, locking and replay
@@ -196,7 +204,7 @@ administrator authorization and locks the actor. Decisions lock the department-o
 subject next. Definition append takes the Department lock before its target lock
 and acquires no advisory lock afterward. Consent reads use no advisory lock.
 Scope reads resolve the canonical owner, pointer and current publication in a
-single statement. Future callers that modify consent must
+single statement. Callers that modify consent must
 acquire the exclusive source lock first, including when composing transactions.
 
 With the subject locked, an exact idempotent replay returns the original
@@ -204,7 +212,7 @@ declaration before evaluating staleness. It creates no events, projection change
 or audit activity and cannot restore a decision changed later. Reusing the key
 with different request data conflicts. New writes require an active subject.
 The replay lookup remains scoped to the exact original subject and its key,
-including when that subject has since retired. A future caller must
+including when that subject has since retired. A caller must
 authenticate and authorize access before invoking any decision writer.
 A new full submission must match both the current publication UUID and the
 active subject's latest declaration UUID.
@@ -226,12 +234,10 @@ scopes become declined. The existing audit entry captures the declaration ID,
 kind and decision counts without names, email, text, tokens or IP. Evidence,
 events, projections and audit all commit together.
 
-The decision writers are private server primitives. The authentication-method
-field records an assertion from the future authenticated member workflow.
-The decision engine provides no authentication mechanism or public or
-administrative submission path. The Portal Builder preview uses synthetic
-identity data and cannot record decisions. Data transfers and
-automatic restoration of operational records remain deferred.
+Decision writers are private server primitives. The member endpoint verifies
+the session and binds the authentication method. Administrative preview uses
+synthetic data and cannot record decisions. A new grant does not restore
+deleted operational records.
 
 ## Policy evaluator
 
@@ -250,7 +256,7 @@ resolution and legal processing checks are still required where applicable.
 Only expected, undecided consent raises the administrative attention flag.
 Portal activation is outside the evaluator's inputs, so deactivation cannot
 cancel a refusal. The evaluator is pure. An internal, tenant-scoped service
-combines it with the projected decision and current expectation. The PM-08.2
+combines it with the projected decision and current expectation. The
 operational integration below adds identity checks and the report dependency.
 
 ## Operational identity and reconciliation
@@ -268,8 +274,8 @@ subjects, links or consent decisions.
 Application writes use the same trimming, ASCII local-part lowercasing and
 IDNA domain normalization as the subject email. PostgreSQL checks the
 stored representation. The value is independent of report-recipient rules
-and remains server-side. The existing CSV, form and tablet formats omit both
-this field and the subject link.
+and remains server-side. Forms and CSV support the address. Tablet data
+omits both this field and the subject link.
 
 `IdentityReconciliation` holds one current review state per subject and
 operational-record pair. Each case has a UUID, department, subject, exactly
@@ -301,8 +307,8 @@ block the automatic path. The source lock covers eligibility and evidence
 evaluation as well as the write, and each auto-link has a distinct audit action.
 Multiple phonebook entries can independently match the same identity. Competing
 active Person records require review, including when a single record was
-requested. The current legacy Person email and the phonebook personal email
-are used as identity attributes under D-11, R-13 and R-14. Matching accepts the
+requested. The official personnel email and the phonebook personal email
+are identity attributes. Matching accepts the
 approved corroborating evidence without a mailbox verifier and conveys no
 proof of mailbox ownership or authentication eligibility. Missing names,
 name-only matches, and contradictory or ambiguous evidence require review.
@@ -320,7 +326,7 @@ A change to the fingerprint allows reevaluation. Open conflicts remain visible
 when their original clues disappear, and their current status then requires
 explicit review. The case read APIs return persisted results without scanning
 or writing. One query returns unresolved operational candidates whose
-canonical scope projection is a refusal or withdrawal, for future consent
+canonical scope projection is a refusal or withdrawal, for consent
 enforcement. Callers should refresh cases when they need current evidence.
 
 Inventory refresh and resolution require a persisted active Department
@@ -350,11 +356,11 @@ detachment. An ordinary candidate rejection leaves any existing link intact.
 The operation changes link metadata and review state and audits subject and
 record identifiers only.
 
-[PM-08.3](#pm-083-offboarding-refusal-cleanup-and-reduced-evidence) governs
+[Offboarding](#offboarding-refusal-cleanup-and-reduced-evidence) governs
 offboarding and the operational lifecycle. Automatic linking uses the
 reconciliation service and remains subject to consent enforcement.
 
-### PRIVACY-17.5 · Names and manual comparison
+### Names and manual comparison
 
 The authenticated subject supplies the declaration names. The signed
 presentation binds each known value and the explicit edit state. Switching
@@ -368,7 +374,7 @@ expand through the review graph. A linked conflict can remain pending after
 current evidence agrees. The comparison explains that state without inferring
 a historical spelling or resolving the review.
 
-### PRIVACY-17.4 · Grouped administrative review
+### Grouped administrative review
 
 Datenabgleich derives connected cases from the reconciliation inventory,
 confirmed links, review pairs and exact complete normalized operational names.
@@ -444,19 +450,15 @@ consolidation uses these current pointers, so it cannot resurrect a refusal
 already superseded by a fresh grant from that family.
 
 Retired subjects are excluded from matching and eligible subject reuse. The
-retired email is not an alias for the survivor's future login. When member
-authentication is implemented, consolidation must invalidate retired access
-and invalidate displayed form contexts affected by the change, including
-survivor forms whose latest declaration ID did not change. This package keeps
-the existing lightweight form and latest-declaration checks and adds no
-session or access-grant infrastructure.
+retired email is not a login alias for the survivor. Consolidation invalidates
+family access and stale presentations, including survivor forms whose latest
+declaration ID did not change.
 
 Migration `privacy.0005_canonical_identities` adds nullable family metadata and
 an empty review table, with no backfilled or seeded identity or evidence
-records. It preserves populated PM-03.1 data. Schema reversal is supported
+records. It preserves existing data. Schema reversal is supported
 before any consolidation. Once families exist, reversing the migration would
 discard identity and projection meaning and is rejected.
-
 
 ## Privacy information revisions
 
@@ -533,8 +535,8 @@ and downloads follow the legal review pattern of identifying the precise
 historical version and displaying its digest. Native `details` and `summary`
 elements expose the five editor sections and each consent block.
 `templates/privacy/_member_form.html` is the reusable member presentation.
-PM-07 must provide its own authentication, form controls and submission
-context when integrating it.
+Only the authenticated member workflow supplies a signed presentation and
+accepts declarations.
 
 ### Draft schema and editing
 
@@ -623,31 +625,30 @@ content, version identity and fingerprint. The canonical JSON attachment
 contains the exact UTF-8 bytes used to compute that fingerprint and includes
 the digest in its `Content-Digest` header. These authenticated views and the
 preview are non-cacheable. There is no edit, rollback or activation path for
-published versions. A future retention design must account for draft base
+published versions. Retention must account for draft base
 references alongside the existing evidence dependencies.
 
 ### Plain-text presentation
 
 Enter the responsible organization and contact details in the complete privacy
-information. The v1 `controller` key remains an empty server value in new
-documents. Legacy drafts show their separate text for manual transfer. Saving
+information. New v2 snapshots retain the `controller` key with an empty
+value. Legacy drafts show their separate text for manual transfer. Saving
 requires the complete text (allowing line-ending differences) or a one-time
 confirmation that the administrator reviewed and transferred the information.
 This applies to block edits and publication preparation as well. Historical nonempty values remain visible in their original forms,
 evidence and exports. The server verifies the original bytes before reading
 legacy content and never rewrites stored hashes.
 
-The approved PM-04 decision supersedes Markdown rendering and external
-documents in PRD 2.1 §6.6. Administrators enter complete original text in
+Administrators enter complete original text in
 Bootstrap inputs and textareas. Django escapes the content and renders
 paragraphs and line breaks with its built-in filters. Link-like syntax, tags
 and external resource markup display as text. The existing `markdown_body`
 names, canonical encodings, fingerprints and historical content are preserved.
 Unchanged text retains its original line endings across browser submission.
-The preview shows example identity values and disabled answer and submission
-controls. Templates are stored in the form snapshot.
+The preview shows example identity values and interactive answers without
+submission. The published form snapshot includes the mail templates.
 
-## PM-05 Privacy Overview and administrative identity workflows
+## Privacy Overview and administrative identity workflows
 
 Under Administration, Datenschutzverwaltung opens Personen & Einwilligungen.
 Einladungen owns the shared invitation draft. Datenabgleich owns the
@@ -737,17 +738,11 @@ query and payload budgets remain unchanged.
 
 ### Identity review and evidence
 
-The default Datenabgleich worklist shows the union of rows affected by open
-identity cases and duplicate proposals. The three metrics cover the entire
-authorized department. Selecting one clears search and station filters.
-**Zuordnungen prüfen** counts open PROPOSED and CONFLICT cases once each.
-**Duplikate** counts open subject pairs once each. Their filters show each
-affected inventory row once, including a linked record's current owner.
-Several cases can affect one row. A case can affect several rows.
-**Ohne Zuordnung** counts canonical active subjects with neither active
-personnel nor eligible personal phonebook links, plus each eligible unlinked
-operational record. This condition is neutral and contributes no attention
-item. Multiple phonebook links are counted on their owner's row.
+The default **Offen** worklist groups related records into connected cases
+before applying filters. **Entschieden** allows review of earlier decisions.
+A missing link alone is neutral. Manual comparison needs at least two
+independent selections before expansion. A confirmed link collapses related
+records into one selection. See [grouping rules](#grouped-administrative-review).
 
 The two-stage consolidation review uses the same event selection and current
 scope applicability as the write path. For scope-free purposes the comparison
@@ -797,7 +792,7 @@ JSON attachment contains the canonical bytes used to compute the stored
 digest. Access remains department-scoped and the exports use attachment,
 no-store and nosniff headers.
 
-## PM-06 Invitations, authentication and transactional revocation
+## Invitations, authentication and transactional revocation
 
 Public pages are
 reachable over HTTPS, and disabled departments cannot send invitations, issue
@@ -809,14 +804,14 @@ admission and queueing require an enabled portal.
 
 FireDash uses one individually assigned official email address per natural
 person. Personnel admission uses the operational address, exposed as
-`Person.email` since PM-08.1. PM-08.2 covers general synchronization.
+`Person.email`.
 `PrivacySubject.email` remains the current authentication address
 and may be NULL after explicit release. Non-null addresses use the existing
 normalization and Department-local uniqueness. An addressless identity retains
 its UUID, operational links and immutable evidence. Existing subjects start
 unadmitted and are never admitted by the schema migration.
 
-### PRIVACY-16.2 preparation and confirmation
+### Invitation preparation and confirmation
 
 The [draft transaction](architecture.md#administrative-invitation-drafts)
 is shared by initial invitations and resends. Legacy admission routes now
@@ -888,7 +883,7 @@ Official address correction, former reservation release, access revocation and r
 deliberate CSRF-protected POSTs and recent reauthentication. Correction checks
 the reviewed evidence under locks and updates the subject, linked active Person,
 and linked personal phonebook entries that already carry an address. Conflicting
-current assignments require review. D23 A restricts separate release to a retained
+current assignments require review. Separate release is restricted to a retained
 address on an open merged predecessor of a current same-department identity.
 The locked mutation checks eligibility again and binds the displayed survivor
 to confirmation. Current addresses require nonempty correction or offboarding.
@@ -909,11 +904,10 @@ receive no address. A correction alone cannot restore revoked access.
 Datenabgleich exposes readmission only for revoked people with a permitted
 address and retains release for reserved predecessor addresses.
 
-PM-06.1 routes these writes through address-only operational mutations that
-reuse existing validation, authorization and audit behavior. Through PM-07.1
-the personnel dataset depended on the official email. PM-08.1 removes that
-dependency. Email-only changes are audited and leave both personnel and
-phonebook publication sources clean. Operational changes, audit and
+Address-only operational updates reuse validation, authorization and audit.
+An address change can change published report eligibility even though neither
+dataset includes the address. Reevaluate the personnel fingerprint. Phonebook
+publication content is independent of email. Operational changes, audit and
 credential invalidation commit together. Invalid linked records must be
 resolved before the correction can complete.
 
@@ -932,7 +926,7 @@ identity, requested published version and finite delivery outcome. The subject
 holds its latest admission, access and invitation state and timestamps.
 Invitation sending is a separate, explicit action over at most 100 displayed
 subjects. The published immutable invitation template is verified and pinned
-when queued. [MAIL-01](MAIL-01.md) applies the category prefix before review,
+when queued. [Transactional email](transactional-email.md) applies the category prefix before review,
 digest calculation and delivery. Authored text is preserved in plain text and
 escaped for HTML. The canonical general portal
 URL is appended. The URL is derived solely from
@@ -969,22 +963,15 @@ that window bounds pending work for a Department. Unknown addresses never
 reach the provider. Missing or invalid client IPs use one shared key.
 
 `PrivacyRateBucket` uses row-serialized sliding windows in PostgreSQL. All keys
-are purpose-separated HMACs. Defaults are one request per minute and five per
-hour per normalized address within the Department, 20 per minute per trusted
-client IP, and 1,000 Magic-Link delivery attempts per Department per hour.
-The configuration variables are `PRIVACY_MAGIC_EMAIL_MINUTE`,
-`PRIVACY_MAGIC_EMAIL_HOUR`, `PRIVACY_MAGIC_IP_MINUTE`,
-`PRIVACY_MAGIC_DEPARTMENT_HOUR` and `PRIVACY_INVITATION_DEPARTMENT_HOUR`.
-The reverse-proxy client IP comes from the existing trusted proxy middleware.
-Nginx also applies a coarse 120 requests per minute per socket peer, with a
-60-request immediate burst, across HTTPS `/privacy/` paths. This leaves room for
-normal navigation and clients that share a network while bounding bursts before
-Django. It uses no forwarded header or identity data and inherits alongside
-the existing anonymous entry limits. Proxy rejections use 429 and retain
-no-store and no-referrer. The application's neutral responses and rate defaults
-remain independent.
+are purpose-separated HMACs. See [privacy mail limits](configuration.md#privacy-mail-limits)
+for the defaults by normalized address within a department, trusted client IP
+and department delivery budget. Trusted proxy middleware supplies the client IP.
+[Nginx admission limits](security.md#ingress-setup-credentials-and-mfa) apply
+independently to the socket peer. Proxy rejections use 429 and retain
+no-store and no-referrer. Application responses remain neutral.
+
 Technical cleanup removes bounded batches of expired queued requests and
-rate records. Grant, session and invitation lifecycle retention is PM-12 work.
+rate records. See [retention](#retention-and-permanent-deletion) for credentials and mail.
 
 The `fire-privacy-delivery.timer` runs the bounded `deliver_privacy_mail` command
 every 30 seconds. It uses the existing backend service identity, PostgreSQL and
@@ -1052,7 +1039,7 @@ Replacement of the Django secret fails closed for address fingerprints. A
 subsequent rollout of secret rotation needs an authorized procedure to rebind
 currently admitted addresses.
 
-### Public surface and next packages
+### Public surface
 
 Public pages reuse the authentication shell and published SystemImpressum
 validation, with German copy, no external assets, no-store, no-referrer, HTTPS
@@ -1062,13 +1049,9 @@ and encoded credential paths as well. Production access logging omits the
 request target and referrer. Gunicorn reuses the same credential log filter.
 Public HTTP requests cannot bootstrap a member form or read consent evidence.
 
-PM-07 must use the persisted member boundary again inside each declaration
-transaction. Any presented-form context must be tied to the current session,
-original immutable portal version, expected declaration sequence and identity
-access epoch. PM-08.1 moves the general official email into the personnel
-forms and import contract. PM-08.2 owns wider operational synchronization.
-PM-12 owns final retention and cleanup for credentials,
-invitation history and immutable privacy evidence.
+Each declaration transaction must recheck the persisted member boundary.
+Bind the presentation to the current session, immutable portal version,
+expected declaration sequence and identity access epoch.
 
 Native HTTPS form navigation under `no-referrer` can omit the source origin or
 send `Origin: null`. The privacy boundary supplies Django's origin input only
@@ -1077,8 +1060,8 @@ navigation as exactly same-origin. Django still validates the CSRF cookie and
 form token. Browsers without either an explicit valid Origin or this metadata
 fail closed. See the [Fetch origin-serialization rules](https://fetch.spec.whatwg.org/#append-a-request-origin-header)
 and [Django's CSRF checks](https://docs.djangoproject.com/en/5.2/ref/csrf/).
-Practical acceptance on the Proxmox test server still needs Safari on iPadOS,
-Firefox and Chromium coverage for Magic-Link navigation, deliberate native POST
+In Safari on iPadOS, Firefox and Chromium, check Magic-Link navigation,
+deliberate native POST
 redemption, and POST logout with the deployed HTTPS and no-referrer boundary.
 
 Public admission limits charge the trusted IP before the Department queue
@@ -1088,21 +1071,21 @@ rate key bounds the number of transient address rows even during distributed
 requests. The worker alternates access and invitation work within a bounded
 runtime, so either delivery lane can progress when both are busy.
 
-## PM-07 member declarations and evidence
+## Member declarations and evidence
 
-The following approved decisions supersede conflicting text in PRD 2.1,
-particularly sections 6, 12–14 and 17.
+Members must confirm both names. Known values start read-only.
+**Name korrigieren** enables editing. Missing values are editable immediately.
+A changed spelling triggers a warning. A new confirmed submission can repeat
+earlier answers. An exact replay adds no event, audit entry or delivery attempt.
 
-| Decision | PM-07 contract |
-| --- | --- |
-| D-20 | Both names are required and initially empty on every declaration. The authenticated identity supplies the read-only official email. Station is optional and a valid current assignment is preselected. An invalid previous assignment requires a deliberate choice. |
-| D-21 | Only applicable existing decisions are preselected. New or materially changed purposes require explicit answers. Withdrawal remains distinct from rejection. |
-| D-22 | The public entry is limited to the Magic-Link request, FireDash branding and the published Impressum. Privacy information and downloads are private. A disabled portal exposes neither a login form nor member functionality. Privacy contact details belong in the privacy information text. |
-| D-23 | Administrative recording of externally declared withdrawals is out of scope. The organization must have an appropriate process for external withdrawal requests before release. |
-| D-24 | Confirmation email has one automatic attempt. There is no separate resend or retry workflow. |
-| D-25 | Current and historical privacy information and downloads require authenticated member access. |
-| D-26 | A fresh confirmed declaration may repeat every previous answer. An exact POST replay returns its existing declaration without creating another event, audit entry or delivery attempt. |
-| D-27 | Up to five confirmation attempts per rolling 24 hours are reserved across the entire canonical identity family in its Department. Quota exhaustion never prevents a declaration or access to evidence. |
+The public entry exposes the Magic-Link request, branding and published
+Impressum. Access to information and evidence requires authentication.
+A disabled portal offers no login. Administrators cannot record a member's
+external withdrawal. The organization needs a process for such requests.
+
+Confirmation mail has one automatic attempt with no resend workflow.
+Reserve at most five attempts per rolling 24 hours across a canonical family
+within the department. Quota exhaustion cannot block a declaration or evidence.
 
 The dedicated privacy session supplies the member identity and authenticating
 grant. Each request checks the persisted Department, portal policy, canonical
@@ -1117,7 +1100,7 @@ Each presentation has a short-lived signed context containing Department and
 canonical subject, session identifier and access epoch, publication ID and hash,
 latest declaration, effective event-set digest and operation-specific target.
 Submission additionally binds the active station choices, prior selection and
-whether it is locked. PRIVACY-17.5.2 D19 A supersedes D-20 station preselection.
+whether it is locked.
 The authenticated email and current active station are read-only, including
 during name correction. Missing assignments allow an active Department station
 or no station. Inactive or retired assignments require an explicit choice
@@ -1130,7 +1113,7 @@ require a fresh GET and deliberate confirmation. An authorized exact replay
 returns the original result before live-state conflict checks and cannot undo a
 later decision. Nothing in the context acts as an authentication credential.
 
-Under D-21 (R-31), editable declarations preselect a continuously applicable
+Editable declarations preselect a continuously applicable
 grant as acceptance and a continuously applicable rejection or withdrawal as
 rejection. The overview keeps the separate withdrawal label. Standalone
 withdrawals have no publication of their own. Their applicability comes from the
@@ -1149,14 +1132,14 @@ presented grant set. It preserves unanswered purposes and refusals. The existing
 conservative scope projections also cover overlaps with historical grants.
 A new grant only changes future applicability.
 
-PRIVACY-16.4 counts unanswered applicable blocks once each. An applicable
+The form counts unanswered applicable blocks once each. An applicable
 refusal or withdrawal is an answer. For separate personnel and report blocks,
 a missing applicable personnel grant also prevents displaying a report grant
 as current. Changing personnel to refusal clears only an unsaved report grant.
 A report refusal remains selectable. Regranting personnel never selects the
 report answer. Combined blocks remain a single choice. Existing report-only
 publications retain their historical checks. These presentation rules leave
-the stored projections and D-40 eligibility policy unchanged.
+the stored projections and report reauthorization eligibility policy unchanged.
 
 Confirmed names and station, administrative review case refresh, evidence,
 events, projections, audit and any eligible outbox row commit together.
@@ -1165,14 +1148,13 @@ linking or changing operational records. The member’s own canonical family
 authorizes bounded newest-first evidence access. Document views and downloads
 use immutable, verified snapshots and verify declaration, original-subject,
 Department, and form references. TXT uses the shared human-readable renderer.
-Members can download TXT only. PM-08.3 defines the administrative V2 JSON
+Members can download TXT only. The offboarding section defines the administrative V2 JSON
 export and reduced evidence format. Authenticated privacy information
 is taken from the verified latest publication or the relevant original evidence.
 
-Under D-22 (R-32), administrators author contact details exclusively in
-`privacy_information_content`. The separate field is removed from configuration,
-new snapshots and human-readable documents. Published portal snapshots retain their original canonical bytes and hashes. The
-PM-08.3 migration stops if an existing V1 declaration requires a conversion decision.
+For contact details and legacy controller text see [plain-text presentation](#plain-text-presentation).
+Retain original canonical bytes and hashes. The `0011_closure_and_evidence`
+migration stops if an existing v1 declaration requires a conversion decision.
 
 Migration `0009_member_confirmations` adds a one-attempt outbox with composite
 foreign keys tying the declaration and authorizing grant to the same subject and
@@ -1196,27 +1178,18 @@ grants prevent pending work from sending after eligibility is restored. A
 provider call already in progress cannot be recalled. Failed and uncertain
 attempts are terminal. An expired claimed attempt becomes unknown and is never
 retried. Quota and provider availability are independent of evidence recording.
-Final retention and technical cleanup remain PM-12 work.
 
-PM-08 through PM-12 retain the operational integration, report transfer,
-publication enforcement, tablet and retention work. PM-13 includes practical
-browser, mailbox, systemd and tablet acceptance on the Proxmox test server.
-Browser checks must include native declaration, withdrawal and logout POSTs with
-the deployed HTTPS, CSRF and no-referrer behavior. Production access remains
-disabled.
+## Official email, import identity and tablet data minimization
 
-
-## PM-08.1 official email, import identity and tablet data minimization
-
-- **D-19.** One optional general official address per Person, stored in
+- One optional general official address per Person, stored in
   `Person.email`. A forward column rename preserves addresses, UUIDs,
   assignments and linked identities. Subject and personal phonebook addresses
   retain their respective existing fields.
-- **D-28.** Address storage is independent of commander eligibility and
+- Address storage is independent of commander eligibility and
   report-recipient consent. The current report policy still needs active,
   eligible personnel, a valid address and an authorized domain when restricted.
   The server resolves this by personnel UUID.
-- **D-29.** The personnel number is optional and empty values become NULL on
+- The personnel number is optional and empty values become NULL on
   operational writes. Active nonempty numbers retain Department-local
   uniqueness. CSV proposes matches using normalized official email and both
   complete normalized names. Uncertain identities need explicit review, and
@@ -1225,7 +1198,7 @@ disabled.
   assignment and station fingerprint under the source lock, verifies source
   bytes and age, and rejects stale or obsolete previews. Batch-only duplicate
   evidence must be resolved by skipping overlapping rows before Apply.
-- **D-35.** Newly generated tablet personnel schema 2 contains personnel UUID,
+- Newly generated tablet personnel schema 2 contains personnel UUID,
   display name and commander eligibility. Both phonebook scopes continue to
   exclude email. Existing signed schema 1 publications remain intact.
   Coordinate app schema support and local dataset replacement before producing
@@ -1241,21 +1214,15 @@ transaction as credential and invitation invalidation. An empty linked record
 can be filled with the same existing subject address without changing its
 authentication address.
 
-PM-08.2 owns operational consent, reconciliation and broader synchronization.
-PM-08.3 provides offboarding and clean-slate readmission. Report Transfer
-permanent revocation is described in PM-09. Successor publication cleanup,
-native tablet acceptance, retention and production activation remain in PM-10
-through PM-13.
+## Operational consent and identity
 
-## PM-08.2 operational consent and identity
-
-D-28 keeps the official address independent of report consent. D-36 allows
+The official address is independent of report consent. FireDash permits
 ordinary processing and eligibility assignment when no decision is recorded.
 The Department's expectations affect administrative attention. An explicit
 refusal or withdrawal blocks the affected scope even with a disabled portal.
 An administrative transfer from the portal requires a current applicable grant.
 
-D-40 treats report receipt as an additional personnel function. The scopes and
+Report receipt is an additional personnel function. The scopes and
 their evidence remain separate. The eligibility gate rejects a refusal in
 either scope. A historical personnel refusal requires a later explicit and
 still applicable report grant within the same canonical identity family. The
@@ -1266,9 +1233,8 @@ immutable events and scope projections, including publication continuity, and
 creates no implied withdrawals. A currently invalid eligibility is removed and
 audited inside the consent or identity transaction, with current Home and
 temporary personnel publication scopes marked dirty. A report-only refusal
-leaves ordinary personnel processing available. PM-09 permanently revokes
-affected report access in the same mutation. General publication cleanup follows
-in PM-10.
+leaves ordinary personnel processing available. The same mutation permanently
+revokes affected report access.
 
 New forms assigning the report scope must also assign the personnel scope.
 Separate purpose blocks retain their own text and answers. The report block
@@ -1277,7 +1243,7 @@ while explicitly refusing personnel processing. Existing snapshots remain
 immutable. Portal Builder and member display retain administrator-authored
 content and continue using escaped plain text.
 
-D-11 and D-32 apply under the Department source lock. Operational writes assess
+Under the department source lock, operational writes assess
 the current identity and proposed evidence before persistence, using explicit
 links and reviewed distinct-person decisions, canonical email, complete
 normalized names and station context. A plausible identity refusal blocks
@@ -1290,57 +1256,51 @@ corrections are available from the operational details through the existing
 reauthenticated privacy workflow. That workflow maintains synchronized official
 addresses, revokes obsolete privacy credentials, and leaves phonebook entries
 without an address unchanged. Address changes alone do not dirty email-free
-tablet datasets.
+tablet datasets unless published eligibility changes.
 
-D-33 stages identity and applicable consent fingerprints for import rows and
+Import preview stages identity and applicable consent fingerprints for import rows and
 selected targets. Apply reevaluates permitted rows under the source lock.
 Changed or blocked rows cannot be included and the existing review workflow
 allows deliberate exclusion. A batch reuses one consent and matching index, then
 reconciles affected records together. Older staged personnel and phonebook
 previews must be recreated.
 
-D-34 stores a unique subject and scope disposition for prospective personnel or
+A dismissal stores a unique subject and scope disposition for prospective personnel or
 phonebook work, keyed to the current projected event marker. It suppresses only
 the prospective attention category. It leaves the subject searchable and does
 not change eligibility for transfer, consent evidence, identity conflicts or
 missing decisions about actual processing. Changed decisions and identity or
-operational context supersede the disposition. PRIVACY-16.1 keeps administrative navigation,
-inventory, evidence and reconciliation available while disabled. D-37 continues
-to suppress operational consent columns, admission, sending, transfer actions
+operational context supersede the disposition. While disabled, administrative
+navigation, inventory, evidence and reconciliation remain available. Disablement
+suppresses operational consent columns, admission, sending, transfer actions
 and dashboard attention. Existing authorized compliance and security actions
 remain accessible.
 
-R-34 compares both source state and the current station-personnel schema in
+The publication inventory compares source state and the current station-personnel schema in
 bounded UI and SQL projections. Legacy staged and running attempts can be
 obsoleted, and review-ready legacy attempts rejected, when requesting a current
-build. A late worker cannot activate a legacy artifact. R-35 separates
+build. A late worker cannot activate a legacy artifact. Distinguish
 historical readability and continued delivery of the active schema 1 generation
 from eligibility for activation. Rollback and active deletion cannot select a
 schema 1 successor. Signed historical artifacts and digests are unchanged.
-The coordinated app transition and native storage verification remain R-36.
-D-41 and final lifecycle changes remain PM-08.3. D-43 remains PM-12.
 
-## PM-08.3 offboarding, refusal cleanup and reduced evidence
+## Offboarding, refusal cleanup and reduced evidence
 
-The three technical scopes and the PM-08.2 authorization matrix still apply.
+The three technical scopes and the operational authorization matrix still apply.
 A refusal or withdrawal leaves the identity and its evidence available. A
 department administrator can permanently close an identity through **Endgültiges
 Ausscheiden**. This action records an administrative audit event without
 creating a declaration or consent event.
 
-| Decision | Implemented contract |
-| --- | --- |
-| D-30 | A PERSONNEL refusal removes operative personnel and assignments and ends commander eligibility. PHONEBOOK refusal removes confirmed personal entries in that scope. REPORT_RECIPIENT refusal ends commander eligibility and preserves the general official email. Scope-free and undecided purposes do not initiate operational deletion. |
-| D-31, D-39, D-50 | One offboarding service is available from the active personnel record, personal department and station phonebook entries, and the active canonical PrivacySubject only when its family has no operational records at preview and confirmation. Ordinary single-entry phonebook removal remains separate. Protected report references retain an inactive technical Person UUID. |
-| D-38, D-49 | The confirmation's UTF-8 `Datenschutzinformationen.txt` contains the exact version labels and complete applicable published information texts. Historical withdrawals use the original grant's information. Identical label/content pairs appear once. Current information appears only when applicable. |
-| D-41 | An immutable V2 core and an independently hashed immutable identity supplement commit together. Offboarding removes the supplement and replay digest. It preserves the exact core and its original digest. |
-| D-42 | PM-12 must delete evidence and unnecessary individual identity history after the applicable retention period. The current schema separates the removable supplement from protected core declarations and events. |
-| D-43 | The owner accepts a limited restore data-loss window with frequent, encrypted, short-retention backups. Recent offboarding or consent can be lost on restore. Final backup policy and credential invalidation remain PM-12. |
-| D-44 | Department authority, recent reauthentication, a signed actor-bound confirmation valid for ten minutes, and explicit confirmation are required. The server re-reads the affected identity family and records under the source lock. |
-| D-45 | Refusals, projections and exact cleanup targets commit together. Cleanup is attempted after commit and retried by the privacy maintenance worker. Authorized administrators see **Datenbereinigung nicht abgeschlossen** while any obligation remains open. |
-| D-46, R-37 | Only confirmed conflict-free ownership permits deletion. The relationship set includes current matches, links, canonical families and persisted unresolved reviews. Ambiguity blocks affected processing and can remove commander eligibility. An unchanged distinct-person resolution discharges its corresponding target. |
-| D-47 | Corrections preserve UUIDs. After PERSONNEL cleanup a new operational Person UUID can be created for the existing subject when allowed. After closure, admission creates a separate PrivacySubject with UNDECIDED states and, when needed, a new Person UUID. |
-| D-48 | The forward upgrade removes former operational personnel and the obsolete retention policy. Only UUIDs protected by required references survive as technical personnel rows. |
+- A PERSONNEL refusal removes operative personnel and assignments and ends commander eligibility. PHONEBOOK refusal removes confirmed personal entries in that scope. REPORT_RECIPIENT refusal ends commander eligibility and preserves the general official email. Scope-free and undecided purposes do not initiate operational deletion.
+- One offboarding service is available from the active personnel record, personal department and station phonebook entries, and the active canonical PrivacySubject only when its family has no operational records at preview and confirmation. Ordinary single-entry phonebook removal remains separate. Protected report references retain an inactive technical Person UUID.
+- The confirmation's UTF-8 `Datenschutzinformationen.txt` contains the exact version labels and complete applicable published information texts. Historical withdrawals use the original grant's information. Identical label/content pairs appear once. Current information appears only when applicable.
+- An immutable V2 core and an independently hashed immutable identity supplement commit together. Offboarding removes the supplement and replay digest. It preserves the exact core and its original digest.
+- Department authority, recent reauthentication, a signed actor-bound confirmation valid for ten minutes, and explicit confirmation are required. The server re-reads the affected identity family and records under the source lock.
+- Refusals, projections and exact cleanup targets commit together. Cleanup is attempted after commit and retried by the privacy maintenance worker. Authorized administrators see **Datenbereinigung nicht abgeschlossen** while any obligation remains open.
+- Only confirmed conflict-free ownership permits deletion. The relationship set includes current matches, links, canonical families and persisted unresolved reviews. Ambiguity blocks affected processing and can remove commander eligibility. An unchanged distinct-person resolution discharges its corresponding target.
+- Corrections preserve UUIDs. After PERSONNEL cleanup a new operational Person UUID can be created for the existing subject when allowed. After closure, admission creates a separate PrivacySubject with UNDECIDED states and, when needed, a new Person UUID.
+- The forward upgrade removes former operational personnel and the obsolete retention policy. Only UUIDs protected by required references survive as technical personnel rows.
 
 Offboarding uses one transaction with the Department source lock, the
 Department authorization lock, then stable ordering for family, personnel,
@@ -1386,31 +1346,21 @@ No rendered body or attachment is persisted.
 Reduced evidence is personal data while it contains the original email.
 Retained technical UUIDs, report and audit references may be pseudonymous.
 The existing report expiry (48 hours) and replay tombstones (96 hours) apply.
-PM-10 and PM-11 cover fail-forward successor publications,
-tablet synchronization and the M4 checkpoint. R-36 / PM-08.1-App remains the
-Swift compatibility and local legacy-email work. PM-12 covers final evidence
-deletion, residual logs and audits, obsolete publications and restore policy.
-PM-13 prepares the integrated practical acceptance on the Proxmox test
-server.
 
+## Report access, revocation and processing boundaries
 
-## PM-09 report access, revocation and processing boundaries
+- Use proportionate concurrency and short transactions for consistency and destructive state changes. An already authorized mail handoff, download or page response can finish after authorization changes. Downloads still enforce the known deadline. New requests enforce current authorization, and information already delivered to a browser cannot be recalled.
+- Reuse existing domain services and data models. Centralize business rules and use shared, efficient pipelines across endpoints and inventory.
 
-| Decision | Implemented behavior |
-| --- | --- |
-| D-51 | Use proportionate concurrency and short transactions for consistency and destructive state changes. An already authorized mail handoff, download or page response can finish after authorization changes. Downloads still enforce the known deadline. New requests enforce current authorization, and information already delivered to a browser cannot be recalled. |
-| D-52 | Reuse existing domain services and data models. Centralize business rules and use shared, efficient pipelines across endpoints and inventory. |
-| D-53 | Architectural and product decisions remain with the project owner and architect. The implementation agent resolves minor technical details independently and brings significant deviations back for approval. |
-
-R-18 and R-24 use the same normalized identity matching and consent decisions for
+Use the same normalized identity matching and consent decisions for
 delivery and inventory. The targeted inventory retains relevant home
 assignments, direct links, normalized subject names, reserved family addresses
 and persisted conflict or rejection evidence. It loads scope projections,
-historical D-40 requirements, and pending cleanup for the candidate subjects
+historical report reauthorization requirements, and pending cleanup for the candidate subjects
 and the exact operational targets. The current report status is independent
 of a standalone PHONEBOOK refusal and consent for unscoped purposes.
 
-R-26 records permanent revocation through the original `ReportTransfer.revoked_at`.
+Permanent revocation uses the original `ReportTransfer.revoked_at`.
 Refusal records, cleanup intents and report access revocation commit together.
 A later cleanup failure or consent grant cannot undo revocation. Operational
 address and eligibility changes, offboarding, material identity restrictions,
@@ -1420,7 +1370,7 @@ through the revoked transfer. Technical replay still returns the stored
 outcome to the authorized owning installation. The existing report retention
 and content purge contracts continue to apply.
 
-R-38 to R-41 release database locks before provider I/O, report cryptography
+Release database locks before provider I/O, report cryptography
 and read-only portal rendering. The existing source and row locks still protect
 issuance, single-use redemption and the recipient-completion cutoff.
 Confirmation finalization updates only a still-claimed attempt, preserving
@@ -1429,8 +1379,7 @@ and asynchronous JPEG streaming use the authorized request and known deadline,
 with receipt publication and spool reconciliation on normal exhaustion.
 See [Report Transfer](report-transfer.md).
 
-
-## PM-10 consent-compliant publications and Fail Forward
+## Consent-compliant publications and Fail Forward
 
 The Dataset Registry defines the Fail-Forward types as `station_personnel`,
 `department_phonebook` and `station_phonebook`. Each source uses a targeted
@@ -1439,7 +1388,7 @@ direct links, plausible matching, persisted unresolved relationships, still
 applicable distinct-person decisions, canonical identity families and pending
 cleanup. Personnel schema 2 exposes the operational UUID, display name and
 commander eligibility. Personnel refusal excludes the record. A report-only
-refusal or D-40 reauthorization restriction masks commander eligibility while
+refusal or report reauthorization restriction masks commander eligibility while
 retaining permitted personnel data. Phonebook refusal excludes affected
 personal contacts. Functional contacts remain in the phonebook.
 
@@ -1451,7 +1400,7 @@ affected personnel scopes. Actual artifact content determines the fingerprint.
 An official email change with identical publishable content leaves the
 publication unchanged.
 
-Source changes coalesce through the existing 00:05 UTC build schedule. An
+Source changes coalesce through the [nightly build schedule](operations.md#schedulers-and-workers). An
 administrator can still request an immediate build. The worker freezes the
 current permitted source under the Department source lock followed by the
 scope and job/attempt locks. Department phonebook follows the same order as
@@ -1476,23 +1425,27 @@ metadata and audit events remain. Physical deletion failures remain visible
 and retryable. Native tablet replacement and offline behavior require acceptance
 with the compatible Swift release.
 
-R-42 snapshots the authorized administrative evidence family, core and
+**Offline exposure after withdrawal.** A device can renew its lease before
+completing synchronization. Previously verified records may remain usable
+under that renewed authorization beyond the original expiry. There is no
+separate consent lease, privacy revision acknowledgement or instant device
+erasure. Expedite and monitor the clean successor. Include failed sync and
+offline use in the organizational review before enabling real data processing.
+
+The export service snapshots the authorized administrative evidence family, core and
 supplementary identity in a short transaction. Immutable evidence verification
 and TXT, JSON or HTML generation run after the source lock is released. An
 authorized read already in flight can finish with the captured evidence.
-## PM-11 digital report recipient eligibility and tablet compatibility
 
-**D-54.** Use focused local regression and integration tests. Run the full
-local server suite when the actual changes give a concrete technical reason.
-Hosted CI remains the full-suite release gate.
+## Digital report recipient eligibility and tablet compatibility
 
-**D-55.** The schema 2 commander flag describes digital report recipient
+The schema 2 commander flag describes digital report recipient
 eligibility at snapshot time. The personnel builder evaluates the shared
 operational consent inventory and the authoritative report recipient policy,
 loading the department policy once per non-empty snapshot. A missing, invalid
 or disallowed email suppresses the published flag while retaining the
 administrative flag and personnel row wherever PERSONNEL processing permits
-it. Consent-related eligibility removal and D-40 still apply. The report
+it. Consent-related eligibility removal and report reauthorization still apply. The report
 pipeline enforces fresh server-side authorization.
 
 Email updates and recipient-domain policy changes recheck fingerprints for
@@ -1506,20 +1459,20 @@ grant requests still authorize against current state.
 Install the compatible tablet application before the server release. The
 [tablet contract](tablet-api.md#station_personnel-artifact_format-json)
 specifies schema 1 and 2 compatibility, legacy address removal and complete
-dataset replacement, including empty successors. Native replacement and offline
-acceptance are pending the separate Swift implementation.
+dataset replacement, including empty successors. Verify offline behavior
+and local cleanup on the actual device.
 
-### PM-12.1 retention and permanent deletion
+## Retention and permanent deletion
 
-| Decision | Category | Expiry and enforcement |
-| --- | --- | --- |
-| D-56 | Closed canonical privacy families | Three calendar years by default from the original offboarding timestamp, calculated in UTC. The Department can change the number of years. The current policy applies to every still-retained closed family. The existing privacy worker deletes eligible families atomically. |
-| D-56 | Active consent, refusals and restrictions | Retained for ongoing processing and enforcement. Evidence age alone never expires an active identity or an active refusal. |
-| D-57 | Privacy grants and sessions | Eligible 24 hours after consumption, expiry, revocation, closure or the session idle deadline, as applicable. A grant remains while a session or confirmation still refers to it. An unsuccessful grant without a terminal timestamp uses its expiry time. |
-| D-57 | Completed privacy invitations, change notifications and confirmations | Seven days from the terminal delivery timestamp. The server-side invitation preview expires in 15 minutes. Current invitation state lives on the subject and declaration replay uses the declaration idempotency key. The rolling confirmation quota remains 24 hours. |
-| D-57 | Personnel and phonebook imports | Applied, cancelled and unrecoverably failed imports release their source data. Pending previews remain available for the existing seven-day period. Database payloads are cleared in the terminal transaction. Files are unlinked after commit and remaining opaque staging keys allow retry. |
-| D-58 | Unnecessary personal audit data | At 90 days from the event timestamp, remove actor and target identifiers, installation UUID, request correlation, source IP, user agent and metadata. Preserve the event action, time and Department or station context. |
-| Existing | Reports and publications | The 48-hour report content deadline and 96-hour submission replay retention remain. Historical personal bundles follow Fail Forward. |
+| Category | Expiry and enforcement |
+| --- | --- |
+| Closed canonical privacy families | Three calendar years by default from the original offboarding timestamp, calculated in UTC. The Department can change the number of years. The current policy applies to every still-retained closed family. The existing privacy worker deletes eligible families atomically. |
+| Active consent, refusals and restrictions | Retained for ongoing processing and enforcement. Evidence age alone never expires an active identity or an active refusal. |
+| Privacy grants and sessions | Eligible 24 hours after consumption, expiry, revocation, closure or the session idle deadline, as applicable. A grant remains while a session or confirmation still refers to it. An unsuccessful grant without a terminal timestamp uses its expiry time. |
+| Completed privacy invitations, change notifications and confirmations | Seven days from the terminal delivery timestamp. The server-side invitation preview expires in 15 minutes. Current invitation state lives on the subject and declaration replay uses the declaration idempotency key. The rolling confirmation quota remains 24 hours. |
+| Personnel and phonebook imports | Applied, cancelled and unrecoverably failed imports release their source data. Pending previews remain available for the existing seven-day period. Database payloads are cleared in the terminal transaction. Files are unlinked after commit and remaining opaque staging keys allow retry. |
+| Unnecessary personal audit data | At 90 days from the event timestamp, remove actor and target identifiers, installation UUID, request correlation, source IP, user agent and metadata. Preserve the event action, time and Department or station context. |
+| Reports and publications | The 48-hour report content deadline and 96-hour submission replay retention remain. Historical personal bundles follow Fail Forward. |
 
 Shortening the period requires a signed ten-minute confirmation bound to
 the administrator, Department, policy revision, both durations and the number
@@ -1558,16 +1511,11 @@ Signed manifests and key grants continue to follow publication maintenance and
 authorization. External mail providers, administrator exports, tablet-local
 history and backups have separate retention boundaries.
 
-| Decision | Implemented policy |
-| --- | --- |
-| D-59 | One encrypted Restic point per hour at minute 15 UTC combines the PostgreSQL dump, durable files, publication artifacts, required configuration and application keys. |
-| D-60 | Seven days from snapshot time against the current UTC clock. Retain the newest point in an outage and report the exception. Prune daily at 04:45 UTC. Legacy deletion requires explicit approval after a validated combined restore. |
-| D-61 | Guided restore invalidates short-lived credentials and terminates uncertain delivery before release. Administrators review the accepted post-backup loss window. |
-| D-62 / R-46 | Report transfer generations expire 96 hours from issuance. The original 48-hour content and 96-hour submission replay retention anchors still apply. |
-| D-63 | Combine the database and immutable filesystem assets without application-wide backup locks. Use lowered CPU and best-effort I/O priority, one nonparallel dump and a shared backup/prune lock. Validation blocks recovery when referenced assets are missing. |
-| D-64 | Use the interactive root command `fire-restore` for isolated validation, protected takeover, privacy preparation, operator review and separately confirmed release. |
+### Audit and recovery
 
-R-47 preserves action-specific non-personal audit fields after 90 days. The
+See [backup and restore](operations.md#backup-and-restore) for the combined
+encrypted snapshot, expiry exceptions and controlled recovery procedure.
+Audit minimization preserves action-specific non-personal fields after 90 days. The
 database retains standard report purge reasons, fixed delivery outcomes and
 basic offboarding counters with validated types. Protected acknowledgment
 and live report evidence retain their existing bindings. Reduced audit metadata
@@ -1580,33 +1528,20 @@ retention boundaries cover external providers, tablet storage, exported
 evidence, TLS, supplementary EULA evidence and operator infrastructure.
 The implemented periods establish product policy.
 
-
-## PM-13 integration and release gates
+## Recovery release checks
 
 The Recovery Assistant validates the newly created encrypted rollback point
-with the same isolated restore as the selected point (R-48). Before public
+with the same isolated restore as the selected point. Before public
 release it probes the backend over the private Gunicorn socket, including the
 runtime database identity and credentials. Release verifies HTTPS health and
-required systemd units while preserving a persistent maintenance fallback
-(R-49). The private operator review displays restored administrative and
+required systemd units while preserving a persistent maintenance fallback. The private operator review displays restored administrative and
 tablet authorization and any residual temporary access. Confirmed tenant
 corrections use the existing audited revocation services and require current
-Department administrator authentication and MFA (R-50). System role
+Department administrator authentication and MFA. System role
 corrections require supported account recovery. If a necessary correction
-cannot be made safely, stop with maintenance active. The D-43/D-61
+cannot be made safely, stop with maintenance active. The
 post-backup loss limitation still applies.
 
-Alpha activation is approved for synthetic data and controlled recipients only.
-Production remains gated by the
-[Alpha acceptance checklist](acceptance.md#integrated-privacy-management-alpha-acceptance).
-
-## Separate department feedback records
-
-Feedback uses installation and station attribution and is not anonymous.
-Before real use document purpose, lawful
-basis, retention, notice, rights contact and handling of sensitive submissions.
-Use the [PRD notice](FireDash-FEEDBACK-01-PRD-v1.1.md) and review open work
-monthly. Deletion removes live content, retaining minimized keyed replay
-evidence for 30 days and existing content-free audit records. PostgreSQL
-pages, WAL and encrypted snapshots can retain earlier data. A restore can
-bring deleted tickets back within the [recovery window](operations.md#feedback-operations).
+Use synthetic data and controlled recipients for [privacy acceptance](acceptance.md#privacy-management).
+Production activation requires separate approval. See [feedback privacy](feedback.md#before-collecting-feedback)
+for installation-attributed tickets outside the member consent workflow.
