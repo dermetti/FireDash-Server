@@ -218,8 +218,13 @@ remain prerequisites; see [configuration](configuration.md#outbound-mail-egress)
 
 The link has 256 random bits; only SHA-256 of its token is stored. It is valid
 for exactly 60 minutes from issuance and permits one login. GET
-`/reports/access/<token>/` shows confirmation without consuming, revoking or
-sending anything. Redemption requires a CSRF-protected POST to `redeem/` and
+`/reports/access/<token>/` immediately redirects existing links to
+`/reports/access/confirm/<operation>/` without consuming, revoking or sending
+anything. The matching signed browser cookie expires after ten minutes or at
+link expiry, whichever comes first. Reopen the original email link to retry.
+Login, revocation and cancellation stay on token-free URLs. The submission
+API and Swift wire formats are unchanged.
+Redemption requires a CSRF-protected POST to `redeem/` and
 atomic consumption. If no selected reports remain, the otherwise authorized
 link is consumed and the neutral **Keine Berichte vorhanden** page opens without
 establishing a portal session.

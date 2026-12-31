@@ -12,6 +12,11 @@ urlpatterns = [
     path(
         "<uuid:department_id>/access/<str:token>/", public_views.activate, name="privacy-activate"
     ),
+    path(
+        "<uuid:department_id>/access/confirm/<uuid:flow>/",
+        public_views.confirm,
+        name="privacy-confirm",
+    ),
     path("<uuid:department_id>/portal/", member_views.overview, name="privacy-member"),
     path(
         "<uuid:department_id>/portal/erklaerung/",

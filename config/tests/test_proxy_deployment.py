@@ -75,6 +75,10 @@ def test_credential_logging_boundaries():
     for location in ("^~ /reports/access/", "^~ /privacy/", "^~ /accounts/setup"):
         assert "        access_log off;" in proxy_locations[location]
         assert "        error_log /dev/null crit;" in proxy_locations[location]
+        for header in ("Cache-Control", "Referrer-Policy", "X-Robots-Tag"):
+            lines = proxy_locations[location]
+            assert lines.count(f"        proxy_hide_header {header};") == 1
+            assert sum(line.startswith(f"        add_header {header} ") for line in lines) == 1
     # Setup must retain the Referer for the CSRF fallback.
     assert strip_referer not in proxy_locations["^~ /accounts/setup"]
     format_ = nginx.split("log_format fire_backend_safe", 1)[1].split(";", 1)[0]

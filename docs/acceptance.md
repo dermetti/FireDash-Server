@@ -93,6 +93,13 @@ separately approved operator validation.
   Gunicorn, app, diagnostic-mail and external observability paths for bearer
   leakage. Preserve sanitized error and request-ID visibility. Review swap and
   core-dump exposure and the [historical role conflicts](security.md#trust-boundaries).
+- [ ] Open disposable setup, privacy and report links in separate tabs with
+  JavaScript disabled. Check immediate token-free addresses, native form POST,
+  expiry and reopening, used-report cancellation and generation-specific
+  revocation. With JavaScript enabled, close the administrator setup modal
+  and exercise Back/Forward after MFA, monitoring and tablet invitation
+  displays. Check HTMX storage, the DOM and network for restored secrets or
+  repeated creation requests. Verify QR and manual adoption with an existing app.
 - [ ] Complete a protected application/database backup and isolated restore
   drill with matching credentials and files. Review external report spool
   exclusions and replacement-host monitoring-token provisioning.

@@ -22,6 +22,7 @@ from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 from PIL import Image, ImageOps
 
+from apps.accounts.handoff import INVALID, REPORT
 from apps.report_transfer import deletion, storage, transfers
 from apps.report_transfer.contract import TransferError, decode
 from apps.report_transfer.exports import load_available_payload, load_portal_submission
@@ -81,20 +82,22 @@ def boundary(kind):
 @require_GET
 def access(request, token):
     try:
-        row = transfers.token_transfer(token)
+        row = transfers.token_transfer(token, authorize_recipient=False)
     except TransferError:
-        return access_status(request, "link")
-    return token_page(request, token, "used" if row.consumed_at else "fresh")
+        return REPORT.invalid()
+    return REPORT.start(
+        request, row.pk, row.token_expires_at, row.installation.tablet.department_id
+    )
 
 
-def token_page(request, token, state, *, status=200):
+def expired(request, *, status=403):
     return render(
         request,
-        "report_transfer/access.html",
+        "report_transfer/message.html",
         {
-            "token_state": state,
-            "redeem_url": reverse("report-portal-redeem", args=[token]),
-            "revoke_url": reverse("report-portal-token-revoke", args=[token]),
+            "message": (
+                "Diese Bestätigung ist abgelaufen. Bitte öffnen Sie den ursprünglichen Link erneut."
+            )
         },
         status=status,
     )
@@ -102,25 +105,66 @@ def token_page(request, token, state, *, status=200):
 
 @require_POST
 @boundary("link")
-def redeem(request, token):
+def legacy(request, token):
+    if request.path.endswith("/redeem/"):
+        transfers.record_login_failure(token, "access_unavailable")
+    return expired(request)
+
+
+@require_GET
+def confirm(request, flow):
+    if flow == INVALID:
+        return access_status(request, "link")
+    context = REPORT.read(request, flow)
+    if context is None:
+        return expired(request, status=200)
+    try:
+        row = transfers.token_transfer(context)
+    except TransferError:
+        return access_status(request, "link")
+    return token_page(request, flow, "used" if row.consumed_at else "fresh")
+
+
+def token_page(request, flow, state, *, status=200):
+    return render(
+        request,
+        "report_transfer/access.html",
+        {
+            "token_state": state,
+            "redeem_url": reverse("report-portal-redeem", args=[flow]),
+            "revoke_url": reverse("report-portal-token-revoke", args=[flow]),
+        },
+        status=status,
+    )
+
+
+@require_POST
+@boundary("link")
+def redeem(request, flow):
+    token = REPORT.read(request, flow)
+    if token is None:
+        transfers.record_login_failure(None, "access_unavailable")
+        return access_status(request, "link", status=403) if flow == INVALID else expired(request)
     try:
         available = transfers.redeem(request, token)
     except TransferError as error:
         if error.code == "access_used":
-            return token_page(request, token, "used", status=error.status)
+            return token_page(request, flow, "used", status=error.status)
         raise
     # Session CSRF secret must also change at the authentication boundary.
     from django.middleware.csrf import rotate_token
 
     rotate_token(request)
-    if not available:
-        return empty_page(request)
-    return redirect("report-portal-list")
+    response = redirect("report-portal-list") if available else empty_page(request)
+    return REPORT.finish(response, flow)
 
 
 @require_POST
 @boundary("link")
-def revoke_token(request, token):
+def revoke_token(request, flow):
+    token = REPORT.read(request, flow)
+    if token is None:
+        return expired(request)
     row = transfers.token_transfer(token)
     if row.consumed_at is None:
         raise TransferError("access_unavailable", 403)
@@ -129,13 +173,13 @@ def revoke_token(request, token):
             request,
             "report_transfer/confirm_revoke.html",
             {
-                "action_url": reverse("report-portal-token-revoke", args=[token]),
-                "cancel_url": reverse("report-portal-access", args=[token]),
+                "action_url": reverse("report-portal-token-revoke", args=[flow]),
+                "cancel_url": reverse("report-portal-confirm", args=[flow]),
             },
         )
     transfers.revoke_token(token)
     request.session[ACCESS_ENDED] = True
-    return redirect("report-portal-ended")
+    return REPORT.finish(redirect("report-portal-ended"), flow)
 
 
 @require_GET

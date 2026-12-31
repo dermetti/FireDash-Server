@@ -59,7 +59,9 @@ def _issued(response):
     assert response.status_code == 200
     matches = re.findall(rb"fdm_[A-Za-z0-9_-]{43}", response.content)
     assert len(matches) == 1
-    assert "no-store" in response["Cache-Control"]
+    assert response["Cache-Control"] == "private, no-store"
+    assert response["X-Robots-Tag"] == "noindex, nofollow, noarchive"
+    assert b'hx-history="false"' in response.content
     assert response["Referrer-Policy"] == "no-referrer"
     return matches[0].decode()
 

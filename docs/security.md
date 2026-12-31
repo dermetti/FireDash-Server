@@ -211,6 +211,28 @@ mail infrastructure as operator-controlled boundaries. Preserve sanitized
 request IDs and ordinary fixed error diagnostics. Verify the effective host
 configuration before public exposure.
 
+Existing account setup, privacy and report links remain valid. A GET matches
+the credential and immediately returns a local 303 to a confirmation URL with
+a random operation ID. The ID alone grants no access. Each tab needs its
+matching signed, host-only Secure, HttpOnly, SameSite=Lax cookie. It binds the
+origin, purpose, operation, grant and applicable Department without storing
+the bearer or its digest. Each new link keeps up to four contexts per purpose
+from the cookies presented by the browser, dropping invalid or soonest-expiring
+contexts first. The server enforces the earlier
+of ten minutes and the original expiry. Reloads and form corrections do not
+extend either deadline. Reopen the original link if confirmation expires.
+Only the CSRF-protected POST can consume access. Setup remains valid for 24
+hours and both mail links for 60 minutes. The tablet API, QR payloads and
+Swift clients are unchanged.
+
+One-time administrator setup links, tablet invitations, monitoring tokens
+and MFA enrollment use private no-store responses and disable HTMX history
+snapshots locally. Modal dismissal removes the fragment. Page exit clears
+one-time content and a restored page navigates to a safe GET without replaying
+the POST. Browser lifecycle events are best effort. FireDash cannot erase
+previously saved or synchronized history, mail, screenshots or scanner records.
+Treat the original link and temporary cookie as credentials.
+
 MFA verification locks the account before the persisted TOTP device and
 commits replay and throttle state before login or reauthentication succeeds.
 Keep autocommit and the durable verification boundary. An enclosing production

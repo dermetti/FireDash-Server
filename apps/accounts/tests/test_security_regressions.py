@@ -38,7 +38,7 @@ def test_setup_token_absent_from_django_error_log(caplog, monkeypatch, failure):
             raise RuntimeError("Disposable setup error probe")
 
         monkeypatch.setattr("apps.accounts.views.render", fail_render)
-        response = client.get(url)
+        response = client.get(client.get(url)["Location"])
         assert response.status_code == 500
     # Do not print or include the disposable token in assertion diagnostics.
     leaked = any(token in record.getMessage() for record in caplog.records)

@@ -1000,13 +1000,19 @@ are reviewed at practical acceptance.
 `PrivacyAccessGrant` holds the SHA-256 digest of a 256-bit randomly generated
 token, a purpose-separated address HMAC, source request sequence, delivery
 outcome, subject, tenant, issuance and 60-minute expiry, consumption and
-revocation timestamps. Only the delivery process sees the raw token. After
+revocation timestamps. The delivery process and the incoming link handler see the raw token. After
 successful delivery, a newer request revokes older unused grants. A stale
 completion cannot displace a newer successfully delivered grant. Failed or
 uncertain replacement delivery preserves a previous valid grant. Consumed
 grants and their independent sessions survive later delivery.
 
-Opening a link is read-only. Redemption requires a valid CSRF-protected POST
+Opening an existing link is read-only. HEAD creates no handoff cookie. GET
+returns a 303 to `/privacy/<department>/access/confirm/<operation>/`. The
+signed cookie binds this browser operation to its origin, Department and
+grant for up to ten minutes within the original 60-minute lifetime. Scanners
+following the redirect cannot activate a session by GET. Reopen the original
+link if confirmation expires. No JavaScript or additional email is required.
+Redemption requires a valid CSRF-protected POST
 and atomically consumes the grant while creating a server-side
 `PrivacyPortalSession`. The browser receives a new opaque Secure, HttpOnly,
 SameSite=Lax cookie scoped to `/privacy/`. Redemption also flushes the ambient

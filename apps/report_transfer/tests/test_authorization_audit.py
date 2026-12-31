@@ -30,6 +30,7 @@ from apps.report_transfer.tests.test_portal import (  # noqa: F401
     browser_login,
     issue,
     mail,
+    open_link,
     submitted,
     submitted_photo_url,
 )
@@ -165,6 +166,9 @@ def test_explicit_security_revocations_still_block_access(
     _, url = issue(submitted, mail)
     if already_logged_in:
         browser, _, _ = browser_login(url)
+    else:
+        browser = Client()
+        confirm = open_link(browser, url)
     if change in ("REVOKED", "REPLACED"):
         installation.status = change
         installation.save()
@@ -184,8 +188,7 @@ def test_explicit_security_revocations_still_block_access(
     else:
         ReportTransfer.objects.update(revoked_at=timezone.now())
     if not already_logged_in:
-        path = url.removeprefix("https://firedash.test")
-        assert Client().post(path + "redeem/").status_code == 403
+        assert browser.post(confirm + "redeem/").status_code == 403
         assert events("login_succeeded").count() == 0
     else:
         root = f"/reports/{row.report_id}/"
@@ -217,7 +220,9 @@ def test_observed_lifecycle_audit_and_safe_metadata(submitted, mail):
     browser, path, response = browser_login(url)
     assert response.status_code == 302
     assert events("login_succeeded").count() == 1
-    assert Client().post(path + "redeem/").status_code == 409
+    other = Client()
+    path = open_link(other, path)
+    assert other.post(path + "redeem/").status_code == 409
     assert events("login_failed").get().metadata == {"code": "access_used"}
     root = f"/reports/{row.report_id}/"
     photo = envelope["attachments"][0]["id"]
@@ -231,12 +236,7 @@ def test_observed_lifecycle_audit_and_safe_metadata(submitted, mail):
     event = events("download_completed").get(metadata__file_type="jpeg")
     assert event.metadata["transfer_id"] == first.json()["transfer_id"]
     assert event.actor_user_id is None and event.actor_installation_uuid is None
-    assert (
-        Client()
-        .post(url.removeprefix("https://firedash.test") + "revoke/", {"confirm": "yes"})
-        .status_code
-        == 302
-    )
+    assert other.post(path + "revoke/", {"confirm": "yes"}).status_code == 302
     assert events("revoked").get().metadata["source"] == "consumed_token"
     assert browser.get(root + "complete/").status_code == 403
     assert issue(submitted, mail)[0].status_code == 201
@@ -301,8 +301,9 @@ def test_revocation_audit_source_and_idempotency(submitted, mail, source):
 def test_failed_login_audit_is_bounded_and_unknown_tokens_not_retained(submitted, mail):
     _, url = issue(submitted, mail)
     path = url.removeprefix("https://firedash.test")
-    ReportTransfer.objects.update(token_expires_at=timezone.now())
     client = Client()
+    path = open_link(client, path)
+    ReportTransfer.objects.update(token_expires_at=timezone.now())
     for _ in range(5):
         assert client.post(path + "redeem/").status_code == 403
         assert client.post("/reports/access/" + "a" * 43 + "/redeem/").status_code == 403

@@ -306,6 +306,13 @@ def test_administrator_provision_modal_fragments_and_role_assignment(client, sta
         {"email": "new-station@example.test", "display_name": "New Station"},
     )
     assert full_page.status_code == 200
+    for result in (success, full_page):
+        assert result["Cache-Control"] == "private, no-store"
+        assert result["X-Robots-Tag"] == "noindex, nofollow, noarchive"
+        assert result["Referrer-Policy"] == "origin"
+        assert b'hx-history="false"' in result.content
+        assert "HX-Push-Url" not in result and "HX-Replace-Url" not in result
+    assert b"location.reload()" not in full_page.content
     station_user = User.objects.get(email="new-station@example.test")
     assert StationAdminAssignment.objects.filter(
         user=station_user, station=station, status="ACTIVE"

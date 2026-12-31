@@ -8,10 +8,12 @@ from datetime import timedelta
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
+from django.db.models import Exists
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 from django_otp.plugins.otp_totp.models import TOTPDevice
 
+from apps.accounts.handoff import SETUP, Confirmation
 from apps.accounts.managers import validate_login_domain
 from apps.accounts.models import AccountSetupToken, AuthenticationThrottle
 
@@ -151,27 +153,44 @@ def create_setup_token(*, actor, email: str, display_name: str) -> tuple[Account
     return token, raw_token
 
 
-def consume_setup_token(*, raw_token: str, password: str):
+def setup_candidate(raw_token: str):
     token_hash = _hash(raw_token)
+    # Honor outstanding pre-handoff lockouts without forwarding the old throttle key.
+    locked = AuthenticationThrottle.objects.filter(
+        scope=AuthenticationThrottle.Scope.SETUP,
+        subject_hash=_hash(raw_token.casefold()),
+        locked_until__gt=timezone.now(),
+    )
+    row = AccountSetupToken.objects.filter(~Exists(locked), token_hash=token_hash).first()
+    if row and constant_time_compare(row.token_hash, token_hash) and row.is_usable(timezone.now()):
+        return row
+    return None
+
+
+def consume_setup_token(*, raw_token: str | Confirmation, password: str):
+    if isinstance(raw_token, Confirmation):
+        if not raw_token.valid(SETUP.purpose):
+            return None
+        lookup = {"pk": raw_token.reference}
+    else:
+        lookup = {"token_hash": _hash(raw_token)}
     with transaction.atomic():
         user_id = (
-            AccountSetupToken.objects.filter(token_hash=token_hash)
-            .values_list("user_id", flat=True)
-            .first()
+            AccountSetupToken.objects.filter(**lookup).values_list("user_id", flat=True).first()
         )
         if user_id is None:
             return None
         user = get_user_model().objects.select_for_update().get(pk=user_id)
         if _setup_blocked(user):
             return None
-        token = (
-            AccountSetupToken.objects.select_for_update()
-            .filter(token_hash=token_hash, user=user)
-            .first()
-        )
+        token = AccountSetupToken.objects.select_for_update().filter(user=user, **lookup).first()
         if (
             token is None
-            or not constant_time_compare(token.token_hash, token_hash)
+            or (
+                isinstance(raw_token, str)
+                and not constant_time_compare(token.token_hash, lookup["token_hash"])
+            )
+            or (isinstance(raw_token, Confirmation) and not raw_token.valid(SETUP.purpose))
             or not token.is_usable(timezone.now())
         ):
             return None

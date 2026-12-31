@@ -36,7 +36,9 @@ def test_privacy_https_route_is_bounded_and_never_logs_token_paths():
         'proxy_set_header Referer "";',
         "proxy_set_header X-Forwarded-For $remote_addr;",
         "client_max_body_size 16k;",
-        "add_header Cache-Control no-store always;",
+        "proxy_hide_header Cache-Control;",
+        "proxy_hide_header Referrer-Policy;",
+        'add_header Cache-Control "private, no-store" always;',
         "add_header Referrer-Policy no-referrer always;",
     ):
         assert directive in route

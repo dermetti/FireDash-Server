@@ -17,6 +17,7 @@ from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_http_methods, require_POST
 
+from apps.accounts.handoff import INVALID, PRIVACY
 from apps.accounts.views import published_impressum_url
 from apps.organizations.models import Department
 from apps.privacy.access import (
@@ -104,21 +105,47 @@ def entry(request: HttpRequest, department_id: UUID) -> HttpResponse:
 @csrf_protect
 @sensitive_variables()
 def activate(request: HttpRequest, department_id: UUID, token: str) -> HttpResponse:
-    if request.method != "POST":
-        candidate = None
-        if CREDENTIAL.fullmatch(token):
-            candidate = (
-                PrivacyAccessGrant.objects.select_related("subject", "department")
-                .filter(
-                    department_id=department_id,
-                    token_digest=digest(token),
-                    revoked_at__isnull=True,
-                    consumed_at__isnull=True,
-                    expires_at__gt=timezone.now(),
-                    delivery=DeliveryState.SENT,
-                )
-                .first()
+    if request.method == "HEAD":
+        return HttpResponse(content_type="text/plain")
+    if request.method == "POST":
+        return page(request, "expired", department_id)
+    if CREDENTIAL.fullmatch(token):
+        grant = (
+            PrivacyAccessGrant.objects.filter(
+                department_id=department_id,
+                token_digest=digest(token),
+                revoked_at__isnull=True,
+                consumed_at__isnull=True,
+                delivery=DeliveryState.SENT,
             )
+            .values_list("pk", "expires_at")
+            .first()
+        )
+        if grant:
+            return PRIVACY.start(request, *grant, department_id)
+    return PRIVACY.invalid(department_id)
+
+
+@require_http_methods(["GET", "HEAD", "POST"])
+@csrf_protect
+@sensitive_variables()
+def confirm(request: HttpRequest, department_id: UUID, flow: UUID) -> HttpResponse:
+    context = PRIVACY.read(request, flow, department_id)
+    if context is None:
+        return page(request, "invalid" if flow == INVALID else "expired", department_id)
+    if request.method != "POST":
+        candidate = (
+            PrivacyAccessGrant.objects.select_related("subject", "department")
+            .filter(
+                pk=context.reference,
+                department_id=department_id,
+                revoked_at__isnull=True,
+                consumed_at__isnull=True,
+                expires_at__gt=timezone.now(),
+                delivery=DeliveryState.SENT,
+            )
+            .first()
+        )
         if (
             candidate is not None
             and candidate.subject.access_email_digest == candidate.email_digest
@@ -130,7 +157,7 @@ def activate(request: HttpRequest, department_id: UUID, token: str) -> HttpRespo
         return page(request, "invalid", department_id)
 
     with transaction.atomic():
-        session_key = redeem(department_id, token)
+        session_key = redeem(department_id, context)
         if session_key is None:
             return page(request, "invalid", department_id)
         # Clear an existing session for this Department and any ambient FireDash
@@ -142,7 +169,7 @@ def activate(request: HttpRequest, department_id: UUID, token: str) -> HttpRespo
     response.set_cookie(
         COOKIE, session_key, path="/privacy/", secure=True, httponly=True, samesite="Lax"
     )
-    return response
+    return PRIVACY.finish(response, flow)
 
 
 @require_POST

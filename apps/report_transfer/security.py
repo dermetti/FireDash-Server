@@ -31,6 +31,7 @@ PRIVACY_ADMIN_PATH = re.compile(
 PRIVACY_TOKEN = re.compile(r"/privacy/[^/]+/access/([^/\s?\"'<>]+)", re.IGNORECASE)
 SETUP_PATH = re.compile(r"/accounts/setup[^\s\"'<>]*", re.IGNORECASE)
 MONITORING_PATH = re.compile(r"/health/application[^\s\"'<>]*")
+HANDOFF_VALUE = re.compile(r"[A-Za-z0-9_-]{1,256}:fdc:[A-Za-z0-9]+:fdc:[A-Za-z0-9_-]+")
 MONITORING_TOKEN = re.compile(r"fdm_[A-Za-z0-9_-]+")
 MONITORING_DIGEST = re.compile(r"\b[0-9a-f]{64}\b")
 request_credentials: ContextVar[tuple[str, ...]] = ContextVar("request_credentials", default=())
@@ -204,6 +205,9 @@ def redact(value):
         return redact(str(value))
     if isinstance(value, str):
         decoded = _decoded_diagnostic(value)
+        if ":fdc:" in decoded:
+            value = HANDOFF_VALUE.sub("[redacted confirmation]", decoded)
+            decoded = value
         if (
             SETUP_PATH.search(decoded)
             or TOKEN_PATH.search(decoded)

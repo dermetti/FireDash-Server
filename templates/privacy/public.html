@@ -23,8 +23,10 @@
     </form>
   {% elif state == "neutral" %}
     <p>Wenn für diese E-Mail-Adresse ein Zugang besteht, erhalten Sie in Kürze einen persönlichen Zugangslink.</p>
+  {% elif state == "expired" %}
+    <p>Diese Bestätigung ist nicht mehr gültig. Bitte öffnen Sie den ursprünglichen Link erneut.</p>
   {% elif state == "activate" %}
-    <form method="post">
+    <form method="post" action="{{ request.path }}">
       {% csrf_token %}
       <button class="btn btn-primary w-100">Datenschutzportal öffnen</button>
     </form>

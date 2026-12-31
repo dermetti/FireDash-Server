@@ -25,7 +25,8 @@ class SetupSecurityMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        sensitive = request if sensitive_path(request.path_info) else None
+        endpoint = sensitive_path(request.path_info)
+        sensitive = request if endpoint else None
         monitoring = monitoring_request(request)
         marker = request_credentials.set(credentials(request) if sensitive is None else ())
         monitoring_marker = monitoring_diagnostics.set(monitoring)
@@ -33,7 +34,33 @@ class SetupSecurityMiddleware:
         try:
             if sensitive is not None or request_credentials.get() or monitoring:
                 request.sensitive_post_parameters = "__ALL__"
-            return self.get_response(request)
+            response = self.get_response(request)
+            if endpoint in {
+                "/accounts/setup",
+                "accounts-mfa-enroll",
+                "tablet-adopt",
+                "tablet-replace",
+                "portal-administrator-provision",
+                "portal-station-administrator-provision",
+            } or (
+                request.method == "POST"
+                and (
+                    endpoint in {"portal-system-department", "portal-station-manage"}
+                    or request.path_info == "/system/settings/"
+                )
+            ):
+                response["Cache-Control"] = "private, no-store"
+                response["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+                response["Referrer-Policy"] = (
+                    "no-referrer" if monitoring_request(request) else "origin"
+                )
+                response["X-Content-Type-Options"] = "nosniff"
+                response["X-Frame-Options"] = "DENY"
+                if endpoint in {"/accounts/setup", "accounts-mfa-enroll"}:
+                    from apps.accounts.views import AUTH_PAGE_CSP
+
+                    response.setdefault("Content-Security-Policy", AUTH_PAGE_CSP)
+            return response
         finally:
             sensitive_diagnostic_request.reset(sensitive_marker)
             monitoring_diagnostics.reset(monitoring_marker)

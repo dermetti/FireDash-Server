@@ -115,13 +115,23 @@ def test_report_link_uses_new_canonical_origin(submitted, mail, settings):
     assert url.startswith("https://department.example.test/reports/access/")
 
 
+def open_link(client, url, *, secure=False):
+    path = url.removeprefix("https://firedash.test")
+    start = client.get(path, secure=secure)
+    assert start.status_code == 303 and not start.content
+    assert start["Cache-Control"] == "private, no-store"
+    assert path.split("/")[-2] not in start["Location"]
+    return start["Location"]
+
+
 def browser_login(url, *, csrf=False):
     client = Client(enforce_csrf_checks=csrf)
-    path = url.removeprefix("https://firedash.test")
-    assert client.get(path, secure=True).status_code == 200
+    path = open_link(client, url, secure=True)
+    page = client.get(path, secure=True)
+    assert page.status_code == 200 and url.split("/")[-2].encode() not in page.content
     data = {"csrfmiddlewaretoken": client.cookies["csrftoken"].value} if csrf else {}
     response = client.post(path + "redeem/", data, secure=True, HTTP_ORIGIN="https://testserver")
-    return client, path, response
+    return client, url.removeprefix("https://firedash.test"), response
 
 
 def test_issue_replay_neutral_mail_and_hash_only(submitted, mail, caplog):
@@ -158,7 +168,12 @@ def test_scanner_get_then_exactly_one_login_and_used_revoke(submitted, mail):
     path = url.removeprefix("https://firedash.test")
     scanner = Client()
     for _ in range(3):
-        assert scanner.get(path).status_code == 200
+        assert scanner.head(path).status_code == 405
+        clean = open_link(scanner, path)
+        fresh = scanner.get(clean)
+        assert f'action="{clean}redeem/"' in fresh.content.decode()
+        assert path.split("/")[-2].encode() not in fresh.content
+        assert fresh.context["token_state"] == "fresh"
     assert ReportTransfer.objects.get().consumed_at is None
     assert ReportPortalSession.objects.count() == 0
     browser, _, response = browser_login(url, csrf=True)
@@ -167,16 +182,26 @@ def test_scanner_get_then_exactly_one_login_and_used_revoke(submitted, mail):
     assert response.cookies["sessionid"]["httponly"]
     assert browser.get("/reports/", secure=True).status_code == 200
     assert browser.post(path + "redeem/", secure=True).status_code == 403  # CSRF rotated
-    assert Client().post(path + "redeem/").status_code == 409
+    path = open_link(scanner, path)
+    assert scanner.post(path + "redeem/").status_code == 409
     used = scanner.get(path)
     assert used.context["token_state"] == "used"
 
+    assert f'action="{path}revoke/"' in used.content.decode()
     assert scanner.get(path + "revoke/").status_code == 405
     confirm = scanner.post(path + "revoke/")
     assert confirm.status_code == 200
+    assert f'action="{path}revoke/"' in confirm.content.decode()
+    assert url.split("/")[-2].encode() not in confirm.content
     assert f'href="{path}">Abbrechen</a>' in confirm.content.decode()
     assert scanner.get(path).context["token_state"] == "used"
     assert ReportTransfer.objects.get().revoked_at is None
+    assert (
+        scanner.post(
+            url.removeprefix("https://firedash.test") + "revoke/", {"confirm": "yes"}
+        ).status_code
+        == 403
+    )
     result = scanner.post(path + "revoke/", {"confirm": "yes"}, follow=True)
     assert result.redirect_chain == [("/reports/ended/", 302)]
     assert_access_status(result, 200, "Zugang beendet", "Ihr bisheriger Zugang wurde gesperrt.")
@@ -192,15 +217,16 @@ def test_scanner_get_then_exactly_one_login_and_used_revoke(submitted, mail):
 def test_replacement_invalidates_old_session_and_old_token_cannot_revoke(submitted, mail):
     _, url = issue(submitted, mail)
     browser, oldpath, _ = browser_login(url)
+    oldpath = open_link(browser, oldpath)
     newer, newurl = issue(submitted, mail)
     assert newer.status_code == 201 and newurl != url
     assert browser.get("/reports/").status_code == 403
-    assert Client().post(oldpath + "revoke/", {"confirm": "yes"}).status_code == 403
+    assert browser.post(oldpath + "revoke/", {"confirm": "yes"}).status_code == 403
     current = ReportTransfer.objects.get(pk=newer.json()["transfer_id"])
     assert current.revoked_at is None
     newbrowser, _, result = browser_login(newurl)
     assert result.status_code == 302 and newbrowser.get("/reports/").status_code == 200
-    assert Client().post(oldpath + "redeem/").status_code == 403
+    assert browser.post(oldpath + "redeem/").status_code == 403
 
 
 @pytest.mark.parametrize("used", [False, True])
@@ -209,27 +235,24 @@ def test_token_sixty_minute_boundary(submitted, mail, used):
     path = url.removeprefix("https://firedash.test")
     if used:
         browser_login(url)
-    ReportTransfer.objects.update(token_expires_at=timezone.now())
     client = Client()
+    confirm = open_link(client, path)
+    ReportTransfer.objects.update(token_expires_at=timezone.now())
     assert_access_status(
-        client.get(path),
+        client.get(open_link(client, path)),
         200,
         "Zugang nicht verfügbar",
         "Dieser Zugangslink ist ungültig, abgelaufen oder wurde gesperrt.",
     )
-    assert client.post(path + "redeem/").status_code == 403
-    assert client.post(path + "revoke/", {"confirm": "yes"}).status_code == 403
+    assert client.post(confirm + "redeem/").status_code == 403
+    assert client.post(confirm + "revoke/", {"confirm": "yes"}).status_code == 403
     assert ReportTransfer.objects.get().revoked_at is None
 
 
 def test_unconsumed_token_cannot_revoke(submitted, mail):
     _, url = issue(submitted, mail)
-    assert (
-        Client()
-        .post(url.removeprefix("https://firedash.test") + "revoke/", {"confirm": "yes"})
-        .status_code
-        == 403
-    )
+    client = Client()
+    assert client.post(open_link(client, url) + "revoke/", {"confirm": "yes"}).status_code == 403
     assert ReportTransfer.objects.get().revoked_at is None
 
 
@@ -511,6 +534,9 @@ def test_access_errors_never_log_bearer_paths(submitted, mail, caplog):
     client = Client(enforce_csrf_checks=True)
     client.post(path + "redeem/", secure=True)
     client.get(path + "revoke/", secure=True)
+    start = client.get(path.rstrip("/"), secure=True)
+    assert start.status_code == 303 and token not in start["Location"]
+    assert client.get(path + "invalid/", secure=True).status_code == 404
     assert token not in caplog.text
 
 
@@ -523,8 +549,10 @@ def test_parallel_redemption_only_once(submitted, mail):
     def worker():
         close_old_connections()
         try:
+            client = Client()
+            confirm = open_link(client, path)
             barrier.wait(timeout=10)
-            return Client().post(path + "redeem/").status_code
+            return client.post(confirm + "redeem/").status_code
         finally:
             close_old_connections()
 
@@ -956,7 +984,7 @@ def test_logout_revokes_all_sessions_without_touching_reports(submitted, mail, r
     assert list(ReportSubmission.objects.order_by("pk").values()) == before
     assert payload.read_bytes() == original
     assert_access_status(
-        browser.get(path),
+        browser.get(open_link(browser, path)),
         200,
         "Zugang nicht verfügbar",
         "Dieser Zugangslink ist ungültig, abgelaufen oder wurde gesperrt.",
@@ -994,13 +1022,13 @@ def test_access_status_requires_authorization_to_link_to_overview(submitted, mai
     anonymous = Client()
     report, attachment = uuid4(), uuid4()
     assert_access_status(
-        anonymous.get("/reports/access/invalid/"),
+        anonymous.get(open_link(anonymous, "/reports/access/invalid/")),
         200,
         "Zugang nicht verfügbar",
         "Dieser Zugangslink ist ungültig, abgelaufen oder wurde gesperrt.",
     )
     assert_access_status(
-        anonymous.post("/reports/access/invalid/redeem/"),
+        anonymous.post(open_link(anonymous, "/reports/access/invalid/") + "redeem/"),
         403,
         "Zugang nicht verfügbar",
         "Dieser Zugangslink ist ungültig, abgelaufen oder wurde gesperrt.",
@@ -1036,7 +1064,7 @@ def test_session_rotates_and_cannot_carry_admin_identity(submitted, mail):
     browser.force_login(submitted[3].department.created_by)
     old_key = browser.cookies["sessionid"].value
     path = url.removeprefix("https://firedash.test")
-    assert browser.post(path + "redeem/").status_code == 302
+    assert browser.post(open_link(browser, path) + "redeem/").status_code == 302
     assert browser.cookies["sessionid"].value != old_key
     assert "_auth_user_id" not in browser.session
     assert browser.get("/reports/").status_code == 200
@@ -1060,6 +1088,7 @@ def test_stale_administrator_sign_in_recovers_after_portal_redemption(submitted,
     old_form = browser.get(login_path, secure=True)
     assert old_form.status_code == 200
     old_token = str(old_form.context["csrf_token"])
+    access_path = open_link(browser, access_path, secure=True)
     access = browser.get(access_path, secure=True)
     assert access.status_code == 200
     redeemed = browser.post(
@@ -1120,6 +1149,7 @@ def test_csrf_revoke_requires_valid_origin_and_token(submitted, mail):
     _, url = issue(submitted, mail)
     browser, path, response = browser_login(url, csrf=True)
     assert response.status_code == 302
+    path = open_link(browser, path, secure=True)
     token = browser.cookies["csrftoken"].value
     rejected = browser.post(
         path + "revoke/", {"confirm": "yes"}, secure=True, HTTP_ORIGIN="https://testserver"
@@ -1389,8 +1419,10 @@ def test_used_token_revoke_does_not_depend_on_remaining_recipient_eligibility(su
     person = submitted[1]
     person.incident_commander_eligible = False
     person.save()
-    assert Client().get(path).context["token_state"] == "used"
-    assert Client().post(path + "revoke/", {"confirm": "yes"}).status_code == 302
+    other = Client()
+    path = open_link(other, path)
+    assert other.get(path).context["token_state"] == "used"
+    assert other.post(path + "revoke/", {"confirm": "yes"}).status_code == 302
     assert ReportTransfer.objects.get().revoked_at is not None
     assert browser.get("/reports/").status_code == 403
 
@@ -1477,6 +1509,7 @@ def test_authoritative_loss_does_not_revive_generation_on_restore(submitted, mai
     request_id = uuid4()
     _, url = issue(submitted, mail, request_id=request_id)
     browser, token_path, _ = browser_login(url)
+    token_path = open_link(browser, token_path)
     transfer = ReportTransfer.objects.get()
     assert browser.get("/reports/").status_code == 200
 
@@ -1532,7 +1565,7 @@ def test_authoritative_loss_does_not_revive_generation_on_restore(submitted, mai
     transfer.refresh_from_db()
     assert transfer.revoked_at is not None
     assert browser.get("/reports/").status_code == 403
-    assert Client().post(token_path + "redeem/").status_code == 403
+    assert browser.post(token_path + "redeem/").status_code == 403
     assert issue(submitted, mail, request_id=request_id)[0].json()["status"] == "REVOKED"
     assert mail.send.call_count == 1
     assert ReportSubmission.objects.get(pk=row.pk).expires_at == row.expires_at
@@ -1583,6 +1616,7 @@ def test_withdrawal_revokes_only_report_processing_before_cleanup(
     request_id = uuid4()
     _, url = issue(submitted, mail, request_id=request_id)
     browser, token_path, _ = browser_login(url)
+    token_path = open_link(browser, token_path)
     transfer = ReportTransfer.objects.get()
     affected = scope_name in (DataScope.PERSONNEL, DataScope.REPORT_RECIPIENT)
     with django_capture_on_commit_callbacks(execute=True):
@@ -1599,7 +1633,7 @@ def test_withdrawal_revokes_only_report_processing_before_cleanup(
     if affected:
         assert issue(submitted, mail, request_id=request_id)[0].json()["status"] == "REVOKED"
         assert mail.send.call_count == 1
-        assert Client().post(token_path + "redeem/").status_code == 403
+        assert browser.post(token_path + "redeem/").status_code == 403
     if scope_name == DataScope.REPORT_RECIPIENT:
         _submit(tenant, published, grants, previous=withdrawal)
         person.refresh_from_db()

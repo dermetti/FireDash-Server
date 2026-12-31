@@ -707,16 +707,18 @@ def test_domain_link_reentry_does_not_forward_token(tenant, provider, settings):
     settings.ALLOWED_HOSTS = ["firedash.test", "new.test"]
     settings.FIREDASH_PUBLIC_ORIGIN = "https://new.test"
     browser = Client(enforce_csrf_checks=True)
-    assert browser.get(link, secure=True, HTTP_HOST="firedash.test").status_code == 200
+    confirm = browser.get(link, secure=True, HTTP_HOST="firedash.test")["Location"]
+    assert browser.get(confirm, secure=True, HTTP_HOST="firedash.test").status_code == 200
     response = browser.post(
-        link,
+        confirm,
         {"csrfmiddlewaretoken": browser.cookies["csrftoken"].value},
         secure=True,
         HTTP_HOST="firedash.test",
         HTTP_ORIGIN="https://firedash.test",
     )
     assert response.status_code == 302 and response.headers["Location"].startswith("/privacy/")
-    page = browser.get(link, secure=True, HTTP_HOST="firedash.test")
+    invalid = browser.get(link, secure=True, HTTP_HOST="firedash.test")["Location"]
+    page = browser.get(invalid, secure=True, HTTP_HOST="firedash.test")
     assert access.canonical_portal_url(dept.pk).encode() in page.content
     assert link.encode() not in page.content and page.headers["Referrer-Policy"] == "no-referrer"
 

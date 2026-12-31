@@ -43,6 +43,9 @@ def test_replace_view_creates_invitation_after_reauth(client, operational_tablet
     response = client.post(reverse("tablet-replace", args=(tablet.department_id, tablet.id)))
     assert response.status_code == 200
     assert (
+        b'hx-history="false"' in response.content and b"data:image/png;base64," in response.content
+    )
+    assert (
         AdoptionInvitation.objects.filter(
             tablet=tablet, used_at__isnull=True, revoked_at__isnull=True
         ).count()

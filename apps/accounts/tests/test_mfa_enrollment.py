@@ -20,7 +20,14 @@ def test_mfa_enrollment_creates_pending_device_without_authenticating() -> None:
     session["pending_mfa_started_at"] = timezone.now().timestamp()
     session.save()
 
+    restore = client.get("/accounts/mfa/enroll/", HTTP_HX_HISTORY_RESTORE_REQUEST="true")
+    assert restore.status_code == 302 and not TOTPDevice.objects.exists()
     response = client.get("/accounts/mfa/enroll/", HTTP_HOST="localhost")
+    assert response["Cache-Control"] == "private, no-store"
+    assert (
+        b'hx-history="false"' in response.content and b"data:image/png;base64," in response.content
+    )
+    assert b"one-time-display.js" in response.content
 
     assert response.status_code == 200
     device = TOTPDevice.objects.get(user=user)

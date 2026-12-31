@@ -99,7 +99,13 @@ def test_account_post_failure_diagnostics(
     monkeypatch.setattr(
         account_views, "consume_setup_token" if endpoint == "accounts-setup" else "render", fail
     )
-    response = _post(client, reverse(endpoint, args=args), data)
+    url = reverse(endpoint, args=args)
+    if endpoint == "accounts-setup":
+        start = client.get(url)
+        url = start["Location"]
+        secrets = (*secrets, next(iter(start.cookies.values())).value)
+        endpoint = "accounts-setup-confirm"
+    response = _post(client, url, data)
     assert_safe_failure(response, diagnostic_console, diagnostic_email, endpoint, "POST", *secrets)
 
 

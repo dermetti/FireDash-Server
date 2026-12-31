@@ -732,8 +732,17 @@ def test_get_head_csrf_redemption_rotation_expiry_and_logout(enabled, provider):
     assert message.html_body.count(f'href="{url}"') == 1
     assert ">Zum Datenschutzportal</a>" in message.html_body
     assert link not in repr(message)
-    assert browser.head(link, secure=True).status_code == 200
+    head = browser.head(link, secure=True)
+    assert head.status_code == 200 and not head.cookies
+    start = browser.get(link, secure=True)
+    assert start.status_code == 303 and not start.content
+    token = link.split("/")[-2]
+    link = start["Location"]
     page = browser.get(link, secure=True)
+    assert token not in link and token.encode() not in page.content
+    assert f'action="{link}"' in page.content.decode()
+    assert browser.cookies["sessionid"].value == old_admin_cookie
+    assert not AuditEvent.objects.filter(action="privacy.portal_login").exists()
     assert b"Datenschutzportal" in page.content
     assert not PrivacyPortalSession.objects.exists()
     assert not PrivacyAccessGrant.objects.get().consumed_at
@@ -743,6 +752,7 @@ def test_get_head_csrf_redemption_rotation_expiry_and_logout(enabled, provider):
         link, {"csrfmiddlewaretoken": csrf}, secure=True, HTTP_ORIGIN="https://testserver"
     )
     assert result.status_code == 302
+    assert result.cookies[next(iter(start.cookies))]["max-age"] == 0
     assert result.cookies[access.COOKIE]["httponly"] and result.cookies[access.COOKIE]["secure"]
     assert result.cookies[access.COOKIE]["samesite"] == "Lax"
     assert browser.cookies["csrftoken"].value != csrf
@@ -1106,7 +1116,8 @@ def test_privacy_logging_and_shared_impressum(scope, client):
     impressum = SystemImpressum.objects.create(
         mode=SystemImpressum.Mode.EXTERNAL, external_url="https://example.test/legal"
     )
-    for path in [_url(department, "public"), url, f"{url}unexpected", "/privacy/malformed"]:
+    confirm = client.get(url, secure=True)["Location"]
+    for path in [_url(department, "public"), confirm, f"{url}unexpected", "/privacy/malformed"]:
         response = client.get(path, secure=True)
         assert b'href="https://example.test/legal" rel="noreferrer"' in response.content
         assert response.headers["Referrer-Policy"] == "no-referrer"
@@ -1115,10 +1126,10 @@ def test_privacy_logging_and_shared_impressum(scope, client):
     impressum.content = "Unser Impressum"
     impressum.contact_email = "impressum@example.test"
     impressum.save()
-    assert b'href="/impressum/" rel="noreferrer"' in client.get(url, secure=True).content
+    assert b'href="/impressum/" rel="noreferrer"' in client.get(confirm, secure=True).content
     assert b"Unser Impressum" in client.get(reverse("accounts-impressum"), secure=True).content
     impressum.delete()
-    assert b"Impressum" not in client.get(url, secure=True).content
+    assert b"Impressum" not in client.get(confirm, secure=True).content
     record = logging.LogRecord(
         "gunicorn.error",
         logging.ERROR,
@@ -1803,3 +1814,27 @@ def test_one_token_for_both_alternatives(enabled, provider):
     url = message.body.splitlines()[-1]
     assert grant.token_digest == digest(url.rstrip("/").rsplit("/", 1)[-1])
     assert f'href="{url}"' in message.html_body
+
+
+@pytest.mark.parametrize("change", ["revoked", "policy"])
+def test_activation_rechecks_access_after_confirmation(enabled, provider, change):
+    actor, department = enabled
+    _admit(enabled)
+    delivery.deliver_magic(_request(department).id, department.id)
+    browser = Client()
+    link = _link(provider)
+    confirm = browser.get(link, secure=True)["Location"]
+    assert browser.get(confirm, secure=True).context["state"] == "activate"
+    assert browser.post(link, secure=True).context["state"] == "expired"
+    if change == "revoked":
+        PrivacyAccessGrant.objects.update(revoked_at=timezone.now())
+    else:
+        set_department_recipient_policy(
+            actor=actor,
+            department=department,
+            restriction_enabled=True,
+            approved_domains=["other.test"],
+        )
+    assert browser.post(confirm, secure=True).context["state"] == "invalid"
+    assert not PrivacyPortalSession.objects.exists()
+    assert PrivacyAccessGrant.objects.get().consumed_at is None

@@ -7,20 +7,23 @@ from django.test import Client
 from django.urls import reverse
 
 
+@pytest.mark.django_db
 def test_setup_page_security_headers_allow_same_origin_form_posts() -> None:
     response = Client().get("/accounts/setup/a-valid-looking-token/", HTTP_HOST="localhost")
 
-    assert response.status_code == 200
+    assert response.status_code == 303
     assert "sandbox" not in response["Content-Security-Policy"].lower()
     assert "form-action 'self'" in response["Content-Security-Policy"]
     assert response["X-Frame-Options"] == "DENY"
     assert response["Referrer-Policy"] == "origin"
 
 
+@pytest.mark.django_db
 def test_setup_page_csrf_accepts_same_origin_and_rejects_null_origin() -> None:
     client = Client(enforce_csrf_checks=True)
     path = "/accounts/setup/a-valid-looking-token/"
     host = "127.0.0.1:8000"
+    path = client.get(path, HTTP_HOST=host)["Location"]
     csrf_token = client.get(path, HTTP_HOST=host).cookies["csrftoken"].value
 
     same_origin = client.post(

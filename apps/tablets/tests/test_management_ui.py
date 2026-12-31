@@ -784,6 +784,10 @@ def test_adoption_post_creates_invitation_and_shows_token_once(
     assert invitation.used_at is None
     html = response.content.decode()
 
+    assert response["Cache-Control"] == "private, no-store"
+    assert response["Referrer-Policy"] == "origin"
+    assert 'hx-history="false"' in html and "location.reload()" not in html
+    assert "one-time-display.js" in html and "FAKEQR" in html
     # QR rendered and payload equals the raw text token.
     assert captured["token"] in html
 

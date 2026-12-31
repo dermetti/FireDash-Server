@@ -5,6 +5,7 @@
 import base64
 from io import BytesIO
 from urllib.parse import quote
+from uuid import UUID
 
 import qrcode
 from django.contrib import messages
@@ -18,6 +19,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
 from apps.accounts.forms import LoginForm, ReauthenticationForm, SetupForm, TokenForm
+from apps.accounts.handoff import SETUP
 from apps.accounts.models import AuthenticationThrottle, User
 from apps.accounts.services import (
     clear_pre_mfa_session,
@@ -26,6 +28,7 @@ from apps.accounts.services import (
     is_throttled,
     pending_mfa_user,
     record_auth_failure,
+    setup_candidate,
     verify_totp,
 )
 from apps.audit.services import record_event
@@ -133,6 +136,8 @@ def timezone_now_timestamp() -> float:
 @never_cache
 @require_http_methods(["GET", "POST"])
 def mfa_enroll(request: HttpRequest) -> HttpResponse:
+    if request.headers.get("HX-History-Restore-Request") == "true":
+        return redirect("accounts-login")
     user = pending_mfa_user(request.session)
     if user is None or user.mfa_enabled:
         return redirect("accounts-login")
@@ -237,16 +242,29 @@ def mfa_verify(request: HttpRequest) -> HttpResponse:
 @never_cache
 @require_http_methods(["GET", "POST"])
 def account_setup(request: HttpRequest, token: str) -> HttpResponse:
+    if request.method == "POST":
+        return _no_store(render(request, "accounts/setup.html", {"expired": True}))
+    candidate = setup_candidate(token)
+    if candidate is None:
+        return SETUP.invalid()
+    return SETUP.start(request, candidate.pk, candidate.expires_at)
+
+
+@require_http_methods(["GET", "POST"])
+def confirm_setup(request: HttpRequest, flow: UUID) -> HttpResponse:
+    context = SETUP.read(request, flow)
+    if context is None:
+        return _no_store(render(request, "accounts/setup.html", {"expired": True}))
     form = SetupForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
         if is_throttled(
             scope=AuthenticationThrottle.Scope.SETUP,
-            account=token,
+            account=context.reference,
             source_ip=getattr(request, "client_ip", None),
         ):
             messages.error(request, "Account setup is temporarily unavailable.")
         elif (
-            user := consume_setup_token(raw_token=token, password=form.cleaned_data["password"])
+            user := consume_setup_token(raw_token=context, password=form.cleaned_data["password"])
         ) is not None:
             record_event(
                 action="authentication.account_setup_completed",
@@ -255,11 +273,11 @@ def account_setup(request: HttpRequest, token: str) -> HttpResponse:
                 target_type="user",
                 target_uuid=user.id,
             )
-            return redirect("accounts-login")
+            return SETUP.finish(redirect("accounts-login"), flow)
         else:
             record_auth_failure(
                 scope=AuthenticationThrottle.Scope.SETUP,
-                account=token,
+                account=context.reference,
                 source_ip=getattr(request, "client_ip", None),
             )
             messages.error(request, "This setup link is invalid or expired.")

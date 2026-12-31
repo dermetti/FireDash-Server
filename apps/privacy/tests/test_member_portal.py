@@ -95,6 +95,7 @@ def _browser(department, provider, email):
     job = _request(department, email)
     delivery.deliver_magic(job.id, department.id)
     activation = _link(provider)
+    activation = browser.get(activation, secure=True)["Location"]
     assert browser.get(activation, secure=True).status_code == 200
     assert _post(browser, activation, {}).status_code == 302
     provider.messages.clear()
@@ -1399,6 +1400,7 @@ def test_invitation_through_member_withdrawal_in_inventory(scope, provider, clie
     delivery.run_delivery_batch()
     assert len(provider.messages) == 2
     link = _link(provider)
+    link = browser.get(link, secure=True)["Location"]
     assert browser.get(link, secure=True).status_code == 200
     assert _post(browser, link, {}).status_code == 302
     _, url, data = _form(browser, department, [block])

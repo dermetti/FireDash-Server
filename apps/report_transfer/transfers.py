@@ -15,6 +15,7 @@ from django.db import connection, transaction
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 
+from apps.accounts.handoff import REPORT, Confirmation
 from apps.audit.models import AuditEvent
 from apps.audit.services import record_event
 from apps.file_library.locking import lock_department_sources
@@ -319,11 +320,15 @@ def revoke_tablet(*, installation, transfer_id):
 
 @sensitive_variables()
 def token_transfer(token, *, authorize_recipient=True):
-    if not isinstance(token, str) or len(token) != 43:
+    if isinstance(token, Confirmation) and token.valid(REPORT.purpose):
+        lookup = {"pk": token.reference, "installation__tablet__department_id": token.department}
+    elif isinstance(token, str) and len(token) == 43:
+        lookup = {"token_digest": digest(token)}
+    else:
         raise TransferError("access_unavailable", 403)
     row = (
         ReportTransfer.objects.select_related("installation__tablet__department")
-        .filter(token_digest=digest(token))
+        .filter(**lookup)
         .first()
     )
     if (
@@ -349,42 +354,47 @@ def redeem(request, token):
         # No attacker-chosen token, IP, UA or arbitrary text is retained. Known
         # generations get at most one failure; unknown tokens share a global
         # one-minute audit window across workers, without blocking on its lock.
-        candidate = (
-            ReportTransfer.objects.filter(token_digest=digest(token)).first()
-            if isinstance(token, str) and len(token) == 43
-            else None
-        )
-        if candidate:
-            with transaction.atomic():
-                lock_installation(candidate.installation_id)
-                if not AuditEvent.objects.filter(
-                    action="report_transfer.login_failed", target_uuid=candidate.pk
-                ).exists():
-                    record_event(
-                        action="report_transfer.login_failed",
-                        target_type="report_transfer",
-                        target_uuid=candidate.pk,
-                        metadata={"code": error.code},
-                    )
-        else:
-            with transaction.atomic():
-                with connection.cursor() as cursor:
-                    cursor.execute("SELECT pg_try_advisory_xact_lock(%s)", [7361031002])
-                    acquired = cursor.fetchone()[0]
-                if (
-                    acquired
-                    and not AuditEvent.objects.filter(
-                        action="report_transfer.login_failed",
-                        target_uuid__isnull=True,
-                        timestamp__gte=timezone.now() - timedelta(minutes=1),
-                    ).exists()
-                ):
-                    record_event(
-                        action="report_transfer.login_failed",
-                        target_type="report_transfer",
-                        metadata={"code": "unidentified_token"},
-                    )
+        record_login_failure(token, error.code)
         raise
+
+
+@sensitive_variables()
+def record_login_failure(token, code):
+    candidate = None
+    if isinstance(token, Confirmation) and token.purpose == REPORT.purpose:
+        candidate = ReportTransfer.objects.filter(pk=token.reference).first()
+    elif isinstance(token, str) and len(token) == 43:
+        candidate = ReportTransfer.objects.filter(token_digest=digest(token)).first()
+    if candidate:
+        with transaction.atomic():
+            lock_installation(candidate.installation_id)
+            if not AuditEvent.objects.filter(
+                action="report_transfer.login_failed", target_uuid=candidate.pk
+            ).exists():
+                record_event(
+                    action="report_transfer.login_failed",
+                    target_type="report_transfer",
+                    target_uuid=candidate.pk,
+                    metadata={"code": code},
+                )
+    else:
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_try_advisory_xact_lock(%s)", [7361031002])
+                acquired = cursor.fetchone()[0]
+            if (
+                acquired
+                and not AuditEvent.objects.filter(
+                    action="report_transfer.login_failed",
+                    target_uuid__isnull=True,
+                    timestamp__gte=timezone.now() - timedelta(minutes=1),
+                ).exists()
+            ):
+                record_event(
+                    action="report_transfer.login_failed",
+                    target_type="report_transfer",
+                    metadata={"code": "unidentified_token"},
+                )
 
 
 @sensitive_variables()

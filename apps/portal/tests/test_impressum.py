@@ -80,7 +80,10 @@ def test_default_and_publication_lifecycle(client, admin):
     assert b"<p>Betreiber<br>Gemeinde Beispiel</p>" in page.content
     assert b"<p>Kontakt<br>Telefon: 0123</p>" in page.content
     assert b">Impressum</a>" not in client.get(settings_url).content
-    assert b">Impressum</a>" not in public.get(reverse("accounts-setup", args=["example"])).content
+    assert (
+        b">Impressum</a>"
+        not in public.get(reverse("accounts-setup", args=["example"]), follow=True).content
+    )
     mfa_entry = public.post(login_url, {"email": admin.email, "password": "synthetic"})
     assert mfa_entry["Location"] == reverse("accounts-mfa-enroll")
     mfa_page = public.get(mfa_entry["Location"])

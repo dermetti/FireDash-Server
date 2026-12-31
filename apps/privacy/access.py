@@ -20,6 +20,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 
+from apps.accounts.handoff import PRIVACY, Confirmation
 from apps.audit.services import record_event
 from apps.file_library.locking import lock_department_sources
 from apps.organizations.models import Department
@@ -257,11 +258,17 @@ def _subject_grant(
 
 @transaction.atomic
 @sensitive_variables()
-def redeem(department_id: UUID, token: str) -> str | None:
-    if not CREDENTIAL.fullmatch(token):
-        return None
+def redeem(department_id: UUID, token: str | Confirmation) -> str | None:
+    if isinstance(token, Confirmation):
+        if not token.valid(PRIVACY.purpose) or token.department != str(department_id):
+            return None
+        lookup = {"pk": token.reference}
+    else:
+        if not CREDENTIAL.fullmatch(token):
+            return None
+        lookup = {"token_digest": digest(token)}
     candidate = (
-        PrivacyAccessGrant.objects.filter(department_id=department_id, token_digest=digest(token))
+        PrivacyAccessGrant.objects.filter(department_id=department_id, **lookup)
         .values_list("pk", "subject_id")
         .first()
     )
@@ -269,6 +276,8 @@ def redeem(department_id: UUID, token: str) -> str | None:
         return None
     subject, grant = binding
     now = timezone.now()
+    if isinstance(token, Confirmation) and not token.valid(PRIVACY.purpose):
+        return None
     if grant.consumed_at is not None or grant.expires_at <= now:
         return None
     session_key = secrets.token_urlsafe(32)
