@@ -16,9 +16,11 @@ from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.assignments.models import TabletVehicleAssignment
+from apps.audit.models import AuditEvent
 from apps.authorization.models import DepartmentMembership
 from apps.organizations.models import Department, Station, Vehicle
 from apps.publications.hpke import HPKE_CIPHERSUITE
+from apps.tablets.history import installation_history
 from apps.tablets.models import AppInstallation, Tablet
 from apps.tablets.services import (
     TabletError,
@@ -31,6 +33,8 @@ from apps.tablets.services import (
     generate_credential,
     mark_tablet_lost,
     recover_tablet,
+    retire_tablet,
+    revoke_installation,
 )
 
 from .conftest import _p256_public_key
@@ -101,6 +105,22 @@ def test_stale_current_installation_auto_recovers_through_check_in(stage22_scope
     assert recovered.last_successful_check_in_at is not None
     assert AppInstallation.objects.filter(tablet=tablet).count() == 1
     assert tablet.adoption_invitations.count() == 0
+
+    revoke_installation(actor=user, installation=recovered)
+    retire_tablet(actor=user, tablet=tablet)
+    direct = AuditEvent.objects.get(
+        department=department,
+        target_type="app_installation",
+        target_uuid=installation.pk,
+        action="tablet.installation_revoked",
+    )
+    history = installation_history(tablet, None)
+    assert [label for _, label in history] == [
+        "Tablet retired",
+        "Installation revoked",
+        "Installation recovered",
+    ]
+    assert history[1][0] == direct.timestamp
 
 
 @pytest.mark.django_db
@@ -250,6 +270,16 @@ def test_lost_recovery_does_not_resurrect_revoked_installation(stage22_scope):
     installation.refresh_from_db()
     assert tablet.status == Tablet.Status.INACTIVE
     assert installation.status == AppInstallation.Status.REVOKED
+    events = AuditEvent.objects.filter(
+        department=department, target_type="tablet", target_uuid=tablet.pk
+    )
+    lost = events.get(action="tablet.lost")
+    recovered = events.get(action="tablet.recovered")
+    assert list(installation_history(tablet, None)) == [
+        (recovered.timestamp, "Tablet recovered"),
+        (lost.timestamp, "Tablet marked as lost"),
+        (installation.revoked_at, "Installation revoked"),
+    ]
     with pytest.raises(TabletError, match="not active"):
         check_in(installation=installation, credential=credential)
 

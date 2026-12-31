@@ -274,6 +274,32 @@ separately approved operator validation.
 Use the [Fake iPad report commands](report-transfer.md#compatibility-and-focused-verification)
 with private adopted state and an authorized disposable mailbox.
 
+## Fake iPad app updates
+
+Use a private state directory (`$STATE`) and an authorized disposable test
+origin (`$ORIGIN`). The versions below are synthetic. Adopt once with a fresh
+directory and enter the invitation token at the prompt. For an existing
+installation, skip adoption and reuse its state directory.
+
+```bash
+.venv/bin/python -m tools.fake_ipad adopt --server "$ORIGIN" --state-dir "$STATE" --app-version 1.0.0 --app-build 57
+.venv/bin/python -m tools.fake_ipad check-in --state-dir "$STATE" --app-version 1.0.10 --app-build 68
+.venv/bin/python -m tools.fake_ipad check-in --state-dir "$STATE"
+.venv/bin/python -m tools.fake_ipad refresh --state-dir "$STATE" --app-build 69 --telemetry configured
+.venv/bin/python -m tools.fake_ipad check-in --state-dir "$STATE" --telemetry none
+.venv/bin/python -m tools.fake_ipad check-in --state-dir "$STATE" --telemetry version-only
+.venv/bin/python -m tools.fake_ipad check-in --state-dir "$STATE" --app-version 1.0.11 --clear-app-build
+```
+
+App identity persists across commands. Supply version and build together
+when changing version, or explicitly clear the previous build with
+`--clear-app-build`. The repeated check-in should leave history unchanged.
+Refresh reports the build-only change and performs conditional synchronization.
+Both commands send bodyless POSTs and default to `configured`. For one contact,
+`none` simulates an older client without version headers and `version-only`
+omits the build. Neither mode clears local identity. The server retains a
+known build when the reported version is unchanged.
+
 ## Fake iPad feedback acceptance
 
 Use an authorized Alpha installation with a current vehicle assignment and

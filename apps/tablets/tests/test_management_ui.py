@@ -30,7 +30,7 @@ from apps.tablets.models import (
     Tablet,
 )
 from apps.tablets.queries import tablet_adoption_ready, tablet_status_counts
-from apps.tablets.services import create_adoption_invitation
+from apps.tablets.services import create_adoption_invitation, mark_tablet_lost
 
 
 @pytest.fixture
@@ -407,6 +407,23 @@ def test_installation_history_pagination_and_scope(client, tablet_ui_scope):
             target_uuid=target.id,
             metadata={"private": "hidden-detail"},
         )
+    for department, target_type, target in (
+        (scope.other_department, "tablet", tablet),
+        (scope.department, "tablet", other.tablet),
+        (scope.department, "app_installation", tablet),
+    ):
+        record_event(
+            action="tablet.lost",
+            department=department,
+            target_type=target_type,
+            target_uuid=target.pk,
+        )
+    record_event(
+        action="tablet.installation_revoked",
+        department=scope.department,
+        target_type="tablet",
+        target_uuid=installation.pk,
+    )
     with CaptureQueriesContext(connection) as queries:
         page = installation_history(tablet, None)
     assert len(queries) == 2
@@ -445,6 +462,17 @@ def test_installation_history_pagination_and_scope(client, tablet_ui_scope):
     for department in (scope.department, scope.other_department):
         path = reverse("tablet-detail", args=(department.pk, tablet.pk))
         assert client.get(path, params, headers=headers).status_code == 404
+
+    # Wrong department, target type or installation must not suppress the fallback.
+    mark_tablet_lost(actor=scope.admin, tablet=tablet)
+    installation.refresh_from_db()
+    with CaptureQueriesContext(connection) as queries:
+        page = installation_history(tablet, None)
+    assert len(queries) == 2
+    assert page.paginator.count == 15
+    assert page[0][1] == "Tablet marked as lost"
+    assert page[1] == (installation.revoked_at, "Installation revoked")
+    assert installation_history(tablet, "2")[0][1] == "New app version detected · 1.0.4 → 1.0.5"
 
 
 @pytest.mark.django_db
@@ -845,6 +873,7 @@ def test_mark_lost_action(client, tablet_ui_scope):
     tablet.refresh_from_db()
     assert tablet.status == Tablet.Status.LOST
     assert tablet.active is False
+    assert [label for _, label in installation_history(tablet, None)] == ["Tablet marked as lost"]
 
 
 @pytest.mark.django_db

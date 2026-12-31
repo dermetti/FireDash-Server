@@ -397,8 +397,8 @@ def test_check_in_sends_bearer_credential(tmp_path: Path):
 
     check_in_calls = [c for c in api.calls if c["path"] == "/api/v1/tablet/check-in"]
     assert check_in_calls[0]["bearer"] == "the-bearer-credential"
-    body = check_in_calls[0]["json_body"]
-    assert body == {}
+    assert check_in_calls[0]["method"] == "POST"
+    assert check_in_calls[0]["json_body"] is None
     assert state.authorization_valid_until == "2026-08-16T00:00:00+00:00"
 
 
@@ -427,6 +427,7 @@ def test_lifecycle_telemetry_modes_and_server_time_are_persisted(tmp_path: Path)
     client.check_in(telemetry="none")
 
     calls = [call for call in api.calls if call["path"] == "/api/v1/tablet/check-in"]
+    assert all(call["json_body"] is None for call in calls)
     assert calls[0]["headers"] == {
         "X-FireDash-App-Version": "1.2.0",
         "X-FireDash-App-Build": "25",

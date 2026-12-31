@@ -8,9 +8,11 @@
 # ruff: noqa: F811
 
 import io
+from datetime import timedelta
 
 import pytest
 
+from apps.audit.models import AuditEvent
 from apps.file_library import services
 from apps.file_library.tests.test_publication import (  # noqa: F401
     crypto,
@@ -37,6 +39,13 @@ def test_external_client_accepts_real_signed_file_generations(
     scope, pdf_pipeline, crypto, settings, client, tmp_path, monkeypatch, with_documents
 ):
     installation, private, credential, _ = installation_for(scope, settings)
+    if not with_documents:
+        # Lease expiry is signed into the manifest. Start with a longer lease
+        # so the build-only refresh can reuse the verified snapshot.
+        installation.authorization_valid_until += timedelta(
+            days=installation.tablet.department.tablet_lease_days
+        )
+        installation.save(update_fields=["authorization_valid_until"])
     libraries = [library_for(scope), services.get_library(scope[1], station_id=scope[5].id)]
     for actor, library in zip(scope[:2], libraries, strict=True):
         services.create_folder(actor=actor, library_id=library.id, name="Unterlagen ü")
@@ -68,7 +77,11 @@ def test_external_client_accepts_real_signed_file_generations(
         ):
             headers = with_accept_default(headers, default_json_accept=default_json_accept)
             assert bearer == credential
-            assert json_body in (None, {})
+            assert json_body is None
+            if path.endswith(("/check-in", "/refresh")):
+                assert method == "POST"
+                assert headers["X-FireDash-App-Version"] == state.app_version
+                assert headers["X-FireDash-App-Build"] == str(state.app_build)
             if path.endswith(("/manifest", "/download")):
                 assert "Accept" not in headers
             else:
@@ -80,11 +93,13 @@ def test_external_client_accepts_real_signed_file_generations(
             response = client.generic(
                 method,
                 path,
-                data=b"{}" if json_body is not None else b"",
-                content_type="application/json",
                 HTTP_AUTHORIZATION=f"Bearer {bearer}",
                 **django_headers,
             )
+            if path.endswith(("/check-in", "/refresh")):
+                assert response.status_code == 200
+                assert not response.wsgi_request.headers.get("Content-Type")
+                assert not response.wsgi_request.body
             body = response.content
             if response.status_code == 202:
                 if path == "/api/v1/tablet/manifest":
@@ -101,9 +116,62 @@ def test_external_client_accepts_real_signed_file_generations(
             )
 
     monkeypatch.setattr("tools.fake_ipad.client.time.sleep", lambda seconds: None)
-    external = FakeIPadClient(state, DjangoTransport(), out=Output(stream=io.StringIO()))
+    transport = DjangoTransport()
+    output = Output(stream=io.StringIO())
+    changes = installation.version_changes.order_by("detected_at").values_list(
+        "previous_version", "previous_build", "new_version", "new_build"
+    )
+    assert installation.adopted_app_version == installation.app_version == "1.0.0"
+    assert installation.app_build is None
+    assert not changes.exists()
+    initial_seen = installation.app_version_seen_at
+    audit_count = AuditEvent.objects.count()
+    state.set_app_identity(app_version="1.0.10", app_build=68)
+    external = FakeIPadClient(state, transport, out=output)
+    # verify() already performs a regular check-in before the signed file sync.
     result = external.verify()
     assert set(result["datasets"]) == {"department_files", "station_files"}
     assert all(
         summary["documents"] == int(with_documents) for summary in result["datasets"].values()
     )
+
+    installation.refresh_from_db()
+    assert installation.adopted_app_version == "1.0.0"
+    assert (installation.app_version, installation.app_build) == ("1.0.10", 68)
+    seen = installation.app_version_seen_at
+    assert initial_seen < seen == installation.last_successful_check_in_at
+    update = ("1.0.0", None, "1.0.10", 68)
+    assert list(changes.all()) == [update]
+    assert AuditEvent.objects.count() == audit_count
+
+    # Exercise the remaining contacts once, reusing the verified empty snapshot.
+    if not with_documents:
+        external.check_in()
+        installation.refresh_from_db()
+        assert seen < installation.app_version_seen_at == installation.last_successful_check_in_at
+        assert (installation.app_version, installation.app_build) == ("1.0.10", 68)
+        assert list(changes.all()) == [update]
+
+        state.set_app_identity(app_version="1.0.10", app_build=69)
+        external = FakeIPadClient(state, transport, out=output)
+        refreshed = external.refresh()
+        assert refreshed["sync"]["changed"] is False
+        installation.refresh_from_db()
+        assert installation.adopted_app_version == "1.0.0"
+        assert (installation.app_version, installation.app_build) == ("1.0.10", 69)
+        assert installation.app_version_seen_at == installation.last_successful_check_in_at
+        expected = [update, ("1.0.10", 68, "1.0.10", 69)]
+        assert list(changes.all()) == expected
+
+        external.check_in()
+        installation.refresh_from_db()
+        assert installation.status == "ACTIVE"
+        assert (installation.app_version, installation.app_build) == ("1.0.10", 69)
+        assert list(changes.all()) == expected
+        assert AuditEvent.objects.count() == audit_count + 1
+        assert (
+            AuditEvent.objects.filter(
+                action="tablet.self_refreshed", target_uuid=installation.pk
+            ).count()
+            == 1
+        )

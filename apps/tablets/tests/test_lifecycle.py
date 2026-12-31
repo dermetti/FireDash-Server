@@ -21,6 +21,7 @@ from apps.organizations.models import Department, Station, Vehicle
 from apps.publications.hpke import HPKE_CIPHERSUITE
 from apps.publications.manifests import request_manifest
 from apps.publications.models import SignedManifest
+from apps.tablets.history import installation_history
 from apps.tablets.models import AdoptionRequest, AppInstallation, Tablet
 from apps.tablets.services import (
     TabletError,
@@ -509,6 +510,18 @@ def test_retire_tablet_revokes_installations_and_grants(operational_tablet):
     assert installation.status == AppInstallation.Status.REVOKED
     assert installation.revoked_at is not None
     assert installation.revocation_reason == "End of life"
+    retired_event = AuditEvent.objects.get(action="tablet.retired", target_uuid=tablet.pk)
+    assert not AuditEvent.objects.filter(
+        action="tablet.installation_revoked", target_uuid=installation.pk
+    ).exists()
+    with CaptureQueriesContext(connection) as queries:
+        history = installation_history(tablet, None)
+    assert len(queries) == 3
+    assert list(history)[:2] == [
+        (retired_event.timestamp, "Tablet retired"),
+        (installation.revoked_at, "Installation revoked"),
+    ]
+    assert len(history) == 3
 
 
 @pytest.mark.django_db(transaction=True)

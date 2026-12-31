@@ -1207,6 +1207,11 @@ def test_swift_headers_at_opener(nine, monkeypatch):
     monkeypatch.setattr(api._opener, "open", capture)
     nine.client.api = api
     nine.client.verify()
+    check_in = next(req for req in requests if req.selector == "/api/v1/tablet/check-in")
+    assert check_in.method == "POST"
+    assert check_in.data is None
+    assert not check_in.has_header("Content-type")
+    assert check_in.get_header("Accept") == "application/json"
     manifest = "/api/v1/tablet/manifest"
     for path in [manifest, *nine.generations, *nine.artifacts]:
         group = [req for req in requests if req.selector == path]

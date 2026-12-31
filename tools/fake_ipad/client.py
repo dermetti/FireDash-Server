@@ -329,7 +329,6 @@ class FakeIPadClient:
                 CHECK_IN_PATH,
                 bearer=self.state.credential,
                 headers=self.telemetry_headers(telemetry),
-                json_body={},
             ),
             200,
             label="check-in",
