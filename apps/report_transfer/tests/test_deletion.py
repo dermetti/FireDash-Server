@@ -32,6 +32,7 @@ from apps.report_transfer.tests.test_portal import (  # noqa: F401
     browser_login,
     issue,
     mail,
+    open_link,
     submitted,
     submitted_photo_url,
 )
@@ -177,8 +178,11 @@ def test_last_report_and_valid_unconsumed_link_end_without_access(submitted, mai
     ReportSubmission.objects.filter(pk=second.pk).update(expires_at=timezone.now())
     assert deletion.cleanup()["expired"] == 1
     later = add_submission(submitted, report_key)
-    scanner = Client().get(fresh_url.removeprefix("https://firedash.test"))
-    assert scanner.context["token_state"] == "fresh"
+    scanner = Client()
+    confirm = open_link(scanner, fresh_url, secure=True)
+    page = scanner.get(confirm, secure=True)
+    assert page.status_code == 200 and page.context["token_state"] == "fresh"
+    assert not ReportPortalSession.objects.filter(logged_out_at__isnull=True).exists()
 
     # Recipient authorization is still required on the empty snapshot.
     person.incident_commander_eligible = False
@@ -194,7 +198,11 @@ def test_last_report_and_valid_unconsumed_link_end_without_access(submitted, mai
         empty_browser.get(reverse("report-portal-detail", args=[later.report_id])).status_code
         == 403
     )
-    assert empty_browser.post(link_path + "redeem/").status_code == 409
+    confirm = open_link(empty_browser, link_path, secure=True)
+    page = empty_browser.get(confirm, secure=True)
+    assert page.status_code == 200 and page.context["token_state"] == "used"
+    assert empty_browser.post(confirm + "redeem/", secure=True).status_code == 409
+    assert not ReportPortalSession.objects.filter(logged_out_at__isnull=True).exists()
     assert mail.send.call_count == 2
 
 

@@ -33,6 +33,7 @@ from apps.report_transfer.tests.test_portal import (  # noqa: F401
     context,
     issue,
     mail,
+    open_link,
     report_key,
     request_context,
     submitted,
@@ -214,13 +215,26 @@ def test_fixed_five_snapshot_later_upload_replay_consumed_token_and_replacement(
     assert mail.send.call_count == 1
     assert set(transfer.submissions.values_list("submission_id", flat=True)) == original_ids
     assert browser.get(f"/reports/{later['report_id']}/").status_code == 404
-    assert browser.post(old_path + "redeem/").status_code == 409
+    confirm = open_link(browser, old_path, secure=True)
+    used = browser.get(confirm, secure=True)
+    assert used.status_code == 200 and used.context["token_state"] == "used"
+    assert browser.post(confirm + "redeem/", secure=True).status_code == 409
+    revoke = confirm + "revoke/"
+    assert browser.post(revoke, secure=True).status_code == 200
     newer = runner.link(str(person.pk))
     assert newer != outcome and mail.send.call_count == 2
-    assert ReportTransfer.objects.get(pk=newer["transfer_id"]).submissions.count() == 6
+    transfer.refresh_from_db()
+    assert transfer.revoked_at is not None
     assert browser.get("/reports/").status_code == 403
-    assert browser.post(old_path + "revoke/", {"confirm": "yes"}).status_code == 403
+    denied = browser.post(revoke, {"confirm": "yes"}, secure=True)
+    assert denied.status_code == 403
+    assert "report_transfer/access_status.html" in [t.name for t in denied.templates]
+    current = ReportTransfer.objects.get(pk=newer["transfer_id"])
+    assert current.submissions.count() == 6
+    assert current.revoked_at is None and current.consumed_at is None
+    assert current.mail_state == "SENT" and current.token_expires_at > timezone.now()
     assert runner.revoke(newer["transfer_id"])["status"] == "REVOKED"
+    assert mail.send.call_count == 2
     assert len(first_batch["reports"]) == 5
 
 

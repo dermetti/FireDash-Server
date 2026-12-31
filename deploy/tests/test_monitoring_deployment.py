@@ -298,7 +298,7 @@ def test_nginx_privacy_paths_share_peer_limit_and_keep_credentials_out_of_logs(t
         for index in range(90):
             path = f"{prefix}/" if index % 2 == 0 else f"{prefix}/access/{credential}/"
             status, body, cache = _request(port, path, tmp_path, spoof=f"203.0.113.{index + 1}")
-            assert cache == "no-store"
+            assert cache == "private, no-store"
             if status == 429:
                 break
             assert status == 200 and body["peer"] == "127.0.0.1"
